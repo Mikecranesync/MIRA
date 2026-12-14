@@ -1747,3 +1747,361 @@ def test_ranking_boosts_rich_structured_facts_and_exact_series_over_empty_preset
     assert g120c["hits"][0]["doc_id"] == "SIEMENS_SINAMICS_G120C_LIST"
     assert g120c["hits"][0]["printed_page"] == "60"
     assert g120c["hits"][0]["structured_facts"]["default_value"] == "0.00 [Arms]"
+
+
+def test_p1_1_altivar_commercial_model_aliases_match_atv320_without_cross_model_bleed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-1: Official commercial names like 'Altivar 320' resolve to SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING with zero bleed."""
+    assert store._series_match_tokens("Altivar 320") == ["atv320"]
+    assert store._series_match_tokens("Altivar 340") == ["atv340"]
+    assert store._series_match_tokens("Altivar Machine 320") == ["atv320"]
+    assert store._series_match_tokens("Altivar-ATV320") == ["atv320"]
+    assert store._series_match_tokens("ATV 320") == ["atv320"]
+    assert store._series_match_tokens("SINAMICS 120") == ["sinamics", "120"]
+
+    db_path = tmp_path / "p1_1_altivar.db"
+    conn = _create_full_schema_pack_db(db_path)
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?,?,?,?,?,?)",
+        [
+            (
+                "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+                "Schneider Electric",
+                "Altivar-ATV320",
+                "s1",
+                "official_oem_pdf",
+                "atv320.json",
+            ),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "SINAMICS-G120C",
+                "s2",
+                "official_oem_pdf",
+                "g120c.json",
+            ),
+            (
+                "OTHER_VENDOR_320",
+                "OtherVendor",
+                "OtherDrive 320",
+                "s3",
+                "official_oem_pdf",
+                "other320.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO pack_items (id, doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                1,
+                "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+                "Schneider Electric",
+                "Schneider Electric Altivar-ATV320",
+                "fault",
+                "SOF",
+                "[Motor Overspeed] SOF",
+                "",
+                "418",
+                "418",
+                "",
+                "manual_cited",
+                "fault:overspeed",
+                json.dumps({"code": "SOF", "related_codes": ["TFR", "HSP"]}),
+            ),
+            (
+                2,
+                "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+                "Schneider Electric",
+                "Schneider Electric Altivar-ATV320",
+                "parameter",
+                "CLI",
+                "Current limitation",
+                "",
+                "110",
+                "110",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "CLI", "default_value": "1.5 In"}),
+            ),
+            (
+                3,
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "Siemens SINAMICS-G120C",
+                "fault",
+                "F07901",
+                "Motor overspeed",
+                "",
+                "710",
+                "710",
+                "",
+                "manual_cited",
+                "fault:overspeed",
+                json.dumps({"code": "F07901"}),
+            ),
+            (
+                4,
+                "OTHER_VENDOR_320",
+                "OtherVendor",
+                "OtherDrive 320",
+                "fault",
+                "E320",
+                "Unrelated 320 fault",
+                "",
+                "12",
+                "12",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "E320"}),
+            ),
+        ],
+    )
+    conn.execute("INSERT INTO canonical_concepts VALUES ('fault:overspeed', 'fault', 'Overspeed')")
+    conn.executemany(
+        "INSERT INTO concept_mappings (concept_id, doc_id, series, item_id, code, title, page_ref, excerpt) VALUES (?,?,?,?,?,?,?,?)",
+        [
+            (
+                "fault:overspeed",
+                "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+                "Altivar-ATV320",
+                1,
+                "SOF",
+                "[Motor Overspeed] SOF",
+                "p.418",
+                "",
+            ),
+            (
+                "fault:overspeed",
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "SINAMICS-G120C",
+                3,
+                "F07901",
+                "Motor overspeed",
+                "p.710",
+                "",
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    for model_variant in (
+        "Altivar 320",
+        "Altivar-320",
+        "Altivar Machine 320",
+        "ATV 320",
+        "Altivar-ATV320",
+    ):
+        fault = store.lookup_oem_fault(
+            "SOF", manufacturer="Schneider Electric", model=model_variant, db_path=db_path
+        )
+        assert fault["status"] == "ok", f"Failed for model={model_variant!r}: {fault}"
+        assert fault["hits"][0]["doc_id"] == "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING"
+        assert fault["hits"][0]["code"] == "SOF"
+
+        spec = store.lookup_oem_spec(
+            "CLI", manufacturer="Schneider", model=model_variant, db_path=db_path
+        )
+        assert spec["status"] == "ok", f"Spec failed for model={model_variant!r}: {spec}"
+        assert spec["hits"][0]["doc_id"] == "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING"
+
+    # Query-only lookup (without explicit model param) also resolves 'Altivar 320'
+    query_only = store.lookup_oem_fault("Altivar 320 SOF", db_path=db_path)
+    assert query_only["status"] == "ok"
+    assert query_only["hits"][0]["doc_id"] == "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING"
+
+    # Crosswalk using commercial model name 'Altivar 320'
+    swap = store.swap_equipment_crosswalk("Altivar 320", "SINAMICS G120C", db_path=db_path)
+    assert swap["status"] == "ok"
+    assert swap["pairs"][0]["source_doc_id"] == "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING"
+    assert swap["pairs"][0]["target_doc_id"] == "SIEMENS_SINAMICS_G120C_LIST"
+
+    # Zero cross-model bleed: Altivar 340 must NEVER match ATV320, and Altivar 320 must NEVER match OtherDrive 320
+    no_340 = store.lookup_oem_fault(
+        "SOF", manufacturer="Schneider Electric", model="Altivar 340", db_path=db_path
+    )
+    assert no_340["status"] == "not_found"
+    no_other = store.lookup_oem_fault("E320", model="Altivar 320", db_path=db_path)
+    assert no_other["status"] == "not_found"
+
+
+def test_p2_a2_two_way_altivar_atv_parity_without_sibling_collision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2-A2: ATV320 recalls Altivar 320 / Altivar320 packs symmetrically with zero collision against ATV312/ATV340/ATV630."""
+    assert store._series_match_tokens("Altivar320") == ["atv320"]
+
+    db_path = tmp_path / "p2_a2_altivar_two_way.db"
+    conn = _create_full_schema_pack_db(db_path)
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?,?,?,?,?,?)",
+        [
+            (
+                "SCHNEIDER_ALTIVAR_320_COMMERCIAL",
+                "Schneider Electric",
+                "Altivar 320",
+                "s1",
+                "official_oem_pdf",
+                "altivar320.json",
+            ),
+            (
+                "SCHNEIDER_ALTIVAR320_COMPACT",
+                "Schneider Electric",
+                "Altivar320",
+                "s2",
+                "official_oem_pdf",
+                "altivar320c.json",
+            ),
+            (
+                "SCHNEIDER_ATV312",
+                "Schneider Electric",
+                "Altivar-ATV312",
+                "s3",
+                "official_oem_pdf",
+                "atv312.json",
+            ),
+            (
+                "SCHNEIDER_ATV340",
+                "Schneider Electric",
+                "Altivar-ATV340",
+                "s4",
+                "official_oem_pdf",
+                "atv340.json",
+            ),
+            (
+                "SCHNEIDER_ATV630",
+                "Schneider Electric",
+                "Altivar-ATV630",
+                "s5",
+                "official_oem_pdf",
+                "atv630.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO pack_items (id, doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                1,
+                "SCHNEIDER_ALTIVAR_320_COMMERCIAL",
+                "Schneider Electric",
+                "Altivar 320",
+                "fault",
+                "SOF",
+                "Motor Overspeed",
+                "",
+                "418",
+                "418",
+                "",
+                "manual_cited",
+                "fault:overspeed",
+                json.dumps({"code": "SOF"}),
+            ),
+            (
+                2,
+                "SCHNEIDER_ALTIVAR320_COMPACT",
+                "Schneider Electric",
+                "Altivar320",
+                "parameter",
+                "CLI",
+                "Current limitation",
+                "",
+                "110",
+                "110",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "CLI"}),
+            ),
+            (
+                3,
+                "SCHNEIDER_ATV312",
+                "Schneider Electric",
+                "Altivar-ATV312",
+                "fault",
+                "SOF",
+                "ATV312 Overspeed",
+                "",
+                "50",
+                "50",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "SOF"}),
+            ),
+            (
+                4,
+                "SCHNEIDER_ATV340",
+                "Schneider Electric",
+                "Altivar-ATV340",
+                "fault",
+                "SOF",
+                "ATV340 Overspeed",
+                "",
+                "60",
+                "60",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "SOF"}),
+            ),
+            (
+                5,
+                "SCHNEIDER_ATV630",
+                "Schneider Electric",
+                "Altivar-ATV630",
+                "fault",
+                "SOF",
+                "ATV630 Overspeed",
+                "",
+                "70",
+                "70",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "SOF"}),
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    # Reverse direction: querying 'ATV320' recalls both 'Altivar 320' and 'Altivar320' rows!
+    rev_fault = store.lookup_oem_fault(
+        "SOF", manufacturer="Schneider Electric", model="ATV320", db_path=db_path
+    )
+    assert rev_fault["status"] == "ok"
+    assert [h["doc_id"] for h in rev_fault["hits"]] == ["SCHNEIDER_ALTIVAR_320_COMMERCIAL"]
+
+    rev_query_only = store.lookup_oem_fault("ATV320 SOF", db_path=db_path)
+    assert rev_query_only["status"] == "ok"
+    assert [h["doc_id"] for h in rev_query_only["hits"]] == ["SCHNEIDER_ALTIVAR_320_COMMERCIAL"]
+
+    rev_spec = store.lookup_oem_spec(
+        "CLI", manufacturer="Schneider Electric", model="ATV320", db_path=db_path
+    )
+    assert rev_spec["status"] == "ok"
+    assert [h["doc_id"] for h in rev_spec["hits"]] == ["SCHNEIDER_ALTIVAR320_COMPACT"]
+
+    # Zero sibling collision against ATV312 / ATV340 / ATV630
+    for sibling_model, expected_doc in (
+        ("Altivar 312", "SCHNEIDER_ATV312"),
+        ("ATV312", "SCHNEIDER_ATV312"),
+        ("Altivar 340", "SCHNEIDER_ATV340"),
+        ("ATV340", "SCHNEIDER_ATV340"),
+        ("Altivar 630", "SCHNEIDER_ATV630"),
+        ("ATV630", "SCHNEIDER_ATV630"),
+    ):
+        sib = store.lookup_oem_fault(
+            "SOF", manufacturer="Schneider Electric", model=sibling_model, db_path=db_path
+        )
+        assert sib["status"] == "ok"
+        assert [h["doc_id"] for h in sib["hits"]] == [expected_doc]

@@ -162,6 +162,21 @@ _SERIES_FILLER_TOKENS = frozenset(
 _MFG_NAME_TOKENS = frozenset(
     tok for grp in _MANUFACTURER_ALIAS_GROUPS for alias in grp for tok in _TOKEN_RE.findall(alias)
 )
+_PRODUCT_FAMILY_MFG_TOKENS = frozenset({"altivar", "sinamics", "simatic", "pacsystems"})
+_RE_ALTIVAR_SERIES = re.compile(
+    r"\baltivar(?:[\s_-]+(?:machine|process|lift|easy|solar|plus))?[\s_-]*(?:atv[\s_-]*)?(\d{2,4}[a-z0-9]*)\b",
+    re.I,
+)
+_RE_ATV_SPACED = re.compile(r"\batv[\s_-]+(\d{2,4}[a-z0-9]*)\b", re.I)
+_RE_ATV_CANONICAL = re.compile(r"^atv(\d{2,4}[a-z]?)$", re.I)
+
+
+def _normalize_model_aliases(text: str) -> str:
+    """Canonicalize commercial model spellings (e.g. 'Altivar 320' -> 'atv320', 'Altivar 340' -> 'atv340')."""
+    norm = _RE_ALTIVAR_SERIES.sub(r"atv\1", text or "")
+    norm = _RE_ATV_SPACED.sub(r"atv\1", norm)
+    return norm
+
 
 # Clean-room structured fact extractors (strictly non-copyrightable numeric/enum metadata, zero prose).
 _RE_DEFAULT = re.compile(
@@ -202,7 +217,7 @@ def _manufacturer_aliases(manufacturer: str) -> list[str]:
 
 def _series_match_tokens(model_text: str) -> list[str]:
     """Extract distinctive model/series tokens, expanding hyphenated/suffixed/range variants."""
-    raw = (model_text or "").lower()
+    raw = _normalize_model_aliases((model_text or "").lower())
     # Strip parenthetical/range bounds (e.g. 'PST(B)30...1050' -> 'pst', 'ACS580-01/04' -> 'acs580')
     raw = re.sub(r"\([^)]{1,4}\)\s*\d+\s*(?:\.\.\.|-|–|to)\s*\d+", " ", raw)
     raw = re.sub(r"\b(\d{1,4})\s*(?:\.\.\.|–)\s*(\d{2,5})\b", " ", raw)
@@ -232,6 +247,12 @@ def _series_match_tokens(model_text: str) -> list[str]:
             continue
         if tok not in out:
             out.append(tok)
+    if out and all(t.isdigit() for t in out):
+        # Preserve product-family tokens when remaining tokens are purely numeric so we
+        # never reduce a family+number model name to an unanchored bare number.
+        family_toks = [t for t in raw_tokens if t in _PRODUCT_FAMILY_MFG_TOKENS and t not in out]
+        if family_toks:
+            out = family_toks + out
     if not out:
         # Fall back to non-filler tokens (e.g. if user passed "Altivar" or "SINAMICS")
         out = [t for t in raw_tokens if t not in _SERIES_FILLER_TOKENS]
@@ -257,9 +278,20 @@ def _build_series_sql_clause(col_expr: str, model_text: str) -> tuple[str, list[
     preds: list[str] = []
     params: list[str] = []
     for tok in tokens:
-        escaped = _escape_like(tok)
-        preds.append(f"{norm_col} LIKE ? ESCAPE '\\'")
-        params.append(f"% {escaped} %")
+        m_atv = _RE_ATV_CANONICAL.match(tok)
+        if m_atv:
+            num = _escape_like(m_atv.group(1))
+            atv_tok = _escape_like(tok)
+            alt_tok = _escape_like(f"altivar{m_atv.group(1)}")
+            preds.append(
+                f"({norm_col} LIKE ? ESCAPE '\\' OR {norm_col} LIKE ? ESCAPE '\\' "
+                f"OR ({norm_col} LIKE '% altivar %' ESCAPE '\\' AND {norm_col} LIKE ? ESCAPE '\\'))"
+            )
+            params.extend([f"% {atv_tok} %", f"% {alt_tok} %", f"% {num} %"])
+        else:
+            escaped = _escape_like(tok)
+            preds.append(f"{norm_col} LIKE ? ESCAPE '\\'")
+            params.append(f"% {escaped} %")
     return "(" + " AND ".join(preds) + ")", params
 
 
@@ -611,7 +643,7 @@ def _is_solely_explicit_code(query_text: str) -> bool:
 def _tokenize(text: str) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
-    for tok in _TOKEN_RE.findall((text or "").lower()):
+    for tok in _TOKEN_RE.findall(_normalize_model_aliases((text or "").lower())):
         if tok in _COMMON_WORDS or tok in seen:
             continue
         seen.add(tok)
@@ -641,7 +673,15 @@ def _build_fts_expr(
     wanted = [c for c in wanted_cols if c in cols]
     prefix = f"{{{' '.join(wanted)}}}: " if wanted else ""
     joiner = " OR " if operator.upper() == "OR" else " AND "
-    terms = joiner.join(f'"{t}"' for t in tokens)
+
+    def _fts_term(tok: str) -> str:
+        m_atv = _RE_ATV_CANONICAL.match(tok)
+        if m_atv:
+            num = m_atv.group(1)
+            return f'("{tok}" OR "altivar{num}" OR ("altivar" AND "{num}"))'
+        return f'"{tok}"'
+
+    terms = joiner.join(_fts_term(t) for t in tokens)
     return f"{prefix}({terms})"
 
 

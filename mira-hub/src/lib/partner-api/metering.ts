@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import pool from "@/lib/db";
-import { consumeRateLimit } from "@/lib/ip-rate-limit";
+import { consumeRateLimit, peekRateLimit } from "@/lib/ip-rate-limit";
 
 export const PARTNER_MINUTE_LIMIT = 60;
 export const PARTNER_MINUTE_WINDOW_MS = 60_000;
@@ -355,20 +355,72 @@ function consumeInMemoryFallback(
   minuteLimit: number,
 ): PartnerMeteringResult {
   const bucketKey = `${input.tenantId}:${input.keyHash}`;
-  const dailyQuota = consumeRateLimit(
-    "factorylm-partner-v1-daily",
+  const dailyBucket = "factorylm-partner-v1-daily";
+  const minuteBucket = "factorylm-partner-v1";
+
+  // 1. Check daily quota read-only first so already-exhausted daily keys never
+  //    consume minute burst slots (matching Postgres `existing_daily < daily_limit`).
+  const existingDaily = peekRateLimit(
+    dailyBucket,
     bucketKey,
     input.dailyLimit,
     PARTNER_DAILY_WINDOW_MS,
   );
+  if (existingDaily.retryAfterSeconds !== null) {
+    const existingMinute = peekRateLimit(
+      minuteBucket,
+      bucketKey,
+      minuteLimit,
+      PARTNER_MINUTE_WINDOW_MS,
+    );
+    return {
+      allowed: false,
+      reason: "daily_quota_exceeded",
+      source: "memory_fallback",
+      minuteLimit,
+      minuteCount: Math.max(0, minuteLimit - existingMinute.remaining),
+      minuteRemaining: existingMinute.remaining,
+      dailyLimit: input.dailyLimit,
+      dailyCount: Math.max(0, input.dailyLimit - existingDaily.remaining),
+      dailyRemaining: 0,
+      retryAfterSeconds: existingDaily.retryAfterSeconds,
+    };
+  }
+
+  // 2. Enforce and consume minute burst limit BEFORE debiting the daily bucket
+  //    (matching Postgres `CONSUME_PARTNER_QUOTA_SQL` CTE semantics) so minute-burst
+  //    429 rejections never charge the daily quota bucket during DB outage fallback.
   const minuteQuota = consumeRateLimit(
-    "factorylm-partner-v1",
+    minuteBucket,
     bucketKey,
     minuteLimit,
     PARTNER_MINUTE_WINDOW_MS,
   );
-
   const minuteCount = Math.max(0, minuteLimit - minuteQuota.remaining);
+
+  if (minuteQuota.retryAfterSeconds !== null) {
+    const dailyCount = Math.max(0, input.dailyLimit - existingDaily.remaining);
+    return {
+      allowed: false,
+      reason: "rate_limited",
+      source: "memory_fallback",
+      minuteLimit,
+      minuteCount,
+      minuteRemaining: minuteQuota.remaining,
+      dailyLimit: input.dailyLimit,
+      dailyCount,
+      dailyRemaining: existingDaily.remaining,
+      retryAfterSeconds: minuteQuota.retryAfterSeconds,
+    };
+  }
+
+  // 3. Minute burst allowed -> now debit the daily quota bucket.
+  const dailyQuota = consumeRateLimit(
+    dailyBucket,
+    bucketKey,
+    input.dailyLimit,
+    PARTNER_DAILY_WINDOW_MS,
+  );
   const dailyCount = Math.max(0, input.dailyLimit - dailyQuota.remaining);
 
   if (dailyQuota.retryAfterSeconds !== null) {
@@ -383,21 +435,6 @@ function consumeInMemoryFallback(
       dailyCount,
       dailyRemaining: dailyQuota.remaining,
       retryAfterSeconds: dailyQuota.retryAfterSeconds,
-    };
-  }
-
-  if (minuteQuota.retryAfterSeconds !== null) {
-    return {
-      allowed: false,
-      reason: "rate_limited",
-      source: "memory_fallback",
-      minuteLimit,
-      minuteCount,
-      minuteRemaining: minuteQuota.remaining,
-      dailyLimit: input.dailyLimit,
-      dailyCount,
-      dailyRemaining: dailyQuota.remaining,
-      retryAfterSeconds: minuteQuota.retryAfterSeconds,
     };
   }
 

@@ -47,7 +47,31 @@ export interface RateLimitStatus {
   retryAfterSeconds: number | null;
 }
 
-/** Record one hit and report quota for a caller's sliding window. */
+/** Inspect current sliding-window quota without recording a new hit. */
+export function peekRateLimit(
+  bucket: string,
+  key: string,
+  max: number,
+  windowMs: number,
+): RateLimitStatus {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const b = buckets.get(bucket);
+  const hits = (b?.get(key) ?? []).filter((t) => t > cutoff);
+  if (hits.length < max) {
+    return {
+      remaining: Math.max(0, max - hits.length),
+      retryAfterSeconds: null,
+    };
+  }
+  const oldestBlockingHit = hits[hits.length - Math.max(1, max)] ?? now;
+  return {
+    remaining: 0,
+    retryAfterSeconds: Math.max(1, Math.ceil((oldestBlockingHit + windowMs - now) / 1000)),
+  };
+}
+
+/** Record one hit when under quota and report quota for a caller's sliding window. */
 export function consumeRateLimit(
   bucket: string,
   key: string,
@@ -62,20 +86,29 @@ export function consumeRateLimit(
     buckets.set(bucket, b);
   }
   const hits = (b.get(key) ?? []).filter((t) => t > cutoff);
-  hits.push(now);
-  b.set(key, hits);
   // Opportunistic cleanup so the map can't grow unbounded under IP churn.
   if (b.size > 5000) {
     for (const [k, v] of b) {
       if (v.every((t) => t <= cutoff)) b.delete(k);
     }
   }
-  const firstBlockingHit = hits[hits.length - Math.max(1, max)];
+  if (hits.length >= max) {
+    if (hits.length > 0) {
+      b.set(key, hits);
+    } else {
+      b.delete(key);
+    }
+    const oldestBlockingHit = hits[hits.length - Math.max(1, max)] ?? now;
+    return {
+      remaining: 0,
+      retryAfterSeconds: Math.max(1, Math.ceil((oldestBlockingHit + windowMs - now) / 1000)),
+    };
+  }
+  hits.push(now);
+  b.set(key, hits);
   return {
     remaining: Math.max(0, max - hits.length),
-    retryAfterSeconds: hits.length > max
-      ? Math.max(1, Math.ceil((firstBlockingHit + windowMs - now) / 1000))
-      : null,
+    retryAfterSeconds: null,
   };
 }
 

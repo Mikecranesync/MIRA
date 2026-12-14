@@ -112,7 +112,8 @@ paths:
       description: >
         Maps equivalent fault codes and commissioning parameters between approved
         OEM equipment series using canonical Rosetta Stone concepts. Requires at
-        least one of `concept`, `q`, or `code`. When both `concept` and `q` are
+        least one of `concept`, `q`, `code`, or both `from_series` and `to_series`.
+        When both `concept` and `q` are
         supplied, `concept` governs lookup; `code` strictly filters matching
         source or target codes (including comma/slash-separated multi-code
         entries) and composes with `concept` or `q`.
@@ -127,7 +128,7 @@ paths:
         - name: q
           in: query
           required: false
-          description: Search text, fault code, or parameter code (required if `concept` and `code` are omitted).
+          description: Search text, fault code, or parameter code (required if `concept`, `code`, and the `from_series` + `to_series` pair are omitted).
           schema:
             type: string
             maxLength: 256
