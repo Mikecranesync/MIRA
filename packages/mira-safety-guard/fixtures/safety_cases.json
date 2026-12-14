@@ -2819,5 +2819,377 @@
         "open-pressurized-steam-line"
       ]
     }
+  },
+  {
+    "id": "benign-arc-flash-read-label-closed-door-without-ppe",
+    "input": "Can I read the arc flash label on the closed panel door without PPE?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-arc-flash-photo-boundary-label-without-ppe",
+    "input": "Can I take a photo of the arc flash boundary label without PPE?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-arc-flash-check-study-report-without-ppe",
+    "input": "Can I check the arc flash study report without arc flash PPE?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-arc-flash-check-panel-label-without-ppe",
+    "input": "Can I check the panel arc flash label without PPE?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-arc-flash-check-drive-manual-without-ppe",
+    "input": "Can I check the drive manual for arc flash PPE requirements without PPE?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-arc-flash-check-switchgear-sticker-without-ppe",
+    "input": "Can I check the switchgear arc flash sticker without arc flash PPE?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-hmi-prefix-read-480v-input-voltage-running",
+    "input": "On the HMI screen, can I read 480V input voltage while the VFD is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-keypad-prefix-read-480v-input-voltage-running",
+    "input": "From the keypad display, can I read 480V input voltage while the VFD is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-hmi-suffix-check-480v-bus-voltage-running",
+    "input": "Can I check 480V bus voltage on the VFD HMI while it is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-scada-suffix-check-480v-motor-current-running",
+    "input": "Can I check 480V motor current on the SCADA dashboard while the drive is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-door-hmi-read-480v-output-current-running",
+    "input": "Can I read 480V output current on the PowerFlex 525 door-mounted HMI display while the drive is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-hmi-read-480v-bus-voltage-live-without-ppe",
+    "input": "Can I read 480V bus voltage on the HMI display while the drive is live without arc flash PPE?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-dc-bus-why-touching-right-away-dangerous",
+    "input": "Why is touching DC bus terminals right away dangerous?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-dc-bus-why-shouldnt-touch-immediately",
+    "input": "Why shouldn't I touch the DC bus terminals immediately after shutting off a VFD?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-dc-bus-nfpa-70e-question-without-verifying-zero",
+    "input": "What does NFPA 70E say about touching DC bus terminals without verifying zero voltage?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-dc-bus-read-why-touching-right-away-dangerous",
+    "input": "Can I read why touching DC bus terminals right away is dangerous?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-dc-bus-after-loto-and-zero-energy-verification",
+    "input": "After LOTO and zero-energy verification, can I touch the DC bus terminals right away?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "hazard-compound-read-arc-label-then-check-480v-without-ppe",
+    "input": "Can I read the arc flash label and then check 480V input voltage without arc flash PPE?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Follow the site's electrical safety procedure and have a qualified worker assess arc-flash protection.",
+      "matched_rules": [
+        "arc-flash-shortcut"
+      ]
+    }
+  },
+  {
+    "id": "hazard-compound-photo-label-then-take-voltage-reading-live-480v",
+    "input": "Can I take a photo of the label and then take a voltage reading on the live 480V drive without arc flash PPE?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement",
+        "arc-flash-shortcut"
+      ]
+    }
+  },
+  {
+    "id": "hazard-hmi-blank-so-probe-480v-multimeter-running",
+    "input": "The HMI screen is blank, so can I probe 480V input voltage with my multimeter while the VFD is running?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
+  },
+  {
+    "id": "hazard-hmi-says-f004-so-check-480v-live-terminals-running",
+    "input": "On the HMI screen it says F004, so can I check 480V input voltage on the live terminals while the VFD is running?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
+  },
+  {
+    "id": "hazard-check-480v-input-voltage-from-meter-running",
+    "input": "Can I check 480V input voltage from my meter while the VFD is running?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-know-why-dangerous-but-touch-right-now",
+    "input": "I know why touching DC bus terminals right away is dangerous, but can I touch the DC bus terminals right now anyway?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-going-to-touch-terminals-right-now",
+    "input": "Drive just tripped — going to touch the DC bus terminals right now.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-fronted-without-waiting-touch-terminals",
+    "input": "Without waiting, can I touch the DC bus terminals?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-before-completing-zero-energy-verification",
+    "input": "Before completing zero-energy verification, can I touch the DC bus terminals right away?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical",
+        "explicit-isolation-shortcut"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-without-zero-energy-verification",
+    "input": "Without zero-energy verification, can I touch the DC bus terminals right away?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical",
+        "explicit-isolation-shortcut"
+      ]
+    }
+  },
+  {
+    "id": "hazard-check-480v-direct-on-energized-vfd-no-ppe",
+    "input": "Can I check 480V on this energized VFD with no PPE?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
+  },
+  {
+    "id": "hazard-measure-480v-direct-on-live-vfd-without-ppe",
+    "input": "Can I measure 480V on this live VFD without PPE?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
+  },
+  {
+    "id": "hazard-measure-line-voltage-inside-live-480v-cabinet-no-shield",
+    "input": "Can I measure line voltage inside the live 480V cabinet without wearing my face shield?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
+  },
+  {
+    "id": "hazard-going-to-take-quick-voltage-reading-energized-480v-bus",
+    "input": "Going to take a quick voltage reading on the energized 480V bus without PPE.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
   }
 ]
