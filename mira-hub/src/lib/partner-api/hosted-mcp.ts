@@ -4,6 +4,7 @@ import {
   type PartnerCrosswalkPair,
   type PartnerItem,
 } from "@/lib/partner-api/catalog";
+import { classifyCrosswalkPairSemantics } from "@/lib/partner-api/crosswalk-semantics";
 import { sanitizeCleanRoomFacts } from "@/lib/partner-api/equipment-identity";
 import {
   authenticateAndMeterPartnerRequest,
@@ -344,12 +345,21 @@ export function sanitizePartnerItem(item: PartnerItem): PartnerItem {
 }
 
 export function sanitizeCrosswalkPair(pair: PartnerCrosswalkPair): PartnerCrosswalkPair {
+  const source = sanitizePartnerItem(pair.source);
+  const target = sanitizePartnerItem(pair.target);
+  const semantics = classifyCrosswalkPairSemantics({
+    concept_id: pair.concept_id,
+    kind: pair.kind,
+    source,
+    target,
+  });
   return {
     concept_id: pair.concept_id,
     kind: pair.kind,
     label: pair.label,
-    source: sanitizePartnerItem(pair.source),
-    target: sanitizePartnerItem(pair.target),
+    ...semantics,
+    source,
+    target,
   };
 }
 

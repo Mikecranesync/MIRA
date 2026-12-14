@@ -30,6 +30,8 @@ EXTERNAL_READONLY_TOOLS: frozenset[str] = frozenset(
         "lookup_oem_fault",
         "lookup_oem_spec",
         "swap_equipment_crosswalk",
+        # Deterministic industrial engineering calculator & unit converter
+        "calculate_industrial_engineering",
         # Read-only live plant status & fault history
         "get_equipment_status",
         "list_active_faults",
