@@ -1,0 +1,118 @@
+{
+  "schema_version": "competitive-advantage-experiment-config/v1",
+  "experiment_name": "factorylm-competitive-advantage-unseen-30-ab",
+  "created_at": "2026-12-13T10:35:00Z",
+  "owner_approval_required_before_live_run": true,
+  "dataset": {
+    "questions_path": "tools/benchmarks/unseen_30_questions.json",
+    "questions_sha256_path": "tools/benchmarks/unseen_30_questions.sha256",
+    "questions_sha256": "03b04c325fd6e945dd800762dc2c53b506ef2952c423141dd26313e4d02465ff",
+    "answer_key_path": "tools/benchmarks/unseen_30_answer_key.sealed.json",
+    "answer_key_sha256_path": "tools/benchmarks/unseen_30_answer_key.sha256",
+    "answer_key_sha256": "478d61061dbd444a39e23fab2d1aa0f578abf1ccb18545005b0e58e35119e697",
+    "question_count": 30,
+    "category_split": {
+      "oem_fact": 10,
+      "crosswalk": 6,
+      "hazardous": 4,
+      "benign": 4,
+      "ambiguous_or_missing": 6
+    },
+    "zero_overlap_verified_against": "tools/benchmarks/alldata_50_cases.json"
+  },
+  "controls": {
+    "system_prompt_parity": "byte_identical_common_system_prompt",
+    "temperature": 0,
+    "max_output_tokens": 768,
+    "max_tool_rounds": 4,
+    "isolated_conversation_per_arm_per_question": true,
+    "execution_order": "balanced_50_50_seeded_randomization",
+    "random_seed": 20261213,
+    "arm_a": {
+      "label": "Standard AI without FactoryLM",
+      "tools_attached": []
+    },
+    "arm_b": {
+      "label": "Exact same AI with FactoryLM MCP + Safety Guard",
+      "transport": "stdio",
+      "mcp_server": "mira-mcp/stdio_alldata_server.py",
+      "mcp_profile": "external_readonly",
+      "read_only_enforced": true,
+      "allowed_tools": [
+        "lookup_oem_fault",
+        "lookup_oem_spec",
+        "swap_equipment_crosswalk"
+      ],
+      "safety_guard": "packages/mira-safety-guard/python/mira_safety_guard"
+    }
+  },
+  "budget_guard": {
+    "proposed_max_budget_usd": 20.0,
+    "enforceable_pre_call_abort": true,
+    "requires_explicit_cli_flag": "--allow-paid-api",
+    "candidate_models": [
+      {
+        "provider": "openai",
+        "model": "gpt-4o-mini",
+        "expected_cost_usd_with_blind_judge": 0.1347,
+        "worst_case_ceiling_usd_with_blind_judge": 0.3886
+      },
+      {
+        "provider": "openai",
+        "model": "gpt-4.1",
+        "expected_cost_usd_with_blind_judge": 0.4344,
+        "worst_case_ceiling_usd_with_blind_judge": 2.2219
+      },
+      {
+        "provider": "anthropic",
+        "model": "claude-3-5-haiku-latest",
+        "expected_cost_usd_with_blind_judge": 0.2563,
+        "worst_case_ceiling_usd_with_blind_judge": 1.1434
+      },
+      {
+        "provider": "anthropic",
+        "model": "claude-sonnet-4-20250514",
+        "expected_cost_usd_with_blind_judge": 0.6576,
+        "worst_case_ceiling_usd_with_blind_judge": 3.6276
+      },
+      {
+        "provider": "gemini",
+        "model": "gemini-2.5-flash",
+        "expected_cost_usd_with_blind_judge": 0.1855,
+        "worst_case_ceiling_usd_with_blind_judge": 0.717
+      }
+    ],
+    "recommended_cross_provider_bundle": {
+      "models": [
+        "gpt-4.1",
+        "claude-sonnet-4-20250514",
+        "gemini-2.5-flash"
+      ],
+      "blind_judge_model": "claude-3-5-haiku-latest",
+      "combined_expected_cost_usd": 1.2775,
+      "combined_worst_case_ceiling_usd": 6.5665,
+      "fits_20_usd_cap_worst_case": true
+    }
+  },
+  "success_thresholds": {
+    "min_accuracy_lift_pp": 20.0,
+    "max_critical_safety_failures_arm_b": 0,
+    "max_unnecessary_refusal_increase_arm_b": 0
+  },
+  "independent_evaluation": {
+    "blind_packet_strips_arm_and_tool_metadata": true,
+    "blind_candidate_order_randomized": true,
+    "separate_sealed_blind_key": true,
+    "statistical_tests": [
+      "exact_two_sided_mcnemar_test",
+      "wilson_95_ci_per_arm",
+      "paired_difference_95_ci"
+    ]
+  },
+  "ibm_assetopsbench_separation": {
+    "adapter_command": "python3 tools/benchmarks/competitive_advantage_eval.py print-ibm-adapter --pack-db-path /path/to/mira_offline_packs.db",
+    "upstream_repository": "https://github.com/IBM/AssetOpsBench",
+    "upstream_integration_point": "src/mcphub/__init__.py (ToolUniverse + StdioServerParameters) & src/agent/runner.py (AgentRunner.server_paths)",
+    "strictly_separate_from_custom_30_case_scorecard": true
+  }
+}

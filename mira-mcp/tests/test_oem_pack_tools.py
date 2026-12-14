@@ -504,3 +504,1246 @@ def test_external_readonly_advisory_and_error_sanitization_on_early_returns(tmp_
     monkeypatch.setenv("MIRA_MCP_PROFILE", "bogus_profile")
     with pytest.raises(ValueError, match="Unsupported MIRA_MCP_PROFILE"):
         store.lookup_oem_fault("")
+
+
+def test_alias_matching_clean_room_structured_facts_and_multi_code_crosswalk(tmp_path, monkeypatch):
+    """Prove brand/series alias normalization, clean-room numeric facts, and multi-code swaps."""
+    db = tmp_path / "packs_v2.db"
+    conn = sqlite3.connect(db)
+    conn.executescript(
+        """
+        CREATE TABLE pack_manifests (
+          doc_id TEXT PRIMARY KEY,
+          manufacturer TEXT,
+          series TEXT,
+          pdf_sha256 TEXT,
+          trust_tier TEXT,
+          source_file TEXT
+        );
+        CREATE TABLE pack_items (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          doc_id TEXT,
+          manufacturer TEXT,
+          series TEXT,
+          kind TEXT,
+          code TEXT,
+          title TEXT,
+          body TEXT,
+          pdf_page TEXT,
+          printed_page TEXT,
+          excerpt TEXT,
+          provenance_tier TEXT,
+          concepts TEXT,
+          structured_facts TEXT
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+          doc_id, manufacturer, series, code, title, body, excerpt, concepts,
+          content='pack_items', content_rowid='id'
+        );
+        CREATE TABLE canonical_concepts (
+          concept_id TEXT PRIMARY KEY,
+          kind TEXT,
+          label TEXT
+        );
+        CREATE TABLE concept_mappings (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          concept_id TEXT,
+          doc_id TEXT,
+          series TEXT,
+          item_id INTEGER,
+          code TEXT,
+          title TEXT,
+          page_ref TEXT,
+          excerpt TEXT,
+          provenance_tier TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO pack_manifests VALUES ('AUTOMATIONDIRECT_GS20','AutomationDirect','AutomationDirect GS20','abc','official_oem_pdf','gs20.pdf')"
+    )
+    conn.execute(
+        "INSERT INTO pack_manifests VALUES ('MAGNETEK_IMPULSE_G_MINI','Magnetek','Magnetek Impulse G+ Mini','def','official_oem_pdf','mag.pdf')"
+    )
+    conn.execute(
+        "INSERT INTO pack_items(doc_id,manufacturer,series,kind,code,title,body,pdf_page,printed_page,excerpt,provenance_tier,concepts,structured_facts) "
+        "VALUES ('AUTOMATIONDIRECT_GS20','AutomationDirect','AutomationDirect GS20','fault','dEb','Deceleration energy backup error','Prose body text','417','6-42','Verbatim excerpt','manual_cited','power_loss','{\"reset_mode\":\"P07.13=2 auto-clear; P07.13=1 manual at 0 Hz\",\"related_codes\":[\"P07.13\"]}')"
+    )
+    conn.execute(
+        "INSERT INTO pack_items(doc_id,manufacturer,series,kind,code,title,body,pdf_page,printed_page,excerpt,provenance_tier,concepts,structured_facts) "
+        "VALUES ('MAGNETEK_IMPULSE_G_MINI','Magnetek','Magnetek Impulse G+ Mini','parameter','B05.08','Fast Stop Time','Decel time for external fault. Default: 1.0 sec. Range: 0.0-25.5 sec.','61','61','Verbatim','manual_cited','','{\"default_value\":\"1.0 sec\",\"setting_range\":\"0.0-25.5 sec\"}')"
+    )
+    conn.execute("INSERT INTO pack_items_fts(pack_items_fts) VALUES ('rebuild')")
+    conn.execute(
+        "INSERT INTO canonical_concepts VALUES ('output_phase_loss','fault','Output Phase Loss')"
+    )
+    conn.execute(
+        "INSERT INTO concept_mappings(concept_id,doc_id,series,item_id,code,title,page_ref,excerpt,provenance_tier) "
+        "VALUES ('output_phase_loss','MAGNETEK_IMPULSE_G_MINI','Impulse G+ Mini',1,'LF','Output Phase Loss','p.138','ex','manual_cited')"
+    )
+    for idx, (c, lbl, pg) in enumerate(
+        [
+            ("oPL1", "Output phase loss U", "p.6-45"),
+            ("oPL2", "Output phase loss V", "p.6-45"),
+            ("oPL3", "Output phase loss W", "p.6-46"),
+        ],
+        start=2,
+    ):
+        conn.execute(
+            "INSERT INTO concept_mappings(concept_id,doc_id,series,item_id,code,title,page_ref,excerpt,provenance_tier) "
+            "VALUES ('output_phase_loss','AUTOMATIONDIRECT_GS20','GS20',?,?,?,?,'ex','manual_cited')",
+            (idx, c, lbl, pg),
+        )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    # 1. Alias matching: 'DURApulse GS20' matches DB series 'AutomationDirect GS20' even with noisy query words
+    res = store.lookup_oem_fault(
+        "packaging conveyor sag dEb",
+        manufacturer="AutomationDirect",
+        model="DURApulse GS20",
+        code="dEb",
+        db_path=db,
+    )
+    assert res["status"] == "ok"
+    hit = res["hits"][0]
+    assert hit["code"] == "dEb"
+    assert hit["pdf_page"] == "417"
+    assert "body" not in hit and "verbatim_excerpt" not in hit
+    assert hit["structured_facts"]["related_codes"] == ["P07.13"]
+
+    # 2. Spec exact code + clean-room numeric facts under external_readonly
+    spec = store.lookup_oem_spec(
+        "B05.08 default range",
+        manufacturer="Magnetek",
+        model="IMPULSE G+ Mini",
+        code="B05.08",
+        db_path=db,
+    )
+    assert spec["status"] == "ok"
+    assert spec["hits"][0]["structured_facts"]["default_value"] == "1.0 sec"
+    assert spec["hits"][0]["structured_facts"]["setting_range"] == "0.0-25.5 sec"
+    assert "body" not in spec["hits"][0]
+
+    # 3. Multi-code crosswalk returns ALL 3 phase codes (oPL1, oPL2, oPL3) via brand aliases
+    swap = store.swap_equipment_crosswalk(
+        "Magnetek IMPULSE G+ Mini", "AutomationDirect DURApulse GS20", code="LF", db_path=db
+    )
+    assert swap["status"] == "ok"
+    tgt_codes = {p["target_code"] for p in swap["pairs"]}
+    assert tgt_codes == {"oPL1", "oPL2", "oPL3"}
+    assert all("source_excerpt" not in p and "target_excerpt" not in p for p in swap["pairs"])
+
+
+def test_clean_room_structured_facts_searchable_and_pair_sanitizes_prose(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "clean_ext.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE pack_manifests (doc_id TEXT PRIMARY KEY, manufacturer TEXT, series TEXT, pdf_sha256 TEXT, trust_tier TEXT, source_file TEXT);
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT, manufacturer TEXT, series TEXT, kind TEXT,
+            code TEXT, title TEXT, body TEXT, pdf_page TEXT, printed_page TEXT, excerpt TEXT,
+            provenance_tier TEXT, concepts TEXT DEFAULT '', structured_facts TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+            doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts,
+            content='pack_items', content_rowid='id'
+        );
+        CREATE TRIGGER pack_items_ai AFTER INSERT ON pack_items BEGIN
+            INSERT INTO pack_items_fts(rowid, doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts)
+            VALUES (new.id, new.doc_id, new.manufacturer, new.series, new.code, new.title, new.body, new.excerpt, new.concepts, new.structured_facts);
+        END;
+        CREATE TABLE canonical_concepts (concept_id TEXT PRIMARY KEY, kind TEXT, label TEXT);
+        CREATE TABLE concept_mappings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, concept_id TEXT, doc_id TEXT, series TEXT,
+            item_id INTEGER, code TEXT, title TEXT, page_ref TEXT, excerpt TEXT, provenance_tier TEXT
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO pack_manifests VALUES ('ATV320', 'Schneider Electric', 'Altivar ATV320', '', 'manual_cited', 'atv320.pdf')"
+    )
+    conn.execute(
+        "INSERT INTO pack_manifests VALUES ('G120C', 'Siemens', 'SINAMICS G120C', '', 'manual_cited', 'g120c.pdf')"
+    )
+    conn.execute(
+        "INSERT INTO pack_items (doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "ATV320",
+            "Schneider Electric",
+            "Altivar ATV320",
+            "fault",
+            "SOF",
+            "[Motor Overspeed] SOF",
+            "",
+            "418",
+            "418",
+            "",
+            "manual_cited",
+            "Motor Overspeed",
+            json.dumps(
+                {
+                    "code": "SOF",
+                    "related_codes": ["TFR", "HSP"],
+                    "prose": "LEAKED PROSE",
+                    "body": "LEAKED BODY",
+                }
+            ),
+        ),
+    )
+    conn.execute(
+        "INSERT INTO pack_items (doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "G120C",
+            "Siemens",
+            "SINAMICS G120C",
+            "fault",
+            "F07901",
+            "Motor overspeed",
+            "",
+            "710",
+            "710",
+            "",
+            "manual_cited",
+            "Motor Overspeed",
+            json.dumps({"code": "F07901", "reaction": "OFF2", "excerpt": "LEAKED EXCERPT"}),
+        ),
+    )
+    conn.execute("INSERT INTO canonical_concepts VALUES ('fault:overspeed', 'fault', 'Overspeed')")
+    conn.execute(
+        "INSERT INTO concept_mappings (concept_id, doc_id, series, item_id, code, title, page_ref, excerpt, provenance_tier) VALUES ('fault:overspeed', 'ATV320', 'Altivar ATV320', 1, 'SOF', '[Motor Overspeed] SOF', 'p.418', '', 'manual_cited')"
+    )
+    conn.execute(
+        "INSERT INTO concept_mappings (concept_id, doc_id, series, item_id, code, title, page_ref, excerpt, provenance_tier) VALUES ('fault:overspeed', 'G120C', 'SINAMICS G120C', 2, 'F07901', 'Motor overspeed', 'p.710', '', 'manual_cited')"
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    # 1. FTS5 must match clean-room structured_facts token ('TFR') even when body & excerpt are empty!
+    res = store.lookup_oem_fault("ATV320 TFR", db_path=db_path)
+    assert res["status"] == "ok"
+    assert res["hits"][0]["code"] == "SOF"
+    assert "prose" not in res["hits"][0]["structured_facts"]
+    assert "body" not in res["hits"][0]["structured_facts"]
+
+    # 2. _format_pair must strip prose/body/excerpt inside structured_facts AND match target code filter!
+    sw = store.swap_equipment_crosswalk("ATV320", "G120C", code="F07901", db_path=db_path)
+    assert sw["status"] == "ok"
+    p0 = sw["pairs"][0]
+    assert p0["target_code"] == "F07901"
+    assert "prose" not in p0["source_facts"] and "body" not in p0["source_facts"]
+    assert "excerpt" not in p0["target_facts"]
+
+
+def test_fts5_or_fallback_recovers_multiword_clean_room_queries_without_cross_model_bleed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Bug 8B: multi-word queries that fail strict AND match via ranked OR scoped to mfg/model."""
+    db_path = tmp_path / "or_fallback.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE pack_manifests (doc_id TEXT PRIMARY KEY, manufacturer TEXT, series TEXT, pdf_sha256 TEXT, trust_tier TEXT, source_file TEXT);
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT, manufacturer TEXT, series TEXT, kind TEXT,
+            code TEXT, title TEXT, body TEXT, pdf_page TEXT, printed_page TEXT, excerpt TEXT,
+            provenance_tier TEXT, concepts TEXT DEFAULT '', structured_facts TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+            doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts,
+            content='pack_items', content_rowid='id'
+        );
+        CREATE TRIGGER pack_items_ai AFTER INSERT ON pack_items BEGIN
+            INSERT INTO pack_items_fts(rowid, doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts)
+            VALUES (new.id, new.doc_id, new.manufacturer, new.series, new.code, new.title, new.body, new.excerpt, new.concepts, new.structured_facts);
+        END;
+        """
+    )
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("WAGO_750_8202", "WAGO", "750-8202", "sha1", "official_oem_pdf", "wago.json"),
+            (
+                "INTERROLL_MULTICONTROL",
+                "Interroll",
+                "MultiControl Analog Interface",
+                "sha2",
+                "official_oem_pdf",
+                "interroll.json",
+            ),
+            (
+                "ABB-PST-SOFTSTARTER",
+                "ABB",
+                "PST Softstarter",
+                "sha3",
+                "official_oem_pdf",
+                "abb.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO pack_items (doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                "WAGO_750_8202",
+                "WAGO",
+                "WAGO 750-8202",
+                "fault",
+                "Error Code 4",
+                "Error Code 4 — Explanation of Blink Codes",
+                "",
+                "240",
+                "240",
+                "",
+                "manual_cited",
+                "",
+                json.dumps(
+                    {
+                        "code": "Error Code 4",
+                        "module_offset_formula": "n+1",
+                        "ignored_modules": "non_process_data_modules",
+                    }
+                ),
+            ),
+            (
+                "INTERROLL_MULTICONTROL",
+                "Interroll",
+                "Interroll MultiControl Analog Interface",
+                "fault",
+                "90",
+                "Error 90 (ApplErrTemperature)",
+                "",
+                "63",
+                "63",
+                "",
+                "manual_cited",
+                "",
+                json.dumps(
+                    {
+                        "code": "90",
+                        "short_name": "ApplErrTemperature",
+                        "affected_component": "brake_resistor",
+                        "condition": "overtemperature",
+                    }
+                ),
+            ),
+            (
+                "ABB-PST-SOFTSTARTER",
+                "ABB",
+                "ABB PST Softstarter",
+                "spec",
+                "Ambient temperature derating",
+                "Ambient temperature derating",
+                "",
+                "12",
+                "12",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"derating_rule": "0.8% per °C above 40 °C"}),
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    # 1. WAGO verbose query with words absent from clean-room row ('red', 'argument', '5', 'slot')
+    wago = store.lookup_oem_fault(
+        "I/O LED red blink code 4 argument 5 slot offset",
+        manufacturer="WAGO",
+        model="750-8202",
+        db_path=db_path,
+    )
+    assert wago["status"] == "ok"
+    assert wago["hits"][0]["code"] == "Error Code 4"
+    assert wago["hits"][0]["structured_facts"]["module_offset_formula"] == "n+1"
+    assert "body" not in wago["hits"][0] and "verbatim_excerpt" not in wago["hits"][0]
+
+    # 2. Interroll verbose query
+    ir = store.lookup_oem_fault(
+        "conveyor Error 90 brake resistor overheating",
+        manufacturer="Interroll",
+        model="MultiControl",
+        db_path=db_path,
+    )
+    assert ir["status"] == "ok"
+    assert ir["hits"][0]["code"] == "90"
+    assert ir["hits"][0]["structured_facts"]["affected_component"] == "brake_resistor"
+
+    # 3. ABB PST spec query with extra words
+    abb = store.lookup_oem_spec(
+        "cabinet ambient temperature derating formula 55C",
+        manufacturer="ABB",
+        model="PST300",
+        db_path=db_path,
+    )
+    assert abb["status"] == "ok"
+    assert abb["hits"][0]["code"] == "Ambient temperature derating"
+
+    # 4. Strict zero cross-model / nonexistent-code substitution MUST still hold
+    wrong_model = store.lookup_oem_fault(
+        "blink code 4 offset", manufacturer="WAGO", model="750-8212", db_path=db_path
+    )
+    assert wrong_model["status"] == "not_found"
+    bad_code = store.lookup_oem_fault(
+        "Error 99999 nonexistent", manufacturer="Interroll", model="MultiControl", db_path=db_path
+    )
+    assert bad_code["status"] == "not_found"
+
+
+def _create_full_schema_pack_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE pack_manifests (
+            doc_id TEXT PRIMARY KEY,
+            manufacturer TEXT,
+            series TEXT,
+            pdf_sha256 TEXT,
+            trust_tier TEXT,
+            source_json TEXT
+        );
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT,
+            manufacturer TEXT,
+            series TEXT,
+            kind TEXT,
+            code TEXT,
+            title TEXT,
+            body TEXT,
+            pdf_page TEXT,
+            printed_page TEXT,
+            excerpt TEXT,
+            provenance_tier TEXT,
+            concepts TEXT,
+            structured_facts TEXT
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+            doc_id, manufacturer, series, kind, code, title, body, concepts, structured_facts,
+            content='pack_items', content_rowid='id'
+        );
+        CREATE TRIGGER pack_items_ai AFTER INSERT ON pack_items BEGIN
+            INSERT INTO pack_items_fts(rowid, doc_id, manufacturer, series, kind, code, title, body, concepts, structured_facts)
+            VALUES (new.id, new.doc_id, new.manufacturer, new.series, new.kind, new.code, new.title, new.body, new.concepts, new.structured_facts);
+        END;
+        CREATE TABLE canonical_concepts (
+            concept_id TEXT PRIMARY KEY,
+            kind TEXT,
+            label TEXT
+        );
+        CREATE TABLE concept_mappings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            concept_id TEXT,
+            doc_id TEXT,
+            series TEXT,
+            item_id INTEGER,
+            code TEXT,
+            title TEXT,
+            page_ref TEXT,
+            excerpt TEXT
+        );
+        """
+    )
+    return conn
+
+
+def test_pass5_or_fallback_fails_closed_for_nonexistent_dotted_and_embedded_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-1: Pass 5 OR-fallback must fail closed on nonexistent dotted/embedded OEM codes."""
+    db_path = tmp_path / "p1_1_clean_room.db"
+    conn = _create_full_schema_pack_db(db_path)
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?,?,?,?,?,?)",
+        [
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "GS20",
+                "s1",
+                "official_oem_pdf",
+                "gs20.json",
+            ),
+            (
+                "AUTOMATIONDIRECT_GS2_DIRECT",
+                "AutomationDirect",
+                "GS2 AC Drive",
+                "s2",
+                "official_oem_pdf",
+                "gs2.json",
+            ),
+            (
+                "MAGNETEK_IMPULSE_G_MINI",
+                "Magnetek",
+                "Impulse G+ Mini",
+                "s3",
+                "official_oem_pdf",
+                "mag.json",
+            ),
+            (
+                "SIEMENS_SINAMICS_G120_CU240",
+                "Siemens",
+                "SINAMICS-G120-CU240",
+                "s4",
+                "official_oem_pdf",
+                "cu240.json",
+            ),
+            (
+                "INTERROLL_MULTICONTROL",
+                "Interroll",
+                "MultiControl Analog Interface",
+                "s5",
+                "official_oem_pdf",
+                "ir.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO pack_items (doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "parameter",
+                "P08.42",
+                "Some Parameter 42",
+                "",
+                "100",
+                "4-42",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "P08.42", "default_value": "42"}),
+            ),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "fault",
+                "oPL1",
+                "Output Phase Loss Phase U",
+                "",
+                "200",
+                "6-45",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "oPL1", "trigger_tags": ["output_phase_loss"]}),
+            ),
+            (
+                "AUTOMATIONDIRECT_GS2_DIRECT",
+                "AutomationDirect",
+                "AutomationDirect GS2 AC Drive",
+                "parameter",
+                "P9.11",
+                "Block Transfer Parameter 1 P0.00 to P8.01, P9.99 P9.99",
+                "",
+                "80",
+                "4-10",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "P9.11", "default_value": "P9.99"}),
+            ),
+            (
+                "MAGNETEK_IMPULSE_G_MINI",
+                "Magnetek",
+                "Magnetek Impulse G+ Mini",
+                "parameter",
+                "A1-01",
+                "Access Level Selection",
+                "",
+                "50",
+                "50",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "A1-01", "default_value": "2"}),
+            ),
+            (
+                "SIEMENS_SINAMICS_G120_CU240",
+                "Siemens",
+                "Siemens SINAMICS-G120-CU240",
+                "parameter",
+                "p9601",
+                "SI enable functions integrated in the drive",
+                "",
+                "300",
+                "300",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "p9601", "default_value": "0"}),
+            ),
+            (
+                "SIEMENS_SINAMICS_G120_CU240",
+                "Siemens",
+                "Siemens SINAMICS-G120-CU240",
+                "fault",
+                "F01600",
+                "SI P1: STOP A initiated",
+                "",
+                "836",
+                "836",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "F01600", "fault_values_r0949": {"1005": "sto_dip_on"}}),
+            ),
+            (
+                "INTERROLL_MULTICONTROL",
+                "Interroll",
+                "Interroll MultiControl Analog Interface",
+                "fault",
+                "90",
+                "Error 90 (ApplErrTemperature)",
+                "",
+                "63",
+                "63",
+                "",
+                "manual_cited",
+                "",
+                json.dumps(
+                    {
+                        "code": "90",
+                        "affected_component": "brake_resistor",
+                        "condition": "overtemperature",
+                        "voltage": "24 V",
+                    }
+                ),
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    # All 7 adversarial nonexistent-code queries + extra numeric/mixed checks MUST fail closed
+    not_found_cases = [
+        (store.lookup_oem_spec, "P99.99", "AutomationDirect", "GS20"),
+        (store.lookup_oem_spec, "P88.42", "AutomationDirect", "GS20"),
+        (store.lookup_oem_spec, "P9.99", "AutomationDirect", "GS2"),
+        (store.lookup_oem_spec, "A99.99", "Magnetek", "IMPULSE"),
+        (store.lookup_oem_spec, "p9999.7", "Siemens", "CU240"),
+        (store.lookup_oem_fault, "F99999 STOP A", "Siemens", "CU240"),
+        (store.lookup_oem_fault, "Error 99999 brake resistor", "Interroll", "MultiControl"),
+        (store.lookup_oem_fault, "Error 24 brake resistor", "Interroll", "MultiControl"),
+        (store.lookup_oem_spec, "P99.99 default setting", "AutomationDirect", "GS20"),
+    ]
+    for fn, query, mfg, model in not_found_cases:
+        res = fn(query, manufacturer=mfg, model=model, db_path=db_path)
+        assert res["status"] == "not_found", (
+            f"Expected not_found for {query!r} ({model}), got {res}"
+        )
+
+    # Positive checks: real codes with extra words & model aliases still succeed
+    ir_ok = store.lookup_oem_fault(
+        "Error 90 brake resistor overheating",
+        manufacturer="Interroll",
+        model="MultiControl AI/BI",
+        db_path=db_path,
+    )
+    assert ir_ok["status"] == "ok" and ir_ok["hits"][0]["code"] == "90"
+
+    cu_ok = store.lookup_oem_fault(
+        "F01600 STOP A", manufacturer="Siemens", model="CU240E-2", db_path=db_path
+    )
+    assert cu_ok["status"] == "ok" and cu_ok["hits"][0]["code"] == "F01600"
+
+    gs20x_ok = store.lookup_oem_fault(
+        "oPL1", manufacturer="AutomationDirect", model="GS20X", db_path=db_path
+    )
+    assert gs20x_ok["status"] == "ok" and gs20x_ok["hits"][0]["code"] == "oPL1"
+
+
+def test_series_matching_prevents_cross_model_substring_bleed_and_preserves_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-2: Whole-token series matching prevents GS2->GS20 and GS1->GS10 bleed in lookups and crosswalk."""
+    db_path = tmp_path / "p1_2_series_isolation.db"
+    conn = _create_full_schema_pack_db(db_path)
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?,?,?,?,?,?)",
+        [
+            (
+                "AUTOMATIONDIRECT_GS2_DIRECT",
+                "AutomationDirect",
+                "GS2 AC Drive",
+                "s1",
+                "official_oem_pdf",
+                "gs2.json",
+            ),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "GS20",
+                "s2",
+                "official_oem_pdf",
+                "gs20.json",
+            ),
+            (
+                "neon_fc_automationdirect_gs1_45p0",
+                "AutomationDirect",
+                "AutomationDirect GS1-45P0",
+                "s3",
+                "official_oem_pdf",
+                "gs1.json",
+            ),
+            (
+                "AUTOMATIONDIRECT-GS10-FULL",
+                "AutomationDirect",
+                "DuraPulse GS10 AC Drive (Full Manual)",
+                "s4",
+                "official_oem_pdf",
+                "gs10.json",
+            ),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "SINAMICS-G120C",
+                "s5",
+                "official_oem_pdf",
+                "g120c.json",
+            ),
+            (
+                "ABB-PST-SOFTSTARTER",
+                "ABB",
+                "abb-pst-softstarter",
+                "s6",
+                "official_oem_pdf",
+                "pst.json",
+            ),
+            (
+                "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+                "Schneider Electric",
+                "Altivar-ATV320",
+                "s7",
+                "official_oem_pdf",
+                "atv.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO pack_items (id, doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            (
+                1,
+                "AUTOMATIONDIRECT_GS2_DIRECT",
+                "AutomationDirect",
+                "AutomationDirect GS2 AC Drive",
+                "parameter",
+                "P1.01",
+                "Acceleration Time",
+                "",
+                "40",
+                "3-12",
+                "",
+                "manual_cited",
+                "param:accel_time_1",
+                json.dumps({"code": "P1.01", "default_value": "10.0 sec"}),
+            ),
+            (
+                2,
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "fault",
+                "oPL1",
+                "Output Phase Loss U",
+                "",
+                "200",
+                "6-45",
+                "",
+                "manual_cited",
+                "fault:output_phase_loss",
+                json.dumps({"code": "oPL1"}),
+            ),
+            (
+                3,
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "fault",
+                "dEb",
+                "Deceleration Energy Backup",
+                "",
+                "201",
+                "6-46",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "dEb"}),
+            ),
+            (
+                4,
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "parameter",
+                "P05.01",
+                "Full-load Current Motor 1",
+                "",
+                "140",
+                "4-140",
+                "",
+                "manual_cited",
+                "param:accel_time_1",
+                json.dumps({"code": "P05.01", "default_value": "90% rated"}),
+            ),
+            (
+                5,
+                "neon_fc_automationdirect_gs1_45p0",
+                "AutomationDirect",
+                "AutomationDirect GS1-45P0",
+                "fault",
+                "oL",
+                "Overload",
+                "",
+                "10",
+                "10",
+                "",
+                "manual_cited",
+                "fault:motor_overload",
+                json.dumps({"code": "oL"}),
+            ),
+            (
+                6,
+                "AUTOMATIONDIRECT-GS10-FULL",
+                "AutomationDirect",
+                "AutomationDirect DuraPulse GS10 AC Drive",
+                "fault",
+                "ocA",
+                "Overcurrent during accel",
+                "",
+                "339",
+                "6-10",
+                "",
+                "manual_cited",
+                "fault:motor_overload",
+                json.dumps({"code": "ocA"}),
+            ),
+            (
+                7,
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "Siemens SINAMICS-G120C",
+                "parameter",
+                "p1120",
+                "Ramp-up time",
+                "",
+                "120",
+                "120",
+                "",
+                "manual_cited",
+                "param:accel_time_1",
+                json.dumps({"code": "p1120", "default_value": "10.0 s"}),
+            ),
+            (
+                8,
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "Siemens SINAMICS-G120C",
+                "fault",
+                "F30005",
+                "Power unit overload I2t",
+                "",
+                "400",
+                "400",
+                "",
+                "manual_cited",
+                "fault:motor_overload",
+                json.dumps({"code": "F30005"}),
+            ),
+            (
+                9,
+                "ABB-PST-SOFTSTARTER",
+                "ABB",
+                "ABB abb-pst-softstarter",
+                "fault",
+                "SC SCR",
+                "Thyristor short circuit fault",
+                "",
+                "182",
+                "182",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "SC SCR"}),
+            ),
+            (
+                10,
+                "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+                "Schneider Electric",
+                "Schneider Electric Altivar-ATV320",
+                "parameter",
+                "CLI",
+                "Current limitation",
+                "",
+                "110",
+                "110",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "CLI"}),
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO canonical_concepts VALUES (?,?,?)",
+        [
+            ("param:accel_time_1", "parameter", "Acceleration Time 1"),
+            ("fault:motor_overload", "fault", "Motor Overload"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO concept_mappings (concept_id, doc_id, series, item_id, code, title, page_ref, excerpt) VALUES (?,?,?,?,?,?,?,?)",
+        [
+            (
+                "param:accel_time_1",
+                "AUTOMATIONDIRECT_GS2_DIRECT",
+                "GS2 AC Drive",
+                1,
+                "P1.01",
+                "Acceleration Time",
+                "3-12",
+                "",
+            ),
+            (
+                "param:accel_time_1",
+                "AUTOMATIONDIRECT_GS20",
+                "GS20",
+                4,
+                "P05.01",
+                "GS20 decoy",
+                "4-140",
+                "",
+            ),
+            (
+                "param:accel_time_1",
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "SINAMICS-G120C",
+                7,
+                "p1120",
+                "Ramp-up time",
+                "120",
+                "",
+            ),
+            (
+                "fault:motor_overload",
+                "neon_fc_automationdirect_gs1_45p0",
+                "AutomationDirect GS1-45P0",
+                5,
+                "oL",
+                "Overload",
+                "10",
+                "",
+            ),
+            (
+                "fault:motor_overload",
+                "AUTOMATIONDIRECT-GS10-FULL",
+                "DuraPulse GS10 AC Drive (Full Manual)",
+                6,
+                "ocA",
+                "Overcurrent",
+                "6-10",
+                "",
+            ),
+            (
+                "fault:motor_overload",
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "SINAMICS-G120C",
+                8,
+                "F30005",
+                "Power unit overload",
+                "400",
+                "",
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    # GS2 must NEVER match GS20 items
+    for fn, q in (
+        (store.lookup_oem_fault, "oPL1"),
+        (store.lookup_oem_fault, "dEb"),
+        (store.lookup_oem_spec, "P05.01"),
+    ):
+        res = fn(q, manufacturer="AutomationDirect", model="GS2", db_path=db_path)
+        assert res["status"] == "not_found", f"GS2 bled into GS20 on {q!r}: {res}"
+
+    # GS2 still finds its own parameter
+    gs2_ok = store.lookup_oem_spec(
+        "P1.01", manufacturer="AutomationDirect", model="GS2", db_path=db_path
+    )
+    assert gs2_ok["status"] == "ok" and gs2_ok["hits"][0]["doc_id"] == "AUTOMATIONDIRECT_GS2_DIRECT"
+
+    # GS1 must NEVER match GS10 items
+    gs1_no_gs10 = store.lookup_oem_fault(
+        "ocA", manufacturer="AutomationDirect", model="GS1", db_path=db_path
+    )
+    assert gs1_no_gs10["status"] == "not_found"
+    gs1_ok = store.lookup_oem_fault(
+        "oL", manufacturer="AutomationDirect", model="GS1", db_path=db_path
+    )
+    assert (
+        gs1_ok["status"] == "ok"
+        and gs1_ok["hits"][0]["doc_id"] == "neon_fc_automationdirect_gs1_45p0"
+    )
+
+    # Crosswalk GS2 -> G120C must return zero GS20 rows
+    xw_gs2 = store.swap_equipment_crosswalk("GS2", "G120C", db_path=db_path)
+    assert xw_gs2["status"] == "ok"
+    assert len(xw_gs2["pairs"]) == 1
+    assert xw_gs2["pairs"][0]["source_doc_id"] == "AUTOMATIONDIRECT_GS2_DIRECT"
+    assert all("GS20" not in p["source_doc_id"] for p in xw_gs2["pairs"])
+
+    # Crosswalk GS1 -> G120C must return zero GS10 rows
+    xw_gs1 = store.swap_equipment_crosswalk("GS1", "G120C", db_path=db_path)
+    assert xw_gs1["status"] == "ok"
+    assert all("GS10" not in p["source_doc_id"] for p in xw_gs1["pairs"])
+    assert xw_gs1["pairs"][0]["source_doc_id"] == "neon_fc_automationdirect_gs1_45p0"
+
+    # Family aliases still resolve cleanly
+    assert (
+        store.lookup_oem_fault(
+            "oPL1", manufacturer="AutomationDirect", model="GS20X", db_path=db_path
+        )["hits"][0]["doc_id"]
+        == "AUTOMATIONDIRECT_GS20"
+    )
+    assert (
+        store.lookup_oem_fault("SC SCR", manufacturer="ABB", model="PST300", db_path=db_path)[
+            "hits"
+        ][0]["doc_id"]
+        == "ABB-PST-SOFTSTARTER"
+    )
+    assert (
+        store.lookup_oem_spec(
+            "CLI", manufacturer="Schneider", model="ATV320U40N4B", db_path=db_path
+        )["hits"][0]["doc_id"]
+        == "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING"
+    )
+
+
+def test_ranking_boosts_rich_structured_facts_and_exact_series_over_empty_presets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P2-1: Rows with concrete structured_facts + exact manifest series rank #0 over empty presets."""
+    db_path = tmp_path / "p2_1_ranking.db"
+    conn = _create_full_schema_pack_db(db_path)
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?,?,?,?,?,?)",
+        [
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "GS20",
+                "s1",
+                "official_oem_pdf",
+                "gs20.json",
+            ),
+            (
+                "AUTOMATIONDIRECT_HVAC_DRIVES",
+                "AutomationDirect",
+                "GS30",
+                "s2",
+                "official_oem_pdf",
+                "gs30.json",
+            ),
+            ("siemens_g120", "Siemens", "SINAMICS G120", "s3", "official_oem_pdf", "g120.json"),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "SINAMICS-G120C",
+                "s4",
+                "official_oem_pdf",
+                "g120c.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO pack_items (doc_id, manufacturer, series, kind, code, title, body, pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [
+            # GS20 P05.01: empty-facts "Default setting" preset + "Model dependent" summary + rich detail + P05.05 decoy
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "parameter",
+                "P05.01",
+                "Full-load current for induction motor 1 (A) Default setting",
+                "",
+                "238",
+                "4-238",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "P05.01", "item_kind": "parameter"}),
+            ),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "parameter",
+                "P05.01",
+                "Induction Motor 1, Full-load amps",
+                "",
+                "24",
+                "4-24",
+                "",
+                "manual_cited",
+                "",
+                json.dumps(
+                    {
+                        "code": "P05.01",
+                        "default_value": "Model dependent",
+                        "setting_range": "10-120%",
+                    }
+                ),
+            ),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "parameter",
+                "P05.05",
+                "No-load Current for Induction Motor 1 (A)",
+                "",
+                "141",
+                "4-141",
+                "",
+                "manual_cited",
+                "",
+                json.dumps(
+                    {
+                        "code": "P05.05",
+                        "default_value": "40% rated",
+                        "related_codes": ["P05.01"],
+                        "setting_range": "0.00-P05.01 default Model dependent",
+                    }
+                ),
+            ),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "AutomationDirect GS20",
+                "parameter",
+                "P05.01",
+                "Full-load Current for Induction Motor 1 (A)",
+                "",
+                "140",
+                "4-140",
+                "",
+                "manual_cited",
+                "",
+                json.dumps(
+                    {"code": "P05.01", "default_value": "90% rated", "setting_range": "10-120%"}
+                ),
+            ),
+            # GS30 P00.17: empty-facts "Default setting" preset vs rich 4 kHz detail
+            (
+                "AUTOMATIONDIRECT_HVAC_DRIVES",
+                "AutomationDirect",
+                "AutomationDirect GS30",
+                "parameter",
+                "P00.17",
+                "Carrier Frequency Default setting",
+                "",
+                "283",
+                "4-283",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "P00.17", "item_kind": "parameter"}),
+            ),
+            (
+                "AUTOMATIONDIRECT_HVAC_DRIVES",
+                "AutomationDirect",
+                "AutomationDirect GS30",
+                "parameter",
+                "P00.17",
+                "Carrier Frequency",
+                "",
+                "6",
+                "4-6",
+                "",
+                "manual_cited",
+                "",
+                json.dumps(
+                    {"code": "P00.17", "default_value": "4 kHz", "setting_range": "2-15 kHz"}
+                ),
+            ),
+            # Siemens G120C p0305: generic row with g120c alias vs exact G120C list manual p.60
+            (
+                "siemens_g120",
+                "Siemens",
+                "Siemens SINAMICS G120 G120C",
+                "parameter",
+                "p0305",
+                "Rated motor current",
+                "",
+                "53",
+                "53",
+                "",
+                "manual_cited",
+                "",
+                "{}",
+            ),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "Siemens SINAMICS-G120C",
+                "parameter",
+                "p0305",
+                "Rated motor current",
+                "",
+                "60",
+                "60",
+                "",
+                "manual_cited",
+                "",
+                json.dumps({"code": "p0305", "default_value": "0.00 [Arms]"}),
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+
+    for q in ("P05.01", "P05.01 default setting"):
+        res = store.lookup_oem_spec(
+            q, manufacturer="AutomationDirect", model="GS20", db_path=db_path
+        )
+        assert res["hits"][0]["code"] == "P05.01"
+        assert res["hits"][0]["printed_page"] == "4-140"
+        assert res["hits"][0]["structured_facts"]["default_value"] == "90% rated"
+
+    for q in ("P00.17", "P00.17 default setting"):
+        res = store.lookup_oem_spec(
+            q, manufacturer="AutomationDirect", model="GS30", db_path=db_path
+        )
+        assert res["hits"][0]["printed_page"] == "4-6"
+        assert res["hits"][0]["structured_facts"]["default_value"] == "4 kHz"
+
+    g120c = store.lookup_oem_spec(
+        "p0305 rated motor current", manufacturer="Siemens", model="G120C", db_path=db_path
+    )
+    assert g120c["hits"][0]["doc_id"] == "SIEMENS_SINAMICS_G120C_LIST"
+    assert g120c["hits"][0]["printed_page"] == "60"
+    assert g120c["hits"][0]["structured_facts"]["default_value"] == "0.00 [Arms]"
