@@ -29,6 +29,15 @@ function makeClient(scriptedRows: Array<Record<string, unknown>[]>): {
 } {
   const calls: Array<{ sql: string; params: unknown[] }> = [];
   const query = vi.fn(async (sql: string, params: unknown[]) => {
+    // Revoked-OEM pre-fetch runs once per retrieveManualChunks call before the
+    // scripted BM25/code lanes; return an empty revoked set here without
+    // shifting lane call indices in existing scenario assertions.
+    if (
+      sql.includes("/* revoked-oem-sources */") ||
+      /^\s*(?:SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\s+revoked_oem_sources\b/.test(sql)
+    ) {
+      return { rows: [] };
+    }
     calls.push({ sql, params });
     // The T-1 bookkeeping queries (code selectivity count, question-IDF table,
     // rare-term recall) return no rows here and do not consume a scripted lane:
@@ -1440,6 +1449,15 @@ function corpusClient(corpus: Array<Record<string, unknown>>) {
   // POSIX classes inside brackets ("[[:alnum:]]", "[^[:alnum:]]") → JS ranges.
   const posix = (re: string) => re.replace(/\[:alnum:\]/g, "A-Za-z0-9").replace(/\[:space:\]/g, "\\s");
   const query = vi.fn(async (sql: string, params: unknown[]) => {
+    // Revoked-OEM pre-fetch runs once per retrieveManualChunks call before the
+    // scripted BM25/code lanes; return an empty revoked set here without
+    // shifting lane call indices in existing scenario assertions.
+    if (
+      sql.includes("/* revoked-oem-sources */") ||
+      /^\s*(?:SAVEPOINT|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT)\s+revoked_oem_sources\b/.test(sql)
+    ) {
+      return { rows: [] };
+    }
     calls.push({ sql, params });
     // Rows may opt out of one pass: `and: false` (OR-only match) or `or: false`.
     const isOr = sql.includes("to_tsquery('english', replace(");

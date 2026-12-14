@@ -33,7 +33,12 @@ import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity"
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
 import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
-import { revokedOemSourceExclusionSql } from "@/capabilities/revoked-oem-sources";
+import {
+  buildRevokedOemFilter,
+  EMPTY_REVOKED_OEM_SOURCES,
+  loadRevokedOemSources,
+  type RevokedOemSources,
+} from "@/capabilities/revoked-oem-sources";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -1160,9 +1165,9 @@ async function searchManualLibrary(
      *  ITS code, not only the thread's (Codex r1 on #4360). */
     rawQuery?: string;
     /** Exclude `knowledge_entries` rows whose source matches a revoked
-     *  `oem_pack_approvals` record (`revoked_at IS NOT NULL`). Opt-in so
-     *  minimal temp-table integration tests without OEM pack catalog tables
-     *  keep running cleanly. */
+     *  `oem_pack_approvals` record (`revoked_at IS NOT NULL`). Enabled by
+     *  default across all Hub RAG surfaces; degrades cleanly when migrations
+     *  121/122 OEM catalog tables are absent. */
     excludeRevokedOemSources?: boolean;
   } = {},
 ): Promise<ManualChunk[]> {
@@ -1234,11 +1239,20 @@ async function searchManualLibrary(
   // manufacturer's alias group — an "Allen-Bradley" notebook's own SLC 5/03
   // pages may be stored as "Rockwell Automation". Model and tenant predicates
   // are unchanged; other scopes keep their single-name query.
-  const excludeRevokedOemSources = opts.excludeRevokedOemSources === true;
+  const excludeRevokedOemSources = opts.excludeRevokedOemSources ?? true;
+  let revokedOemPromise: Promise<RevokedOemSources> | null = null;
+  const getRevokedOemSources = (): Promise<RevokedOemSources> => {
+    if (!excludeRevokedOemSources) return Promise.resolve(EMPTY_REVOKED_OEM_SOURCES);
+    if (!revokedOemPromise) {
+      revokedOemPromise = loadRevokedOemSources(client, { useSavepoint: true });
+    }
+    return revokedOemPromise;
+  };
   const scopeQuery = async (text: string, s: { mfr: string | null; model: string | null }) => {
+    const revokedOemSources = await getRevokedOemSources();
     const names = identityBound && s.model && s.mfr ? manufacturerSearchNames(s.mfr) : [];
     if (names.length === 0)
-      return runBm25Query(client, tenantId, text, topK, s.mfr, s.model, false, null, false, opts.rawQuery ?? null, identity, excludeRevokedOemSources);
+      return runBm25Query(client, tenantId, text, topK, s.mfr, s.model, false, null, false, opts.rawQuery ?? null, identity, revokedOemSources);
     // Pass 25 F1: every identity-bound hit — one needle or several — must come
     // from the bound vendor group ("%sew%" also matches "Sewon"). Fetch a wider
     // window so wrong-maker rows cannot fill the LIMIT ahead of valid ones.
@@ -1257,7 +1271,7 @@ async function searchManualLibrary(
           true,
           opts.rawQuery ?? null,
           identity,
-          excludeRevokedOemSources,
+          revokedOemSources,
         )),
       );
     }
@@ -1301,11 +1315,12 @@ async function searchManualLibrary(
     // Codex #4069 F2: the corpus stores one vendor under several names
     // ("Allen-Bradley" / "Rockwell Automation"); search every spelling in the
     // alias group, then merge by rank.
+    const revokedOemSources = await getRevokedOemSources();
     const names = manufacturerSearchNames(mfr);
     const vendorHits: ManualChunk[] = [];
     for (const name of names.length ? names : [mfr]) {
       vendorHits.push(
-        ...(await runBm25Query(client, tenantId, text, window, name, null, true, familyTerms, true, opts.rawQuery ?? null, identity, excludeRevokedOemSources)),
+        ...(await runBm25Query(client, tenantId, text, window, name, null, true, familyTerms, true, opts.rawQuery ?? null, identity, revokedOemSources)),
       );
     }
     return leadWithCurrentCode(
@@ -1535,11 +1550,8 @@ async function runBm25Query(
    *  model=null (manufacturer-only, family fallback) and must still exclude the
    *  notebook's model spellings from the code lane. */
   identity: EquipmentIdentity | null = null,
-  excludeRevokedOemSources = false,
+  revokedOemSources: RevokedOemSources = EMPTY_REVOKED_OEM_SOURCES,
 ): Promise<ManualChunk[]> {
-  const revokedClause = excludeRevokedOemSources
-    ? `AND ${revokedOemSourceExclusionSql("ke")}`
-    : "";
   const params: unknown[] = [tenantId, boundBm25Query(query)];
   const { mfrClause, modelClause, familyClause } = buildScopeClauses(params, {
     manufacturer,
@@ -1547,6 +1559,9 @@ async function runBm25Query(
     familyTerms,
     makerWholeWord,
   });
+  const revokedFilter = buildRevokedOemFilter(revokedOemSources, "ke", params.length + 1);
+  params.push(...revokedFilter.params);
+  const revokedClause = revokedFilter.clause === "TRUE" ? "" : `AND ${revokedFilter.clause}`;
   params.push(topK);
   const limitParam = `$${params.length}`;
 
@@ -1645,6 +1660,9 @@ async function runBm25Query(
   if (codeTokens.length > 0) {
     const codeParams: unknown[] = [tenantId];
     const codeScope = buildScopeClauses(codeParams, { manufacturer, model, familyTerms, makerWholeWord });
+    const codeRevokedFilter = buildRevokedOemFilter(revokedOemSources, "ke", codeParams.length + 1);
+    codeParams.push(...codeRevokedFilter.params);
+    const codeRevokedClause = codeRevokedFilter.clause === "TRUE" ? "" : `AND ${codeRevokedFilter.clause}`;
     codeParams.push(codeTokens.map((t) => codeTokenMatcher(t).sql));
     const codePatterns = `$${codeParams.length}`;
     codeParams.push(topK);
@@ -1664,7 +1682,7 @@ async function runBm25Query(
         FROM knowledge_entries ke
         WHERE (is_private = false OR tenant_id = $1)
           ${approvalFilterSql()}
-          ${revokedClause}
+          ${codeRevokedClause}
           ${codeScope.mfrClause}
           ${codeScope.modelClause}
           ${codeScope.familyClause}

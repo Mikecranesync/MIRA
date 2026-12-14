@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { withTenantContext } from "@/lib/tenant-context";
 import { normalizeManufacturer } from "@/lib/manufacturerNormalize";
-import { revokedOemSourceExclusionSql } from "@/capabilities/revoked-oem-sources";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +31,9 @@ export async function GET() {
 
   try {
     const rows = await withTenantContext(quickstartTenantId(), async (client) => {
+      const revoked = await loadRevokedOemSources(client, { useSavepoint: true });
+      const revokedFilter = buildRevokedOemFilter(revoked, "ke", 1);
+
       // Fetch a wide raw window (not LIMIT 50) so case/OCR variants of the same
       // vendor — "Siemens" + "siemens", "Allen-Bradley" + "Alien-Bradley" — are
       // all present to merge BEFORE we slice to the display top-N. Slicing first
@@ -41,10 +44,11 @@ export async function GET() {
            FROM knowledge_entries ke
           WHERE manufacturer IS NOT NULL
             AND manufacturer <> ''
-            AND ${revokedOemSourceExclusionSql("ke")}
+            AND ${revokedFilter.clause}
           GROUP BY manufacturer
           ORDER BY COUNT(*) DESC, manufacturer ASC
           LIMIT 500`,
+        revokedFilter.params,
       );
       return rows;
     });

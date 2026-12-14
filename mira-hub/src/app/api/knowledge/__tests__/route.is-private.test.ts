@@ -62,12 +62,13 @@ describe("/api/knowledge catalog — is_private = false gate", () => {
     expect(totals).toMatch(/is_private\s*=\s*false/);
   });
 
-  it("every query reaching the pool includes is_private = false", async () => {
+  it("every knowledge_entries query reaching the pool includes is_private = false", async () => {
     const { GET } = await import("../route");
     await GET();
 
-    expect(capturedQueries.length).toBeGreaterThan(0);
-    for (const q of capturedQueries) {
+    const keQueries = capturedQueries.filter((q) => /\bknowledge_entries\b/i.test(q));
+    expect(keQueries).toHaveLength(2);
+    for (const q of keQueries) {
       expect(q).toMatch(/is_private\s*=\s*false/);
     }
   });

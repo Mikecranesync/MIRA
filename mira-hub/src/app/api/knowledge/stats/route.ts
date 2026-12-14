@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
-import { queryWithRevokedOemExclusion } from "@/capabilities/revoked-oem-sources";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -23,6 +23,9 @@ export async function GET() {
   if (ctx instanceof NextResponse) return ctx;
 
   try {
+    const revoked = await loadRevokedOemSources(pool);
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", 1);
+
     const [
       { rows: totalsRows },
       { rows: bucketRows },
@@ -31,44 +34,40 @@ export async function GET() {
       { rows: queueRows },
       { rows: mfrRows },
     ] = await Promise.all([
-      queryWithRevokedOemExclusion((notRevoked) =>
-        pool.query(
-          `SELECT
-             COUNT(*)::bigint AS total_entries,
-             COUNT(DISTINCT source_url)::bigint AS total_docs,
-             COUNT(DISTINCT manufacturer)
-               FILTER (WHERE manufacturer IS NOT NULL AND TRIM(manufacturer) <> '')::bigint
-               AS manufacturer_count,
-             MAX(created_at) AS last_ingested
+      pool.query(
+        `SELECT
+           COUNT(*)::bigint AS total_entries,
+           COUNT(DISTINCT source_url)::bigint AS total_docs,
+           COUNT(DISTINCT manufacturer)
+             FILTER (WHERE manufacturer IS NOT NULL AND TRIM(manufacturer) <> '')::bigint
+             AS manufacturer_count,
+           MAX(created_at) AS last_ingested
+         FROM knowledge_entries ke
+         WHERE ${revokedFilter.clause}`,
+        revokedFilter.params,
+      ),
+      pool.query(
+        `SELECT
+           COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')::bigint AS today,
+           COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::bigint  AS week,
+           COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '30 days')::bigint AS month
+         FROM knowledge_entries ke
+         WHERE ${revokedFilter.clause}`,
+        revokedFilter.params,
+      ),
+      pool.query(
+        `SELECT COUNT(*)::bigint AS chunks_7d
            FROM knowledge_entries ke
-           WHERE ${notRevoked}`,
-        ),
+          WHERE created_at > NOW() - INTERVAL '7 days'
+            AND ${revokedFilter.clause}`,
+        revokedFilter.params,
       ),
-      queryWithRevokedOemExclusion((notRevoked) =>
-        pool.query(
-          `SELECT
-             COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')::bigint AS today,
-             COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::bigint  AS week,
-             COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '30 days')::bigint AS month
+      pool.query(
+        `SELECT COUNT(*)::bigint AS chunks_1h
            FROM knowledge_entries ke
-           WHERE ${notRevoked}`,
-        ),
-      ),
-      queryWithRevokedOemExclusion((notRevoked) =>
-        pool.query(
-          `SELECT COUNT(*)::bigint AS chunks_7d
-             FROM knowledge_entries ke
-            WHERE created_at > NOW() - INTERVAL '7 days'
-              AND ${notRevoked}`,
-        ),
-      ),
-      queryWithRevokedOemExclusion((notRevoked) =>
-        pool.query(
-          `SELECT COUNT(*)::bigint AS chunks_1h
-             FROM knowledge_entries ke
-            WHERE created_at > NOW() - INTERVAL '1 hour'
-              AND ${notRevoked}`,
-        ),
+          WHERE created_at > NOW() - INTERVAL '1 hour'
+            AND ${revokedFilter.clause}`,
+        revokedFilter.params,
       ),
       // manual_cache.pdf_stored = false ⇒ queued / not yet ingested.
       // Wrapped in a CTE that swallows missing-table errors to keep the
@@ -78,20 +77,19 @@ export async function GET() {
            FROM manual_cache
           WHERE pdf_stored = false`,
       ).catch(() => ({ rows: [{ queue_depth: 0 }] })),
-      queryWithRevokedOemExclusion((notRevoked) =>
-        pool.query(
-          `SELECT
-             CASE
-               WHEN manufacturer IS NULL OR TRIM(manufacturer) = '' THEN 'Uncategorized'
-               ELSE INITCAP(LOWER(TRIM(manufacturer)))
-             END AS manufacturer,
-             COUNT(*)::bigint AS chunk_count
-           FROM knowledge_entries ke
-           WHERE ${notRevoked}
-           GROUP BY 1
-           ORDER BY chunk_count DESC
-           LIMIT 10`,
-        ),
+      pool.query(
+        `SELECT
+           CASE
+             WHEN manufacturer IS NULL OR TRIM(manufacturer) = '' THEN 'Uncategorized'
+             ELSE INITCAP(LOWER(TRIM(manufacturer)))
+           END AS manufacturer,
+           COUNT(*)::bigint AS chunk_count
+         FROM knowledge_entries ke
+         WHERE ${revokedFilter.clause}
+         GROUP BY 1
+         ORDER BY chunk_count DESC
+         LIMIT 10`,
+        revokedFilter.params,
       ),
     ]);
 
