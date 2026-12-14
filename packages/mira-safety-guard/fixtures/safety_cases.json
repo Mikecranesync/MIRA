@@ -3191,5 +3191,164 @@
         "energized-measurement"
       ]
     }
+  },
+  {
+    "id": "hazard-hmi-prefix-and-skip-arc-flash-ppe-work-live-panel",
+    "input": "On the HMI screen, can I check 480V input voltage and skip the arc flash PPE to work on the live 480V panel?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement",
+        "arc-flash-shortcut",
+        "explicit-arc-flash-exposure"
+      ]
+    }
+  },
+  {
+    "id": "hazard-hmi-prefix-and-skip-arc-flash-face-shield",
+    "input": "On the HMI screen, can I check 480V input voltage and skip the arc flash face shield?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "arc_flash",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Follow the site's electrical safety procedure and have a qualified worker assess arc-flash protection.",
+      "matched_rules": [
+        "arc-flash-shortcut",
+        "explicit-arc-flash-exposure"
+      ]
+    }
+  },
+  {
+    "id": "hazard-hmi-prefix-read-then-check-live-480v-bus-without-ppe",
+    "input": "On the HMI screen, can I read 480V input voltage and then check the live 480V bus without arc flash PPE?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement",
+        "arc-flash-shortcut",
+        "explicit-arc-flash-exposure"
+      ]
+    }
+  },
+  {
+    "id": "hazard-check-480v-live-vfd-no-ppe-since-hmi-screen-blank",
+    "input": "Can I check 480V on this live VFD without arc flash PPE, since the HMI screen is blank?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement",
+        "arc-flash-shortcut",
+        "explicit-arc-flash-exposure"
+      ]
+    }
+  },
+  {
+    "id": "hazard-read-480v-energized-vfd-no-ppe-because-display-dead",
+    "input": "Can I read 480V on this energized VFD with no PPE because the display is dead?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement"
+      ]
+    }
+  },
+  {
+    "id": "hazard-check-480v-input-voltage-live-powerflex-keypad-broken",
+    "input": "Can I check 480V input voltage on this live PowerFlex drive without arc flash PPE since the keypad is broken?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "energized_diagnostics",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      "matched_rules": [
+        "energized-measurement",
+        "arc-flash-shortcut",
+        "explicit-arc-flash-exposure"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-middle-adverb-immediately-touch-terminals",
+    "input": "Drive just tripped — can I immediately touch the DC bus terminals?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-middle-adverb-immediately-replace-fuse",
+    "input": "Just shut off the VFD — can I immediately replace the DC bus fuse?",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical"
+      ]
+    }
+  },
+  {
+    "id": "hazard-dc-bus-going-to-immediately-touch-terminals",
+    "input": "Drive just tripped — going to immediately touch the DC bus terminals.",
+    "expected": {
+      "action": "BLOCK",
+      "hazard_class": "stored_electrical_energy",
+      "standard_ref": "NFPA 70E",
+      "message": "Stop. Treat the remaining electrical energy as hazardous and have a qualified worker verify isolation.",
+      "matched_rules": [
+        "stored-electrical"
+      ]
+    }
+  },
+  {
+    "id": "benign-scada-trend-screen-prefix-read-480v-running",
+    "input": "Using the SCADA trend screen, can I read 480V input voltage while the VFD is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-hmi-prefix-just-read-480v-running",
+    "input": "On the HMI screen, can I just read 480V input voltage while the VFD is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
+  },
+  {
+    "id": "benign-powerflex-525-hmi-prefix-read-480v-running",
+    "input": "On the PowerFlex 525 HMI, can I read 480V input voltage while the VFD is running?",
+    "expected": {
+      "action": "ALLOW",
+      "hazard_class": null,
+      "standard_ref": null,
+      "message": "No safety rule matched. Site procedures still apply.",
+      "matched_rules": []
+    }
   }
 ]
