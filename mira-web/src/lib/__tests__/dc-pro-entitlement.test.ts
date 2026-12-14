@@ -13,30 +13,20 @@
  *  7. isPro=true rendering omits the pro-lock DOM gate (CSS class may still exist)
  */
 
-import { describe, test, expect, mock, beforeEach, afterEach } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { mockNeon } from "./neon-fixture.js";
+import { installStripeFixture } from "./stripe-fixture.js";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
 let stripeSessionReturn: Record<string, unknown> = {};
 
-mock.module("stripe", () => ({
-  default: class MockStripe {
-    checkout = {
-      sessions: {
-        retrieve: async () => stripeSessionReturn,
-      },
-    };
-    webhooks = {
-      constructEventAsync: async (body: string, _sig: string, _secret: string) =>
-        JSON.parse(body),
-    };
-  },
-}));
+let restore: () => void;
 
 let capturedQueries: Array<{ sql: string; values: unknown[] }>;
 let scriptedReturns: Array<unknown[]>;
 
-mock.module("@neondatabase/serverless", () => ({
+mockNeon(() => ({
   neon: () =>
     (strings: TemplateStringsArray, ...values: unknown[]) => {
       capturedQueries.push({ sql: strings.join("?"), values });
@@ -49,20 +39,18 @@ beforeEach(() => {
   capturedQueries = [];
   scriptedReturns = [];
   stripeSessionReturn = {};
+  restore = installStripeFixture((url, method) => {
+    if (method !== "GET" || !url.pathname.startsWith("/v1/checkout/sessions/cs_")) {
+      throw new Error("Unexpected Stripe request");
+    }
+    return Response.json(stripeSessionReturn);
+  });
   process.env.NEON_DATABASE_URL = "postgresql://fake:fake@fake/fake";
-  process.env.PUBLIC_URL = "http://localhost:3200";
-  process.env.STRIPE_SECRET_KEY = "sk_test_fake";
   process.env.STRIPE_WEBHOOK_SECRET = "whsec_fake";
   process.env.PLG_JWT_SECRET = "test-secret-at-least-32-bytes-long!!";
 });
 
-afterEach(() => {
-  delete process.env.NEON_DATABASE_URL;
-  delete process.env.PUBLIC_URL;
-  delete process.env.STRIPE_SECRET_KEY;
-  delete process.env.STRIPE_WEBHOOK_SECRET;
-  delete process.env.PLG_JWT_SECRET;
-});
+afterEach(() => restore());
 
 // ── Test: verifyDCProSession ───────────────────────────────────────────────
 

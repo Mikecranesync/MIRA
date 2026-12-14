@@ -5,7 +5,8 @@
  *
  * Tier 1 #8.
  */
-import { describe, test, expect, beforeEach, mock } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, afterAll, mock } from "bun:test";
+import { installStripeFixture } from "./stripe-fixture.js";
 
 interface FakeTenant {
   id: string;
@@ -30,7 +31,10 @@ const auditLog: any[] = [];
 const stripeCancelCalls: string[] = [];
 let stripeCancelShouldFail = false;
 
+const quota = { ...await import("../quota.js") };
+const audit = { ...await import("../audit.js") };
 mock.module("../quota.js", () => ({
+  ...quota,
   findTenantById: async (id: string) => store.get(id) ?? null,
   markTenantDeleted: async (id: string) => {
     const t = store.get(id);
@@ -49,40 +53,10 @@ mock.module("../quota.js", () => ({
   hardDeleteTenant: async (id: string) => {
     store.delete(id);
   },
-  // Stubs for sibling test files that transitively import quota.js (bun:test
-  // mock.module is process-global).
-  findTenantByEmail: async () => null,
-  findTenantByStripeCustomerId: async () => null,
-  findTenantByInboxSlug: async () => null,
-  getQuota: async () => ({ used: 0, limit: 100, remaining: 100 }),
-  getQueriesUsedToday: async () => 0,
-  hasQuotaRemaining: async () => true,
-  logQuery: async () => {},
-  createTenant: async () => {},
-  updateTenantTier: async () => {},
-  updateTenantStripe: async () => {},
-  updateTenantAtlas: async () => {},
-  updateTenantCmmsConfig: async () => {},
-  getTenantCmmsTier: async () => "base",
-  updateTenantEmailStatus: async () => {},
-  updateTenantSeedStatus: async () => {},
-  recordProvisioningAttempt: async () => {},
-  generateInboxSlug: () => "stub1234",
-  getMfaState: async () => ({
-    enabled: false,
-    secretEnc: null,
-    recoveryCodesHashed: [],
-    enrolledAt: null,
-  }),
-  stageMfaEnrollment: async () => {},
-  activateMfa: async () => {},
-  clearMfa: async () => {},
-  consumeRecoveryCodeAt: async () => {},
-  getDeletionState: async () => ({ deletedAt: null, purgeAfter: null }),
-  ensureSchema: async () => {},
 }));
 
 mock.module("../audit.js", () => ({
+  ...audit,
   recordAuditEvent: async (ev: any) => {
     auditLog.push(ev);
     return true;
@@ -90,19 +64,13 @@ mock.module("../audit.js", () => ({
   requestMetadata: () => ({ ip: "127.0.0.1", userAgent: "bun-test" }),
 }));
 
-mock.module("stripe", () => {
-  return {
-    default: class StripeStub {
-      subscriptions = {
-        cancel: async (id: string) => {
-          stripeCancelCalls.push(id);
-          if (stripeCancelShouldFail) throw new Error("Stripe is down");
-          return { id, status: "canceled" };
-        },
-      };
-    },
-  };
+afterAll(() => {
+  mock.module("../quota.js", () => quota);
+  mock.module("../audit.js", () => audit);
 });
+
+let restore: () => void;
+afterEach(() => restore());
 
 const { requestSoftDelete, purgePendingDeletions } = await import(
   "../account-deletion.js"
@@ -114,13 +82,23 @@ beforeEach(() => {
   auditLog.length = 0;
   stripeCancelCalls.length = 0;
   stripeCancelShouldFail = false;
-  process.env.PUBLIC_URL = "http://localhost:3200";
-  process.env.STRIPE_SECRET_KEY = "sk_test_dummy";
+  restore = installStripeFixture((url, method) => {
+    const id = T1.stripe_subscription_id!;
+    if (method !== "DELETE" || url.pathname !== "/v1/subscriptions/" + id) {
+      throw new Error("Unexpected Stripe request");
+    }
+    stripeCancelCalls.push(id);
+    if (stripeCancelShouldFail) {
+      return Response.json({ error: { message: "Stripe refusal", type: "invalid_request_error" } }, { status: 400 });
+    }
+    return Response.json({ id, status: "canceled" });
+  });
 });
 
 describe("requestSoftDelete", () => {
   test("a staging deletion cannot cancel a live Stripe subscription", async () => {
     process.env.PUBLIC_URL = "https://staging.factorylm.com";
+    process.env.MIRA_BILLING_ENV = "staging";
     process.env.STRIPE_SECRET_KEY = "sk_live_never_use";
     const result = await requestSoftDelete({ tenant: store.get(T1.id)! as any });
     expect(result.stripeCanceled).toBe("failed");

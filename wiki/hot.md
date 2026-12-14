@@ -2,6 +2,8 @@
 
 [Work claim](https://github.com/Mikecranesync/MIRA/issues/6577#issuecomment-7701760200) and [current release record](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7701765333). Five verified inputs replayed on `c1351f8f7ade6e1796069f44f7545c02e94aed12`. Local browser, database and provider simulations cover sign-in, purchase timing, activation, plan changes and revocation. The previous staging run failed Siemens acceptance. Its receipt cannot qualify this branch.
 
+A deferred Plant upgrade kept the last Solo invoice. The new payment check requires a positive line for the funded tier on the customer's current subscription. A paid Plant period can cover an immediate downgrade. All 955 Web tests passed locally with disposable PostgreSQL, both in one process and with per-file isolation. The hosted offline replay remains blocked on 14 Telethon cases that also fail on the base.
+
 Hold the release for independent R3 review, hosted checks, owner approval, sandbox-only billing, matching application and Nginx deploys, live retrieval and a real Stripe test transaction. Verify the full Git revision and deployment generation on both services before and after QA. The linked release record tracks later results.
 
 ---

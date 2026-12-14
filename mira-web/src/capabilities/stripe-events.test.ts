@@ -4,13 +4,14 @@
  * The fake DB routes by SQL text (not call order) so schema-ensure queries
  * cannot shift the scripted answers.
  */
-import { describe, test, expect, beforeEach, mock } from "bun:test";
+import { describe, test, expect, beforeEach } from "bun:test";
+import { mockNeon } from "../lib/__tests__/neon-fixture.js";
 
 type Route = [RegExp, (values: unknown[]) => unknown[]];
 let routes: Route[];
 let seen: string[];
 
-mock.module("@neondatabase/serverless", () => ({
+mockNeon(() => ({
   neon: () => (strings: TemplateStringsArray, ...values: unknown[]) => {
     const text = strings.join("?");
     seen.push(text);

@@ -11,7 +11,8 @@
  * canned responses, capturing call arguments for assertions.
  */
 
-import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { mockNeon } from "../../lib/__tests__/neon-fixture.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -43,7 +44,7 @@ let linkedChunksResult = 3;
 // under test so Bun substitutes the mock in the dynamic import() call.
 // ---------------------------------------------------------------------------
 
-mock.module("@neondatabase/serverless", () => ({
+mockNeon(() => ({
   Client: class {
     constructor() { throw new Error("Unexpected direct database access in seed tests"); }
   },

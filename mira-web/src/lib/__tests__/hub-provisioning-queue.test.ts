@@ -7,14 +7,15 @@
  * activateHubUserByEmail / expireHubUserByEmail internally, their
  * hub_users UPDATEs flow through the same mock and are scripted inline.
  */
-import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { mockNeon } from "./neon-fixture.js";
 
 let capturedQueries: Array<{ strings: TemplateStringsArray; values: unknown[] }>;
 let scriptedReturns: Array<unknown[]>;
 // 1-based query index that should reject instead of resolve (null = never).
 let throwOnCall: number | null;
 
-mock.module("@neondatabase/serverless", () => ({
+mockNeon(() => ({
   neon: () => {
     return (strings: TemplateStringsArray, ...values: unknown[]) => {
       capturedQueries.push({ strings, values });

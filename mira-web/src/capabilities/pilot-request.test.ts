@@ -12,6 +12,7 @@
  * its collaborators, without touching the network or @neondatabase/serverless.
  */
 import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
+import { mockNeon } from "../lib/__tests__/neon-fixture.js";
 import {
   validatePilotRequest,
   companyDomainFromEmail,
@@ -209,7 +210,7 @@ describe("companyDomainFromEmail", () => {
 let capturedQueries: Array<{ strings: TemplateStringsArray; values: unknown[] }>;
 let scriptedReturns: Array<unknown[]>;
 
-mock.module("@neondatabase/serverless", () => ({
+mockNeon(() => ({
   neon: () => {
     return (strings: TemplateStringsArray, ...values: unknown[]) => {
       capturedQueries.push({ strings, values });

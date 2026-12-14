@@ -6,12 +6,13 @@
  * SQL is exercised by the schema in mira-hub/src/lib/users.ts (status
  * column, email_lower generated column).
  */
-import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { mockNeon } from "./neon-fixture.js";
 
 let capturedQueries: Array<{ strings: TemplateStringsArray; values: unknown[] }>;
 let scriptedReturns: Array<unknown[]>;
 
-mock.module("@neondatabase/serverless", () => ({
+mockNeon(() => ({
   neon: () => {
     return (strings: TemplateStringsArray, ...values: unknown[]) => {
       capturedQueries.push({ strings, values });

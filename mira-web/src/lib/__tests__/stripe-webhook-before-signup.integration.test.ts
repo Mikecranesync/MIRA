@@ -10,12 +10,13 @@
  *
  * Closes GitHub issue #2438.
  */
-import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { mockNeon } from "./neon-fixture.js";
 
 let capturedQueries: Array<{ strings: TemplateStringsArray; values: unknown[] }>;
 let scriptedReturns: Array<unknown[]>;
 
-mock.module("@neondatabase/serverless", () => ({
+mockNeon(() => ({
   neon: () => {
     return (strings: TemplateStringsArray, ...values: unknown[]) => {
       capturedQueries.push({ strings, values });

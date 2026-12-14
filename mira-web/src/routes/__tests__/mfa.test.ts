@@ -5,10 +5,15 @@
  *
  * Tier 1 #9.
  */
-import { describe, test, expect, beforeEach, mock } from "bun:test";
+import { describe, test, expect, beforeEach, mock, afterAll } from "bun:test";
 
 // --- env BEFORE imports ----------------------------------------------------
+const previousSecret = process.env.PLG_JWT_SECRET;
 process.env.PLG_JWT_SECRET = "test_jwt_secret_for_mfa_round_trip";
+afterAll(() => {
+  if (previousSecret === undefined) delete process.env.PLG_JWT_SECRET;
+  else process.env.PLG_JWT_SECRET = previousSecret;
+});
 
 // --- in-memory tenant store -----------------------------------------------
 interface TenantRow {
@@ -97,11 +102,6 @@ mock.module("../../lib/quota.js", () => ({
   listTenantsAwaitingPurge: async () => [],
   hardDeleteTenant: async () => {},
   ensureSchema: async () => {},
-}));
-
-mock.module("../../lib/cookie-session.js", () => ({
-  parseCookies: () => ({}),
-  buildSessionCookie: () => "",
 }));
 
 const auditEvents: any[] = [];

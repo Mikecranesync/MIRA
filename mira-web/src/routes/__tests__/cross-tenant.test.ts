@@ -27,11 +27,16 @@
  *     be scoped by user.atlasCompanyId at the API layer. Tracked
  *     separately.
  */
-import { describe, test, expect, mock } from "bun:test";
+import { describe, test, expect, mock, afterAll } from "bun:test";
 import { Hono } from "hono";
 
 // Env BEFORE imports — JWT signer needs a secret.
+const previousSecret = process.env.PLG_JWT_SECRET;
 process.env.PLG_JWT_SECRET = "test_jwt_secret_for_cross_tenant_isolation";
+afterAll(() => {
+  if (previousSecret === undefined) delete process.env.PLG_JWT_SECRET;
+  else process.env.PLG_JWT_SECRET = previousSecret;
+});
 
 const TENANT_A = {
   id: "00000000-0000-0000-0000-00000000aaaa",
@@ -114,20 +119,6 @@ mock.module("../../lib/quota.js", () => ({
   listTenantsAwaitingPurge: async () => [],
   hardDeleteTenant: async () => {},
   ensureSchema: async () => {},
-}));
-
-// Cookie parser is a transitive dep of requireActive — no behavior change needed.
-mock.module("../../lib/cookie-session.js", () => ({
-  parseCookies: (header: string | undefined) => {
-    if (!header) return {};
-    const out: Record<string, string> = {};
-    for (const part of header.split(";")) {
-      const [k, v] = part.trim().split("=");
-      if (k && v) out[k] = v;
-    }
-    return out;
-  },
-  buildSessionCookie: () => "",
 }));
 
 const { signToken, requireActive } = await import("../../lib/auth.js");
