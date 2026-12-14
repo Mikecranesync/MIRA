@@ -32,7 +32,12 @@ esac
 attempt=1
 while [ "$attempt" -le "$ATTEMPTS" ]; do
   git fetch origin --tags --force --quiet 2>/dev/null || true
-  tag="$(git tag --points-at "$DEPLOY_SHA" --list 'v[0-9]*' | sort -V | tail -1)"
+  # Production deploys must resolve to a stable release, never an RC label.
+  # Keep the exact stable shape here. The workflow pins this resolver from its
+  # trusted main revision so historical source checkouts use the current policy.
+  tag="$(git tag --points-at "$DEPLOY_SHA" --list 'v[0-9]*' \
+    | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ { print }' \
+    | sort -V | tail -1)"
   if [ -n "$tag" ]; then
     echo "Resolved release tag ${tag} at ${DEPLOY_SHA} (attempt ${attempt}/${ATTEMPTS})." >&2
     printf '%s\n' "$tag"

@@ -12,7 +12,6 @@ Run: pytest tests/test_deploy_release_tag_resolver.py -q
 
 import base64
 import os
-import re
 import subprocess
 from pathlib import Path
 
@@ -118,27 +117,6 @@ def _run_deploy_boundary(
     return result, ssh_call, ssh_stdin
 
 
-def _assert_resolver_object_contract(script: str) -> None:
-    # Re-targeted: APPROVED_RC_SHA replaces DEPLOY_SHA
-    fetched = re.search(
-        r'git show "\$\{APPROVED_RC_SHA\}:\.github/scripts/resolve_release_tag\.sh"'
-        r"\s*>\s*(?P<path>[^\s\\]+)",
-        script,
-    )
-    assert fetched, (
-        "resolver bytes must be fetched from the exact deployed SHA "
-        "(use APPROVED_RC_SHA, not DEPLOY_SHA)"
-    )
-    executed = re.search(r"\bbash\s+(?P<path>[^\s)]+)\)\"", script)
-    assert executed, "fetched resolver must be executed explicitly"
-    assert fetched.group("path") == executed.group("path"), (
-        "the path populated by git show must be the exact path passed to bash"
-    )
-    assert fetched.start() < executed.start(), (
-        "resolver cannot execute before its bytes are fetched"
-    )
-
-
 # ── behavioral: positive paths ────────────────────────────────────────────────
 
 
@@ -158,6 +136,22 @@ def test_multiple_tags_at_sha_picks_highest_semver(tmp_path):
     r = _run(tmp_path, tag_output="v1.2.0\\nv1.10.0\\nv1.9.0", tag_after="1")
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "v1.10.0"
+
+
+def test_stable_tag_beats_higher_rc_tag_for_same_sha(tmp_path):
+    r = _run(
+        tmp_path,
+        tag_output="v1.2.3\\nv1.3.0-rc.1\\nv1.3.0-rc.2",
+        tag_after="1",
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "v1.2.3"
+
+
+def test_rc_only_sha_has_no_production_release_tag(tmp_path):
+    r = _run(tmp_path, tag_output="v1.3.0-rc.1\\nv1.3.0-rc.2", attempts="2")
+    assert r.returncode == 1, "an RC-only SHA must not resolve as a production release"
+    assert r.stdout.strip() == ""
 
 
 # ── behavioral: negative / fail-closed ────────────────────────────────────────
@@ -204,12 +198,26 @@ def test_deploy_workflow_never_resets_to_moving_main():
 def test_deploy_workflow_anchors_on_deploy_sha_and_uses_resolver():
     # Re-targeted: APPROVED_RC_SHA replaces DEPLOY_SHA and workflow_run.head_sha
     text = DEPLOY_YML.read_text()
-    script = _deploy_script(text)
     assert "APPROVED_RC_SHA" in text, "workflow must use APPROVED_RC_SHA input"
     assert "workflow_run.head_sha" not in text, (
         "must not use workflow_run.head_sha; only approved_rc_sha"
     )
-    _assert_resolver_object_contract(script)
+    assert ".github/scripts/resolve_release_tag.sh; do" in text
+    assert (
+        'RESOLVED="$(DEPLOY_SHA="$APPROVED_RC_SHA" TAG_WAIT_ATTEMPTS=20 bash "$RUNNER_TEMP/trusted/resolve_release_tag.sh")"'
+        in text
+    )
+    assert 'git show "$TRUSTED_BASE_SHA:$f"' in text
+
+
+def test_remote_deploy_rechecks_exact_stable_tag_without_historical_resolver():
+    script = _deploy_script()
+    assert "APPROVED_RELEASE_TAG" in script
+    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in script
+    assert 'git rev-parse --verify "refs/tags/${APPROVED_RELEASE_TAG}^{commit}"' in script
+    assert '"$TAGGED_SHA" != "$APPROVED_RC_SHA"' in script
+    assert 'git show "${APPROVED_RC_SHA}:.github/scripts/resolve_release_tag.sh"' not in script
+    assert "bash /tmp/resolve_release_tag.sh" not in script
 
 
 def test_validated_inputs_are_the_only_values_forwarded_to_ssh(tmp_path):
@@ -273,27 +281,6 @@ def test_injection_shaped_service_is_data_and_never_executes(tmp_path):
     assert result.returncode != 0
     assert not ssh_call.exists()
     assert not marker.exists()
-
-
-def test_resolver_fetch_and_execution_paths_cannot_diverge():
-    script = _deploy_script()
-    _assert_resolver_object_contract(script)
-
-    mutations = (
-        script.replace(
-            "bash /tmp/resolve_release_tag.sh)",
-            "bash .github/scripts/resolve_release_tag.sh)",
-            1,
-        ),
-        script.replace(
-            'git show "${APPROVED_RC_SHA}:.github/scripts/resolve_release_tag.sh"',
-            'git show "origin/main:.github/scripts/resolve_release_tag.sh"',
-            1,
-        ),
-    )
-    for mutated in mutations:
-        with pytest.raises(AssertionError):
-            _assert_resolver_object_contract(mutated)
 
 
 def test_deploy_workflow_fails_closed_on_missing_sha_or_script():
