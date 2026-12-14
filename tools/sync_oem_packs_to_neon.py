@@ -287,6 +287,11 @@ def _verified_public_sources(
         binding = entry.get("oem_catalog")
         if not isinstance(binding, dict) or binding.get("visibility") != "public_oem":
             continue
+        if entry.get("pack_trust_status") != "trusted":
+            continue
+        approval = entry.get("approval")
+        if isinstance(approval, dict) and approval.get("revoked_at") is not None:
+            continue
         doc = binding.get("doc_id")
         manifest = manifests.get(doc)
         if (

@@ -47,6 +47,30 @@ export interface RateLimitStatus {
   retryAfterSeconds: number | null;
 }
 
+/** Inspect current sliding-window quota without recording a new hit. */
+export function peekRateLimit(
+  bucket: string,
+  key: string,
+  max: number,
+  windowMs: number,
+): RateLimitStatus {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const b = buckets.get(bucket);
+  const hits = (b?.get(key) ?? []).filter((t) => t > cutoff);
+  if (hits.length < max) {
+    return {
+      remaining: Math.max(0, max - hits.length),
+      retryAfterSeconds: null,
+    };
+  }
+  const oldestBlockingHit = hits[hits.length - Math.max(1, max)] ?? now;
+  return {
+    remaining: 0,
+    retryAfterSeconds: Math.max(1, Math.ceil((oldestBlockingHit + windowMs - now) / 1000)),
+  };
+}
+
 /** Record one hit and report quota for a caller's sliding window. */
 export function consumeRateLimit(
   bucket: string,

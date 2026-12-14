@@ -85,7 +85,7 @@ def _make_sample_db(path: Path, *, pdf_sha: str = VALID_SHA_A) -> Path:
     return path
 
 
-def _catalog_registry(snapshot, *, scope: str = "public_oem"):
+def _catalog_registry(snapshot, *, scope: str = "public_oem", pack_trust_status: str = "trusted"):
     digests = sync_mod.compute_extraction_digests(snapshot)
     return {
         "manuals": [
@@ -99,7 +99,7 @@ def _catalog_registry(snapshot, *, scope: str = "public_oem"):
                 "source_classification": ["official", "downloadable_pdf"],
                 "pack_id": manifest[0].lower(),
                 "pack_version": 1,
-                "pack_trust_status": "beta",
+                "pack_trust_status": pack_trust_status,
                 "oem_catalog": {
                     "doc_id": manifest[0],
                     "visibility": scope,
@@ -111,7 +111,10 @@ def _catalog_registry(snapshot, *, scope: str = "public_oem"):
     }
 
 
-@pytest.mark.parametrize("record", ["missing", "tenant", "changed-extraction", "requires-login"])
+@pytest.mark.parametrize(
+    "record",
+    ["missing", "tenant", "changed-extraction", "requires-login", "quarantined", "beta", "revoked"],
+)
 def test_publication_requires_exact_curated_public_oem_record(tmp_path: Path, record: str) -> None:
     snapshot = sync_mod.load_sqlite_snapshot(_make_sample_db(tmp_path / "pack.db"))
     registry = _catalog_registry(snapshot, scope="tenant" if record == "tenant" else "public_oem")
@@ -121,6 +124,14 @@ def test_publication_requires_exact_curated_public_oem_record(tmp_path: Path, re
         registry["manuals"][0]["oem_catalog"]["extraction_sha256"] = VALID_SHA_C
     elif record == "requires-login":
         registry["manuals"][0]["source_classification"].append("requires_login")
+    elif record in ("quarantined", "beta"):
+        registry["manuals"][0]["pack_trust_status"] = record
+    elif record == "revoked":
+        registry["manuals"][0]["approval"] = {
+            "approved_by": "mike@factorylm.com",
+            "approved_at": "2026-12-12T02:00:00+00:00",
+            "revoked_at": "2026-12-13T19:30:00+00:00",
+        }
 
     filtered, _ = sync_mod.filter_public_oem_snapshot(snapshot, registry=registry)
     assert not (filtered.manifests or filtered.items or filtered.mappings or filtered.concepts)
@@ -1089,3 +1100,166 @@ def test_real_registry_demag_other_revocation_satisfies_revoke_doc() -> None:
             registry=registry,
             connect_fn=lambda _dsn: RevokeConn(),
         )
+
+
+def test_p1_2_demag_other_excluded_by_filter_public_oem_snapshot_while_revoke_doc_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """P1-2: Quarantined/revoked DEMAG_OTHER is stripped from public snapshots even with matching digests, while --revoke-doc still works."""
+    import copy
+
+    real_registry = sync_mod._load_canonical_registry()
+    demag_real = next(
+        e
+        for e in real_registry["manuals"]
+        if (e.get("oem_catalog") or {}).get("doc_id") == "DEMAG_OTHER"
+    )
+    mag_real = next(
+        e
+        for e in real_registry["manuals"]
+        if (e.get("oem_catalog") or {}).get("doc_id") == "MAGNETEK_IMPULSE_G_MINI"
+    )
+    assert demag_real["pack_trust_status"] == "quarantined"
+    assert demag_real["approval"]["revoked_at"] is not None
+    assert mag_real["pack_trust_status"] == "trusted"
+
+    db_path = tmp_path / "with_demag.db"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        f"""
+        CREATE TABLE pack_manifests (
+            doc_id TEXT PRIMARY KEY,
+            manufacturer TEXT,
+            series TEXT,
+            pdf_sha256 TEXT,
+            trust_tier TEXT,
+            source_file TEXT
+        );
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            manufacturer TEXT,
+            series TEXT,
+            kind TEXT NOT NULL,
+            code TEXT,
+            title TEXT,
+            body TEXT,
+            pdf_page TEXT,
+            printed_page TEXT,
+            excerpt TEXT,
+            provenance_tier TEXT,
+            concepts TEXT DEFAULT ''
+        );
+        CREATE TABLE canonical_concepts (
+            concept_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            label TEXT NOT NULL
+        );
+        CREATE TABLE concept_mappings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            concept_id TEXT NOT NULL,
+            doc_id TEXT NOT NULL,
+            series TEXT NOT NULL,
+            item_id INTEGER NOT NULL,
+            code TEXT NOT NULL,
+            title TEXT NOT NULL,
+            page_ref TEXT,
+            excerpt TEXT,
+            provenance_tier TEXT
+        );
+        INSERT INTO pack_manifests VALUES
+            ('MAGNETEK_IMPULSE_G_MINI', 'Magnetek', 'Impulse G+ Mini', '{mag_real["pdf_sha256"]}', 'colab_verified', 'gmini.pdf'),
+            ('DEMAG_OTHER', 'Demag', 'Demag crane/hoist', '{demag_real["pdf_sha256"]}', 'colab_verified', 'demag.pdf');
+        INSERT INTO pack_items VALUES
+            (1, 'MAGNETEK_IMPULSE_G_MINI', 'Magnetek', 'Impulse G+ Mini', 'fault', 'OC',
+             'Overcurrent', 'Output current exceeded limit.', '41', '4-3',
+             'OC Overcurrent', 'colab_verified', 'fault:overcurrent'),
+            (2, 'DEMAG_OTHER', 'Demag', 'Demag crane/hoist', 'fault', 'E01',
+             'Hoist brake fault', 'Unverified hoist fault.', '12', '12',
+             'E01 Hoist brake', 'colab_verified', 'fault:hoist_brake');
+        INSERT INTO canonical_concepts VALUES
+            ('fault:overcurrent', 'fault', 'Overcurrent'),
+            ('fault:hoist_brake', 'fault', 'Hoist Brake');
+        INSERT INTO concept_mappings VALUES
+            (10, 'fault:overcurrent', 'MAGNETEK_IMPULSE_G_MINI', 'Impulse G+ Mini', 1, 'OC',
+             'Overcurrent', 'p.41', 'OC Overcurrent', 'colab_verified'),
+            (11, 'fault:hoist_brake', 'DEMAG_OTHER', 'Demag crane/hoist', 2, 'E01',
+             'Hoist brake fault', 'p.12', 'E01 Hoist brake', 'colab_verified');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    snapshot = sync_mod.load_sqlite_snapshot(db_path)
+    digests = sync_mod.compute_extraction_digests(snapshot)
+
+    # Bind exact fixture extraction digests while preserving real trust/revocation metadata.
+    registry = copy.deepcopy(real_registry)
+    for entry in registry["manuals"]:
+        doc_id = (entry.get("oem_catalog") or {}).get("doc_id")
+        if doc_id in digests:
+            entry["oem_catalog"]["extraction_sha256"] = digests[doc_id]
+
+    filtered, counts = sync_mod.filter_public_oem_snapshot(snapshot, registry=registry)
+    assert [m[0] for m in filtered.manifests] == ["MAGNETEK_IMPULSE_G_MINI"]
+    assert all(i[1] != "DEMAG_OTHER" for i in filtered.items)
+    assert all(m[2] != "DEMAG_OTHER" for m in filtered.mappings)
+    assert [c[0] for c in filtered.concepts] == ["fault:overcurrent"]
+    assert counts["excluded_non_public_manifests"] == 1
+    assert counts["excluded_non_public_items"] == 1
+
+    # Even if a registry entry were mistakenly left 'trusted', a non-null revoked_at still excludes it.
+    revoked_but_trusted = copy.deepcopy(registry)
+    for entry in revoked_but_trusted["manuals"]:
+        if (entry.get("oem_catalog") or {}).get("doc_id") == "DEMAG_OTHER":
+            entry["pack_trust_status"] = "trusted"
+    filtered_revoked, _ = sync_mod.filter_public_oem_snapshot(
+        snapshot, registry=revoked_but_trusted
+    )
+    assert [m[0] for m in filtered_revoked.manifests] == ["MAGNETEK_IMPULSE_G_MINI"]
+
+    # CLI `--revoke-doc DEMAG_OTHER` still works cleanly against the real registry!
+    class RevokeCursor:
+        rowcount = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, _sql: str, _params=None) -> None:
+            pass
+
+    class RevokeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def cursor(self):
+            return RevokeCursor()
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setenv("NEON_DATABASE_URL", "postgres://unused")
+    orig_revoke = sync_mod.revoke_oem_pack_revision
+    monkeypatch.setattr(
+        sync_mod,
+        "revoke_oem_pack_revision",
+        lambda dsn, **kw: orig_revoke(dsn, **kw, connect_fn=lambda _d: RevokeConn()),
+    )
+    rc = sync_mod.main(
+        [
+            "--revoke-doc",
+            "DEMAG_OTHER",
+            "--expected-extraction-sha256",
+            demag_real["oem_catalog"]["extraction_sha256"],
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "revoked"
+    assert out["doc_id"] == "DEMAG_OTHER"

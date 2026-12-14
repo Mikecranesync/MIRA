@@ -234,6 +234,45 @@ describe("FactoryLM Partner API v1 routes", () => {
     }, combinedReq.signal);
   });
 
+  it("allows two-series-only crosswalk lookups (?from_series=X&to_series=Y) without q, concept, or code (GAP 4A parity)", async () => {
+    const pair = {
+      concept_id: "param:decel_time_1",
+      kind: "parameter",
+      label: "Deceleration Ramp Time 1",
+      source: { ...fault, kind: "parameter", series: "PowerFlex 525", code: "P042" },
+      target: { ...fault, doc_id: "gs20-manual", kind: "parameter", series: "GS20", code: "P01.13" },
+    };
+    crosswalkLookup.mockResolvedValueOnce({ catalogAvailable: true, items: [pair] });
+    const req = request("crosswalk", {
+      from_series: "PowerFlex 525",
+      to_series: "GS20",
+    });
+    const response = await getCrosswalk(req);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      status: "ok",
+      catalogAvailable: true,
+      items: [pair],
+      advisory: EXTERNAL_ADVISORY,
+    });
+    expect(crosswalkLookup).toHaveBeenCalledWith(tenantId, {
+      concept: undefined,
+      q: undefined,
+      fromSeries: "PowerFlex 525",
+      toSeries: "GS20",
+      limit: 10,
+    }, req.signal);
+
+    // Safety guard still screens two-series-only crosswalk requests before DB lookup
+    const unsafeRes = await getCrosswalk(request("crosswalk", {
+      from_series: "PowerFlex 525",
+      to_series: "bypass safety interlock",
+    }));
+    expect(unsafeRes.status).toBe(403);
+    expect(crosswalkLookup).toHaveBeenCalledTimes(1);
+  });
+
   it("returns a grounded miss for an unknown item", async () => {
     const response = await getSpecs(request("specs", { q: "unknown fixture" }));
 
@@ -270,6 +309,8 @@ describe("FactoryLM Partner API v1 routes", () => {
     { endpoint: "specs", params: { q: "acceleration", limit: "0" } },
     { endpoint: "specs", params: { q: "acceleration", limit: "1.5" } },
     { endpoint: "crosswalk", params: { from_series: "Fixture Drive" } },
+    { endpoint: "crosswalk", params: { to_series: "Other Drive" } },
+    { endpoint: "crosswalk", params: {} },
   ];
 
   it.each(invalidLookups)("rejects invalid lookup parameters for $endpoint", async ({ endpoint, params }) => {
