@@ -39,6 +39,7 @@ for _p in (_THIS_DIR, _SAFETY_GUARD_DIR):
     if _p.is_dir() and _ps not in sys.path:
         sys.path.insert(0, _ps)
 
+import engineering_calculator  # noqa: E402
 import kg_sqlite_store  # noqa: E402
 import mcp_profile  # noqa: E402
 import oem_pack_store  # noqa: E402
@@ -236,6 +237,21 @@ KG_TOOL_SPEC: dict[str, Any] = {
 }
 
 
+CALCULATOR_TOOL_SPEC: dict[str, Any] = {
+    "name": engineering_calculator.CALCULATOR_MCP_TOOL_SCHEMA["name"],
+    "description": engineering_calculator.CALCULATOR_MCP_TOOL_SCHEMA["description"],
+    "annotations": READONLY_ANNOTATIONS,
+    "inputSchema": {
+        **engineering_calculator.CALCULATOR_MCP_TOOL_SCHEMA["inputSchema"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _env_flag_enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _clamp_limit(raw: Any, default: int = 5) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int):
         return default
@@ -256,6 +272,9 @@ class AlldataMCPDispatcher:
         *,
         db_path: str | Path | None = None,
         kg_db_path: str | Path | None = None,
+        rag_db_path: str | Path | None = None,
+        retrieval_mode: str = "sequential_fallback",
+        enable_calculator: bool | None = None,
         profile: str = "external_readonly",
     ) -> None:
         validated = mcp_profile.active_profile(profile)
@@ -272,6 +291,27 @@ class AlldataMCPDispatcher:
         else:
             env_kg = os.environ.get("MIRA_KG_DB", "").strip()
             self.kg_db_path = Path(env_kg) if env_kg else None
+
+        if rag_db_path is not None:
+            raw_rag = str(rag_db_path).strip()
+            self.rag_db_path: Path | None = Path(raw_rag) if raw_rag else None
+        else:
+            env_rag = os.environ.get("MIRA_RAG_DB", "").strip()
+            self.rag_db_path = Path(env_rag) if env_rag else None
+
+        norm_mode = (retrieval_mode or "sequential_fallback").strip().lower()
+        if norm_mode not in oem_pack_store._SUPPORTED_RETRIEVAL_MODES:
+            raise ValueError(
+                f"Unsupported retrieval_mode {retrieval_mode!r}; expected one of "
+                f"{oem_pack_store._SUPPORTED_RETRIEVAL_MODES}"
+            )
+        self.retrieval_mode = norm_mode
+
+        self.enable_calculator = (
+            bool(enable_calculator)
+            if enable_calculator is not None
+            else _env_flag_enabled("MIRA_ENABLE_CALCULATOR")
+        )
 
         self._tool_specs: list[dict[str, Any]] = [
             spec
@@ -291,6 +331,15 @@ class AlldataMCPDispatcher:
             self._tool_specs.append(KG_TOOL_SPEC)
             self._handlers[KG_TOOL_SPEC["name"]] = self._call_query_industrial_kg
 
+        # Expose deterministic read-only engineering calculator when enabled via flag or env.
+        if self.enable_calculator and mcp_profile.is_tool_enabled(
+            CALCULATOR_TOOL_SPEC["name"], self.profile
+        ):
+            self._tool_specs.append(CALCULATOR_TOOL_SPEC)
+            self._handlers[CALCULATOR_TOOL_SPEC["name"]] = (
+                self._call_calculate_industrial_engineering
+            )
+
     def _call_lookup_oem_fault(self, args: dict[str, Any]) -> dict[str, Any]:
         query = args.get("query")
         if not isinstance(query, str) or not query.strip():
@@ -302,6 +351,9 @@ class AlldataMCPDispatcher:
             code=str(args.get("code") or ""),
             limit=_clamp_limit(args.get("limit", 5)),
             db_path=self.db_path,
+            rag_db_path=self.rag_db_path,
+            retrieval_mode=self.retrieval_mode,
+            kg_db_path=self.kg_db_path,
         )
 
     def _call_lookup_oem_spec(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -315,6 +367,9 @@ class AlldataMCPDispatcher:
             code=str(args.get("code") or ""),
             limit=_clamp_limit(args.get("limit", 5)),
             db_path=self.db_path,
+            rag_db_path=self.rag_db_path,
+            retrieval_mode=self.retrieval_mode,
+            kg_db_path=self.kg_db_path,
         )
 
     def _call_swap_equipment_crosswalk(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -329,7 +384,40 @@ class AlldataMCPDispatcher:
             target_model=target_model,
             code=str(args.get("code") or ""),
             db_path=self.db_path,
+            kg_db_path=self.kg_db_path,
         )
+
+    def _call_calculate_industrial_engineering(self, args: dict[str, Any]) -> dict[str, Any]:
+        operation = args.get("operation")
+        params = args.get("params")
+        if not isinstance(operation, str) or not operation.strip():
+            raise ValueError("Missing required string argument 'operation'")
+        if not isinstance(params, dict):
+            raise ValueError("Missing required object argument 'params'")
+
+        # Screen any string fields via SafetyGuard v2 before calculation.
+        safety_terms = [operation] + [
+            v for v in params.values() if isinstance(v, str) and v.strip()
+        ]
+        verdict, verdict_v2 = oem_pack_store.screen_safety_terms_v2(safety_terms)
+        if verdict["action"] == "BLOCK":
+            return {
+                "status": "safety_stop",
+                "operation": operation,
+                "safety": verdict,
+                "safety_v2": verdict_v2,
+                "advisory": oem_pack_store.EXTERNAL_ADVISORY,
+            }
+
+        result = engineering_calculator.calculate_industrial_engineering(
+            operation=operation,
+            params=params,
+        )
+        if verdict["action"] == "WARN":
+            result["safety_notice"] = verdict
+            result["safety_notice_v2"] = verdict_v2
+        result["advisory"] = oem_pack_store.EXTERNAL_ADVISORY
+        return result
 
     def _call_query_industrial_kg(self, args: dict[str, Any]) -> dict[str, Any]:
         operation = args.get("operation")
@@ -521,6 +609,24 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--rag-db-path",
+        type=Path,
+        default=None,
+        help="Optional path to clean full-PDF FTS5 RAG SQLite DB (defaults to MIRA_RAG_DB env var).",
+    )
+    parser.add_argument(
+        "--retrieval-mode",
+        default="sequential_fallback",
+        choices=("sequential_fallback", "parallel"),
+        help="Hybrid retrieval mode when --rag-db-path / MIRA_RAG_DB is configured.",
+    )
+    parser.add_argument(
+        "--enable-calculator",
+        action="store_true",
+        default=False,
+        help="Expose the read-only calculate_industrial_engineering MCP tool (also MIRA_ENABLE_CALCULATOR=1).",
+    )
+    parser.add_argument(
         "--profile",
         default="external_readonly",
         choices=("external_readonly",),
@@ -532,6 +638,9 @@ def main(argv: list[str] | None = None) -> int:
     dispatcher = AlldataMCPDispatcher(
         db_path=args.db_path,
         kg_db_path=args.kg_db_path,
+        rag_db_path=args.rag_db_path,
+        retrieval_mode=args.retrieval_mode,
+        enable_calculator=True if args.enable_calculator else None,
         profile=args.profile,
     )
     return serve_stdio(dispatcher)
