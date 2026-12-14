@@ -23,6 +23,7 @@
  */
 
 import { neon } from "@neondatabase/serverless";
+import type Stripe from "stripe";
 
 function sql() {
   const url = process.env.NEON_DATABASE_URL;
@@ -61,6 +62,42 @@ export function hubPlanFromStripeSubscription(
   if (sub.items?.has_more || sub.items?.data?.length !== 1) return null;
   const price = sub.items.data[0].price;
   return hubPlanFromStripeCheckout([typeof price === "string" ? price : price?.id ?? ""], env);
+}
+
+function stripeRef(ref: string | { id: string } | null | undefined): string | undefined {
+  return typeof ref === "string" ? ref : ref?.id;
+}
+
+/**
+ * An active subscription may still point at a paid Solo invoice when Stripe
+ * defers the Plant proration. Require a positive line for the funded tier.
+ * A paid Plant period covers an immediate downgrade without a new invoice.
+ * Stripe API 2025-03-31.basil supplies the price under pricing.price_details.
+ */
+export function paidHubPlan(
+  sub: Stripe.Subscription,
+  env: Record<string, string | undefined> = process.env,
+): HubPlan | null {
+  const requested = hubPlanFromStripeSubscription(sub, env);
+  const invoice = sub.latest_invoice;
+  const customer = stripeRef(sub.customer);
+  if (!requested || sub.status !== "active" || !sub.id || !customer ||
+      !invoice || typeof invoice === "string" || invoice.status !== "paid" ||
+      invoice.livemode !== sub.livemode || stripeRef(invoice.customer) !== customer ||
+      stripeRef(invoice.parent?.subscription_details?.subscription) !== sub.id ||
+      invoice.lines?.has_more !== false || !Array.isArray(invoice.lines.data)) return null;
+
+  for (const line of invoice.lines.data) {
+    if (line.amount <= 0 || !Number.isSafeInteger(line.amount) ||
+        line.pricing?.type !== "price_details") continue;
+    const owner = line.parent?.subscription_item_details?.subscription ??
+      line.parent?.invoice_item_details?.subscription ?? stripeRef(line.subscription);
+    if (owner !== sub.id) continue;
+    const price = stripeRef(line.pricing.price_details?.price);
+    const funded = hubPlanFromStripeCheckout([price ?? ""], env);
+    if (funded === requested || (funded === "plant_team" && requested === "solo_tech")) return requested;
+  }
+  return null;
 }
 
 /**

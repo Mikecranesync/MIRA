@@ -115,7 +115,6 @@ import {
   createPortalSession,
   constructWebhookEvent,
   currentBillingSubscription,
-  hasPaidSubscription,
   listCheckoutSessionPriceIds,
   stripeModeAttestation,
 } from "./lib/stripe.js";
@@ -140,7 +139,7 @@ import { ensureDCProTenant } from "./lib/dc-pro-activation.js";
 import {
   expireHubUserByEmail,
   hubPlanFromStripeCheckout,
-  hubPlanFromStripeSubscription,
+  paidHubPlan,
   syncHubUserPlanByEmail,
 } from "./lib/hub-user-activation.js";
 import {
@@ -1433,9 +1432,9 @@ app.post("/api/stripe/webhook", async (c) => {
         break;
       }
       const current = await currentBillingSubscription(subscriptionId, customerId);
-      const hubPlan = hubPlanFromStripeSubscription(current);
+      const hubPlan = paidHubPlan(current);
       if (["canceled", "unpaid", "incomplete_expired"].includes(current.status)) break;
-      if (!hasPaidSubscription(current) || !hubPlan) {
+      if (!hubPlan) {
         // A paid Checkout event can precede final invoice visibility. Release
         // the claim so delivery can retry instead of dropping a paid signup.
         throw new Error("Paid checkout awaiting a verifiable subscription");
@@ -1589,7 +1588,7 @@ app.post("/api/stripe/webhook", async (c) => {
       if (sub.status === "active" || sub.status === "trialing") {
         const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
         const current = await currentBillingSubscription(sub.id, customerId);
-        if (!hasPaidSubscription(current)) break;
+        if (!paidHubPlan(current)) break;
         event.data.object = current;
       }
       const outcome = await handleSubscriptionUpdatedWebhook(event, subscriptionUpdateDeps);
@@ -1651,7 +1650,7 @@ app.post("/api/stripe/webhook", async (c) => {
       if (event.type === "invoice.payment_failed") {
         // A delayed failure cannot mark a recovered account past due.
         if (invoice.status === "open") await applyBillingSignal(signal, defaultBillingDeps());
-      } else if (hasPaidSubscription(current)) {
+      } else if (paidHubPlan(current)) {
         // A price-change event may have arrived while the invoice was open.
         // Reconcile its current paid price even if Stripe sends no further update.
         const outcome = await handleSubscriptionUpdatedWebhook(event, subscriptionUpdateDeps, current);

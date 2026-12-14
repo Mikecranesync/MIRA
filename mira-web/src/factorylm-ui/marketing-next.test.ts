@@ -481,7 +481,7 @@ test("/fault-sheet serves OEM-cited landing page, PDF asset, and staging-rewritt
   const pdfBytes = new Uint8Array(await pdf.arrayBuffer());
   expect(Buffer.from(pdfBytes.subarray(0, 5)).toString("ascii")).toBe("%PDF-");
 
-  const { buildFaultSheet, groups } = await import("../../scripts/generate-fault-sheet");
+  const { buildFaultSheet, groups } = await import("./fault-sheet-pdf");
   expect(Buffer.from(pdfBytes).equals(Buffer.from(await buildFaultSheet()))).toBe(true);
   const { PDFDocument } = await import("pdf-lib");
   expect((await PDFDocument.load(pdfBytes)).getPageCount()).toBe(2);

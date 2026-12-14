@@ -1008,6 +1008,23 @@ jobs:
           src/factorylm-ui/parameter-catalog.test.ts
           src/factorylm-ui/swap-catalog.test.ts
 
+      - name: Check billing, signup and return routing with isolated provider fixtures
+        if: steps.web.outputs.web == 'true'
+        working-directory: mira-web
+        run: >
+          bun test --isolate
+          src/lib/__tests__/hub-user-activation.test.ts
+          src/lib/__tests__/hub-provisioning-queue.test.ts
+          src/lib/__tests__/dc-pro-entitlement.test.ts
+          src/lib/__tests__/stripe-partner-key-revocation.test.ts
+          src/lib/__tests__/account-deletion.test.ts
+          src/lib/__tests__/stripe-webhook-before-signup.integration.test.ts
+          src/lib/__tests__/trailing-slash.test.ts
+          src/capabilities/stripe-product-routing.test.ts
+          src/capabilities/checkout-gate.test.ts
+          src/capabilities/billing-status.test.ts
+          src/routes/__tests__/register-security.test.ts
+
   architecture-check:
     name: Architecture Check
     runs-on: ubuntu-latest
@@ -1028,6 +1045,14 @@ jobs:
 
       - name: Check module boundaries
         run: pytest tests/test_architecture.py -v
+
+      - name: Check staging billing isolation, Nginx headers and acceptance receipts
+        run: >
+          python -m pytest -q
+          tests/test_staging_checkout_isolation.py
+          tests/test_nginx_staging_security_headers.py
+          tests/test_staging_receipt.py
+          tests/test_acceptance_receipt.py
 
       - name: Deploy must not tear down containers before building
         # Pins the fix for the 2026-08-09 outage: deploy-vps.yml used to `docker rm -f`

@@ -244,12 +244,6 @@ export async function currentBillingSubscription(
   return current;
 }
 
-export function hasPaidSubscription(subscription: Stripe.Subscription): boolean {
-  const invoice = subscription.latest_invoice;
-  return subscription.status === "active" && !!invoice && typeof invoice !== "string" &&
-    invoice.status === "paid";
-}
-
 /**
  * Fetch the Stripe price IDs purchased in a Checkout Session.
  * Used by `checkout.session.completed` webhook routing when line items are not

@@ -315,3 +315,59 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
     expect(expired).toEqual(["tech@plant.com"]);
   });
 });
+
+describe("paidHubPlan binds the recurring price to the latest paid invoice", () => {
+  const env = { STRIPE_PRICE_SOLO_MONTHLY: "price_solo", STRIPE_PRICE_PLANT_MONTHLY: "price_plant" };
+  const line = (price: string, amount: number) => ({
+    amount,
+    parent: { subscription_item_details: { subscription: "sub_1" } },
+    pricing: { type: "price_details", price_details: { price } },
+  });
+  const snapshot = (requested: string, ...rows: ReturnType<typeof line>[]) => ({
+    id: "sub_1", status: "active", livemode: false, customer: "cus_1",
+    items: { has_more: false, data: [{ price: { id: requested } }] },
+    latest_invoice: {
+      id: "in_1", status: "paid", livemode: false, customer: "cus_1",
+      parent: { subscription_details: { subscription: "sub_1" } },
+      lines: { has_more: false, data: rows },
+    },
+  });
+
+  test("a paid Solo period cannot unlock a deferred Plant upgrade", async () => {
+    const { paidHubPlan } = await import("../hub-user-activation");
+    for (const rows of [
+      [line("price_solo", 2900)],
+      [line("price_unknown", 49900)],
+      [line("price_solo", 2900), line("price_plant", -49900)],
+      [line("price_plant", 0)],
+      [],
+    ]) {
+      expect(paidHubPlan(snapshot("price_plant", ...rows) as never, env)).toBeNull();
+    }
+  });
+
+  test("accepts a positive paid proration and allows a downgrade without a new charge", async () => {
+    const { paidHubPlan } = await import("../hub-user-activation");
+    const rows = [line("price_solo", -2900), line("price_plant", 49900)];
+    expect(paidHubPlan(snapshot("price_plant", ...rows) as never, env)).toBe("plant_team");
+    expect(paidHubPlan(snapshot("price_solo", ...rows) as never, env)).toBe("solo_tech");
+    expect(paidHubPlan(snapshot("price_solo", line("price_solo", 2900)) as never, env)).toBe("solo_tech");
+  });
+
+  test("rejects incomplete payment evidence or a different customer, subscription or mode", async () => {
+    const { paidHubPlan } = await import("../hub-user-activation");
+    const base = snapshot("price_plant", line("price_plant", 49900));
+    const invoice = base.latest_invoice;
+    for (const latest_invoice of [
+      null, "in_1", { ...invoice, status: "open" }, { ...invoice, livemode: true },
+      { ...invoice, customer: "cus_other" }, { ...invoice, parent: null },
+      { ...invoice, parent: { subscription_details: { subscription: "sub_other" } } },
+      { ...invoice, lines: { ...invoice.lines, has_more: true } },
+      { ...invoice, lines: { has_more: false, data: [{ ...line("price_plant", 49900),
+          parent: { invoice_item_details: { subscription: "sub_other" } } }] } },
+    ]) {
+      expect(paidHubPlan({ ...base, latest_invoice } as never, env)).toBeNull();
+    }
+    expect(paidHubPlan({ ...base, status: "past_due" } as never, env)).toBeNull();
+  });
+});
