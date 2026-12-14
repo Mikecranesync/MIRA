@@ -217,14 +217,41 @@ export function getFaultsForParameter(pack: DrivePackDisplay, param: ParameterCa
     .filter((f): f is FaultView => f !== null);
 }
 
-/** Every Drive Commander page path (landing + faults + parameters) for the sitemap. */
-export function driveCommanderSitemapLocs(): string[] {
-  const locs: string[] = [];
-  for (const slug of PACK_MODELS) {
-    const pack = PACKS[slug];
-    locs.push(`/drive-commander/${slug}`);
-    for (const f of listFaults(pack)) locs.push(`/drive-commander/${slug}/faults/${f.display}`);
-    for (const p of pack.parameters) locs.push(`/drive-commander/${slug}/parameters/${p.parameter_id}`);
+/**
+ * Canonical clean-room redirect targets for retired `/drive-commander/*` routes.
+ *
+ * Verbatim OEM prose pages on `/drive-commander/*` are retired in favor of the
+ * clean-room factual indexes on `/equipment`, `/*-fault-codes`, and `/parameters/*`.
+ */
+const RETIRED_DRIVE_COMMANDER_TARGETS: Readonly<
+  Record<string, { readonly guide: string; readonly parameters: string }>
+> = Object.freeze({
+  "powerflex-525": {
+    guide: "/powerflex-525-fault-codes",
+    parameters: "/parameters/powerflex-525",
+  },
+  "powerflex-40": {
+    guide: "/powerflex-40-fault-codes",
+    parameters: "/powerflex-40-fault-codes",
+  },
+  "siemens-g120": {
+    guide: "/siemens-sinamics-g120-fault-codes",
+    parameters: "/parameters/siemens-sinamics-g120",
+  },
+});
+
+export function driveCommanderRedirectTarget(pathname: string): string {
+  const normalized = pathname.replace(/\/+$/, "").toLowerCase();
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments[0] !== "drive-commander" || segments.length < 2) {
+    return "/equipment";
   }
-  return locs;
+  const target = RETIRED_DRIVE_COMMANDER_TARGETS[segments[1]];
+  if (!target) {
+    return "/equipment";
+  }
+  if (segments[2] === "parameters") {
+    return target.parameters;
+  }
+  return target.guide;
 }

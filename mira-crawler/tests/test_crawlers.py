@@ -185,8 +185,7 @@ class TestSourcesYamlWellFormed:
             assert isinstance(sources, dict), f"tier {tier_key} must be a mapping"
             for source_id, source_def in sources.items():
                 assert isinstance(source_def, dict), (
-                    f"{tier_key}.{source_id} must be a mapping, "
-                    f"got {type(source_def).__name__}"
+                    f"{tier_key}.{source_id} must be a mapping, got {type(source_def).__name__}"
                 )
                 crawl_pattern = source_def.get("crawl_pattern", "direct")
                 if crawl_pattern == "index":
@@ -222,3 +221,51 @@ class TestSourcesYamlWellFormed:
 
         assert expected, "no direct-pattern manufacturer entries found to check"
         assert expected <= discovered
+
+    def test_tier4_and_unknown_crane_sources_are_quarantined_and_never_crawled(self, tmp_path):
+        """Banned Tier-4 sources and unknown-model crane manual stay outside `tiers:`."""
+        data = yaml.safe_load(self.SOURCES_PATH.read_text(encoding="utf-8"))
+        quarantined_ids = {
+            "nema_mg1_part31",
+            "stle_grease_volumes",
+            "iaeng_starting_methods",
+            "skf_vibration_cm5003",
+            "demag_other",
+        }
+        active_ids = {
+            sid
+            for sources in data["tiers"].values()
+            if isinstance(sources, dict)
+            for sid in sources
+        }
+        assert active_ids.isdisjoint(quarantined_ids)
+
+        recorded = {item["id"] for item in data.get("prohibited_or_quarantined", [])}
+        assert quarantined_ids <= recorded
+
+        config = _make_config(tmp_path)
+        config.sources_file = self.SOURCES_PATH
+        discovered_urls = {
+            entry["url"]
+            for entry in (
+                CurriculumCrawler(config).discover_urls()
+                + ManufacturerCrawler(config).discover_urls()
+            )
+        }
+        for banned_fragment in (
+            "mg-1-part-31-watermark.pdf",
+            "stle.org",
+            "iaeng.org",
+            "forums.ni.com",
+            "21115144_100331_2.pdf",
+        ):
+            assert not any(banned_fragment in u for u in discovered_urls), banned_fragment
+
+    def test_kuphaldt_liii_carries_cc_by_4_0_attribution_metadata(self):
+        """KUPHALDT_LIII explicitly carries CC-BY-4.0 license and attribution metadata."""
+        data = yaml.safe_load(self.SOURCES_PATH.read_text(encoding="utf-8"))
+        kuphaldt = data["tiers"]["1_foundational"]["kuphaldt_liii"]
+        assert kuphaldt["license"] == "CC-BY-4.0"
+        assert "creativecommons.org/licenses/by/4.0" in kuphaldt["license_url"]
+        assert "Kuphaldt" in kuphaldt["author"]
+        assert "CC BY 4.0" in kuphaldt["attribution"]

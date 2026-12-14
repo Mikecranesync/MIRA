@@ -21,20 +21,8 @@ import {
 import { BLOG_POSTS, type BlogPost } from "../../data/blog-posts.js";
 import { FAULT_CODES, type FaultCode } from "../../data/fault-codes.js";
 import { renderPrintsenseLanding } from "../../routes/printsense.js";
-import {
-  renderDriveLandingPage,
-  renderFaultPage,
-  renderParameterPage,
-} from "../../lib/drive-commander-renderer.js";
-import {
-  driveCommanderSitemapLocs,
-  getFaultEntry,
-  getPack,
-  listFaults,
-  listParameters,
-  PACK_MODELS,
-  type DrivePackDisplay,
-} from "../../lib/drive-pack-data.js";
+import { buildSitemapXml } from "../../lib/sitemap.js";
+import { driveCommanderRedirectTarget, PACK_MODELS } from "../../lib/drive-pack-data.js";
 import {
   loadCapabilities,
   type CapabilitiesFile,
@@ -87,15 +75,6 @@ const blogPostPages = BLOG_POSTS.map((post) => ({
   html: renderBlogPost(post, BLOG_POSTS, FAULT_CODES),
 }));
 
-const drivePages = PACK_MODELS.map((slug) => {
-  const pack = getPack(slug);
-  if (!pack) throw new Error(`missing drive pack ${slug}`);
-  return {
-    name: `/drive-commander/${slug}`,
-    html: renderDriveLandingPage(pack),
-  };
-});
-
 /** Blog fault-code detail pages, rendered from their real data (interpolated fields included). */
 function buildFaultCodePages(codes: FaultCode[]): Array<{ name: string; html: string }> {
   return codes.map((fc) => ({
@@ -104,31 +83,10 @@ function buildFaultCodePages(codes: FaultCode[]): Array<{ name: string; html: st
   }));
 }
 
-/** Drive Commander fault + parameter detail pages, rendered from the real pack data. */
-function buildDriveDetailPages(pack: DrivePackDisplay): Array<{ name: string; html: string }> {
-  return [
-    ...listFaults(pack).map((fault) => ({
-      name: `/drive-commander/${pack.modelSlug}/faults/${fault.display}`,
-      html: renderFaultPage(pack, fault),
-    })),
-    ...listParameters(pack).map((param) => ({
-      name: `/drive-commander/${pack.modelSlug}/parameters/${param.parameter_id}`,
-      html: renderParameterPage(pack, param),
-    })),
-  ];
-}
-
 const faultCodePages = buildFaultCodePages(FAULT_CODES);
-
-const driveDetailPages = PACK_MODELS.flatMap((slug) => {
-  const pack = getPack(slug);
-  if (!pack) throw new Error(`missing drive pack ${slug}`);
-  return buildDriveDetailPages(pack);
-});
 
 const RENDERER_SOURCES = [
   "lib/blog-renderer.ts",
-  "lib/drive-commander-renderer.ts",
   "lib/feature-renderer.ts",
   "routes/printsense.ts",
   "views/home.ts",
@@ -155,10 +113,7 @@ const pages: Array<{ name: string; html: string }> = [
   { name: "/blog/fault-codes (renderer)", html: renderFaultCodeIndex(FAULT_CODES) },
   ...blogPostPages,
   ...faultCodePages,
-  ...drivePages,
-  ...driveDetailPages,
   ...publicHtmlPages,
-  ...publicLlms,
   ...featurePages,
   ...rendererSources,
   { name: "nav+footer", html: navbar() + footer() },
@@ -443,45 +398,67 @@ describe("public marketing copy — don't-say list and no published prices", () 
     }
   });
 
-  test("/llms.txt omits sensors and work orders", () => {
-    const llms = pages.find((p) => p.name === "/llms.txt")!.html;
-    const full = pages.find((p) => p.name === "/llms-full.txt")!.html;
-    for (const body of [llms, full]) {
+  test("public/llms.txt, public/llms-full.txt, and public/robots.txt stay synced without overclaims or bulk-scraper access", () => {
+    const llms = publicLlms.find((p) => p.name === "/llms.txt")!.html;
+    const full = publicLlms.find((p) => p.name === "/llms-full.txt")!.html;
+    const robots = readPublic("robots.txt");
+
+    for (const [name, body] of [
+      ["/llms.txt", llms],
+      ["/llms-full.txt", full],
+    ] as const) {
+      expect(dollarAmounts(body), `${name} contains dollar amount`).toEqual([]);
+      expect(body, `${name} still carries stale price contradiction`).not.toContain(
+        "No dollar prices are published",
+      );
+      expect(body, `${name} still points to legacy /cmms`).not.toContain("factorylm.com/cmms");
+      expect(body, `${name} still mentions raw SQLite distribution`).not.toContain(
+        "mira_offline_packs.db",
+      );
       expect(body).not.toMatch(/\bsensors\b/i);
       expect(body).not.toMatch(/work orders/i);
+      expect(body).not.toMatch(
+        /every answer|every time|hallucinat|\binstantly\b|\bin seconds\b|68,000|Telegram|Slack|MaintainX|Limble|UpKeep|\bFiix\b|unlimited queries|free 30-day|lifetime credit|first five/i,
+      );
+      expect(body).toContain("general industrial maintenance AI assistant");
+      expect(body).toContain("Michael J. Harper, doing business as FactoryLM");
+    }
+
+    for (const scraper of ["CCBot", "Bytespider", "Meta-ExternalAgent", "Amazonbot"]) {
+      const m = robots.match(new RegExp(`User-agent: ${scraper}\\n([\\s\\S]*?)(?:\\n\\n|\\n#|$)`));
+      expect(m?.[1] ?? "", `${scraper} must be disallowed in public/robots.txt`).toMatch(
+        /^Disallow: \/$/m,
+      );
     }
   });
 
-  test("covers recursive public HTML, every real blog post, Drive Commander, and all marketing renderers", () => {
+  test("covers recursive public HTML, every real blog post, all marketing renderers, and retired Drive Commander routes", () => {
     const names = pages.map((p) => p.name);
     for (const page of walkPublicHtml(PUBLIC_DIR)) {
       expect(names).toContain(page.name);
     }
-    for (const file of readdirSync(PUBLIC_DIR).filter((f) => /^llms.*\.txt$/.test(f))) {
-      expect(names).toContain(`/${file}`);
-    }
+    expect(publicLlms.map((p) => p.name)).toEqual(["/llms-full.txt", "/llms.txt"]);
     expect(BLOG_POSTS.length).toBeGreaterThan(1);
     for (const post of BLOG_POSTS) {
       expect(names).toContain(`/blog/${post.slug}`);
     }
     expect(names).not.toContain("/blog/post (renderer)");
     expect(names).not.toContain("/blog/fault (renderer)");
+    // Retired verbatim /drive-commander/* routes are excluded from sitemap and redirected to clean-room pages.
+    const sitemapXml = buildSitemapXml("https://factorylm.com", "2026-12-13", BLOG_POSTS, FAULT_CODES);
+    expect(sitemapXml).not.toContain("/drive-commander");
+    const serverSrc = readFileSync(join(SRC_DIR, "server.ts"), "utf-8");
+    expect(serverSrc).not.toContain("drive-commander-renderer");
     for (const slug of PACK_MODELS) {
-      expect(names).toContain(`/drive-commander/${slug}`);
-    }
-    // Every Drive Commander landing, fault, and parameter URL in the sitemap is rendered + scanned.
-    const dcLocs = driveCommanderSitemapLocs();
-    expect(dcLocs.some((l) => l.includes("/faults/"))).toBe(true);
-    expect(dcLocs.some((l) => l.includes("/parameters/"))).toBe(true);
-    for (const loc of dcLocs) {
-      expect(names, `Drive Commander page ${loc} is not scanned`).toContain(loc);
+      const target = driveCommanderRedirectTarget(`/drive-commander/${slug}`);
+      expect(target.startsWith("/"), slug).toBe(true);
+      expect(target, slug).not.toContain("/drive-commander");
     }
     // Every blog fault-code page is rendered from real data + scanned.
     expect(FAULT_CODES.length).toBeGreaterThan(1);
     for (const fc of FAULT_CODES) {
       expect(names, `fault-code page /blog/${fc.slug} is not scanned`).toContain(`/blog/${fc.slug}`);
     }
-    expect(names).toContain("/drive-commander/powerflex-525");
     expect(names).toContain("/legal/dpa");
     expect(names).toContain("/terms");
     expect(names).toContain("/printsense");
@@ -490,7 +467,6 @@ describe("public marketing copy — don't-say list and no published prices", () 
     expect(names).toContain("/feature/cmms-integration");
     expect(names).toContain("/feature/voice-vision");
     expect(names).toContain("lib/blog-renderer.ts");
-    expect(names).toContain("lib/drive-commander-renderer.ts");
     expect(names).toContain("lib/feature-renderer.ts");
     expect(names).toContain("routes/printsense.ts");
     expect(names).toContain("/blog (renderer)");
@@ -534,24 +510,23 @@ describe("public marketing copy — don't-say list and no published prices", () 
     expect(claimHits(page.name, page.html).some((h) => h.includes("any dollar amount"))).toBe(true);
   });
 
-  test("planted $197/yr in a Drive Commander remedy step fails the rendered fault detail scan", () => {
-    const pack = PACK_MODELS.map((slug) => getPack(slug)!).find((p) => p.faultEntries.length > 0);
-    expect(pack, "no Drive Commander pack has cited fault entries").toBeDefined();
-    const fault = listFaults(pack!).find((f) => getFaultEntry(pack!, f.key) !== null)!;
-    expect(fault).toBeDefined();
-    const entry = getFaultEntry(pack!, fault.key)!;
-    const name = `/drive-commander/${pack!.modelSlug}/faults/${fault.display}`;
-    const clean = buildDriveDetailPages(pack!).find((p) => p.name === name)!;
-    expect(claimHits(name, clean.html)).toEqual([]);
-    expect(clean.html).toContain(entry.remedy_steps[0]!);
-    const mutatedPack: DrivePackDisplay = {
-      ...pack!,
-      faultEntries: pack!.faultEntries.map((e) =>
-        e === entry ? { ...e, remedy_steps: [...e.remedy_steps, "Pro unlock: $197/yr"] } : e,
-      ),
-    };
-    const page = buildDriveDetailPages(mutatedPack).find((p) => p.name === name)!;
-    expect(claimHits(name, page.html).some((h) => h.includes("any dollar amount"))).toBe(true);
+  test("retired /drive-commander/* routes redirect to clean-room destinations instead of rendering OEM prose", () => {
+    expect(driveCommanderRedirectTarget("/drive-commander")).toBe("/equipment");
+    expect(driveCommanderRedirectTarget("/drive-commander/powerflex-525/faults/F007")).toBe(
+      "/powerflex-525-fault-codes",
+    );
+    expect(driveCommanderRedirectTarget("/drive-commander/powerflex-525/parameters/C125")).toBe(
+      "/parameters/powerflex-525",
+    );
+    expect(driveCommanderRedirectTarget("/drive-commander/powerflex-40/faults/F004")).toBe(
+      "/powerflex-40-fault-codes",
+    );
+    expect(driveCommanderRedirectTarget("/drive-commander/siemens-g120/faults/F30001")).toBe(
+      "/siemens-sinamics-g120-fault-codes",
+    );
+    expect(driveCommanderRedirectTarget("/drive-commander/siemens-g120/parameters/p0210")).toBe(
+      "/parameters/siemens-sinamics-g120",
+    );
   });
 
   test("a planted pilot / lifetime-credit offer is caught on any legacy surface; contact copy passes", () => {

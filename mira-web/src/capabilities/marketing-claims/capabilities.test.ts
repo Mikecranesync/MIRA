@@ -97,14 +97,24 @@ describe("capabilities.json schema", () => {
 describe("generated artifacts stay in lockstep with capabilities.json", () => {
   const data = loadCapabilities();
 
-  test("public/llms.txt matches generateLlmsTxt()", () => {
-    const committed = readFileSync(join(PUBLIC, "llms.txt"), "utf-8");
-    expect(committed).toBe(generateLlmsTxt(data));
-  });
+  test("public/llms.txt and public/llms-full.txt stay synced with marketing-next fallbacks (no stale Oct 2026 copy)", () => {
+    const marketingNextSite = join(import.meta.dir, "../../factorylm-ui/marketing-next/site");
+    const committedSummary = readFileSync(join(PUBLIC, "llms.txt"), "utf-8");
+    const committedFull = readFileSync(join(PUBLIC, "llms-full.txt"), "utf-8");
+    const canonicalFull = readFileSync(join(marketingNextSite, "llms-full.txt"), "utf-8");
+    const committedRobots = readFileSync(join(PUBLIC, "robots.txt"), "utf-8");
+    const canonicalRobots = readFileSync(join(marketingNextSite, "robots.txt"), "utf-8");
 
-  test("public/llms-full.txt matches generateLlmsFullTxt()", () => {
-    const committed = readFileSync(join(PUBLIC, "llms-full.txt"), "utf-8");
-    expect(committed).toBe(generateLlmsFullTxt(data));
+    expect(committedFull).toBe(canonicalFull);
+    expect(committedRobots).toBe(canonicalRobots);
+    for (const body of [committedSummary, committedFull]) {
+      expect(body).toContain("general industrial maintenance AI assistant");
+      expect(body).not.toContain("No dollar prices are published");
+      expect(body).not.toContain("factorylm.com/cmms");
+      expect(body).not.toMatch(/\$\d/);
+      expect(body).not.toContain("mira_offline_packs.db");
+    }
+    expect(committedSummary).not.toContain("approved offline OEM pack SQLite databases");
   });
 
   test("homepage JSON-LD matches generateJsonLd()", () => {

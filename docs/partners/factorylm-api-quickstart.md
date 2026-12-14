@@ -42,17 +42,8 @@ Fault and spec lookups take `q` and accept `manufacturer`, `series`, and `code` 
 - HTTP 401 means the bearer key is missing, invalid, or disabled. The three endpoints share a limit of 60 requests per 60 seconds per tenant and key in each Hub process. Use `X-RateLimit-Limit` and `X-RateLimit-Remaining` to pace requests. After HTTP 429, wait the number of seconds in `Retry-After` before retrying.
 - Surface any `safety_notice` alongside the result. HTTP 403 with `refusal.code: "unsafe_request"` means the safety guard declined the lookup. Stop the lookup flow and surface the refusal. Confirm the equipment model and manual revision before relying on a crosswalk.
 
-## Connect a local MCP client
+## Hosted Partner API & MCP access
 
-Use the external tool profile for a local MCP process. From a MIRA checkout, create a Python 3.12 environment and install `mira-mcp/requirements.txt`. Have your administrator supply an approved offline OEM pack SQLite file. Choose a separate writable file in an existing local directory for MCP runtime state. [MCP profiles](../../mira-mcp/mcp_profile.py)
+External partners and integrators MUST access FactoryLM's OEM fault, specification, and crosswalk catalog through the **hosted Partner API** endpoints above (`/api/v1/faults`, `/api/v1/specs`, `/api/v1/crosswalk`) using a tenant Bearer key, or through the **upcoming hosted MCP endpoint (`/api/v1/mcp/`)** once enabled for your tenant.
 
-Configure your MCP client to launch this command from `mira-mcp/` with the environment's Python interpreter.
-
-```sh
-MIRA_MCP_PROFILE=external_readonly \
-MIRA_OEM_PACK_DB=/path/to/approved/mira_offline_packs.db \
-MIRA_DB_PATH=/path/to/local/mira-mcp-runtime.db \
-python -c 'from server import mcp; mcp.run(transport="stdio")'
-```
-
-The stdio process exposes `lookup_oem_fault`, `lookup_oem_spec`, and `swap_equipment_crosswalk` through the external MCP allowlist. These tools read the configured offline pack file. The `MCP_REST_API_KEY` startup message refers to the separate legacy HTTP server. The HTTP examples above use the Hub catalog and its tenant bearer key. [MCP server](../../mira-mcp/server.py)
+FactoryLM does **not** distribute raw offline OEM pack SQLite databases to external partners. Local stdio MCP execution (such as `mira-mcp/server.py` with a local offline pack database) is reserved strictly for internal FactoryLM operations and authorized offline plant-floor deployments under an applicable deployment agreement. Contact your MIRA administrator or `mike@factorylm.com` to request hosted API credentials or hosted MCP early access.

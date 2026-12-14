@@ -122,7 +122,7 @@
       "applicable_drive_models": [
         "GS20"
       ],
-      "manual_title": "AutomationDirect GS20 Official OEM Manual",
+      "manual_title": "AutomationDirect GS20 manufacturer publication",
       "publication": "AUTOMATIONDIRECT_GS20",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -160,7 +160,7 @@
       "applicable_drive_models": [
         "DURApulse GS3"
       ],
-      "manual_title": "AutomationDirect DURApulse GS3 Official OEM Manual",
+      "manual_title": "AutomationDirect DURApulse GS3 manufacturer publication",
       "publication": "AUTOMATIONDIRECT_GS3",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -198,7 +198,7 @@
       "applicable_drive_models": [
         "DURApulse GS4"
       ],
-      "manual_title": "AutomationDirect DURApulse GS4 Official OEM Manual",
+      "manual_title": "AutomationDirect DURApulse GS4 manufacturer publication",
       "publication": "AUTOMATIONDIRECT_GS4",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -236,7 +236,7 @@
       "applicable_drive_models": [
         "GS30"
       ],
-      "manual_title": "AutomationDirect GS30 Official OEM Manual",
+      "manual_title": "AutomationDirect GS30 manufacturer publication",
       "publication": "AUTOMATIONDIRECT_HVAC_DRIVES",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -274,7 +274,7 @@
       "applicable_drive_models": [
         "Demag crane/hoist equipment manual (no specific model recorded in the source CSV row)"
       ],
-      "manual_title": "Demag Demag crane/hoist equipment manual (no specific model recorded in the source CSV row) Official OEM Manual",
+      "manual_title": "Demag crane/hoist equipment manual (no specific model recorded in the source CSV row) manufacturer publication",
       "publication": "DEMAG_OTHER",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -292,7 +292,7 @@
       "gold_path": null,
       "generator": null,
       "candidate_dir": "candidates",
-      "pack_trust_status": "trusted",
+      "pack_trust_status": "quarantined",
       "known_residuals": [],
       "oem_catalog": {
         "visibility": "public_oem",
@@ -302,7 +302,10 @@
       "approval": {
         "approved_by": "mike@factorylm.com",
         "approved_at": "2026-12-12T22:18:00+00:00",
-        "note": "Owner-approved public OEM catalog revision for /api/v1 and MIRA Quickstart (2026-12-12)."
+        "revoked_at": "2026-12-13T19:30:00Z",
+        "revoked_by": "mike@factorylm.com",
+        "revocation_reason": "Unknown crane/hoist model ('no specific model recorded') quarantined pending verified OEM manual and PE safety sign-off",
+        "note": "QUARANTINED & REVOKED (2026-12-13): Original approval superseded pending verified Demag model identity and PE safety sign-off."
       }
     },
     {
@@ -312,7 +315,7 @@
       "applicable_drive_models": [
         "RX3i"
       ],
-      "manual_title": "Emerson RX3i Official OEM Manual",
+      "manual_title": "Emerson RX3i manufacturer publication",
       "publication": "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -350,7 +353,7 @@
       "applicable_drive_models": [
         "VersaMax"
       ],
-      "manual_title": "Emerson VersaMax Official OEM Manual",
+      "manual_title": "Emerson VersaMax manufacturer publication",
       "publication": "EMERSON_VERSAMAX_MODULAR_IO_DATASHEET",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -388,7 +391,7 @@
       "applicable_drive_models": [
         "MultiControl Analog Interface"
       ],
-      "manual_title": "Interroll MultiControl Analog Interface Official OEM Manual",
+      "manual_title": "Interroll MultiControl Analog Interface manufacturer publication",
       "publication": "INTERROLL_MULTICONTROL",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -426,7 +429,7 @@
       "applicable_drive_models": [
         "Impulse G+ Mini"
       ],
-      "manual_title": "Magnetek Impulse G+ Mini Official OEM Manual",
+      "manual_title": "Magnetek Impulse G+ Mini manufacturer publication",
       "publication": "MAGNETEK_IMPULSE_G_MINI",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -464,7 +467,7 @@
       "applicable_drive_models": [
         "Altivar-ATV320"
       ],
-      "manual_title": "Schneider Electric Altivar-ATV320 Official OEM Manual",
+      "manual_title": "Schneider Electric Altivar-ATV320 manufacturer publication",
       "publication": "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -502,7 +505,7 @@
       "applicable_drive_models": [
         "MOVITRAC LTE-B"
       ],
-      "manual_title": "SEW-EURODRIVE MOVITRAC LTE-B Official OEM Manual",
+      "manual_title": "SEW-EURODRIVE MOVITRAC LTE-B manufacturer publication",
       "publication": "SEW_MOVITRAC_LTE_B",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -540,7 +543,7 @@
       "applicable_drive_models": [
         "SIMATIC-HMI-Comfort-Panels"
       ],
-      "manual_title": "Siemens SIMATIC-HMI-Comfort-Panels Official OEM Manual",
+      "manual_title": "Siemens SIMATIC-HMI-Comfort-Panels manufacturer publication",
       "publication": "SIEMENS_SIMATIC_HMI_COMFORT_PANELS",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -578,7 +581,7 @@
       "applicable_drive_models": [
         "SINAMICS-G120C"
       ],
-      "manual_title": "Siemens SINAMICS-G120C Official OEM Manual",
+      "manual_title": "Siemens SINAMICS-G120C manufacturer publication",
       "publication": "SIEMENS_SINAMICS_G120C_LIST",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -616,7 +619,7 @@
       "applicable_drive_models": [
         "SINAMICS-G120-CU240"
       ],
-      "manual_title": "Siemens SINAMICS-G120-CU240 Official OEM Manual",
+      "manual_title": "Siemens SINAMICS-G120-CU240 manufacturer publication",
       "publication": "SIEMENS_SINAMICS_G120_CU240",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -654,7 +657,7 @@
       "applicable_drive_models": [
         "VQ1000-FPG"
       ],
-      "manual_title": "SMC VQ1000-FPG Official OEM Manual",
+      "manual_title": "SMC VQ1000-FPG manufacturer publication",
       "publication": "SMC_VQ1000_2000_DOUBLE_CHECK_BLOCK",
       "revision": "compiled-2026-12",
       "revision_date": null,
@@ -692,7 +695,7 @@
       "applicable_drive_models": [
         "750-8202"
       ],
-      "manual_title": "WAGO 750-8202 Official OEM Manual",
+      "manual_title": "WAGO 750-8202 manufacturer publication",
       "publication": "WAGO_750_8202",
       "revision": "compiled-2026-12",
       "revision_date": null,
