@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync compiled public ALLDATA OEM packs from SQLite into Neon Postgres (migrations 121-122).
+"""Sync compiled public ALLDATA OEM packs from SQLite into Neon Postgres (migrations 121-123).
 
 Reads `mira_offline_packs.db` inside a single read-only SQLite transaction (F2),
 enforces a strict public-OEM publication boundary that strips/blocks any
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import runpy
@@ -60,6 +61,44 @@ TENANT_EXPORT_DENY_MARKERS = (
 ALLOWED_INVENTORY_KEYS = frozenset(
     {"doc_ids", "min_manifests", "min_items", "min_concepts", "min_mappings", "min_items_by_doc"}
 )
+MAX_FACTS_DEPTH = 4
+MAX_FACTS_KEYS = 40
+MAX_FACTS_KEY_LENGTH = 64
+MAX_FACTS_LIST_LENGTH = 25
+MAX_FACTS_STRING_LENGTH = 200
+FORBIDDEN_PROSE_KEYS = frozenset(
+    {
+        "body",
+        "excerpt",
+        "verbatim_excerpt",
+        "raw_text",
+        "prose",
+        "source_excerpt",
+        "target_excerpt",
+        "raw_body",
+        "full_text",
+        "source_file",
+        "file_path",
+        "pdf_path",
+        "local_path",
+        "source_path",
+        "host_path",
+        "disk_path",
+        "absolute_path",
+    }
+)
+FORBIDDEN_PROSE_COMPACT_KEYS = frozenset(k.replace("_", "") for k in FORBIDDEN_PROSE_KEYS)
+PROTO_POLLUTION_KEYS = frozenset(
+    {"__proto__", "constructor", "prototype", "tostring", "valueof", "hasownproperty"}
+)
+_ACRONYM_SPLIT_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_TO_SNAKE_RE = re.compile(r"([a-z0-9])([A-Z])")
+_KEY_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_WS_RE = re.compile(r"\s+")
+_HOST_PATH_RE = re.compile(
+    r"""(?:^|[\s"'(=:\[{])(?:/(?:Users|home|tmp|private|var|opt|etc|root|Volumes|content/drive)/|[A-Za-z]:[/\\]|file://)""",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -77,6 +116,98 @@ def _canonical_sha(raw: Any) -> str:
 
 def _canonical_tier(raw: Any) -> str:
     return str(raw or "").strip().lower()
+
+
+def _strip_nul(text: str) -> str:
+    return text.replace("\x00", "")
+
+
+def _normalize_fact_key(key: str) -> str:
+    cleaned = _strip_nul(key).strip()
+    split_acronyms = _ACRONYM_SPLIT_RE.sub(r"\1_\2", cleaned)
+    split_camel = _CAMEL_TO_SNAKE_RE.sub(r"\1_\2", split_acronyms)
+    return _KEY_NON_ALNUM_RE.sub("_", split_camel.lower()).strip("_")
+
+
+def _is_forbidden_fact_key(key: str) -> bool:
+    cleaned = _strip_nul(key).strip()
+    if not cleaned or len(cleaned) > MAX_FACTS_KEY_LENGTH:
+        return True
+    if cleaned.lower() in PROTO_POLLUTION_KEYS:
+        return True
+    normalized = _normalize_fact_key(cleaned)
+    if not normalized or normalized in PROTO_POLLUTION_KEYS:
+        return True
+    if normalized in FORBIDDEN_PROSE_KEYS:
+        return True
+    return normalized.replace("_", "") in FORBIDDEN_PROSE_COMPACT_KEYS
+
+
+def _reject_non_finite_json(token: str) -> Any:
+    raise ValueError(f"Non-finite JSON constant in structured_facts: {token}")
+
+
+def _sanitize_fact_value(value: Any, depth: int) -> tuple[bool, Any]:
+    if value is None or isinstance(value, bool):
+        return True, value
+    if isinstance(value, int):
+        return True, value
+    if isinstance(value, float):
+        return (True, value) if math.isfinite(value) else (False, None)
+    if isinstance(value, str):
+        collapsed = _WS_RE.sub(" ", _strip_nul(value)).strip()
+        if _HOST_PATH_RE.search(collapsed):
+            return False, None
+        return True, collapsed[:MAX_FACTS_STRING_LENGTH]
+    if depth >= MAX_FACTS_DEPTH:
+        return False, None
+    if isinstance(value, list):
+        out_list: list[Any] = []
+        for elem in value:
+            if len(out_list) >= MAX_FACTS_LIST_LENGTH:
+                break
+            ok, sanitized = _sanitize_fact_value(elem, depth + 1)
+            if ok:
+                out_list.append(sanitized)
+        return True, out_list
+    if isinstance(value, dict):
+        out_dict: dict[str, Any] = {}
+        for k, v in value.items():
+            if len(out_dict) >= MAX_FACTS_KEYS:
+                break
+            if not isinstance(k, str) or _is_forbidden_fact_key(k):
+                continue
+            ok, sanitized = _sanitize_fact_value(v, depth + 1)
+            if ok:
+                out_dict[_strip_nul(k).strip()] = sanitized
+        return True, out_dict
+    return False, None
+
+
+def sanitize_clean_room_facts(raw: Any) -> dict[str, Any]:
+    """Strip forbidden OEM prose/path keys, host path values, and NUL bytes; cap sizes."""
+    if raw is None:
+        return {}
+    parsed: Any = raw
+    if isinstance(raw, str):
+        trimmed = _strip_nul(raw).strip()
+        if not trimmed:
+            return {}
+        try:
+            parsed = json.loads(trimmed, parse_constant=_reject_non_finite_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid structured_facts JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("structured_facts must be a JSON object")
+    _, sanitized = _sanitize_fact_value(parsed, 0)
+    return sanitized if isinstance(sanitized, dict) else {}
+
+
+def _canonical_structured_facts(raw: Any) -> str:
+    sanitized = sanitize_clean_room_facts(raw)
+    if not sanitized:
+        return "{}"
+    return json.dumps(sanitized, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def is_public_oem_manifest(manifest: tuple[Any, ...]) -> bool:
@@ -220,6 +351,7 @@ def filter_public_oem_snapshot(
                 str(item[10] or ""),
                 _canonical_tier(item[11]),
                 str(item[12] or ""),
+                _canonical_structured_facts(item[13] if len(item) > 13 else None),
             )
         )
 
@@ -275,7 +407,8 @@ def compute_extraction_digests(snapshot: PackSnapshot) -> dict[str, str]:
     items_by_doc: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
     item_content_by_id: dict[int, tuple[Any, ...]] = {}
     for item in snapshot.items:
-        canonical_item = (
+        structured_facts_json = _canonical_structured_facts(item[13] if len(item) > 13 else None)
+        base_canonical_item: tuple[Any, ...] = (
             str(item[2]),
             str(item[3]),
             str(item[4]),
@@ -287,6 +420,13 @@ def compute_extraction_digests(snapshot: PackSnapshot) -> dict[str, str]:
             str(item[10]),
             _canonical_tier(item[11]),
             str(item[12]),
+        )
+        # Preserve exact v1 extraction digests when structured_facts is absent/empty,
+        # while binding non-empty v2 structured_facts into extraction_sha256.
+        canonical_item = (
+            (*base_canonical_item, structured_facts_json)
+            if structured_facts_json != "{}"
+            else base_canonical_item
         )
         items_by_doc[str(item[1])].append(canonical_item)
         item_content_by_id[int(item[0])] = canonical_item
@@ -389,6 +529,20 @@ def load_sqlite_snapshot(sqlite_path: Path) -> PackSnapshot:
                 "FROM pack_manifests ORDER BY doc_id"
             ).fetchall()
         ]
+        item_columns = {
+            str(col[1]).strip().lower()
+            for col in cur.execute("PRAGMA table_info(pack_items)").fetchall()
+        }
+        has_structured_facts = "structured_facts" in item_columns
+        item_select_sql = (
+            "SELECT id, doc_id, manufacturer, series, kind, code, title, body, "
+            "pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts "
+            "FROM pack_items ORDER BY id"
+            if has_structured_facts
+            else "SELECT id, doc_id, manufacturer, series, kind, code, title, body, "
+            "pdf_page, printed_page, excerpt, provenance_tier, concepts "
+            "FROM pack_items ORDER BY id"
+        )
         items = [
             (
                 int(r[0]),
@@ -404,12 +558,9 @@ def load_sqlite_snapshot(sqlite_path: Path) -> PackSnapshot:
                 str(r[10] or ""),
                 _canonical_tier(r[11]),
                 str(r[12] or ""),
+                _canonical_structured_facts(r[13] if has_structured_facts else None),
             )
-            for r in cur.execute(
-                "SELECT id, doc_id, manufacturer, series, kind, code, title, body, "
-                "pdf_page, printed_page, excerpt, provenance_tier, concepts "
-                "FROM pack_items ORDER BY id"
-            ).fetchall()
+            for r in cur.execute(item_select_sql).fetchall()
         ]
         concepts = [
             (str(r[0] or "").strip(), str(r[1] or "").strip(), str(r[2] or "").strip())
@@ -787,6 +938,7 @@ def sync_snapshot_to_postgres(
             str(i[10]),
             _canonical_tier(i[11]),
             str(i[12]),
+            _canonical_structured_facts(i[13] if len(i) > 13 else None),
         )
         for i in snapshot.items
     ]
@@ -874,10 +1026,12 @@ def sync_snapshot_to_postgres(
                         """
                         INSERT INTO oem_pack_items
                             (id, doc_id, manufacturer, series, kind, code, title, body,
-                             pdf_page, printed_page, excerpt, provenance_tier, concepts)
+                             pdf_page, printed_page, excerpt, provenance_tier, concepts,
+                             structured_facts)
                         VALUES %s
                         """,
                         canonical_items,
+                        template="(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)",
                         page_size=500,
                     )
 
@@ -936,9 +1090,11 @@ def sync_snapshot_to_postgres(
         conn.close()
 
     eligibility = count_approval_eligible_rows(snapshot)
+    items_with_structured_facts = sum(1 for item in canonical_items if item[13] != "{}")
     return {
         "manifests": len(snapshot.manifests),
         "items": len(snapshot.items),
+        "items_with_structured_facts": items_with_structured_facts,
         "concepts": len(snapshot.concepts),
         "mappings": len(snapshot.mappings),
         "build_generation": source_generation,
@@ -1280,9 +1436,15 @@ def main(argv: list[str] | None = None) -> int:
         print("Requested build_generation does not match SQLite pack metadata", file=sys.stderr)
         return 1
     eligibility = count_approval_eligible_rows(snapshot)
+    items_with_structured_facts = sum(
+        1
+        for item in snapshot.items
+        if _canonical_structured_facts(item[13] if len(item) > 13 else None) != "{}"
+    )
     counts = {
         "manifests": len(snapshot.manifests),
         "items": len(snapshot.items),
+        "items_with_structured_facts": items_with_structured_facts,
         "concepts": len(snapshot.concepts),
         "mappings": len(snapshot.mappings),
         "build_generation": build_gen,

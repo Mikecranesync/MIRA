@@ -1,0 +1,716 @@
+openapi: 3.1.0
+info:
+  title: FactoryLM Partner Knowledge API & Hosted MCP
+  version: 1.0.0
+  summary: Read-only, clean-room OEM fault, specification, and cross-vendor crosswalk APIs plus Streamable-HTTP MCP.
+  description: >
+    Read-only HTTPS endpoints for looking up extraction-bound, owner-approved OEM
+    fault codes, technical specifications/parameters, clean-room `structured_facts`,
+    and canonical Rosetta Stone crosswalks. Verbatim OEM prose (`body`, `excerpt`)
+    and host filesystem paths are stripped by construction. Every request passes
+    deterministic industrial safety screening (`mira-safety-guard`) on each
+    supplied field individually and joined before querying the database, and
+    returns the canonical trademark non-affiliation and LOTO `advisory`.
+  contact:
+    name: FactoryLM
+    email: mike@factorylm.com
+    url: https://factorylm.com
+servers:
+  - url: https://app.factorylm.com
+    description: FactoryLM Production Hub
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/faults:
+    get:
+      operationId: lookupPartnerFaults
+      summary: Look up cite-verified OEM fault codes
+      description: >
+        Searches owner-approved OEM fault entries (`kind = fault`) using full-text
+        search and exact code matching. Runs `mira-safety-guard` prior to DB query.
+      parameters:
+        - $ref: "#/components/parameters/QueryParam"
+        - $ref: "#/components/parameters/ManufacturerParam"
+        - $ref: "#/components/parameters/SeriesParam"
+        - $ref: "#/components/parameters/CodeParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: 'Grounded lookup result (status "ok" or "not_found")'
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartnerItemLookupResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SafetyRefusal"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/CatalogUnavailable"
+
+  /api/v1/specs:
+    get:
+      operationId: lookupPartnerSpecs
+      summary: Look up cite-verified OEM specifications, parameters, and safety cautions
+      description: >
+        Searches owner-approved OEM specification, parameter, and safety caution
+        entries (`kind IN (spec, parameter, safety_caution)`).
+      parameters:
+        - $ref: "#/components/parameters/QueryParam"
+        - $ref: "#/components/parameters/ManufacturerParam"
+        - $ref: "#/components/parameters/SeriesParam"
+        - $ref: "#/components/parameters/CodeParam"
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: 'Grounded lookup result (status "ok" or "not_found")'
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartnerItemLookupResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SafetyRefusal"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/CatalogUnavailable"
+
+  /api/v1/crosswalk:
+    get:
+      operationId: lookupPartnerCrosswalk
+      summary: Look up cross-vendor OEM fault and parameter crosswalks
+      description: >
+        Maps equivalent fault codes and commissioning parameters between approved
+        OEM equipment series using canonical Rosetta Stone concepts. Requires at
+        least one of `concept`, `q`, or `code`. When both `concept` and `q` are
+        supplied, `concept` governs lookup; `code` strictly filters matching
+        source or target codes (including comma/slash-separated multi-code
+        entries) and composes with `concept` or `q`.
+      parameters:
+        - name: concept
+          in: query
+          required: false
+          description: Exact canonical Rosetta Stone concept ID (e.g. `fault:overcurrent`).
+          schema:
+            type: string
+            maxLength: 256
+        - name: q
+          in: query
+          required: false
+          description: Search text, fault code, or parameter code (required if `concept` and `code` are omitted).
+          schema:
+            type: string
+            maxLength: 256
+        - $ref: "#/components/parameters/CodeParam"
+        - name: from_series
+          in: query
+          required: false
+          description: Source equipment series/model filter (canonical aliases and strict range bounds supported).
+          schema:
+            type: string
+            maxLength: 256
+        - name: to_series
+          in: query
+          required: false
+          description: Target equipment series/model filter (canonical aliases and strict range bounds supported).
+          schema:
+            type: string
+            maxLength: 256
+        - $ref: "#/components/parameters/LimitParam"
+      responses:
+        "200":
+          description: 'Grounded crosswalk pairs (status "ok" or "not_found")'
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PartnerCrosswalkLookupResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SafetyRefusal"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          $ref: "#/components/responses/CatalogUnavailable"
+
+  /api/v1/mcp/:
+    post:
+      operationId: invokeHostedMcp
+      summary: Stateless Streamable-HTTP JSON-RPC 2.0 MCP endpoint
+      description: >
+        Hosted read-only Model Context Protocol server (`protocolVersion: 2025-03-26`,
+        `serverInfo.name: factorylm-knowledge-mcp`). Shares tenant Bearer auth,
+        60 req/min burst rate limits, and 50/day or 1,000/day quotas with
+        `/api/v1/{faults,specs,crosswalk}` (including handshake/list calls).
+        Enforces a 64 KiB maximum request body size (`413 Payload Too Large`).
+        Exposes strictly 3 read-only tools: `lookup_oem_fault`, `lookup_oem_spec`,
+        and `swap_equipment_crosswalk`, with full WS2 `structured_facts` and
+        multi-code `code` parity with the REST API. The trailing slash on
+        `/api/v1/mcp/` is required because Hub runs with Next.js
+        `trailingSlash: true` (bare `/api/v1/mcp` returns HTTP 308 redirect,
+        which can strip `Authorization` headers or drop POST bodies on strict
+        HTTP clients).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JsonRpcRequest"
+      responses:
+        "200":
+          description: JSON-RPC 2.0 success or error response
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JsonRpcResponse"
+        "202":
+          description: Accepted JSON-RPC notification (e.g., `notifications/initialized`)
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+        "400":
+          description: JSON-RPC parse error (`-32700`) or invalid request (`-32600`)
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/Cache-Control"
+            X-RateLimit-Limit:
+              $ref: "#/components/headers/X-RateLimit-Limit"
+            X-RateLimit-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Remaining"
+            X-RateLimit-Daily-Limit:
+              $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+            X-RateLimit-Daily-Remaining:
+              $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JsonRpcResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    get:
+      operationId: hostedMcpGetNotAllowed
+      summary: Unsupported HTTP method (stateless Streamable HTTP uses POST)
+      security: []
+      responses:
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    delete:
+      operationId: hostedMcpDeleteNotAllowed
+      summary: Unsupported HTTP method (stateless Streamable HTTP has no server session)
+      security: []
+      responses:
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    put:
+      operationId: hostedMcpPutNotAllowed
+      summary: Unsupported HTTP method (stateless Streamable HTTP uses POST)
+      security: []
+      responses:
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+    patch:
+      operationId: hostedMcpPatchNotAllowed
+      summary: Unsupported HTTP method (stateless Streamable HTTP uses POST)
+      security: []
+      responses:
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: flm_pk_<64-hex>
+      description: Tenant-scoped FactoryLM Partner API key stored as SHA-256 hash in `i3x_api_keys`.
+
+  parameters:
+    QueryParam:
+      name: q
+      in: query
+      required: true
+      description: Non-empty search query (fault symptom, code, parameter, or specification keyword).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 256
+    ManufacturerParam:
+      name: manufacturer
+      in: query
+      required: false
+      description: OEM manufacturer filter (canonical vendor aliases supported, e.g. Allen-Bradley / Rockwell Automation).
+      schema:
+        type: string
+        maxLength: 256
+    SeriesParam:
+      name: series
+      in: query
+      required: false
+      description: Equipment series/model filter (canonical aliases and strict range bounds supported, e.g. PF4 / PowerFlex 4, PSTB142 / PST(B)30...1050).
+      schema:
+        type: string
+        maxLength: 256
+    CodeParam:
+      name: code
+      in: query
+      required: false
+      description: Exact fault or parameter code filter (on `/api/v1/crosswalk`, matches single or comma/slash-separated multi-code entries on source or target and may be used alone or combined with `concept`/`q`).
+      schema:
+        type: string
+        maxLength: 256
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      description: Result count limit (defaults to 10, capped at 25).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 25
+        default: 10
+
+  headers:
+    Cache-Control:
+      description: Disables response caching for tenant-authenticated partner lookups (`no-store`).
+      schema:
+        type: string
+        example: no-store
+    X-RateLimit-Limit:
+      description: Per-minute burst allowance (`60` requests per 60 seconds per tenant and key).
+      schema:
+        type: integer
+        example: 60
+    X-RateLimit-Remaining:
+      description: Remaining requests in the current 60-second burst window.
+      schema:
+        type: integer
+        example: 59
+    X-RateLimit-Daily-Limit:
+      description: Daily quota allowance (`50` for `trial-50-per-day`, `1000` for `founding-api-499`).
+      schema:
+        type: integer
+        example: 1000
+    X-RateLimit-Daily-Remaining:
+      description: Remaining requests in the current 24-hour sliding window.
+      schema:
+        type: integer
+        example: 999
+    Retry-After:
+      description: Seconds to wait before retrying after HTTP 429.
+      schema:
+        type: integer
+        example: 60
+    WWW-Authenticate:
+      description: Bearer authentication challenge returned on HTTP 401.
+      schema:
+        type: string
+        example: 'Bearer realm="FactoryLM"'
+    Allow:
+      description: Permitted HTTP methods on `/api/v1/mcp/`.
+      schema:
+        type: string
+        example: POST
+
+  responses:
+    InvalidRequest:
+      description: Missing required parameter, invalid limit, or malformed term
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: string
+                enum: [invalid_request]
+    Unauthorized:
+      description: 'Missing, invalid, or revoked Bearer API key (WWW-Authenticate Bearer realm="FactoryLM")'
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        WWW-Authenticate:
+          $ref: "#/components/headers/WWW-Authenticate"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: string
+                enum: [unauthorized]
+    SafetyRefusal:
+      description: Deterministic safety guard BLOCK refusal (zero catalog queries executed)
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, items, refusal, safety_notice, advisory]
+            properties:
+              status:
+                type: string
+                enum: [not_found]
+              items:
+                type: array
+                maxItems: 0
+                items: {}
+              refusal:
+                type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [unsafe_request]
+              safety_notice:
+                $ref: "#/components/schemas/SafetyVerdict"
+              advisory:
+                type: string
+    MethodNotAllowed:
+      description: "Method Not Allowed (Allow: POST)"
+      headers:
+        Allow:
+          $ref: "#/components/headers/Allow"
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message]
+            properties:
+              error:
+                type: string
+                enum: [method_not_allowed]
+              message:
+                type: string
+    PayloadTooLarge:
+      description: Request body exceeded the 64 KiB maximum size limit on `POST /api/v1/mcp/`
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message]
+            properties:
+              error:
+                type: string
+                enum: [payload_too_large]
+              message:
+                type: string
+    RateLimited:
+      description: Per-minute burst limit (60/min) or daily quota (50/day trial or 1,000/day paid) exceeded
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        Retry-After:
+          $ref: "#/components/headers/Retry-After"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: string
+                enum: [rate_limited, daily_quota_exceeded]
+    CatalogUnavailable:
+      description: Transient upstream catalog error
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/Cache-Control"
+        X-RateLimit-Limit:
+          $ref: "#/components/headers/X-RateLimit-Limit"
+        X-RateLimit-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Remaining"
+        X-RateLimit-Daily-Limit:
+          $ref: "#/components/headers/X-RateLimit-Daily-Limit"
+        X-RateLimit-Daily-Remaining:
+          $ref: "#/components/headers/X-RateLimit-Daily-Remaining"
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, status, catalogAvailable, items, advisory]
+            properties:
+              error:
+                type: string
+                enum: [catalog_unavailable]
+              status:
+                type: string
+                enum: [not_found]
+              catalogAvailable:
+                type: boolean
+                enum: [false]
+              items:
+                type: array
+                maxItems: 0
+                items: {}
+              safety_notice:
+                $ref: "#/components/schemas/SafetyVerdict"
+              advisory:
+                type: string
+
+  schemas:
+    SafetyVerdict:
+      type: object
+      required: [action, hazard_class, standard_ref, message, matched_rules]
+      properties:
+        action:
+          type: string
+          enum: [ALLOW, WARN, BLOCK]
+        hazard_class:
+          type: [string, "null"]
+        standard_ref:
+          type: [string, "null"]
+        message:
+          type: string
+        matched_rules:
+          type: array
+          items:
+            type: string
+
+    PartnerItem:
+      type: object
+      additionalProperties: false
+      required:
+        - doc_id
+        - manufacturer
+        - series
+        - kind
+        - code
+        - title
+        - pdf_page
+        - printed_page
+        - pdf_sha256
+        - provenance_tier
+        - trust_tier
+        - source_url
+        - source_title
+        - source_publication
+        - source_revision
+        - structured_facts
+      properties:
+        doc_id: { type: string }
+        manufacturer: { type: string }
+        series: { type: string }
+        kind: { type: string }
+        code: { type: string }
+        title: { type: string }
+        pdf_page: { type: string }
+        printed_page: { type: [string, "null"] }
+        pdf_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        provenance_tier: { type: string }
+        trust_tier: { type: string }
+        source_url: { type: string, format: uri }
+        source_title: { type: string }
+        source_publication: { type: string }
+        source_revision: { type: string }
+        structured_facts:
+          type: object
+          description: >
+            Clean-room structured technical facts extracted from the approved OEM
+            pack (numeric ratings, units, parameter bounds, reset modes, etc.).
+            Forbidden verbatim prose keys (`body`, `excerpt`, `raw_text`, `prose`)
+            and local host filesystem paths are stripped recursively.
+          additionalProperties: true
+
+    PartnerCrosswalkPair:
+      type: object
+      additionalProperties: false
+      required: [concept_id, kind, label, source, target]
+      properties:
+        concept_id: { type: string }
+        kind: { type: string }
+        label: { type: string }
+        source:
+          $ref: "#/components/schemas/PartnerItem"
+        target:
+          $ref: "#/components/schemas/PartnerItem"
+
+    PartnerItemLookupResponse:
+      type: object
+      required: [status, catalogAvailable, items, advisory]
+      properties:
+        status:
+          type: string
+          enum: [ok, not_found]
+        catalogAvailable:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PartnerItem"
+        safety_notice:
+          $ref: "#/components/schemas/SafetyVerdict"
+        advisory:
+          type: string
+
+    PartnerCrosswalkLookupResponse:
+      type: object
+      required: [status, catalogAvailable, items, advisory]
+      properties:
+        status:
+          type: string
+          enum: [ok, not_found]
+        catalogAvailable:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PartnerCrosswalkPair"
+        safety_notice:
+          $ref: "#/components/schemas/SafetyVerdict"
+        advisory:
+          type: string
+
+    JsonRpcRequest:
+      type: object
+      required: [jsonrpc, method]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ["2.0"]
+        id:
+          oneOf:
+            - type: string
+            - type: integer
+            - type: "null"
+        method:
+          type: string
+          enum:
+            - initialize
+            - notifications/initialized
+            - ping
+            - tools/list
+            - tools/call
+        params:
+          type: object
+
+    JsonRpcResponse:
+      type: object
+      required: [jsonrpc, id]
+      properties:
+        jsonrpc:
+          type: string
+          enum: ["2.0"]
+        id:
+          oneOf:
+            - type: string
+            - type: integer
+            - type: "null"
+        result:
+          type: object
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: integer }
+            message: { type: string }

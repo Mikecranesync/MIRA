@@ -857,6 +857,178 @@ def test_retained_evidence_and_mapping_targets_survive_publication(
         check()
 
 
+def _make_v2_sample_db(path: Path, *, structured_facts: str = '{"trip_pct": 200}') -> Path:
+    db = _make_sample_db(path)
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE pack_items ADD COLUMN structured_facts TEXT DEFAULT '{}'")
+        conn.execute("UPDATE pack_items SET structured_facts = ? WHERE id = 1", (structured_facts,))
+    return db
+
+
+def test_v2_structured_facts_load_sanitize_digest_and_sync(tmp_path: Path) -> None:
+    """V2 structured_facts sync cleanly, sanitize forbidden prose keys, and bind extraction_sha256."""
+    v1_snap = sync_mod.load_sqlite_snapshot(_make_sample_db(tmp_path / "v1.db"))
+    v2_empty_snap = sync_mod.load_sqlite_snapshot(
+        _make_v2_sample_db(tmp_path / "v2_empty.db", structured_facts="{}")
+    )
+    # Empty structured_facts preserves exact v1 extraction digest (no approval churn on legacy packs).
+    assert (
+        sync_mod.compute_extraction_digests(v1_snap)["MAGNETEK_G_MINI"]
+        == sync_mod.compute_extraction_digests(v2_empty_snap)["MAGNETEK_G_MINI"]
+    )
+
+    raw_facts = json.dumps(
+        {
+            "fault_class": "overcurrent",
+            "trip_pct": 200,
+            "body": "forbidden body",
+            "excerpt": "forbidden excerpt",
+            "verbatim_excerpt": "forbidden verbatim",
+            "raw_text": "forbidden raw",
+            "prose": "forbidden prose",
+            "nested": {"reset_mode": "manual", "verbatimExcerpt": "strip nested"},
+            "long_note": "a" * 300,
+        }
+    )
+    v2_db = _set_build_generation(
+        _make_v2_sample_db(tmp_path / "v2.db", structured_facts=raw_facts),
+        "5",
+    )
+    v2_snap = sync_mod.load_sqlite_snapshot(v2_db)
+    loaded_facts = json.loads(v2_snap.items[0][13])
+    assert loaded_facts["fault_class"] == "overcurrent"
+    assert loaded_facts["trip_pct"] == 200
+    assert loaded_facts["nested"] == {"reset_mode": "manual"}
+    assert len(loaded_facts["long_note"]) == sync_mod.MAX_FACTS_STRING_LENGTH
+    for forbidden in ("body", "excerpt", "verbatim_excerpt", "raw_text", "prose"):
+        assert forbidden not in loaded_facts
+
+    # Non-empty structured_facts MUST bind into extraction_sha256.
+    assert (
+        sync_mod.compute_extraction_digests(v2_snap)["MAGNETEK_G_MINI"]
+        != sync_mod.compute_extraction_digests(v1_snap)["MAGNETEK_G_MINI"]
+    )
+
+    # Modifying structured_facts changes extraction_sha256 and invalidates prior approval.
+    v2_modified = replace(
+        v2_snap,
+        items=[
+            (*v2_snap.items[0][:13], json.dumps({"fault_class": "overcurrent", "trip_pct": 250}))
+        ],
+    )
+    assert (
+        sync_mod.compute_extraction_digests(v2_snap)["MAGNETEK_G_MINI"]
+        != sync_mod.compute_extraction_digests(v2_modified)["MAGNETEK_G_MINI"]
+    )
+
+    # Sync passes structured_facts with ::jsonb template and reports count.
+    captured: list[tuple[str, list[tuple], str | None]] = []
+
+    def capture_values(cur, sql: str, rows, **kwargs) -> None:
+        captured.append((sql, list(rows), kwargs.get("template")))
+        store.execute_values(cur, sql, rows, **kwargs)
+
+    store = _GenerationStore()
+    receipt = sync_mod.sync_snapshot_to_postgres(
+        v2_snap,
+        "postgres://unused",
+        registry=_catalog_registry(v2_snap),
+        expected_inventory=sync_mod.ExpectedInventory(),
+        connect_fn=lambda _dsn: store,
+        execute_values_fn=capture_values,
+    )
+    assert receipt["items_with_structured_facts"] == 1
+    item_inserts = [entry for entry in captured if "INSERT INTO oem_pack_items" in entry[0]]
+    assert len(item_inserts) == 1
+    insert_sql, insert_rows, insert_template = item_inserts[0]
+    assert "structured_facts" in insert_sql
+    assert insert_template and "%s::jsonb" in insert_template
+    assert json.loads(insert_rows[0][13])["fault_class"] == "overcurrent"
+
+
+def test_v2_malformed_structured_facts_fails_closed(tmp_path: Path) -> None:
+    bad_json_db = _make_v2_sample_db(tmp_path / "bad.db", structured_facts="{not json")
+    with pytest.raises(ValueError, match="Invalid structured_facts JSON"):
+        sync_mod.load_sqlite_snapshot(bad_json_db)
+
+    non_obj_db = _make_v2_sample_db(tmp_path / "arr.db", structured_facts='["not", "an", "object"]')
+    with pytest.raises(ValueError, match="must be a JSON object"):
+        sync_mod.load_sqlite_snapshot(non_obj_db)
+
+    nan_db = _make_v2_sample_db(tmp_path / "nan.db", structured_facts='{"trip_pct": NaN}')
+    with pytest.raises(ValueError, match="Non-finite JSON constant"):
+        sync_mod.load_sqlite_snapshot(nan_db)
+
+    inf_db = _make_v2_sample_db(tmp_path / "inf.db", structured_facts='{"trip_pct": Infinity}')
+    with pytest.raises(ValueError, match="Non-finite JSON constant"):
+        sync_mod.load_sqlite_snapshot(inf_db)
+
+
+def test_v2_sanitizer_blocks_host_paths_key_bypasses_and_nul_bytes() -> None:
+    """P0-1, P0-2, P2-2: strip host paths, path keys, obfuscated prose keys, and NUL bytes."""
+    raw = {
+        "rated_v": "480\x00V",
+        "source_file": "/Users/charlienode/manual.pdf",
+        "file_path": "/tmp/a.pdf",
+        "pdf_path": "C:\\Users\\tech\\drive.pdf",
+        "local_path": "/home/ops/drive.pdf",
+        "source_path": "/private/tmp/a.db",
+        "host_path": "/opt/mira/x.pdf",
+        "disk_path": "/Volumes/Disk/m.pdf",
+        "absolute_path": "/etc/passwd",
+        # Host paths smuggled inside arbitrary keys and lists
+        "note_users": "copied from /Users/mike/gs20.pdf",
+        "note_tmp": "/tmp/pack.pdf",
+        "note_home": "/home/runner/pack.pdf",
+        "note_win": "C:\\Users\\admin\\vfd.pdf",
+        "note_win_slash": "C:/Users/x/vfd.pdf",
+        "note_colon_unix": "path:/Users/x/manual.pdf",
+        "note_colab": "/content/drive/MyDrive/x/pack.db",
+        "note_uri": "file:///Users/mike/gs20.pdf",
+        "terminal_pin": "X2:14",
+        "public_doc_url": "https://example.com/manual.pdf",
+        # Obfuscated prose/path key bypass variants
+        "raw__text": "double underscore",
+        "verbatim__excerpt": "double underscore verbatim",
+        "raw_-text": "mixed separators",
+        "raw.text": "dot separator",
+        "RAWText": "uppercase acronym",
+        "PDFPath": "/Users/leak.pdf",
+        "raw\x00_text": "nul split",
+        "Constructor": "proto",
+        "toString": "proto",
+        "refs": [
+            "Table 4-1",
+            "/Users/mike/leak.pdf",
+            "/tmp/leak.pdf",
+            "C:\\Users\\leak\\a.pdf",
+            "C:/Users/x",
+            "path:/Users/x",
+            "/content/drive/MyDrive/x",
+            "file:///etc/hosts",
+            "480V\x00 3ph",
+        ],
+        "nested_list": [
+            {
+                "keep": 1,
+                "raw__text": "nested bypass",
+                "verbatim__excerpt": "nested verbatim",
+                "raw.text": "nested dot",
+                "RAWText": "nested acronym",
+                "local__path": "/tmp/nested.pdf",
+            }
+        ],
+    }
+    sanitized = sync_mod.sanitize_clean_room_facts(raw)
+    assert sanitized == {
+        "rated_v": "480V",
+        "terminal_pin": "X2:14",
+        "public_doc_url": "https://example.com/manual.pdf",
+        "refs": ["Table 4-1", "480V 3ph"],
+        "nested_list": [{"keep": 1}],
+    }
+
+
 def test_real_registry_demag_other_revocation_satisfies_revoke_doc() -> None:
     """Verify the shipped sources.json quarantines/revokes DEMAG_OTHER cleanly for --revoke-doc."""
     registry = sync_mod._load_canonical_registry()

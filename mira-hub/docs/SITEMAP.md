@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **71** (12 dynamic) |
-| API routes | **219** (90 dynamic) |
+| API routes | **220** (90 dynamic) |
 
 ## Pages (71)
 
@@ -89,7 +89,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (219)
+## API routes (220)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -299,6 +299,7 @@
 | `/api/user/preferences` | static | `api/user/preferences/route.ts` |
 | `/api/v1/crosswalk` | static | `api/v1/crosswalk/route.ts` |
 | `/api/v1/faults` | static | `api/v1/faults/route.ts` |
+| `/api/v1/mcp` | static | `api/v1/mcp/route.ts` |
 | `/api/v1/specs` | static | `api/v1/specs/route.ts` |
 | `/api/version` | static | `api/version/route.ts` |
 | `/api/visual/evidence/[id]/regions` | dynamic | `api/visual/evidence/[id]/regions/route.ts` |

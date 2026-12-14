@@ -27,6 +27,7 @@ MIRA is not just a PDF chatbot. A technician can ask general industrial maintena
 
 - Individual maintenance technicians: free personal MIRA workspace at https://app.factorylm.com/signup/ with a verified work email, no trial deadline, and no credit card.
 - Plants and multi-plant teams: team workspaces, guided rollout, and optional integrations arranged with FactoryLM via https://factorylm.com/demo (or self-serve team checkout at https://factorylm.com/pricing when enabled).
+- Developers and AI agents: read-only clean-room Partner API (`GET /api/v1/faults`, `GET /api/v1/specs`, `GET /api/v1/crosswalk`) and hosted Streamable-HTTP MCP server (`POST /api/v1/mcp/`, JSON-RPC 2.0, `protocolVersion: 2025-03-26`) on `https://app.factorylm.com`, protected by tenant Bearer keys, deterministic `mira-safety-guard` screening, and per-tenant burst/daily quotas. Hosted MCP exposes strictly three read-only tools (`lookup_oem_fault`, `lookup_oem_spec`, `swap_equipment_crosswalk`) with zero write or CMMS mutation tools. See https://github.com/Mikecranesync/MIRA/blob/main/docs/developer/FACTORYLM_API_AND_MCP_QUICKSTART.md and https://github.com/Mikecranesync/MIRA/blob/main/docs/developer/factorylm-partner-api-v1.openapi.yaml.
 
 ## Verified OEM equipment guides (initial 5 drives)
 

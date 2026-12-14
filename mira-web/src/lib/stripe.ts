@@ -109,10 +109,15 @@ export async function createDirectCheckoutSession(plan: MiraCheckoutPlan): Promi
   const stripe = getStripe();
   const base = BASE_URL();
 
+  const planMetadata: Record<string, string> =
+    plan === "partner-api"
+      ? { mira_plan: plan, product: "partner-api" }
+      : { mira_plan: plan };
+
   // Accounts V2 (new Stripe accounts) rejects customerless Checkout in test mode.
   // Pre-create an anonymous customer so Stripe collects email+card on its hosted page.
   const customer = await stripe.customers.create({
-    metadata: { source: "pricing_page_direct", mira_plan: plan },
+    metadata: { source: "pricing_page_direct", ...planMetadata },
   });
 
   const session = await stripe.checkout.sessions.create({
@@ -122,8 +127,8 @@ export async function createDirectCheckoutSession(plan: MiraCheckoutPlan): Promi
     success_url: checkoutSuccessUrl(plan),
     cancel_url: `${base}/pricing?checkout=cancelled`,
     allow_promotion_codes: true,
-    metadata: { mira_plan: plan },
-    subscription_data: { metadata: { mira_plan: plan } },
+    metadata: planMetadata,
+    subscription_data: { metadata: planMetadata },
   });
 
   if (!session.url) throw new Error("Stripe session created without URL");

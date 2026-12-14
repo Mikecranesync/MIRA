@@ -12,12 +12,16 @@
 
 ## FactoryLM Fault & Parts API and MCP server (for developers & AI agents)
 
-- Read-only HTTPS API on `https://app.factorylm.com` (tenant Bearer authentication, `Cache-Control: no-store`, deterministic `mira-safety-guard` interlocks before catalog queries):
+- Read-only HTTPS API on `https://app.factorylm.com` (tenant Bearer authentication, `Cache-Control: no-store`, deterministic `mira-safety-guard` interlocks before catalog queries, clean-room structured citations without verbatim OEM prose):
   - `GET /api/v1/faults?q=<query>` — source-cited OEM fault-code lookups with `pdf_page`, `printed_page`, `pdf_sha256`, and official `source_url`.
   - `GET /api/v1/specs?q=<query>` — source-cited OEM specifications, parameters, and safety cautions.
   - `GET /api/v1/crosswalk?concept=<concept_id>` — cross-vendor OEM parameter and fault-code crosswalks citing both source and target manuals.
+  - `POST /api/v1/mcp/` — hosted read-only Streamable-HTTP MCP server (JSON-RPC 2.0, `protocolVersion: 2025-03-26`, `serverInfo.name: factorylm-knowledge-mcp`) exposing strictly `lookup_oem_fault`, `lookup_oem_spec`, and `swap_equipment_crosswalk` under the same tenant Bearer auth, safety guard, and rate/daily quotas.
 - Local read-only MCP server (`MIRA_MCP_PROFILE=external_readonly`, stdio transport) exposing `lookup_oem_fault`, `lookup_oem_spec`, and `swap_equipment_crosswalk` over approved offline OEM pack SQLite databases.
-- Quickstart documentation: https://github.com/Mikecranesync/MIRA/blob/main/docs/partners/factorylm-api-quickstart.md
+- Quickstart & OpenAPI 3.1 documentation:
+  - https://github.com/Mikecranesync/MIRA/blob/main/docs/developer/FACTORYLM_API_AND_MCP_QUICKSTART.md
+  - https://github.com/Mikecranesync/MIRA/blob/main/docs/developer/factorylm-partner-api-v1.openapi.yaml
+  - https://github.com/Mikecranesync/MIRA/blob/main/docs/partners/factorylm-api-quickstart.md
 
 ## What is planned or separately scoped (not standalone web capabilities today)
 

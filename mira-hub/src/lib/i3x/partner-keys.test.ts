@@ -8,6 +8,7 @@ import {
   mintPartnerKey,
   parseCliArgs,
   revokePartnerKey,
+  revokeTenantPartnerKeys,
   runPartnerKeyCli,
   type PartnerKeySummary,
   type Queryable,
@@ -219,6 +220,48 @@ describe("partner-keys: dry-run default and mutations", () => {
     await expect(
       revokePartnerKey(db, { keyId: KEY_ID, apply: true }),
     ).rejects.toThrow(/Partner key not found/);
+  });
+
+  it("revokeTenantPartnerKeys defaults to dry-run and idempotently revokes only the target tenant's active keys on apply", async () => {
+    const db = createMockDb(async () => ({
+      rows: [
+        {
+          id: KEY_ID,
+          tenant_id: TENANT_ID,
+          label: "founding-api-499",
+          enabled: false,
+          created_at: CREATED_AT,
+        },
+      ],
+      rowCount: 1,
+    }));
+
+    const dry = await revokeTenantPartnerKeys(db, { tenantId: TENANT_ID });
+    expect(dry).toEqual({
+      applied: false,
+      tenantId: TENANT_ID,
+      revokedCount: 0,
+      records: [],
+    });
+    expect(db.query).not.toHaveBeenCalled();
+
+    const first = await revokeTenantPartnerKeys(db, { tenantId: TENANT_ID, apply: true });
+    expect(first.applied).toBe(true);
+    expect(first.revokedCount).toBe(1);
+    expect(first.records[0]?.enabled).toBe(false);
+    expect(String(db.query.mock.calls[0][0])).toContain("WHERE tenant_id = $1");
+    expect(String(db.query.mock.calls[0][0])).toContain("AND enabled = true");
+    expect(db.query.mock.calls[0][1]).toEqual([TENANT_ID]);
+
+    // Second invocation when already revoked returns revokedCount=0 cleanly
+    db.query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    const second = await revokeTenantPartnerKeys(db, { tenantId: TENANT_ID, apply: true });
+    expect(second).toEqual({
+      applied: true,
+      tenantId: TENANT_ID,
+      revokedCount: 0,
+      records: [],
+    });
   });
 });
 

@@ -208,3 +208,184 @@ describe("approved citation metadata", () => {
     });
   });
 });
+
+describe("unified v2 equipment identity & clean-room structured_facts parity", () => {
+  it("sanitizes structured_facts on OemPackItem and omits forbidden prose keys", async () => {
+    const { db } = mockDb([
+      row({
+        structured_facts: {
+          fault_class: "external_fault",
+          reset_mode: "manual",
+          body: "forbidden body prose",
+          excerpt: "forbidden excerpt",
+          verbatim_excerpt: "forbidden verbatim",
+          raw_text: "forbidden raw",
+          prose: "forbidden prose",
+        },
+      }),
+    ]);
+    const results = await lookupOemPackItems(db, "GS10 EF", { requirePublicSource: true });
+    expect(results).toHaveLength(1);
+    expect(results[0].structured_facts).toEqual({
+      fault_class: "external_fault",
+      reset_mode: "manual",
+    });
+    const ref = oemPackItemToApprovedReference(results[0])!;
+    expect(ref.chunk.content).toContain("Structured facts:");
+    expect(ref.chunk.content).toContain("external_fault");
+    expect(ref.chunk.content).not.toContain("forbidden");
+  });
+
+  it("expands canonical manufacturer aliases and fails closed on wildcard-only manufacturer input", async () => {
+    const { db, query } = mockDb([
+      row({
+        id: 77,
+        doc_id: "ROCKWELL_PF525",
+        manufacturer: "Rockwell Automation",
+        series: "PowerFlex 525",
+        code: "F004",
+      }),
+    ]);
+    const results = await lookupOemPackItems(db, "PF525 F004", {
+      manufacturer: "Allen-Bradley",
+      approvedOnly: true,
+    });
+    expect(results.map((item) => item.id)).toEqual([77]);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("ESCAPE '\\'");
+    expect(params).toContainEqual(expect.arrayContaining(["rockwell automation", "allen-bradley"]));
+    const refs = [...new Set([...sql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+    expect(refs).toEqual(params.map((_, i) => i + 1));
+
+    const wildcardMock = mockDb([row()]);
+    await expect(lookupOemPackItems(wildcardMock.db, "GS10 EF", { manufacturer: "%%%" }))
+      .resolves.toEqual([]);
+    expect(wildcardMock.query).not.toHaveBeenCalled();
+  });
+
+  it("handles Altivar-ATV320, CU240E_2, MultiControl AI/BI, and PST(B)30...1050 bounds without model substitution", async () => {
+    const atvDb = mockDb([
+      row({ id: 10, manufacturer: "Schneider Electric", series: "Altivar Machine ATV320", code: "OCF" }),
+      row({ id: 11, manufacturer: "Schneider Electric", series: "Altivar Machine ATV340", code: "OCF" }),
+    ]);
+    const atv = await lookupOemPackItems(atvDb.db, "Altivar-ATV320 OCF", { approvedOnly: true });
+    expect(atv.map((item) => item.id)).toEqual([10]);
+
+    const cuDb = mockDb([
+      row({ id: 20, manufacturer: "Siemens", series: "SINAMICS G120 CU240E-2", code: "F30011" }),
+      row({ id: 21, manufacturer: "Siemens", series: "SINAMICS G120 CU240B-2", code: "F30011" }),
+    ]);
+    const cu = await lookupOemPackItems(cuDb.db, "CU240E_2 F30011", { approvedOnly: true });
+    expect(cu.map((item) => item.id)).toEqual([20]);
+
+    const mcDb = mockDb([
+      row({ id: 30, manufacturer: "Interroll", series: "Interroll MultiControl AI/BI", code: "E01" }),
+      row({ id: 31, manufacturer: "Interroll", series: "Interroll MultiControl CI", code: "E01" }),
+    ]);
+    const mc = await lookupOemPackItems(mcDb.db, "MultiControl BI E01", { approvedOnly: true });
+    expect(mc.map((item) => item.id)).toEqual([30]);
+
+    const pstInRangeDb = mockDb([
+      row({ id: 40, manufacturer: "ABB", series: "PST(B)30...1050", code: "F01" }),
+    ]);
+    const pstOk = await lookupOemPackItems(pstInRangeDb.db, "PSTB142 F01", { approvedOnly: true });
+    expect(pstOk.map((item) => item.id)).toEqual([40]);
+
+    const pstOutRangeDb = mockDb([
+      row({ id: 40, manufacturer: "ABB", series: "PST(B)30...1050", code: "F01" }),
+    ]);
+    const pstBad = await lookupOemPackItems(pstOutRangeDb.db, "PSTB2000 F01", { approvedOnly: true });
+    expect(pstBad).toEqual([]);
+  });
+
+  it("preserves multi-model ambiguity guard on GS10-20 vs PST(B)30...1050 and avoids false range extraction (P1-1)", async () => {
+    expect(extractEquipmentModelHints("GS10-20 vs PST(B)30...1050")).toEqual(
+      expect.arrayContaining(["GS10-20", "PST(B)30...1050"]),
+    );
+    const ambigDb = mockDb([row({ series: "PST(B)30...1050" })]);
+    await expect(lookupOemPackItems(ambigDb.db, "GS10-20 vs PST(B)30...1050 F01")).resolves.toEqual([]);
+    expect(ambigDb.query).not.toHaveBeenCalled();
+
+    expect(extractEquipmentModelHints("What does drive 10-20 fault mean?")).toEqual([]);
+  });
+
+  it("prevents series override on conflicting manufacturer, checks manifest_manufacturer, and over-fetches SQL limit (P1-3)", async () => {
+    const db = mockDb([
+      row({
+        id: 80,
+        manufacturer: "Yaskawa",
+        manifest_manufacturer: "Yaskawa",
+        series: "A1000 Delta-Wye Starter",
+        code: "OC",
+      }),
+      row({
+        id: 81,
+        manufacturer: "",
+        manifest_manufacturer: "Delta Electronics",
+        series: "A1000",
+        code: "OC",
+      }),
+    ]);
+    const res = await lookupOemPackItems(db.db, "A1000 OC", {
+      manufacturer: "Delta",
+      approvedOnly: true,
+      limit: 2,
+    });
+    expect(res.map((item) => item.id)).toEqual([81]);
+    const [sql, params] = db.query.mock.calls[0];
+    expect(sql).toContain("COALESCE(p.manufacturer, '') AS manifest_manufacturer");
+    expect(params.at(-1)).toBe(8); // over-fetched limit * 4
+  });
+
+  it("achieves full Hub/Partner series parity for CU240E 2, PST 30, Unicode ellipsis, generic ranges, and bare/multi-unit CU (P1-4)", async () => {
+    const cuSpacedDb = mockDb([
+      row({ id: 90, manufacturer: "Siemens", series: "CU240E-2", code: "F30011" }),
+      row({ id: 91, manufacturer: "Siemens", series: "G120 Control Units CU240B-2 / CU240E-2", code: "F30011" }),
+      row({ id: 92, manufacturer: "Siemens", series: "SINAMICS G120 CU240B-2", code: "F30011" }),
+    ]);
+    const g120Cu = await lookupOemPackItems(cuSpacedDb.db, "G120 CU240E 2 F30011", { approvedOnly: true });
+    expect(g120Cu.map((item) => item.id)).toEqual([90, 91]);
+
+    const unicodePstDb = mockDb([
+      row({ id: 93, manufacturer: "ABB", series: "PST(B)30\u20261050", code: "F01" }),
+    ]);
+    const pstSpaced = await lookupOemPackItems(unicodePstDb.db, "PST 30 F01", { approvedOnly: true });
+    expect(pstSpaced.map((item) => item.id)).toEqual([93]);
+
+    const genericRangeDb = mockDb([
+      row({ id: 94, manufacturer: "ABB", series: "PSE18...370", code: "F01" }),
+    ]);
+    const pseOk = await lookupOemPackItems(genericRangeDb.db, "PSE 142 F01", { approvedOnly: true });
+    expect(pseOk.map((item) => item.id)).toEqual([94]);
+    const pseOut = await lookupOemPackItems(genericRangeDb.db, "PSE500 F01", { approvedOnly: true });
+    expect(pseOut).toEqual([]);
+
+    const pstDashParenDb = mockDb([
+      row({ id: 95, manufacturer: "ABB", series: "PST(B)30-1050", code: "F01" }),
+    ]);
+    const pstDashOk = await lookupOemPackItems(pstDashParenDb.db, "PSTB142 F01", { approvedOnly: true });
+    expect(pstDashOk.map((item) => item.id)).toEqual([95]);
+  });
+
+  it.each<[string, string, string[]]>([
+    ["ACS580 F001", "ABB ACS580", ["ACS880-01", "ACS550-01", "ACS355-03"]],
+    ["ATV320 OCF", "Altivar Machine ATV320", ["ATV340-01", "ATV630-07"]],
+    ["Micro820 F001", "Micro820", ["Micro850-20"]],
+    ["PSTB142 F01", "PST(B)30-1050", ["PSTB2000-600", "PST30-600"]],
+  ])(
+    "never lets range recall match bare hyphenated sibling catalog models for %s (R2-P0-1)",
+    async (question, exact, forbiddenSiblings) => {
+      const siblingRows = forbiddenSiblings.map((series, idx) => row({ id: idx + 1, series }));
+      const exactRow = row({ id: 100, series: exact });
+      const { db, query } = mockDb([...siblingRows, exactRow]);
+      const res = await lookupOemPackItems(db, question, { approvedOnly: true, limit: 10 });
+      expect(res.map((item) => item.id)).toEqual([100]);
+      // Verify the SQL regex itself rejects every bare hyphenated sibling before LIMIT.
+      const sqlRegex = new RegExp(String(query.mock.calls[0][1][1]), "i");
+      for (const sibling of forbiddenSiblings) {
+        expect(sqlRegex.test(sibling)).toBe(false);
+      }
+      expect(sqlRegex.test(exact)).toBe(true);
+    },
+  );
+});

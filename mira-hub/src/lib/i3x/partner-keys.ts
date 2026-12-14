@@ -44,6 +44,13 @@ export interface RevokePartnerKeyResult {
   record: PartnerKeySummary | null;
 }
 
+export interface RevokeTenantPartnerKeysResult {
+  applied: boolean;
+  tenantId: string;
+  revokedCount: number;
+  records: PartnerKeySummary[];
+}
+
 export function isValidUuid(value: string): boolean {
   return UUID_RE.test(value);
 }
@@ -220,6 +227,51 @@ export async function revokePartnerKey(
     keyId: record.id,
     tenantId: record.tenant_id,
     record,
+  };
+}
+
+/**
+ * Idempotently revoke all active `i3x_api_keys` scoped strictly to a single tenant
+ * (e.g. on subscription cancellation or unpaid expiry). Never modifies other tenants.
+ * Defaults to dry-run (`apply = false`), performing zero DB mutations unless `apply: true`.
+ */
+export async function revokeTenantPartnerKeys(
+  db: Queryable | null,
+  opts: {
+    tenantId: string;
+    apply?: boolean;
+  },
+): Promise<RevokeTenantPartnerKeysResult> {
+  assertValidUuid(opts.tenantId, "tenant_id");
+  const apply = opts.apply === true;
+
+  if (!apply) {
+    return {
+      applied: false,
+      tenantId: opts.tenantId,
+      revokedCount: 0,
+      records: [],
+    };
+  }
+
+  if (!db) {
+    throw new Error("Database connection is required when --apply is set.");
+  }
+
+  const result = await db.query<PartnerKeySummary>(
+    `UPDATE i3x_api_keys
+        SET enabled = false
+      WHERE tenant_id = $1
+        AND enabled = true
+      RETURNING id, tenant_id, label, enabled, created_at`,
+    [opts.tenantId],
+  );
+
+  return {
+    applied: true,
+    tenantId: opts.tenantId,
+    revokedCount: result.rows.length,
+    records: result.rows,
   };
 }
 

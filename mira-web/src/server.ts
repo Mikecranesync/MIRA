@@ -126,6 +126,12 @@ import {
   defaultBillingDeps,
 } from "./capabilities/billing-status.js";
 import { handleSpecialProductCheckout } from "./capabilities/stripe-product-routing.js";
+import {
+  defaultPartnerKeyRevocationDeps,
+  handleSubscriptionDeletedWebhook,
+  handleSubscriptionUpdatedWebhook,
+  isBoundPartnerApiSubscription,
+} from "./capabilities/partner-key-revocation.js";
 import { ensureDCProTenant } from "./lib/dc-pro-activation.js";
 import {
   activateHubUserByEmail,
@@ -1475,10 +1481,22 @@ app.post("/api/stripe/webhook", async (c) => {
       break;
     }
 
-    // Failed / recovered payments: record billing_status + audit row. Access is
-    // NOT changed here — Stripe's retry schedule is the grace period and its
-    // final `customer.subscription.deleted` below already downgrades the tenant.
-    case "customer.subscription.updated":
+    // Subscription updates: isolate standalone partner-api and drive-commander-pro
+    // subscriptions from Hub billing_status, and revoke partner API keys on
+    // terminal states (canceled / unpaid / incomplete_expired).
+    case "customer.subscription.updated": {
+      const outcome = await handleSubscriptionUpdatedWebhook(event, {
+        isBoundPartnerApiSubscription,
+        findTenantByStripeCustomerId,
+        applyBillingSignal,
+        billingDeps: defaultBillingDeps,
+        revocationDeps: defaultPartnerKeyRevocationDeps,
+      });
+      console.log("[stripe-webhook] Subscription updated:", outcome);
+      break;
+    }
+
+    // Failed / recovered invoice payments: record billing_status + audit row.
     case "invoice.payment_failed":
     case "invoice.paid":
     case "invoice.payment_succeeded": {
@@ -1491,78 +1509,18 @@ app.post("/api/stripe/webhook", async (c) => {
     }
 
     case "customer.subscription.deleted": {
-      const sub = event.data.object;
-      const tenantId = sub.metadata?.tenant_id;
-      let churnedTenantEmail: string | null = null;
-      if (tenantId) {
-        await updateTenantTier(tenantId, "churned");
-        const t = await findTenantById(tenantId);
-        churnedTenantEmail = t?.email ?? null;
-        console.log("[stripe-webhook] Tenant churned:", tenantId);
-        void recordAuditEvent({
-          tenantId,
-          actorType: "system",
-          actorId: "stripe.webhook",
-          action: "tenant.churned",
-          resource: sub.id,
-        });
-      } else {
-        // Fallback: look up by customer ID
-        const customerId = typeof sub.customer === "string"
-          ? sub.customer
-          : sub.customer?.id || "";
-        if (customerId) {
-          const tenant = await findTenantByStripeCustomerId(customerId);
-          if (tenant) {
-            await updateTenantTier(tenant.id, "churned");
-            churnedTenantEmail = tenant.email;
-            console.log("[stripe-webhook] Tenant churned (by customer):", tenant.id);
-            void recordAuditEvent({
-              tenantId: tenant.id,
-              actorType: "system",
-              actorId: "stripe.webhook",
-              action: "tenant.churned",
-              resource: sub.id,
-              metadata: { matched_via: "customer_id" },
-            });
-          }
-        }
-      }
-      // Mirror churn into mira-hub so middleware redirects them to /upgrade.
-      if (churnedTenantEmail) {
-        try {
-          const result = await expireHubUserByEmail(churnedTenantEmail);
-          console.log(
-            "[stripe-webhook] Hub user expired: matched=%d email=%s",
-            result.matched,
-            churnedTenantEmail,
-          );
-          if (result.matched > 0) {
-            await markHubProvisioningDoneByEmail(churnedTenantEmail, "expire");
-          } else {
-            await recordPendingHubProvisioning({
-              stripeEventId: event.id,
-              email: churnedTenantEmail,
-              tenantId: tenantId ?? null,
-              kind: "expire",
-              lastError: "hub_user_not_found",
-            });
-          }
-        } catch (err) {
-          console.error("[stripe-webhook] Hub user expiry failed:", err);
-          try {
-            await recordPendingHubProvisioning({
-              stripeEventId: event.id,
-              email: churnedTenantEmail,
-              tenantId: tenantId ?? null,
-              kind: "expire",
-              lastError: err instanceof Error ? err.message : String(err),
-            });
-          } catch (queueErr) {
-            console.error("[stripe-webhook] Failed to queue Hub retry:", queueErr);
-          }
-        }
-      }
+      const outcome = await handleSubscriptionDeletedWebhook(event, {
+        isBoundPartnerApiSubscription,
+        findTenantById,
+        findTenantByStripeCustomerId,
+        updateTenantTier,
+        recordAuditEvent,
+        expireHubUserByEmail,
+        markHubProvisioningDoneByEmail,
+        recordPendingHubProvisioning,
+        revocationDeps: defaultPartnerKeyRevocationDeps,
+      });
+      console.log("[stripe-webhook] Subscription deleted:", outcome);
       break;
     }
   }

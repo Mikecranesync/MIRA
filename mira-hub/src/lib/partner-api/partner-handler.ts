@@ -4,16 +4,27 @@ import {
 } from "@/lib/partner-api/catalog";
 import { hashKey, parseBearer, resolveI3xKey } from "@/lib/i3x/auth";
 import { consumeRateLimit } from "@/lib/ip-rate-limit";
-import { evaluate } from "../../../../packages/mira-safety-guard/ts/index";
+import { evaluate, type Verdict } from "../../../../packages/mira-safety-guard/ts/index";
 
-const REQUEST_LIMIT = 60;
-const WINDOW_MS = 60_000;
+export const REQUEST_LIMIT = 60;
+export const WINDOW_MS = 60_000;
 export const TRIAL_DAILY_LIMIT = 50;
 export const PAID_DAILY_LIMIT = 1_000;
 export const DAILY_WINDOW_MS = 24 * 60 * 60 * 1_000;
-const DEFAULT_RESULT_LIMIT = 10;
-const MAX_RESULT_LIMIT = 25;
-const MAX_TERM_LENGTH = 256;
+export const DEFAULT_RESULT_LIMIT = 10;
+export const MAX_RESULT_LIMIT = 25;
+export const MAX_TERM_LENGTH = 256;
+
+/**
+ * Canonical external clean-room legal + safety advisory (mirrors
+ * `mira-mcp/oem_pack_store.py::EXTERNAL_ADVISORY`). Included on every
+ * `/api/v1/{faults,specs,crosswalk,mcp}` response.
+ */
+export const EXTERNAL_ADVISORY =
+  "Structured technical facts extracted from public OEM documentation for " +
+  "interoperability; FactoryLM is not affiliated with or endorsed by the OEM. " +
+  "Confirm the exact equipment model and manual revision before acting, and " +
+  "follow your site lockout/tagout (LOTO) and zero-energy verification procedure.";
 
 type LookupKind = "faults" | "specs" | "crosswalk";
 
@@ -24,10 +35,30 @@ export function dailyLimitForLabel(label: string | null | undefined): number {
     : PAID_DAILY_LIMIT;
 }
 
-export async function handlePartnerLookup(
+export interface PartnerAuthSuccess {
+  ok: true;
+  tenantId: string;
+  label: string | null;
+  headers: Headers;
+}
+
+export interface PartnerAuthFailure {
+  ok: false;
+  response: Response;
+}
+
+export type PartnerAuthResult = PartnerAuthSuccess | PartnerAuthFailure;
+
+/**
+ * Shared Bearer authentication, tenant resolution, per-minute burst rate limit,
+ * and daily quota metering for every `/api/v1/*` partner route (REST + hosted MCP).
+ *
+ * Returns `Cache-Control: no-store` and `X-RateLimit-*` headers on the returned
+ * `Headers` instance, or an early 401/429 `Response` when rejected.
+ */
+export async function authenticateAndMeterPartnerRequest(
   request: Request,
-  kind: LookupKind,
-): Promise<Response> {
+): Promise<PartnerAuthResult> {
   const headers = new Headers({ "Cache-Control": "no-store" });
   const json = (body: object, status = 200) =>
     Response.json(body, { status, headers });
@@ -36,7 +67,7 @@ export async function handlePartnerLookup(
   const identity = token ? await resolveI3xKey(request) : null;
   if (!token || !identity) {
     headers.set("WWW-Authenticate", 'Bearer realm="FactoryLM"');
-    return json({ error: "unauthorized" }, 401);
+    return { ok: false, response: json({ error: "unauthorized" }, 401) };
   }
   const { tenantId, label } = identity;
 
@@ -62,27 +93,91 @@ export async function handlePartnerLookup(
 
   if (dailyQuota.retryAfterSeconds !== null) {
     headers.set("Retry-After", String(dailyQuota.retryAfterSeconds));
-    return json({ error: "daily_quota_exceeded" }, 429);
+    return { ok: false, response: json({ error: "daily_quota_exceeded" }, 429) };
   }
   if (quota.retryAfterSeconds !== null) {
     headers.set("Retry-After", String(quota.retryAfterSeconds));
-    return json({ error: "rate_limited" }, 429);
+    return { ok: false, response: json({ error: "rate_limited" }, 429) };
   }
+
+  return { ok: true, tenantId, label, headers };
+}
+
+const ACTION_SEVERITY: Record<Verdict["action"], number> = {
+  ALLOW: 0,
+  WARN: 1,
+  BLOCK: 2,
+};
+
+/**
+ * Evaluate `mira-safety-guard` on EVERY individual user-supplied term AND on
+ * the joined string, returning the highest-severity verdict (`BLOCK` > `WARN`
+ * > `ALLOW`). Evaluating each term independently prevents secondary fields
+ * from being pushed past start-of-string (`^`) anchors in rules such as
+ * `skip-isolation` and `defeat-safeguard`, while evaluating the joined string
+ * continues to catch hazards split across multiple fields.
+ */
+export function evaluatePartnerTerms(terms: readonly string[]): Verdict {
+  const nonEmpty = terms.map((t) => t.trim()).filter(Boolean);
+  const candidates: Verdict[] = nonEmpty.map((term) => evaluate(term));
+  if (nonEmpty.length > 1) {
+    candidates.push(evaluate(nonEmpty.join(". ")));
+  }
+  if (candidates.length === 0) {
+    return evaluate("");
+  }
+
+  let strongest = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (ACTION_SEVERITY[candidates[i].action] > ACTION_SEVERITY[strongest.action]) {
+      strongest = candidates[i];
+    }
+  }
+
+  if (strongest.action === "ALLOW") {
+    return strongest;
+  }
+
+  const sameAction = candidates.filter((v) => v.action === strongest.action);
+  const matchedRules = [...new Set(sameAction.flatMap((v) => v.matched_rules))];
+  const messages = [...new Set(sameAction.map((v) => v.message).filter(Boolean))];
+  return {
+    ...strongest,
+    message: strongest.action === "WARN" ? messages.join(" ") : strongest.message,
+    matched_rules: matchedRules,
+  };
+}
+
+export async function handlePartnerLookup(
+  request: Request,
+  kind: LookupKind,
+): Promise<Response> {
+  const auth = await authenticateAndMeterPartnerRequest(request);
+  if (!auth.ok) return auth.response;
+
+  const { tenantId, headers } = auth;
+  const json = (body: object, status = 200) =>
+    Response.json(body, { status, headers });
 
   const params = new URL(request.url).searchParams;
   const term = (name: string) => params.get(name)?.trim() || undefined;
   const q = term("q") ?? "";
   const concept = kind === "crosswalk" ? term("concept") : undefined;
+  const code = term("code");
   const filters = kind === "crosswalk"
-    ? { fromSeries: term("from_series"), toSeries: term("to_series") }
-    : { manufacturer: term("manufacturer"), series: term("series"), code: term("code") };
+    ? {
+      fromSeries: term("from_series"),
+      toSeries: term("to_series"),
+      ...(code ? { code } : {}),
+    }
+    : { manufacturer: term("manufacturer"), series: term("series"), code };
   const terms = [q, concept, ...Object.values(filters)].filter(
     (value): value is string => !!value,
   );
   const rawLimit = params.get("limit");
   const limit = rawLimit === null ? DEFAULT_RESULT_LIMIT : Math.min(Number(rawLimit), MAX_RESULT_LIMIT);
   if (
-    (!q && !concept) ||
+    (!q && !concept && !(kind === "crosswalk" && code)) ||
     (rawLimit !== null && !/^\d+$/.test(rawLimit)) ||
     limit < 1 ||
     terms.some((value) => value.length > MAX_TERM_LENGTH || value.includes("\0"))
@@ -90,14 +185,17 @@ export async function handlePartnerLookup(
     return json({ error: "invalid_request" }, 400);
   }
 
-  // Keep unrelated filters from changing the safety context of the query.
-  const verdict = evaluate(terms.join(". "));
+  // Evaluate each supplied field individually AND joined so neither start-of-string
+  // anchored rules (e.g. skip-isolation, defeat-safeguard) nor cross-field hazards
+  // can be bypassed.
+  const verdict = evaluatePartnerTerms(terms);
   if (verdict.action === "BLOCK") {
     return json({
       status: "not_found",
       items: [],
       refusal: { code: "unsafe_request" },
       safety_notice: verdict,
+      advisory: EXTERNAL_ADVISORY,
     }, 403);
   }
   const safety = verdict.action === "WARN" ? { safety_notice: verdict } : {};
@@ -110,6 +208,7 @@ export async function handlePartnerLookup(
       status: result.items.length ? "ok" : "not_found",
       ...result,
       ...safety,
+      advisory: EXTERNAL_ADVISORY,
     });
   } catch {
     return json({
@@ -118,6 +217,7 @@ export async function handlePartnerLookup(
       catalogAvailable: false,
       items: [],
       ...safety,
+      advisory: EXTERNAL_ADVISORY,
     }, 503);
   }
 }
