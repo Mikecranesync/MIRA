@@ -10,6 +10,7 @@ import {
   approvedContextReady,
   buildApprovedContextRefusal,
 } from "@/lib/approved-context";
+import { evaluate } from "../../../../../../packages/mira-safety-guard/ts/index";
 
 export const dynamic = "force-dynamic";
 
@@ -128,6 +129,40 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: "session_id_and_question_required" },
       { status: 400 },
+    );
+  }
+
+  // ── 0. Deterministic safety guard (zero DB, zero LLM cost) ────────────
+  // Fail closed on hazardous electrical/LOTO/stored-energy/pressure asks
+  // BEFORE loading the session or invoking the LLM cascade.
+  const safetyVerdict = evaluate(body.question);
+  if (safetyVerdict.action === "BLOCK") {
+    const standardRef = safetyVerdict.standard_ref ?? "OSHA 1910.147 / NFPA 70E";
+    const answer = [
+      `⛔ SAFETY STOP (${standardRef})`,
+      "",
+      safetyVerdict.message,
+      "",
+      "Do not proceed until site lockout/tagout (OSHA 1910.147) and electrical safety controls (NFPA 70E) are verified by a qualified person.",
+    ].join("\n");
+    return NextResponse.json(
+      {
+        session_id: body.session_id,
+        answer,
+        safety_stop: true,
+        provider: "safety_guard",
+        citations: [],
+        matched_rules: safetyVerdict.matched_rules,
+        hazard_class: safetyVerdict.hazard_class,
+        standard: safetyVerdict.standard_ref,
+        standard_ref: safetyVerdict.standard_ref,
+        transition_fact: null,
+        trend_proposal: null,
+      },
+      {
+        status: 200,
+        headers: { "X-Safety-Stop": "1" },
+      },
     );
   }
 

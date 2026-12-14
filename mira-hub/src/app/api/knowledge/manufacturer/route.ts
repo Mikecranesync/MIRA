@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
 import { inferEquipmentType } from "@/lib/equipment-type";
+import { queryWithRevokedOemExclusion } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -43,22 +44,25 @@ export async function GET(req: NextRequest) {
 
     const params: string[] = isUncategorized ? [] : [name];
 
-    const { rows } = await pool.query(
-      `SELECT
-         source_url,
-         MAX(model_number) AS model_number,
-         MAX(source_type) AS source_type,
-         MAX(equipment_type) AS equipment_type,
-         COUNT(*)::bigint AS chunk_count,
-         MAX(created_at) AS last_indexed,
-         MAX(metadata->>'title') AS title
-       FROM knowledge_entries
-       WHERE ${mfrFilter}
-         AND is_private = false
-       GROUP BY source_url
-       ORDER BY chunk_count DESC
-       LIMIT 500`,
-      params,
+    const { rows } = await queryWithRevokedOemExclusion((notRevoked) =>
+      pool.query(
+        `SELECT
+           source_url,
+           MAX(model_number) AS model_number,
+           MAX(source_type) AS source_type,
+           MAX(equipment_type) AS equipment_type,
+           COUNT(*)::bigint AS chunk_count,
+           MAX(created_at) AS last_indexed,
+           MAX(metadata->>'title') AS title
+         FROM knowledge_entries ke
+         WHERE ${mfrFilter}
+           AND is_private = false
+           AND ${notRevoked}
+         GROUP BY source_url
+         ORDER BY chunk_count DESC
+         LIMIT 500`,
+        params,
+      ),
     );
 
     type Doc = {

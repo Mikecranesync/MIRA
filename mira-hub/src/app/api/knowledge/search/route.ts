@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
+import { queryWithRevokedOemExclusion } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -47,38 +48,8 @@ export async function GET(req: Request) {
 
   try {
     // BM25 first — ranks by content relevance.
-    const { rows: bm25 } = await pool.query<{
-      source_url: string;
-      title: string | null;
-      manufacturer: string | null;
-      model_number: string | null;
-      source_type: string | null;
-      snippet: string;
-      rank: number;
-    }>(
-      `SELECT DISTINCT ON (source_url)
-         source_url,
-         metadata->>'title'                                       AS title,
-         manufacturer,
-         model_number,
-         source_type,
-         LEFT(content, 220)                                       AS snippet,
-         ts_rank_cd(content_tsv, plainto_tsquery('english', $1)) AS rank
-       FROM knowledge_entries
-       WHERE content_tsv @@ plainto_tsquery('english', $1)
-         AND is_private = false
-       ORDER BY source_url, rank DESC
-       LIMIT $2`,
-      [q, limit],
-    );
-
-    // If BM25 returned fewer hits than limit, augment with metadata-ILIKE matches
-    // that the tokeniser missed (model numbers like "GS10", short codes).
-    let combined = bm25;
-    if (bm25.length < limit) {
-      const seen = new Set(bm25.map((r) => r.source_url));
-      const remaining = limit - bm25.length;
-      const { rows: ilike } = await pool.query<{
+    const { rows: bm25 } = await queryWithRevokedOemExclusion((notRevoked) =>
+      pool.query<{
         source_url: string;
         title: string | null;
         manufacturer: string | null;
@@ -89,21 +60,58 @@ export async function GET(req: Request) {
       }>(
         `SELECT DISTINCT ON (source_url)
            source_url,
-           metadata->>'title'  AS title,
+           metadata->>'title'                                       AS title,
            manufacturer,
            model_number,
            source_type,
-           LEFT(content, 220)  AS snippet,
-           0.0                 AS rank
-         FROM knowledge_entries
-         WHERE is_private = false AND (
-           manufacturer ILIKE $1
-           OR model_number ILIKE $1
-           OR metadata->>'title' ILIKE $1
-         )
-         ORDER BY source_url
+           LEFT(content, 220)                                       AS snippet,
+           ts_rank_cd(content_tsv, plainto_tsquery('english', $1)) AS rank
+         FROM knowledge_entries ke
+         WHERE content_tsv @@ plainto_tsquery('english', $1)
+           AND is_private = false
+           AND ${notRevoked}
+         ORDER BY source_url, rank DESC
          LIMIT $2`,
-        [`%${q}%`, remaining * 3],
+        [q, limit],
+      ),
+    );
+
+    // If BM25 returned fewer hits than limit, augment with metadata-ILIKE matches
+    // that the tokeniser missed (model numbers like "GS10", short codes).
+    let combined = bm25;
+    if (bm25.length < limit) {
+      const seen = new Set(bm25.map((r) => r.source_url));
+      const remaining = limit - bm25.length;
+      const { rows: ilike } = await queryWithRevokedOemExclusion((notRevoked) =>
+        pool.query<{
+          source_url: string;
+          title: string | null;
+          manufacturer: string | null;
+          model_number: string | null;
+          source_type: string | null;
+          snippet: string;
+          rank: number;
+        }>(
+          `SELECT DISTINCT ON (source_url)
+             source_url,
+             metadata->>'title'  AS title,
+             manufacturer,
+             model_number,
+             source_type,
+             LEFT(content, 220)  AS snippet,
+             0.0                 AS rank
+           FROM knowledge_entries ke
+           WHERE is_private = false
+             AND ${notRevoked}
+             AND (
+               manufacturer ILIKE $1
+               OR model_number ILIKE $1
+               OR metadata->>'title' ILIKE $1
+             )
+           ORDER BY source_url
+           LIMIT $2`,
+          [`%${q}%`, remaining * 3],
+        ),
       );
       const fresh = ilike.filter((r) => !seen.has(r.source_url)).slice(0, remaining);
       combined = [...bm25, ...fresh];

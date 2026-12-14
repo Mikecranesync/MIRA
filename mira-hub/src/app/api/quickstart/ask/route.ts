@@ -185,6 +185,7 @@ export async function POST(req: Request) {
       retrieveManualChunks(client, quickstartTenantId(), searchQuery, {
         manufacturer,
         topK: 6,
+        excludeRevokedOemSources: true,
       }),
     );
   } catch (err) {

@@ -33,6 +33,7 @@ import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity"
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
 import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
+import { revokedOemSourceExclusionSql } from "@/capabilities/revoked-oem-sources";
 import {
   keepWhatPlainSearchKept,
   logRerankFallback,
@@ -1158,6 +1159,11 @@ async function searchManualLibrary(
      *  whole-token lane so a terse follow-up ("oC" after an F0004 turn) binds
      *  ITS code, not only the thread's (Codex r1 on #4360). */
     rawQuery?: string;
+    /** Exclude `knowledge_entries` rows whose source matches a revoked
+     *  `oem_pack_approvals` record (`revoked_at IS NOT NULL`). Opt-in so
+     *  minimal temp-table integration tests without OEM pack catalog tables
+     *  keep running cleanly. */
+    excludeRevokedOemSources?: boolean;
   } = {},
 ): Promise<ManualChunk[]> {
   const q = query.trim();
@@ -1228,10 +1234,11 @@ async function searchManualLibrary(
   // manufacturer's alias group — an "Allen-Bradley" notebook's own SLC 5/03
   // pages may be stored as "Rockwell Automation". Model and tenant predicates
   // are unchanged; other scopes keep their single-name query.
+  const excludeRevokedOemSources = opts.excludeRevokedOemSources === true;
   const scopeQuery = async (text: string, s: { mfr: string | null; model: string | null }) => {
     const names = identityBound && s.model && s.mfr ? manufacturerSearchNames(s.mfr) : [];
     if (names.length === 0)
-      return runBm25Query(client, tenantId, text, topK, s.mfr, s.model, false, null, false, opts.rawQuery ?? null, identity);
+      return runBm25Query(client, tenantId, text, topK, s.mfr, s.model, false, null, false, opts.rawQuery ?? null, identity, excludeRevokedOemSources);
     // Pass 25 F1: every identity-bound hit — one needle or several — must come
     // from the bound vendor group ("%sew%" also matches "Sewon"). Fetch a wider
     // window so wrong-maker rows cannot fill the LIMIT ahead of valid ones.
@@ -1250,6 +1257,7 @@ async function searchManualLibrary(
           true,
           opts.rawQuery ?? null,
           identity,
+          excludeRevokedOemSources,
         )),
       );
     }
@@ -1297,7 +1305,7 @@ async function searchManualLibrary(
     const vendorHits: ManualChunk[] = [];
     for (const name of names.length ? names : [mfr]) {
       vendorHits.push(
-        ...(await runBm25Query(client, tenantId, text, window, name, null, true, familyTerms, true, opts.rawQuery ?? null, identity)),
+        ...(await runBm25Query(client, tenantId, text, window, name, null, true, familyTerms, true, opts.rawQuery ?? null, identity, excludeRevokedOemSources)),
       );
     }
     return leadWithCurrentCode(
@@ -1527,7 +1535,11 @@ async function runBm25Query(
    *  model=null (manufacturer-only, family fallback) and must still exclude the
    *  notebook's model spellings from the code lane. */
   identity: EquipmentIdentity | null = null,
+  excludeRevokedOemSources = false,
 ): Promise<ManualChunk[]> {
+  const revokedClause = excludeRevokedOemSources
+    ? `AND ${revokedOemSourceExclusionSql("ke")}`
+    : "";
   const params: unknown[] = [tenantId, boundBm25Query(query)];
   const { mfrClause, modelClause, familyClause } = buildScopeClauses(params, {
     manufacturer,
@@ -1560,9 +1572,10 @@ async function runBm25Query(
           metadata->>'title' AS title,
           verified,
           ts_rank_cd(content_tsv, ${tsquery}) AS rank
-        FROM knowledge_entries
+        FROM knowledge_entries ke
         WHERE (is_private = false OR tenant_id = $1)
           ${approvalFilterSql()}
+          ${revokedClause}
           ${mfrClause}
           ${modelClause}
           ${familyClause}
@@ -1648,9 +1661,10 @@ async function runBm25Query(
           metadata->>'title' AS title,
           verified,
           2::float4 AS rank
-        FROM knowledge_entries
+        FROM knowledge_entries ke
         WHERE (is_private = false OR tenant_id = $1)
           ${approvalFilterSql()}
+          ${revokedClause}
           ${codeScope.mfrClause}
           ${codeScope.modelClause}
           ${codeScope.familyClause}

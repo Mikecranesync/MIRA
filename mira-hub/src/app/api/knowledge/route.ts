@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
 import { normalizeManufacturer } from "@/lib/manufacturerNormalize";
+import { queryWithRevokedOemExclusion } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -31,27 +32,33 @@ export async function GET() {
   if (ctx instanceof NextResponse) return ctx;
   try {
     const [{ rows: mfrRows }, { rows: globalRows }] = await Promise.all([
-      pool.query(
-        `SELECT
-           CASE
-             WHEN manufacturer IS NULL OR TRIM(manufacturer) = '' THEN 'Uncategorized'
-             ELSE INITCAP(LOWER(TRIM(manufacturer)))
-           END AS manufacturer,
-           COUNT(*)::bigint AS chunk_count,
-           COUNT(DISTINCT source_url)::bigint AS doc_count,
-           MAX(created_at) AS last_indexed
-         FROM knowledge_entries
-         WHERE is_private = false
-         GROUP BY 1
-         ORDER BY manufacturer ASC`,
+      queryWithRevokedOemExclusion((notRevoked) =>
+        pool.query(
+          `SELECT
+             CASE
+               WHEN manufacturer IS NULL OR TRIM(manufacturer) = '' THEN 'Uncategorized'
+               ELSE INITCAP(LOWER(TRIM(manufacturer)))
+             END AS manufacturer,
+             COUNT(*)::bigint AS chunk_count,
+             COUNT(DISTINCT source_url)::bigint AS doc_count,
+             MAX(created_at) AS last_indexed
+           FROM knowledge_entries ke
+           WHERE is_private = false
+             AND ${notRevoked}
+           GROUP BY 1
+           ORDER BY manufacturer ASC`,
+        ),
       ),
-      pool.query(
-        `SELECT
-           COUNT(*)::bigint AS total_chunks,
-           COUNT(DISTINCT source_url)::bigint AS total_docs,
-           MAX(created_at) AS last_ingested
-         FROM knowledge_entries
-         WHERE is_private = false`,
+      queryWithRevokedOemExclusion((notRevoked) =>
+        pool.query(
+          `SELECT
+             COUNT(*)::bigint AS total_chunks,
+             COUNT(DISTINCT source_url)::bigint AS total_docs,
+             MAX(created_at) AS last_ingested
+           FROM knowledge_entries ke
+           WHERE is_private = false
+             AND ${notRevoked}`,
+        ),
       ),
     ]);
 

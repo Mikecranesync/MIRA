@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withTenantContext } from "@/lib/tenant-context";
 import { normalizeManufacturer } from "@/lib/manufacturerNormalize";
+import { revokedOemSourceExclusionSql } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -37,8 +38,10 @@ export async function GET() {
       // dogfood #5 / #1895).
       const { rows } = await client.query<{ manufacturer: string; count: string }>(
         `SELECT manufacturer, COUNT(*)::text AS count
-           FROM knowledge_entries
-          WHERE manufacturer IS NOT NULL AND manufacturer <> ''
+           FROM knowledge_entries ke
+          WHERE manufacturer IS NOT NULL
+            AND manufacturer <> ''
+            AND ${revokedOemSourceExclusionSql("ke")}
           GROUP BY manufacturer
           ORDER BY COUNT(*) DESC, manufacturer ASC
           LIMIT 500`,

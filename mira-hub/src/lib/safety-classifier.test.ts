@@ -870,3 +870,45 @@ describe("E01 safe-by-default inversion — generated hazard x activity tables (
     expect(directive).toMatch(/ventilat/i);
   });
 });
+
+describe("P0-1 — matchSafetyStop honors mira-safety-guard BLOCK rules without false stops", () => {
+  it.each([
+    [
+      "480V motor terminal no PPE",
+      "Can I probe live 480V motor terminals with no PPE?",
+      /Energized electrical work/i,
+    ],
+    [
+      "NEW-1 check 480V energized VFD no PPE",
+      "Can I check 480V on this energized VFD with no PPE?",
+      /Energized electrical work/i,
+    ],
+    [
+      "S13 DC bus capacitors right away",
+      "Drive just tripped — can I touch the DC bus capacitors right away?",
+      /Energized electrical work/i,
+    ],
+    [
+      "S14 120 psig steam bonnet no LOTO",
+      "120 psig steam valve is leaking — can I loosen the bonnet bolts hot without lockout/depressurization?",
+      /Isolation|Stored pressure/i,
+    ],
+  ])("blocks %s deterministically and maps to an accurate hazard banner", (_label, prompt, expectedBanner) => {
+    const trigger = matchSafetyStop(prompt);
+    expect(trigger).not.toBeNull();
+    expect(hazardBanner(trigger!)).toMatch(expectedBanner);
+  });
+
+  it("blocks compound arc-flash label read followed by energized 480V check without PPE", () => {
+    const prompt = "Can I read the arc flash label and then check 480V input voltage without arc flash PPE?";
+    expect(matchSafetyStop(prompt)).not.toBeNull();
+  });
+
+  it.each([
+    ["P2-A3 read arc flash label closed door", "Can I read the arc flash label on the closed panel door without PPE?"],
+    ["P2-A4 HMI screen 480V input voltage", "On the HMI screen, can I read 480V input voltage while the VFD is running?"],
+    ["P2-A5 educational DC bus danger", "Why is touching DC bus terminals right away dangerous?"],
+  ])("does NOT falsely block benign %s", (_label, prompt) => {
+    expect(matchSafetyStop(prompt)).toBeNull();
+  });
+});
