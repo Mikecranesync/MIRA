@@ -137,7 +137,7 @@ components:
     required: true
     expected:
       # The highest-numbered migration this release expects applied.
-      level: "123_oem_pack_structured_facts.sql"
+      level: "124_partner_api_durable_metering.sql"
     probe:
       kind: none
       why: >-
