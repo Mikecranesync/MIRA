@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,7 +22,36 @@ def test_staging_vv_acceptance_triggers_on_staging_deploy_and_pins_actions():
     on_cfg = wf.get("on", wf.get(True))
     assert "Deploy to Staging VPS" in on_cfg["workflow_run"]["workflows"]
     assert wf["permissions"] == {"contents": "read"}
-    steps = wf["jobs"]["staging-web-mobile-acceptance"]["steps"]
+    assert on_cfg["workflow_dispatch"]["inputs"]["staging_run_id"]["required"] is True
+    assert "mira-web/**" in on_cfg["pull_request"]["paths"]
+    job = wf["jobs"]["staging-web-mobile-acceptance"]
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    assert job["env"]["WEB_URL"] == "https://staging.factorylm.com"
+    assert job["env"]["HUB_URL"] == "https://app-staging.factorylm.com"
+    assert "github.event.workflow_run.id" in job["env"]["DEPLOY_ID"]
+    assert "github.event.workflow_run.run_attempt" in job["env"]["DEPLOY_ATTEMPT"]
+    assert "github.event.workflow_run.conclusion == 'success'" in job["if"]
+    steps = job["steps"]
+    for step in steps:
+        if "uses" in step:
+            assert re.search(r"@[a-f0-9]{40}$", step["uses"])
+        assert not step.get("continue-on-error")
+    by_id = {s.get("id"): s for s in steps if s.get("id")}
+    assert "--retries=0" in by_id["surface"]["run"]
+    assert "PLAYWRIGHT_JSON_OUTPUT_FILE" in by_id["surface"]["env"]
+    assert "mobile-collected.json" in by_id["mobile_unit"]["run"]
+    assert "mobile.json" in by_id["mobile_unit"]["run"]
+    finish = next(s for s in steps if "staging_surface.py finish" in s.get("run", ""))
+    assert "always()" in finish["if"]
+    assert steps.index(by_id["deployed"]) < steps.index(by_id["surface"]) < steps.index(finish)
+    assert "steps.mobile_unit.outcome" in finish["env"]["MOBILE_OUTCOME"]
+    assert "steps.surface.outcome" in finish["env"]["SURFACE_OUTCOME"]
+    assert "steps.deployed.outputs.pin_digest" in finish["env"]["PIN_DIGEST"]
+    assert not any(
+        "GH_TOKEN" in step.get("env", {})
+        for step in steps
+        if "candidate/" in step.get("working-directory", "")
+    )
     runs = "\n".join(s.get("run", "") for s in steps)
     assert "playwright.vv-acceptance.config.ts" in runs
     assert "bun run test" in runs
