@@ -116,6 +116,18 @@ describe("P0-2 — flat pre-fetched revoked OEM source filter (zero correlated S
     expect(revoked.urlSubstrings).toEqual([REVOKED_DEMAG_OTHER_PDF_FILENAME]);
   });
 
+  it.each([
+    "  https://fixture.invalid/Old-Manual.pdf  ",
+    JSON.stringify("https://fixture.invalid/Old-Manual.pdf"),
+    JSON.stringify({ url: "https://fixture.invalid/Old-Manual.pdf" }),
+  ])("excludes URL-only knowledge rows for each manifest representation %s", async source_file => {
+    const revoked = await loadRevokedOemSources({
+      query: async () => ({ rows: [{ ...DEMAG_REVOKED_ROW, source_file }] }),
+    });
+    expect(revoked.urls).toEqual(["https://fixture.invalid/old-manual.pdf"]);
+    expect(buildRevokedOemFilter(revoked).params[0]).toEqual(revoked.urls);
+  });
+
   it("returns TRUE with zero params when nothing is revoked (0ms overhead)", () => {
     const filter = buildRevokedOemFilter({ urls: [], docIds: [], pdfShas: [], urlSubstrings: [] }, "ke", 3);
     expect(filter).toEqual({ clause: "TRUE", params: [] });

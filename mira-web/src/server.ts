@@ -1235,7 +1235,6 @@ function magicLinkErrorPage(msg: string): string {
 app.get("/api/checkout/session", async (c) => {
   // A direct link cannot bypass the marketing checkout gate.
   if (!isCheckoutEnabled()) return c.json({ error: "Online MIRA checkout is unavailable." }, 410);
-  if (!isCheckoutConfigured()) return c.json({ error: "Online MIRA checkout is unavailable." }, 503);
   const product = c.req.query("product");
   if (product === "drive-commander-pro") {
     // Graceful until the price is provisioned: fall back to the pricing page
@@ -1243,6 +1242,7 @@ app.get("/api/checkout/session", async (c) => {
     if (!process.env.STRIPE_DRIVE_COMMANDER_PRICE_ID) {
       return c.redirect("/pricing?product=drive-commander-pro", 303);
     }
+    if (!isCheckoutConfigured()) return c.json({ error: "Online MIRA checkout is unavailable." }, 503);
     try {
       const url = await createDriveCommanderCheckoutSession();
       return c.redirect(url, 303);
@@ -1263,6 +1263,7 @@ app.get("/api/checkout/session", async (c) => {
   }
   const plan = product;
   if (!miraCheckoutPriceId(plan)) return backToPricing("?checkout=error");
+  if (!isCheckoutConfigured()) return c.json({ error: "Online MIRA checkout is unavailable." }, 503);
   try {
     const url = await createDirectCheckoutSession(plan);
     return c.redirect(url, 303);

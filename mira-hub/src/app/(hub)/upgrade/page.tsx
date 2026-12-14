@@ -17,16 +17,22 @@ const STAGING_MARKETING_ORIGIN = "https://staging.factorylm.com";
 
 const subscribeNoop = () => () => {};
 
-function getServerMarketingOrigin(): string {
-  return PROD_MARKETING_ORIGIN;
+// A staging response must never contain a clickable production checkout,
+// even during server rendering or when hydration fails.
+function getServerMarketingOrigin(): null {
+  return null;
 }
 
-function getClientMarketingOrigin(): string {
-  const host = window.location.hostname.toLowerCase();
-  if (host.includes("staging") || host === "stg.factorylm.com") {
-    return STAGING_MARKETING_ORIGIN;
+function getClientMarketingOrigin(): string | null {
+  switch (window.location.origin) {
+    case "https://app-staging.factorylm.com":
+    case "https://stg.factorylm.com":
+      return STAGING_MARKETING_ORIGIN;
+    case "https://app.factorylm.com":
+      return PROD_MARKETING_ORIGIN;
+    default:
+      return null;
   }
-  return PROD_MARKETING_ORIGIN;
 }
 
 const PLANS = [
@@ -185,7 +191,8 @@ export default function UpgradePage() {
                 </ul>
 
                 <a
-                  href={`${origin}${plan.path}`}
+                  href={origin ? `${origin}${plan.path}` : undefined}
+                  aria-disabled={!origin}
                   className="w-full h-11 rounded-lg font-semibold text-white transition-opacity hover:opacity-90 flex items-center justify-center"
                   style={{ background: `linear-gradient(135deg, ${plan.color}, ${plan.color === "#2563EB" ? "#0891B2" : "#2563EB"})` }}
                   data-cta={`hub-upgrade-${plan.id}`}
@@ -210,7 +217,7 @@ export default function UpgradePage() {
               {portalBusy ? "Opening billing portal…" : "Manage subscription & billing"}
             </button>
             {" · "}
-            <a href={`${origin}/pricing`} className="text-blue-400 hover:text-blue-300">See full pricing</a>
+            <a href={origin ? `${origin}/pricing` : undefined} aria-disabled={!origin} className="text-blue-400 hover:text-blue-300">See full pricing</a>
             {" · "}
             <a href="mailto:mike@factorylm.com" className="text-blue-400 hover:text-blue-300">Contact us</a>
           </p>

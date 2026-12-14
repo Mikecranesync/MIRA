@@ -106,8 +106,13 @@ function extractUrlFromSourceFile(sourceFile: unknown): string | null {
   if (typeof sourceFile !== "string") return null;
   const trimmed = sourceFile.trim();
   if (!trimmed) return null;
+  // Manifests may store a bare source URL or its JSON string, as well
+  // as the registry's {"url": ...} record. Match it without fetching it.
+  const rawUrl = /^https?:\/\/[^\s]+$/i;
+  if (rawUrl.test(trimmed)) return trimmed.toLowerCase();
   try {
     const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed === "string" && rawUrl.test(parsed.trim())) return parsed.trim().toLowerCase();
     if (
       parsed &&
       typeof parsed === "object" &&

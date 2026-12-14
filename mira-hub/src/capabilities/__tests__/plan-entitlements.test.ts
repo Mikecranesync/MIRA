@@ -207,6 +207,11 @@ describe("Hub /upgrade page — Option B pricing consistency & hydration safety"
   it("matches Option B plans ($29 Solo Tech, $499 Plant Team up to 10 techs, $2,500+/month Pilot) with useSyncExternalStore origin resolution", () => {
     const src = readFileSync(resolve(__dirname, "../../app/(hub)/upgrade/page.tsx"), "utf8");
     expect(src).toContain("useSyncExternalStore");
+    expect(src).toContain("function getServerMarketingOrigin(): null");
+    expect(src).toContain('case "https://app-staging.factorylm.com"');
+    expect(src).toContain('case "https://app.factorylm.com"');
+    expect(src).toContain('href={origin ? `${origin}${plan.path}` : undefined}');
+    expect(src).not.toContain('host.includes("staging")');
     expect(src).toContain("Solo Tech");
     expect(src).toContain("$29");
     expect(src).toContain("Plant Team");

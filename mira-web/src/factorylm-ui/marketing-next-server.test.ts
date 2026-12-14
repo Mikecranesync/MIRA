@@ -165,6 +165,15 @@ test("real MIRA checkout route is disabled by default even for a direct plan URL
   expect(response.status).toBe(410);
 });
 
+test("a priced checkout with ambiguous product IDs fails before contacting Stripe", async () => {
+  process.env.PLG_CHECKOUT_ENABLED = "1";
+  process.env.STRIPE_PRICE_SOLO_MONTHLY = "price_duplicate";
+  process.env.STRIPE_PRICE_PLANT_MONTHLY = "price_duplicate";
+  const response = await app.request(STAGING + "/api/checkout/session?product=solo-tech");
+  expect(response.status).toBe(503);
+  expect(response.headers.has("location")).toBe(false);
+});
+
 test("unknown paid plan fails before any Stripe calls when checkout is enabled", async () => {
   process.env.PLG_CHECKOUT_ENABLED = "1";
   const response = await app.request(STAGING + "/api/checkout/session?product=unrecognised");
