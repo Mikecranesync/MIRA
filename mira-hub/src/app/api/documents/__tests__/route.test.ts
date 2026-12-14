@@ -53,6 +53,8 @@ function wirePool(assetRow: Record<string, unknown> | null = null) {
 const makeReq = (qs = "") =>
   new Request(`https://hub.test/api/documents${qs}`);
 
+const rollupTable = /\bFROM\s+knowledge_entries\s+ke\b/i;
+
 // Pull the (sql, params) of the first call whose SQL matches a table.
 function callFor(table: RegExp): { sql: string; params: unknown[] } {
   const call = queryMock.mock.calls.find((c) => table.test(c[0] as string));
@@ -72,20 +74,19 @@ describe("GET /api/documents — knowledge_entries hybrid tenant scoping", () =>
     const res = await GET(makeReq());
     expect(res.status).toBe(200);
 
-    const { sql, params } = callFor(/FROM knowledge_entries/);
+    const { sql, params } = callFor(rollupTable);
     // The law: shared OEM corpus (is_private=false) OR the caller's own rows.
-    expect(sql).toMatch(/\(is_private = false OR tenant_id = \$1\)/);
+    expect(sql).toMatch(/WHERE\s+\(is_private = false OR tenant_id = \$1\)\s+AND\b/);
     // tenant_id is the first bound param and is the caller's tenant.
     expect(params[0]).toBe(TENANT_ID);
-    // It must NOT be an unfiltered (universal) read.
-    expect(sql).not.toMatch(/FROM knowledge_entries\s+GROUP BY/);
+    expect(sql).toMatch(/WHERE\s+\(is_private = false OR tenant_id = \$1\)[\s\S]+GROUP BY ke\.source_url/);
   });
 
   it("keeps the hybrid filter first when a manufacturer filter is added", async () => {
     wirePool();
     await GET(makeReq("?manufacturer=AutomationDirect"));
-    const { sql, params } = callFor(/FROM knowledge_entries/);
-    expect(sql).toMatch(/\(is_private = false OR tenant_id = \$1\)/);
+    const { sql, params } = callFor(rollupTable);
+    expect(sql).toMatch(/WHERE\s+\(is_private = false OR tenant_id = \$1\)\s+AND\b/);
     expect(params[0]).toBe(TENANT_ID);
     expect(params).toContain("AutomationDirect");
   });
@@ -99,7 +100,7 @@ describe("GET /api/documents — knowledge_entries hybrid tenant scoping", () =>
     expect(cmms.params).toEqual([OTHER_ASSET, TENANT_ID]);
 
     // The resolved manufacturer/model still flow into the tenant-scoped rollup.
-    const kb = callFor(/FROM knowledge_entries/);
+    const kb = callFor(rollupTable);
     expect(kb.sql).toMatch(/\(is_private = false OR tenant_id = \$1\)/);
     expect(kb.params[0]).toBe(TENANT_ID);
     expect(kb.params).toContain("Allen-Bradley");
@@ -158,9 +159,7 @@ describe("doc-scoped chat keys (ARPK 1d)", () => {
     });
 
     // The rollup SQL must actually select the new keys.
-    const keSql = String(
-      queryMock.mock.calls.find((c) => /FROM knowledge_entries/.test(String(c[0])))![0],
-    );
+    const { sql: keSql } = callFor(rollupTable);
     expect(keSql).toContain("doc_id");
     expect(keSql).toContain("node_id");
     expect(keSql).toContain("is_private");

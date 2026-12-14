@@ -64,7 +64,7 @@ export async function GET(req: Request) {
     // Hybrid corpus filter is ALWAYS first: shared OEM rows (is_private=false)
     // plus the caller's own private uploads, never another tenant's uploads.
     const params: unknown[] = [ctx.tenantId];
-    const where: string[] = ["(is_private = false OR tenant_id = $1)"];
+    const where: string[] = [];
     if (mfr) {
       params.push(mfr);
       where.push(`LOWER(ke.manufacturer) = LOWER($${params.length})`);
@@ -96,7 +96,8 @@ export async function GET(req: Request) {
              MAX(ke.page_end)::int           AS pages,
              BOOL_OR(ke.is_private)          AS mine
         FROM knowledge_entries ke
-       WHERE ${where.join(" AND ")}
+       WHERE (is_private = false OR tenant_id = $1)
+         AND ${where.join(" AND ")}
        GROUP BY ke.source_url
        ORDER BY MAX(ke.created_at) DESC NULLS LAST
        LIMIT ${limit}`;

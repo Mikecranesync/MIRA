@@ -504,7 +504,7 @@ describe("P1-2 — retrieveManualChunks enforces flat revoked-OEM exclusion by d
     const { GET: chunksGET } = await import("@/app/api/library/chunks/route");
 
     expect((await treeGET()).status).toBe(200);
-    const treeKe = capturedPoolQueries.filter((c) => c.sql.includes("FROM knowledge_entries ke"));
+    const treeKe = capturedPoolQueries.filter((c) => /\bFROM\s+knowledge_entries\s+ke\b/i.test(c.sql));
     expect(treeKe).toHaveLength(2);
     for (const q of treeKe) {
       assertFlatNoSubplan(q.sql);
@@ -514,7 +514,7 @@ describe("P1-2 — retrieveManualChunks enforces flat revoked-OEM exclusion by d
 
     capturedPoolQueries.length = 0;
     expect((await docsGET(new Request("http://localhost/api/library/documents?manufacturer=Demag"))).status).toBe(200);
-    const docsKe = capturedPoolQueries.filter((c) => c.sql.includes("FROM knowledge_entries ke"));
+    const docsKe = capturedPoolQueries.filter((c) => /\bFROM\s+knowledge_entries\s+ke\b/i.test(c.sql));
     expect(docsKe).toHaveLength(1);
     assertFlatNoSubplan(docsKe[0].sql);
     expect(docsKe[0].sql).toContain("= ANY($3::text[])");

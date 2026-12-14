@@ -25,7 +25,7 @@ describe("/api/cmms/sso", () => {
   });
 
   it("exchanges the Hub session for an Atlas token and redirects to the CMMS token handoff", async () => {
-    const fetchMock = vi.fn(async () =>
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) =>
       new Response(JSON.stringify({ accessToken: "atlas.jwt" }), { status: 200 }),
     );
     vi.stubGlobal("fetch", fetchMock);

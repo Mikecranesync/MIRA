@@ -50,6 +50,15 @@ def test_staging_containers_pin_their_own_billing_scope():
     assert "MIRA_MARKETING_ORIGIN=https://staging.factorylm.com" in services["mira-hub"]["environment"]
 
 
+def test_saas_registration_defaults_exclude_staging_and_local_origins():
+    services = yaml.safe_load((ROOT / "docker-compose.saas.yml").read_text())["services"]
+    origins = [s for s in services["mira-web"]["environment"] if s.startswith("PLG_REGISTER_ALLOWED_ORIGINS=")]
+    assert origins == [
+        "PLG_REGISTER_ALLOWED_ORIGINS=${PLG_REGISTER_ALLOWED_ORIGINS:-"
+        "https://factorylm.com,https://www.factorylm.com,https://app.factorylm.com}"
+    ]
+
+
 def test_workflow_verifies_generation_and_every_acceptance_capability_after_upload():
     workflow = (ROOT / ".github/workflows/retrieval-acceptance.yml").read_text()
     step = workflow.split("- name: Require an authorizing receipt", 1)[1].split("\n      - name:", 1)[0]

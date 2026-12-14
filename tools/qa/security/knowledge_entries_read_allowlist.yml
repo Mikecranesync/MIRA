@@ -13,7 +13,7 @@
 # HYBRID & PUBLIC-ONLY surfaces (compliant — do not edit)
 compliant:
   # Per-tenant document browser with hybrid filter (OEM + own uploads)
-  "mira-hub/src/app/api/documents/route.ts:93":
+  "mira-hub/src/app/api/documents/route.ts:98":
     classification: HYBRID
     status: compliant
     reason: Reference implementation with (is_private = false OR tenant_id = $1) on raw pool
@@ -286,14 +286,6 @@ approved:
       SELECT COUNT(*) FROM knowledge_entries
                     WHERE tenant_id = $1::uuid AND COALESCE(verified, false) = false
                   )::text AS docs_pending,
-  "mira-hub/src/app/api/documents/route.ts:93":
-    approved_classification: UNFILTERED
-    query_sha256: "f2c5edcd78d2216d991b14a974a7e2615d4b17a9b08d4089420cb18ba26dc8e5"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-             WHERE ${where.join(" AND ")}
-             GROUP BY source_url
   "mira-hub/src/capabilities/manual-acquisition.ts:179":
     approved_classification: TENANT-ONLY
     query_sha256: "090892734b9a8d72c0c41960f8f38d8157bf124aeec653fba75c31b0abb2b351"
@@ -335,39 +327,6 @@ approved:
     approved_classification: TENANT-ONLY
     query_sha256: "4c5cc3c4d4021f32b34701dec9b688f0c784bf67736b777154a7ead53514d6f4"
     reason: "Test-only assertion query (chunk counts/page anchors for the T2108 ingest proof) against the disposable integration DB."
-  "mira-hub/src/app/api/documents/__tests__/route.test.ts:162":
-    approved_classification: UNFILTERED
-    query_sha256: "23537cfd591e64596606af4a0584a3a32da1c8a272478dea417d9c23a796d917"
-    reason: "Test-only: regex over a mocked query call to assert the route SELECTs the ARPK 1d doc keys — no real knowledge_entries read."
-  "mira-hub/src/app/api/documents/__tests__/route.test.ts:75":
-    approved_classification: UNFILTERED
-    query_sha256: "989afad587b66ddb8a9c3abb0a6c10377c84eb967a010f67e96a0d635d290f1e"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      const { sql, params } = callFor(/FROM knowledge_entries/);
-          // The law: shared OEM corpus (is_private=false) OR the caller's own rows.
-          expect(sql).toMatch(/\(is_private = false OR tenant_id = \$1\)/);
-  "mira-hub/src/app/api/documents/__tests__/route.test.ts:81":
-    approved_classification: UNFILTERED
-    query_sha256: "64499a4e6f79c695f1e624452c2b9d7393549b444156a1d51518b3e2844d6af8"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      expect(sql).not.toMatch(/FROM knowledge_entries\s+GROUP BY/);
-        });
-  "mira-hub/src/app/api/documents/__tests__/route.test.ts:87":
-    approved_classification: UNFILTERED
-    query_sha256: "2dbbbc8d6b9bac3e0d35d403cef8ba42c0b0217fe77339f4e5e9f8ba4a29f0a1"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      const { sql, params } = callFor(/FROM knowledge_entries/);
-          expect(sql).toMatch(/\(is_private = false OR tenant_id = \$1\)/);
-  "mira-hub/src/app/api/documents/__tests__/route.test.ts:102":
-    approved_classification: UNFILTERED
-    query_sha256: "028c25faf1b0fef0bfed85f88bcbd5ba7a3ced5dcb62e0291a73c3cbfbce89c5"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      const kb = callFor(/FROM knowledge_entries/);
-          expect(kb.sql).toMatch(/\(is_private = false OR tenant_id = \$1\)/);
   "mira-hub/src/app/api/export/route.ts:50":
     approved_classification: UNFILTERED
     query_sha256: "e9e0527a614e8e24bf9963aec100a0653cb08b24cea378d86f9c1b450f3057bb"

@@ -158,7 +158,9 @@ describe("loadHarvestNotebooks / loadLibraryKeys", () => {
     }
     // decision_traces.tenant_id is TEXT since migration 070; a ::uuid compare errors live.
     expect(t.calls.find((c) => c.sql.includes("FROM decision_traces"))?.sql).toMatch(/tenant_id = \$1::text/);
-    const libCall = s.calls.find((c) => c.sql.includes("FROM knowledge_entries"));
+    const libraryReads = s.calls.filter((c) => /\bFROM\s+knowledge_entries\b/i.test(c.sql));
+    expect(libraryReads).toHaveLength(1);
+    const [libCall] = libraryReads;
     expect(libCall?.sql).toMatch(/\(is_private = false OR tenant_id = \$1::uuid\)/);
     expect(rankManualProposals(notebooks, lib).proposals[0].alreadyInLibrary).toBe(true);
   });
