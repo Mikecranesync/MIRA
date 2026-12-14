@@ -41,7 +41,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test ts/index.test.ts",
+    "test": "node --test ts/index.test.ts ts/v2.test.ts",
     "build": "tsc --project tsconfig.json",
     "prepack": "npm run build"
   },
