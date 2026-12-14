@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import pool from "@/lib/db";
 import { sessionOr401 } from "@/lib/session";
 import { requireCapability } from "@/lib/capabilities";
+import { planCapabilityOr403 } from "@/capabilities/plan-entitlements";
 import { withTenantContext } from "@/lib/tenant-context";
 import { canonicalProviders, requestDialectFields } from "@/lib/inference/canonical-cascade";
 import { billableTokens, boundInputTokens, reserveOpenAiAttempt } from "@/capabilities/openai-run-budget";
@@ -150,6 +151,8 @@ export async function POST() {
   if (ctx instanceof NextResponse) return ctx;
   const denied = requireCapability(ctx, "reports.generate");
   if (denied) return denied;
+  const planDenied = planCapabilityOr403(ctx, "canExportShiftReports");
+  if (planDenied) return planDenied;
 
   const stats = await computeStats(ctx.tenantId);
 

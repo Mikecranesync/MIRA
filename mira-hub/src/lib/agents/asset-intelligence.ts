@@ -16,6 +16,7 @@ import path from "path";
 import fs from "fs/promises";
 import pool from "@/lib/db";
 import { withTenantContext } from "@/lib/tenant-context";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 // ── Output types ─────────────────────────────────────────────────────────────
 
@@ -131,21 +132,24 @@ export async function searchKB(
   // shared OEM corpus plus this tenant's own uploads, on the raw pool — the RLS
   // tenant context hides every is_private = false OEM row.
   const client = pool;
+  const revoked = await loadRevokedOemSources(client);
   {
     if (embedding) {
       const vectorStr = `[${embedding.join(",")}]`;
+      const vecFilter = buildRevokedOemFilter(revoked, "ke", 3);
       try {
         const res = await client.query<{
           id: string; content: string; source_url: string | null; score: number;
         }>(
-          `SELECT id::text, content, source_url,
-                  1 - (embedding <=> $2::vector) AS score
-           FROM knowledge_entries
+          `SELECT ke.id::text, ke.content, ke.source_url,
+                  1 - (ke.embedding <=> $2::vector) AS score
+           FROM knowledge_entries ke
            WHERE (is_private = false OR tenant_id = $1)
-             AND embedding IS NOT NULL
-           ORDER BY embedding <=> $2::vector
+             AND ke.embedding IS NOT NULL
+             AND ${vecFilter.clause}
+           ORDER BY ke.embedding <=> $2::vector
            LIMIT 5`,
-          [tenantId, vectorStr],
+          [tenantId, vectorStr, ...vecFilter.params],
         );
         return res.rows.map((r) => ({ id: r.id, content: r.content, sourceUrl: r.source_url, score: r.score }));
       } catch {
@@ -155,18 +159,21 @@ export async function searchKB(
 
     // Full-text fallback
     const terms = query.split(/\s+/).filter(Boolean).join(" & ");
+    const baseParams: unknown[] = excludeKeywords?.length
+      ? [tenantId, terms, excludeKeywords.map((k) => `%${k}%`)]
+      : [tenantId, terms];
+    const ftsFilter = buildRevokedOemFilter(revoked, "ke", baseParams.length + 1);
     const res = await client.query<{
       id: string; content: string; source_url: string | null;
     }>(
-      `SELECT id::text, content, source_url
-       FROM knowledge_entries
+      `SELECT ke.id::text, ke.content, ke.source_url
+       FROM knowledge_entries ke
        WHERE (is_private = false OR tenant_id = $1)
-         AND to_tsvector('english', content) @@ plainto_tsquery('english', $2)
-         ${excludeKeywords?.length ? `AND NOT (content ILIKE ANY($3))` : ""}
+         AND to_tsvector('english', ke.content) @@ plainto_tsquery('english', $2)
+         ${excludeKeywords?.length ? `AND NOT (ke.content ILIKE ANY($3))` : ""}
+         AND ${ftsFilter.clause}
        LIMIT 5`,
-      excludeKeywords?.length
-        ? [tenantId, terms, excludeKeywords.map((k) => `%${k}%`)]
-        : [tenantId, terms],
+      [...baseParams, ...ftsFilter.params],
     );
     return res.rows.map((r) => ({ id: r.id, content: r.content, sourceUrl: r.source_url, score: 0.5 }));
   }

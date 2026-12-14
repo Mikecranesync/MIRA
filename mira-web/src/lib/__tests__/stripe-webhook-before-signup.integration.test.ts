@@ -61,6 +61,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
       email: testEmail,
       tenantId: testTenantId,
       kind: "activate",
+      plan: "solo_tech",
       lastError: "hub_user_not_found",
     });
 
@@ -79,6 +80,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
           email: testEmail,
           tenant_id: testTenantId,
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 1,
           last_error: "hub_user_not_found",
@@ -105,6 +107,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
     expect(joinedSql(0)).toContain("status = 'pending'");
     expect(joinedSql(1)).toContain("UPDATE hub_users");
     expect(joinedSql(1)).toContain("status = 'approved'");
+    expect(joinedSql(1)).toContain("plan = 'solo_tech'");
     expect(joinedSql(2)).toContain("UPDATE plg_pending_hub_provisioning");
     expect(joinedSql(2)).toContain("status = 'done'");
 
@@ -141,6 +144,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
       email: email1,
       tenantId: "tenant-1",
       kind: "activate",
+      plan: "solo_tech",
     });
     expect(q1).toBe(true);
 
@@ -150,6 +154,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
       email: email2,
       tenantId: "tenant-2",
       kind: "activate",
+      plan: "solo_tech",
     });
     expect(q2).toBe(true);
 
@@ -167,6 +172,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
           email: email1,
           tenant_id: "tenant-1",
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 1,
           last_error: "hub_user_not_found",
@@ -176,6 +182,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
           email: email2,
           tenant_id: "tenant-2",
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 1,
           last_error: "hub_user_not_found",
@@ -216,6 +223,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
       email: testEmail,
       tenantId: "tenant-replay",
       kind: "activate",
+      plan: "solo_tech",
     });
     expect(first).toBe(true);
 
@@ -227,6 +235,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
       email: testEmail,
       tenantId: "tenant-replay",
       kind: "activate",
+      plan: "solo_tech",
     });
     expect(replay).toBe(false); // no new row created
 
@@ -252,6 +261,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
           email: queuedEmail,
           tenant_id: null,
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 3,
           last_error: "hub_user_not_found",
@@ -296,6 +306,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
           email: targetEmail,
           tenant_id: "t-scope-1",
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 0,
           last_error: null,

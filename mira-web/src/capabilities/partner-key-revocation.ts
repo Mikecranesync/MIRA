@@ -33,6 +33,10 @@ import {
   defaultBillingDeps,
   type BillingOutcome,
 } from "./billing-status.js";
+import {
+  hubPlanFromStripeSubscription,
+  type HubPlan,
+} from "../lib/hub-user-activation.js";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -402,16 +406,12 @@ export function defaultPartnerKeyRevocationDeps(opts?: {
           return { tenantId: String(bySub[0].id), email: bySub[0].email ?? null };
         }
       }
-      if (allowCustomerFallback && customerId) {
+      if (allowCustomerFallback && customerId && subscriptionId) {
         const byCustomer = (await db`
           SELECT id, email
             FROM plg_tenants
            WHERE stripe_customer_id = ${customerId}
-             AND (
-               stripe_subscription_id IS NULL
-               OR stripe_subscription_id = ''
-               OR stripe_subscription_id = ${subscriptionId}
-             )
+             AND stripe_subscription_id = ${subscriptionId}
            LIMIT 1
         `) as Array<{ id: string; email: string | null }>;
         if (byCustomer[0]) {
@@ -505,12 +505,15 @@ export async function revokePartnerKeysForSubscription(
   const revokedKeyIds: string[] = [];
   const touchedTenants = new Set<string>();
 
+  // audit_events.tenant_id references plg_tenants, while i3x_api_keys uses
+  // the Hub workspace UUID. Keep the two identities distinct in the record.
+  let billingTenantId: string | undefined;
   const auditRevocation = async (tenantId: string, rows: RevokedKeyRow[]) => {
     if (rows.length === 0) return;
     const ids = rows.map((r) => r.id);
     revokedKeyIds.push(...ids);
     await deps.recordAuditEvent?.({
-      tenantId,
+      tenantId: billingTenantId ?? tenantId,
       actorType: "system",
       actorId: "stripe.webhook",
       action: "billing.partner_api_keys_revoked",
@@ -520,6 +523,7 @@ export async function revokePartnerKeysForSubscription(
         customer_id: trigger.customerId,
         status: trigger.status,
         reason: trigger.reason,
+        key_tenant_id: tenantId,
         revoked_key_ids: ids,
         revoked_count: ids.length,
       },
@@ -577,7 +581,7 @@ export async function revokePartnerKeysForSubscription(
     trigger.product === "partner-api" || trigger.miraPlan === "partner-api";
 
   const targetTenantIds = new Set<string>();
-  if (trigger.metadataTenantId && isValidUuid(trigger.metadataTenantId)) {
+  if (isStandalonePartnerApi && trigger.metadataTenantId && isValidUuid(trigger.metadataTenantId)) {
     targetTenantIds.add(trigger.metadataTenantId);
   }
 
@@ -590,6 +594,7 @@ export async function revokePartnerKeysForSubscription(
     });
 
     if (plgTenant) {
+      billingTenantId = plgTenant.tenantId;
       if (isValidUuid(plgTenant.tenantId)) {
         targetTenantIds.add(plgTenant.tenantId);
       }
@@ -659,12 +664,30 @@ export interface SubscriptionWebhookTenantRecord {
 
 export interface SubscriptionUpdatedWebhookDeps {
   isBoundPartnerApiSubscription: (subscriptionId: string) => Promise<boolean>;
+  findTenantById?: (
+    tenantId: string,
+  ) => Promise<SubscriptionWebhookTenantRecord | null>;
   findTenantByStripeCustomerId: (
     customerId: string,
   ) => Promise<SubscriptionWebhookTenantRecord | null>;
   applyBillingSignal: typeof applyBillingSignal;
   billingDeps: () => ReturnType<typeof defaultBillingDeps>;
   revocationDeps: () => PartnerKeyRevocationDeps;
+  syncHubUserPlanByEmail?: (email: string, plan: HubPlan) => Promise<{ matched: number }>;
+  expireHubUserByEmail?: (email: string) => Promise<{ matched: number }>;
+  markHubProvisioningDoneByEmail?: (
+    email: string,
+    kind: "activate" | "expire",
+  ) => Promise<unknown>;
+  recordPendingHubProvisioning?: (params: {
+    stripeEventId: string;
+    email: string;
+    tenantId: string | null;
+    kind: "activate" | "expire";
+    plan?: HubPlan;
+    lastError: string;
+  }) => Promise<unknown>;
+  env?: Record<string, string | undefined>;
 }
 
 export interface SubscriptionDeletedWebhookDeps {
@@ -705,48 +728,143 @@ function hubTenantMatchesSubscription(
 ): boolean {
   if (!tenant) return false;
   const boundSub = (tenant.stripe_subscription_id ?? "").trim();
-  return !boundSub || boundSub === subscriptionId;
+  return !!boundSub && boundSub === subscriptionId;
 }
 
 /**
- * Webhook handler for `customer.subscription.updated` used directly by `server.ts`.
+ * Synchronize a subscription update or the refreshed subscription for its
+ * latest paid invoice. Keep the original event identity for idempotence.
  *
- * Isolates standalone `partner-api` and `drive-commander-pro` subscriptions from
- * Hub `plg_tenants.billing_status` while revoking Partner API keys on terminal
- * statuses (`canceled`, `unpaid`, `incomplete_expired`).
+ * - Isolates standalone `partner-api` and `drive-commander-pro` subscriptions from
+ *   Hub `plg_tenants.billing_status` and `hub_users.plan`.
+ * - Synchronizes `hub_users.plan` (Solo Tech <-> Plant Team) when an active or
+ *   trialing Hub subscription changes price/plan, and expires `hub_users` when a
+ *   Hub subscription transitions into a terminal status (`canceled`, `unpaid`,
+ *   `incomplete_expired`), with error isolation so partner key revocation always runs.
+ * - Revokes Partner API keys on terminal statuses (`canceled`, `unpaid`,
+ *   `incomplete_expired`).
  */
 export async function handleSubscriptionUpdatedWebhook(
   event: Stripe.Event,
   deps: SubscriptionUpdatedWebhookDeps,
+  paidSnapshot?: Stripe.Subscription,
 ): Promise<{
   skippedHubBilling: boolean;
   billingOutcome: BillingOutcome | null;
   revocationOutcome: PartnerKeyRevocationOutcome | null;
+  planSyncOutcome: { action: "synced" | "expired" | "queued" | "error" | "none"; plan?: HubPlan; matched?: number };
 }> {
-  const sub = event.data.object as {
+  const sub = (paidSnapshot ?? event.data.object) as {
     id?: string | null;
+    status?: string | null;
     customer?: string | { id?: string | null } | null;
     metadata?: Record<string, string | undefined> | null;
+    items?: { data?: Array<{ price?: { id?: string | null } | string | null }> } | null;
   };
   const subscriptionId = (sub.id ?? "").trim();
+  const customerId =
+    typeof sub.customer === "string"
+      ? sub.customer.trim()
+      : (sub.customer?.id ?? "").trim();
+  const metadataTenantId = (sub.metadata?.tenant_id ?? "").trim();
   const isNonHub =
     isNonHubSubscriptionProduct(sub.metadata) ||
     (subscriptionId ? await deps.isBoundPartnerApiSubscription(subscriptionId) : false);
 
   let billingOutcome: BillingOutcome | null = null;
+  let matchedHubTenant: SubscriptionWebhookTenantRecord | null = null;
   if (!isNonHub) {
+    if (metadataTenantId && deps.findTenantById) {
+      const candidate = await deps.findTenantById(metadataTenantId);
+      if (hubTenantMatchesSubscription(candidate, subscriptionId)) {
+        matchedHubTenant = candidate;
+      }
+    }
+    if (!matchedHubTenant && customerId) {
+      const candidate = await deps.findTenantByStripeCustomerId(customerId);
+      if (hubTenantMatchesSubscription(candidate, subscriptionId)) {
+        matchedHubTenant = candidate;
+      }
+    }
     const signal = billingSignalFromEvent(event);
     if (signal) {
       const baseDeps = deps.billingDeps();
       billingOutcome = await deps.applyBillingSignal(signal, {
         ...baseDeps,
-        findTenantIdByCustomer: async (customerId) => {
-          const tenant = await deps.findTenantByStripeCustomerId(customerId);
+        findTenantIdByCustomer: async (cid) => {
+          if (cid === customerId && matchedHubTenant) return matchedHubTenant.id;
+          const tenant = await deps.findTenantByStripeCustomerId(cid);
           return hubTenantMatchesSubscription(tenant, subscriptionId)
             ? tenant!.id
             : null;
         },
       });
+    }
+  }
+
+  let planSyncOutcome: {
+    action: "synced" | "expired" | "queued" | "error" | "none";
+    plan?: HubPlan;
+    matched?: number;
+  } = { action: "none" };
+  if (!isNonHub && matchedHubTenant?.email) {
+    const subStatus = (sub.status ?? "").trim().toLowerCase();
+    if (REVOKING_SUBSCRIPTION_STATUSES.has(subStatus)) {
+      if (deps.expireHubUserByEmail) {
+        try {
+          const res = await deps.expireHubUserByEmail(matchedHubTenant.email);
+          if (res.matched > 0) {
+            planSyncOutcome = { action: "expired", matched: res.matched };
+            await deps.markHubProvisioningDoneByEmail?.(matchedHubTenant.email, "expire").catch(() => {});
+          } else if (deps.recordPendingHubProvisioning) {
+            await deps.recordPendingHubProvisioning({
+              stripeEventId: event.id,
+              email: matchedHubTenant.email,
+              tenantId: matchedHubTenant.id,
+              kind: "expire",
+              lastError: "matched=0 on customer.subscription.updated terminal status",
+            });
+            planSyncOutcome = { action: "queued", matched: 0 };
+          } else {
+            planSyncOutcome = { action: "expired", matched: 0 };
+          }
+        } catch (err) {
+          console.error("[stripe-webhook] Hub expiry failed on subscription.updated:", err);
+          await deps.recordPendingHubProvisioning?.({
+            stripeEventId: event.id,
+            email: matchedHubTenant.email,
+            tenantId: matchedHubTenant.id,
+            kind: "expire",
+            lastError: err instanceof Error ? err.message : String(err),
+          }).catch(() => {});
+          planSyncOutcome = { action: "error" };
+        }
+      }
+    } else if (subStatus === "active" || subStatus === "trialing") {
+      const nextPlan = hubPlanFromStripeSubscription(sub, deps.env);
+      if (nextPlan && deps.syncHubUserPlanByEmail) {
+        try {
+          const res = await deps.syncHubUserPlanByEmail(matchedHubTenant.email, nextPlan);
+          if (res.matched === 0 && deps.recordPendingHubProvisioning) {
+            // A plan change may arrive after payment but before verified signup.
+            await deps.recordPendingHubProvisioning({
+              stripeEventId: event.id,
+              email: matchedHubTenant.email,
+              tenantId: matchedHubTenant.id,
+              kind: "activate",
+              plan: nextPlan,
+              lastError: "hub_user_not_found",
+            });
+            planSyncOutcome = { action: "queued", plan: nextPlan, matched: 0 };
+          } else {
+            await deps.markHubProvisioningDoneByEmail?.(matchedHubTenant.email, "activate");
+            planSyncOutcome = { action: "synced", plan: nextPlan, matched: res.matched };
+          }
+        } catch (err) {
+          console.error("[stripe-webhook] Hub plan sync failed on subscription.updated:", err);
+          planSyncOutcome = { action: "error", plan: nextPlan };
+        }
+      }
     }
   }
 
@@ -763,6 +881,7 @@ export async function handleSubscriptionUpdatedWebhook(
     skippedHubBilling: isNonHub,
     billingOutcome,
     revocationOutcome,
+    planSyncOutcome,
   };
 }
 
@@ -795,12 +914,13 @@ export async function handleSubscriptionDeletedWebhook(
 
   let churnedTenantId: string | null = null;
   let churnedTenantEmail: string | null = null;
+  let expiryFailed = false;
 
   if (!isNonHub) {
     const metadataTenantId = sub.metadata?.tenant_id?.trim() || "";
     if (metadataTenantId) {
       const tenant = await deps.findTenantById(metadataTenantId);
-      if (!tenant || hubTenantMatchesSubscription(tenant, subscriptionId)) {
+      if (hubTenantMatchesSubscription(tenant, subscriptionId)) {
         await deps.updateTenantTier(metadataTenantId, "churned");
         churnedTenantId = metadataTenantId;
         churnedTenantEmail = tenant?.email ?? null;
@@ -855,6 +975,7 @@ export async function handleSubscriptionDeletedWebhook(
           });
         }
       } catch (err) {
+        expiryFailed = true;
         console.error("[stripe-webhook] Hub user expiry failed:", err);
         try {
           await deps.recordPendingHubProvisioning({
@@ -880,6 +1001,8 @@ export async function handleSubscriptionDeletedWebhook(
     );
   }
 
+  // Always run partner revocation before asking Stripe to retry a failed expiry.
+  if (expiryFailed) throw new Error("Hub expiry needs a retry");
   return {
     skippedHubChurn: isNonHub,
     churnedTenantId,

@@ -536,7 +536,9 @@ services:
       - PILOT_OWNER_EMAIL=${PILOT_OWNER_EMAIL:-}
       - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}
       - MIRA_FREE_TECHNICIANS=${MIRA_FREE_TECHNICIANS:-false}
-      - MIRA_MARKETING_ORIGIN=${MIRA_MARKETING_ORIGIN:-https://staging.factorylm.com}
+      - MIRA_MARKETING_ORIGIN=https://staging.factorylm.com
+      - MIRA_BILLING_ENV=staging
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}  # Hub-authenticated /api/billing/portal (test-mode key only in stg)
       - RESEND_API_KEY=${RESEND_API_KEY:-}  # owner notification (pilot-funnel.ts); same key mira-web uses
     networks:
       - staging-net
@@ -571,9 +573,10 @@ services:
       - MIRA_PILOT_APPROVAL_REQUIRED=${MIRA_PILOT_APPROVAL_REQUIRED:-}
       - PORT=3000
       - PLG_JWT_SECRET=${PLG_JWT_SECRET}
-      # Staging web must hand off to STAGING hub only (#3930); Doppler stg may override.
+      # Staging web must stay on STAGING web + STAGING hub only (#3930); Doppler stg may override.
+      - PUBLIC_URL=https://staging.factorylm.com
       - PLG_HUB_URL=${PLG_HUB_URL:-https://app-staging.factorylm.com}
-      - PLG_API_ALLOWED_ORIGINS=${PLG_API_ALLOWED_ORIGINS:-https://staging.factorylm.com,https://app-staging.factorylm.com}
+      - PLG_API_ALLOWED_ORIGINS=https://staging.factorylm.com,https://app-staging.factorylm.com
       - PLG_ATLAS_ADMIN_USER=${PLG_ATLAS_ADMIN_USER:-}
       - PLG_ATLAS_ADMIN_PASSWORD=${PLG_ATLAS_ADMIN_PASSWORD:-}
       - ATLAS_API_URL=http://stg-atlas-api:8080
@@ -585,12 +588,18 @@ services:
       - RESEND_API_KEY=${RESEND_API_KEY:-}
       - PLG_POSTHOG_KEY=${PLG_POSTHOG_KEY:-}
       - PLG_POSTHOG_HOST=${PLG_POSTHOG_HOST:-}
-      - PLG_REGISTER_ALLOWED_ORIGINS=${PLG_REGISTER_ALLOWED_ORIGINS:-https://staging.factorylm.com,https://app-staging.factorylm.com}  # staging origin for /api/register and /api/pilot-request
+      - PLG_REGISTER_ALLOWED_ORIGINS=https://staging.factorylm.com,https://app-staging.factorylm.com  # staging origin for /api/register and /api/pilot-request
       - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-noreply@factorylm.com}
       # Stripe — staging should NOT charge cards; leave secrets empty unless
       # the user has set test-mode keys in Doppler factorylm/stg.
+      - MIRA_BILLING_ENV=staging
       - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY:-}
       - STRIPE_PRICE_ID=${STRIPE_PRICE_ID:-}
+      - STRIPE_PRICE_SOLO_MONTHLY=${STRIPE_PRICE_SOLO_MONTHLY:-}
+      - STRIPE_PRICE_PLANT_MONTHLY=${STRIPE_PRICE_PLANT_MONTHLY:-}
+      - STRIPE_PRICE_API_MONTHLY=${STRIPE_PRICE_API_MONTHLY:-}
+      - STRIPE_PRICE_PILOT_ONETIME=${STRIPE_PRICE_PILOT_ONETIME:-}
+      - STRIPE_DRIVE_COMMANDER_PRICE_ID=${STRIPE_DRIVE_COMMANDER_PRICE_ID:-}
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
       - INBOUND_HMAC_SECRET=${INBOUND_HMAC_SECRET:-}
       - MIRA_INGEST_URL=disabled://staging

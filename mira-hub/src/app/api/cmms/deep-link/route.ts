@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
+import { planCapabilityOr403 } from "@/capabilities/plan-entitlements";
 import { withTenantContext } from "@/lib/tenant-context";
 import { getCMMSDeepLink } from "@/lib/cmms/deep-link";
 import type { DeepLinkKind } from "@/lib/cmms/provider";
@@ -20,6 +21,8 @@ const VALID_KINDS = new Set<DeepLinkKind>(["work_order", "asset", "pm"]);
 export async function GET(req: NextRequest) {
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
+  const denied = planCapabilityOr403(ctx, "canUseCmmsSync");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const kind = searchParams.get("kind") as DeepLinkKind | null;

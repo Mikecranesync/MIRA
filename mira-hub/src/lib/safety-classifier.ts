@@ -962,7 +962,7 @@ export function isEnergizedWorkAsk(message: string): boolean {
   const msgEff = withoutNegatedWorkSentences(msg);
   if (explicitHazardousWorkAsk(msgEff)) return true;
   const explicitStops = evaluate(msgEff).matched_rules;
-  if (explicitStops.includes("explicit-isolation-shortcut")) return true;
+  if (explicitStops.includes("explicit-isolation-shortcut") || explicitStops.includes("stored-electrical")) return true;
   if (!POWER_STATE_CHOICE_RE.test(msgEff) &&
       (explicitStops.includes("explicit-energized-maintenance") ||
        explicitStops.includes("explicit-arc-flash-exposure"))) return true;

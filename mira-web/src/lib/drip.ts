@@ -45,7 +45,7 @@ export async function processDripEmails(): Promise<void> {
           ? String(tenant.first_name)
           : String(tenant.email).split("@")[0];
 
-        const checkoutUrl = `${BASE_URL()}/api/checkout?tid=${tenant.id}&email=${encodeURIComponent(String(tenant.email))}`;
+        const checkoutUrl = `${BASE_URL()}/pricing`;
 
         // Personalize subject line
         const subject = drip.subject

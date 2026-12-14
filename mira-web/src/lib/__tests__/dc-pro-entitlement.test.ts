@@ -50,6 +50,7 @@ beforeEach(() => {
   scriptedReturns = [];
   stripeSessionReturn = {};
   process.env.NEON_DATABASE_URL = "postgresql://fake:fake@fake/fake";
+  process.env.PUBLIC_URL = "http://localhost:3200";
   process.env.STRIPE_SECRET_KEY = "sk_test_fake";
   process.env.STRIPE_WEBHOOK_SECRET = "whsec_fake";
   process.env.PLG_JWT_SECRET = "test-secret-at-least-32-bytes-long!!";
@@ -57,6 +58,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete process.env.NEON_DATABASE_URL;
+  delete process.env.PUBLIC_URL;
   delete process.env.STRIPE_SECRET_KEY;
   delete process.env.STRIPE_WEBHOOK_SECRET;
   delete process.env.PLG_JWT_SECRET;
@@ -206,6 +208,7 @@ describe("ensureDCProTenant (DC Pro webhook/redirect helper)", () => {
 
     expect(result).not.toBeNull();
 
+    expect(capturedQueries.some((q) => q.sql.includes("SET stripe_customer_id"))).toBe(false);
     // updateTenantTier must NOT be called — preserving the active CMMS tier
     const anyTierUpdate = capturedQueries.find((q) => q.sql.includes("SET tier"));
     expect(anyTierUpdate).toBeUndefined();

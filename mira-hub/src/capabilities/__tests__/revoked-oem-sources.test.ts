@@ -465,4 +465,56 @@ describe("P1-2 — retrieveManualChunks enforces flat revoked-OEM exclusion by d
       );
     }
   });
+
+  it("all 9 remaining shared-OEM surfaces wire loadRevokedOemSources + buildRevokedOemFilter", () => {
+    const hubRoot = resolve(process.cwd());
+    const hardened = [
+      "src/app/api/library/tree/route.ts",
+      "src/app/api/library/documents/route.ts",
+      "src/app/api/library/chunks/route.ts",
+      "src/app/api/assets/[id]/documents/route.ts",
+      "src/app/api/documents/route.ts",
+      "src/lib/manual-rag.ts",
+      "src/lib/agents/asset-intelligence.ts",
+      "src/capabilities/public-model-proof.ts",
+      "src/capabilities/manual-harvester.ts",
+    ];
+    for (const relPath of hardened) {
+      const src = readFileSync(resolve(hubRoot, relPath), "utf8");
+      expect(src, `${relPath} must call loadRevokedOemSources`).toContain("loadRevokedOemSources(");
+      expect(src, `${relPath} must call buildRevokedOemFilter`).toContain("buildRevokedOemFilter(");
+    }
+  });
+
+  it("GET /api/library/tree, /api/library/documents, and /api/library/chunks apply flat revoked-OEM predicates", async () => {
+    const { GET: treeGET } = await import("@/app/api/library/tree/route");
+    const { GET: docsGET } = await import("@/app/api/library/documents/route");
+    const { GET: chunksGET } = await import("@/app/api/library/chunks/route");
+
+    expect((await treeGET()).status).toBe(200);
+    const treeKe = capturedPoolQueries.filter((c) => c.sql.includes("FROM knowledge_entries ke"));
+    expect(treeKe).toHaveLength(2);
+    for (const q of treeKe) {
+      assertFlatNoSubplan(q.sql);
+      expect(q.sql).toContain("= ANY($2::text[])");
+      expect(JSON.stringify(q.params)).toContain("21115144\\\\_100331\\\\_2.pdf");
+    }
+
+    capturedPoolQueries.length = 0;
+    expect((await docsGET(new Request("http://localhost/api/library/documents?manufacturer=Demag"))).status).toBe(200);
+    const docsKe = capturedPoolQueries.filter((c) => c.sql.includes("FROM knowledge_entries ke"));
+    expect(docsKe).toHaveLength(1);
+    assertFlatNoSubplan(docsKe[0].sql);
+    expect(docsKe[0].sql).toContain("= ANY($3::text[])");
+
+    capturedPoolQueries.length = 0;
+    const demagId = Buffer.from(DEMAG_REVOKED_URL).toString("base64url");
+    expect((await chunksGET(new Request(`http://localhost/api/library/chunks?document_id=${demagId}`))).status).toBe(200);
+    const chunksKe = capturedPoolQueries.filter((c) => c.sql.includes("knowledge_entries ke"));
+    expect(chunksKe).toHaveLength(3);
+    for (const q of chunksKe) {
+      assertFlatNoSubplan(q.sql);
+      expect(JSON.stringify(q.params)).toContain("21115144\\\\_100331\\\\_2.pdf");
+    }
+  });
 });

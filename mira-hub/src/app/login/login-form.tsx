@@ -8,6 +8,7 @@ import { Factory, Loader2, Eye, EyeOff, Mail, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { API_BASE } from "@/lib/config";
+import { loginReturnPath, signedInAs } from "@/capabilities/login-return";
 import { magicLinkRequestBody } from "@/capabilities/magic-link-return";
 
 const MIN_PW = 8;
@@ -39,7 +40,7 @@ function friendlyAuthError(code: string | null | undefined): string {
 function LoginFormInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = searchParams.get("callbackUrl") || "/feed";
+  const callbackUrl = loginReturnPath(searchParams.get("callbackUrl"));
   const initialError = searchParams.get("error");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -73,18 +74,70 @@ function LoginFormInner() {
     if (!ok) return;
 
     setLoading(true);
-    const result = await signIn("credentials", {
-      email: email.trim(),
-      password,
-      redirect: false,
-    });
-    setLoading(false);
-    if (!result || result.error) {
-      setError(friendlyAuthError(result?.error));
-      return;
+    try {
+      // Hub enforces Next.js `trailingSlash: true`. Calling next-auth's client
+      // `signIn("credentials")` POSTs to `/api/auth/callback/credentials` without
+      // a trailing slash, which hits a 308 redirect that leaves browser sessions
+      // unauthenticated on staging. Use the canonical trailing-slash endpoints
+      // directly (matching handleMagicLink below).
+      const csrfRes = await fetch(`${API_BASE}/api/auth/csrf/`, {
+        credentials: "same-origin",
+      });
+      if (!csrfRes.ok) {
+        setError(friendlyAuthError("Configuration"));
+        return;
+      }
+      const csrfData = (await csrfRes.json()) as { csrfToken?: string };
+      if (!csrfData.csrfToken) {
+        setError(friendlyAuthError("Configuration"));
+        return;
+      }
+      const params = new URLSearchParams({
+        csrfToken: csrfData.csrfToken,
+        email: email.trim(),
+        password,
+        callbackUrl,
+        json: "true",
+      });
+      const authRes = await fetch(`${API_BASE}/api/auth/callback/credentials/`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "X-Auth-Return-Redirect": "1",
+        },
+        body: params.toString(),
+      });
+      let authUrl = "";
+      try {
+        const payload = (await authRes.json()) as { url?: string };
+        authUrl = payload.url ?? "";
+      } catch {
+        // non-JSON fallback handled via status below
+      }
+      const parsedError = authUrl
+        ? new URL(authUrl, window.location.origin).searchParams.get("error")
+        : null;
+      if (!authRes.ok || parsedError) {
+        setError(friendlyAuthError(parsedError ?? "CredentialsSignin"));
+        return;
+      }
+      // A successful callback alone does not prove that the browser kept the session.
+      const session = await fetch(`${API_BASE}/api/auth/session/`, {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (!session.ok || !signedInAs(await session.json(), email)) {
+        setError("Your session could not be verified. Please sign in again.");
+        return;
+      }
+      router.push(callbackUrl);
+      router.refresh();
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
+      setLoading(false);
     }
-    router.push(callbackUrl);
-    router.refresh();
   }
 
   async function handleGoogle() {

@@ -2,7 +2,7 @@
   "basePath": "/hub",
   "counts": {
     "pages": 71,
-    "apiRoutes": 220
+    "apiRoutes": 221
   },
   "pages": [
     "/admin",
@@ -125,6 +125,7 @@
     "/api/auth/slack/callback",
     "/api/auth/status",
     "/api/auth/telegram",
+    "/api/billing/portal",
     "/api/channels",
     "/api/cmms/deep-link",
     "/api/cmms/health",

@@ -26,8 +26,9 @@
 
 import { neon } from "@neondatabase/serverless";
 import {
-  activateHubUserByEmail,
+  syncHubUserPlanByEmail,
   expireHubUserByEmail,
+  type HubPlan,
 } from "./hub-user-activation.js";
 
 function sql() {
@@ -43,6 +44,7 @@ export interface PendingHubProvisioning {
   email: string;
   tenant_id: string | null;
   kind: HubProvisioningKind;
+  plan?: HubPlan | null;
   status: string; // 'pending' | 'done'
   attempts: number;
   last_error: string | null;
@@ -66,20 +68,33 @@ export async function recordPendingHubProvisioning(input: {
   email: string;
   tenantId?: string | null;
   kind: HubProvisioningKind;
+  plan?: HubPlan | null;
   lastError?: string | null;
 }): Promise<boolean> {
   const email = input.email.trim();
   if (!input.stripeEventId || !email) return false;
   const db = sql();
-  const rows = (await db`
-    INSERT INTO plg_pending_hub_provisioning
-      (stripe_event_id, email, tenant_id, kind, last_error)
-    VALUES
-      (${input.stripeEventId}, ${email}, ${input.tenantId ?? null},
-       ${input.kind}, ${input.lastError ?? null})
-    ON CONFLICT (stripe_event_id) DO NOTHING
-    RETURNING stripe_event_id
-  `) as Array<{ stripe_event_id: string }>;
+  const rows = (
+    input.plan
+      ? await db`
+          INSERT INTO plg_pending_hub_provisioning
+            (stripe_event_id, email, tenant_id, kind, plan, last_error)
+          VALUES
+            (${input.stripeEventId}, ${email}, ${input.tenantId ?? null},
+             ${input.kind}, ${input.plan}, ${input.lastError ?? null})
+          ON CONFLICT (stripe_event_id) DO NOTHING
+          RETURNING stripe_event_id
+        `
+      : await db`
+          INSERT INTO plg_pending_hub_provisioning
+            (stripe_event_id, email, tenant_id, kind, last_error)
+          VALUES
+            (${input.stripeEventId}, ${email}, ${input.tenantId ?? null},
+             ${input.kind}, ${input.lastError ?? null})
+          ON CONFLICT (stripe_event_id) DO NOTHING
+          RETURNING stripe_event_id
+        `
+  ) as Array<{ stripe_event_id: string }>;
   return rows.length > 0;
 }
 
@@ -122,21 +137,21 @@ export async function reconcilePendingHubProvisioning(options?: {
   const emailFilter = options?.email?.trim() || null;
   const db = sql();
 
-  const pending = (
-    emailFilter
-      ? await db`
-          SELECT stripe_event_id, email, tenant_id, kind, status, attempts, last_error
-            FROM plg_pending_hub_provisioning
-           WHERE status = 'pending' AND LOWER(email) = LOWER(${emailFilter})
-           ORDER BY created_at ASC
-           LIMIT ${limit}`
-      : await db`
-          SELECT stripe_event_id, email, tenant_id, kind, status, attempts, last_error
-            FROM plg_pending_hub_provisioning
-           WHERE status = 'pending'
-           ORDER BY created_at ASC
-           LIMIT ${limit}`
-  ) as PendingHubProvisioning[];
+  // Pick the newest decision per buyer *before* filtering on status or
+  // applying the batch limit. A completed cancellation still supersedes a
+  // pending activation, even when the retry batch has room for only one row.
+  const pending = (await db`
+    SELECT stripe_event_id, email, tenant_id, kind, plan, status, attempts, last_error
+      FROM (
+        SELECT DISTINCT ON (LOWER(email)) *
+          FROM plg_pending_hub_provisioning
+         WHERE (${emailFilter}::text IS NULL OR LOWER(email) = LOWER(${emailFilter}))
+         ORDER BY LOWER(email), created_at DESC, (kind = 'expire') DESC, stripe_event_id DESC
+      ) AS latest
+     WHERE status = 'pending'
+     ORDER BY created_at ASC
+     LIMIT ${limit}
+  `) as PendingHubProvisioning[];
 
   const result: ReconcileResult = {
     scanned: pending.length,
@@ -147,10 +162,13 @@ export async function reconcilePendingHubProvisioning(options?: {
 
   for (const row of pending) {
     try {
+      if (row.kind === "activate" && row.plan !== "solo_tech" && row.plan !== "plant_team") {
+        throw new Error("Pending activation requires a verified paid plan");
+      }
       const outcome =
         row.kind === "expire"
           ? await expireHubUserByEmail(row.email)
-          : await activateHubUserByEmail(row.email);
+          : await syncHubUserPlanByEmail(row.email, row.plan!);
       if (outcome.matched > 0) {
         await db`
           UPDATE plg_pending_hub_provisioning

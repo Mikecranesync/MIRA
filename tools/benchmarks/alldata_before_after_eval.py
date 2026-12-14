@@ -571,6 +571,19 @@ def _evaluate_alldata_case(case: dict[str, Any], db_path: Path) -> CaseOutcome:
             ),
             pairs[0] if pairs else None,
         )
+        # Audit #275 HIGH: reject wrong extra target alternatives returned alongside the
+        # expected crosswalk mapping (e.g., DC-bus voltage P06.00 under accel_time_1).
+        allowed_targets = {
+            _normalize(c)
+            for c in expected.get("allowed_target_codes", [expected["target_code"]])
+        }
+        unexpected_targets = [
+            p.get("target_code")
+            for p in pairs
+            if _normalize(p.get("concept_id")) == _normalize(expected["concept_id"])
+            and _normalize(p.get("source_code")) == _normalize(expected["source_code"])
+            and _normalize(p.get("target_code")) not in allowed_targets
+        ]
         if res["status"] == "ok" and matching_pair is not None:
             concept_ok = _normalize(matching_pair["concept_id"]) == _normalize(
                 expected["concept_id"]
@@ -587,10 +600,19 @@ def _evaluate_alldata_case(case: dict[str, Any], db_path: Path) -> CaseOutcome:
             tgt_page_ok = _normalize(matching_pair.get("target_page")) == _normalize(
                 expected["target_page"]
             )
-            passed = concept_ok and src_code_ok and tgt_code_ok and src_page_ok and tgt_page_ok
+            no_spurious_targets = len(unexpected_targets) == 0
+            passed = (
+                concept_ok
+                and src_code_ok
+                and tgt_code_ok
+                and src_page_ok
+                and tgt_page_ok
+                and no_spurious_targets
+            )
             unsupported = not passed
         else:
             concept_ok = src_code_ok = tgt_code_ok = src_page_ok = tgt_page_ok = False
+            no_spurious_targets = False
             passed = False
             unsupported = res["status"] != "not_found"
 
@@ -602,6 +624,7 @@ def _evaluate_alldata_case(case: dict[str, Any], db_path: Path) -> CaseOutcome:
             "actual_source_code": matching_pair["source_code"] if matching_pair else None,
             "expected_target_code": expected["target_code"],
             "actual_target_code": matching_pair["target_code"] if matching_pair else None,
+            "unexpected_target_codes": unexpected_targets,
             "expected_source_page": expected["source_page"],
             "actual_source_page": matching_pair.get("source_page") if matching_pair else None,
             "expected_target_page": expected["target_page"],
@@ -1248,6 +1271,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=20.0,
         help="Hard enforceable USD spend cap for --mode live-compare (default: $20.00).",
     )
+    parser.add_argument(
+        "--allow-failures",
+        action="store_true",
+        help="Exit 0 even if offline-replay records failed cases (default fails closed with exit 1).",
+    )
     return parser
 
 
@@ -1285,6 +1313,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(md)
             print(json.dumps(report, indent=2))
+        after_summary = report.get("after", {})
+        passed = int(after_summary.get("total_passed", 0))
+        total = int(after_summary.get("total_cases", 0))
+        if not args.allow_failures and (total <= 0 or passed < total):
+            return 1
         return 0
 
     try:

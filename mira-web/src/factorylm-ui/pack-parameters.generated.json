@@ -1777,9 +1777,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           },
           {
             "slug": "danfoss-vlt-fc51",
@@ -1792,14 +1792,14 @@
         ]
       },
       {
-        "code": "P01.19",
-        "anchor": "param-p01-19",
-        "name": "Deceleration time",
+        "code": "P01.13",
+        "anchor": "param-p01-13",
+        "name": "Deceleration time 1",
         "range": null,
         "defaultValue": null,
         "units": null,
-        "whatItDoes": "Configures Deceleration time (P01.19) on DURApulse GS10; see OEM p. 6–13 for range and default. Standard role: Deceleration Ramp Time 1. Verify prerequisites in GS10_UMW (p. 6–13).",
-        "pageRef": "p. 6–13",
+        "whatItDoes": "Configures Deceleration time 1 (P01.13) on DURApulse GS10; see OEM p. 4–69 for range and default. Standard role: Deceleration Ramp Time 1. Verify prerequisites in GS10_UMW (p. 4–69).",
+        "pageRef": "p. 4–69",
         "conceptId": "param:decel_time_1",
         "conceptLabel": "Deceleration Ramp Time 1",
         "equivalents": [
@@ -2206,9 +2206,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs3",
@@ -2298,9 +2298,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           },
           {
             "slug": "danfoss-vlt-fc51",
@@ -2328,9 +2328,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs3",
@@ -2737,9 +2737,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           },
           {
             "slug": "danfoss-vlt-fc51",
@@ -2767,9 +2767,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs20",
@@ -7121,24 +7121,14 @@
         "pageRef": "p. 40"
       },
       {
-        "code": "P 1.01",
-        "anchor": "param-p-1-01",
-        "name": "Volts/Hertz Settings",
-        "range": null,
-        "defaultValue": "0.0",
-        "units": null,
-        "whatItDoes": "Configures Volts/Hertz Settings (P 1.01) on GS2 AC Drive (default 0.0). Verify prerequisites and operating mode in GS2-M (p. 40).",
-        "pageRef": "p. 40"
-      },
-      {
-        "code": "P 1.02",
-        "anchor": "param-p-1-02",
+        "code": "P1.01",
+        "anchor": "param-p1-01",
         "name": "Acceleration Time",
-        "range": "0.1 to 600 sec",
-        "defaultValue": "10 sec",
-        "units": null,
-        "whatItDoes": "Configures Acceleration Time (P 1.02) on GS2 AC Drive (range 0.1 to 600 sec; default 10 sec). Standard role: Acceleration Ramp Time 1. Verify prerequisites in GS2-M (p. 40).",
-        "pageRef": "p. 40",
+        "range": "0.1 to 600.0 sec",
+        "defaultValue": "10.0 sec",
+        "units": "sec",
+        "whatItDoes": "Configures Acceleration Time (P1.01) on GS2 AC Drive (range 0.1 to 600.0 sec; default 10.0 sec). Standard role: Acceleration Ramp Time 1. Verify prerequisites in GS2-M (p. 4–2).",
+        "pageRef": "p. 4–2",
         "conceptId": "param:accel_time_1",
         "conceptLabel": "Acceleration Ramp Time 1",
         "equivalents": [
@@ -7159,20 +7149,74 @@
             "href": "/parameters/durapulse-gs20#param-p01-12"
           },
           {
-            "slug": "durapulse-gs3",
-            "manufacturer": "AutomationDirect",
-            "exactModel": "DURApulse GS3",
-            "code": "P1.01",
-            "pageRef": "p. 3–8",
-            "href": "/parameters/durapulse-gs3#param-p1-01"
-          },
-          {
             "slug": "danfoss-vlt-fc51",
             "manufacturer": "Danfoss",
             "exactModel": "VLT Micro FC 51",
             "code": "3-41",
             "pageRef": "p. 53",
             "href": "/parameters/danfoss-vlt-fc51#param-3-41"
+          },
+          {
+            "slug": "durapulse-gs3",
+            "manufacturer": "AutomationDirect",
+            "exactModel": "DURApulse GS3",
+            "code": "P1.01",
+            "pageRef": "p. 3–8",
+            "href": "/parameters/durapulse-gs3#param-p1-01"
+          }
+        ]
+      },
+      {
+        "code": "P1.02",
+        "anchor": "param-p1-02",
+        "name": "Deceleration Time",
+        "range": "0.1 to 600.0 sec",
+        "defaultValue": "30.0 sec",
+        "units": "sec",
+        "whatItDoes": "Configures Deceleration Time (P1.02) on GS2 AC Drive (range 0.1 to 600.0 sec; default 30.0 sec). Standard role: Deceleration Ramp Time 1. Verify prerequisites in GS2-M (p. 4–2).",
+        "pageRef": "p. 4–2",
+        "conceptId": "param:decel_time_1",
+        "conceptLabel": "Deceleration Ramp Time 1",
+        "equivalents": [
+          {
+            "slug": "durapulse-gs10",
+            "manufacturer": "AutomationDirect",
+            "exactModel": "DURApulse GS10",
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
+          },
+          {
+            "slug": "durapulse-gs20",
+            "manufacturer": "AutomationDirect",
+            "exactModel": "DURApulse GS20",
+            "code": "P01.13",
+            "pageRef": "p. 6–29",
+            "href": "/parameters/durapulse-gs20#param-p01-13"
+          },
+          {
+            "slug": "danfoss-vlt-fc51",
+            "manufacturer": "Danfoss",
+            "exactModel": "VLT Micro FC 51",
+            "code": "3-42",
+            "pageRef": "p. 53",
+            "href": "/parameters/danfoss-vlt-fc51#param-3-42"
+          },
+          {
+            "slug": "magnetek-impulse-g-mini",
+            "manufacturer": "Magnetek",
+            "exactModel": "IMPULSE G+ Mini",
+            "code": "B05.02",
+            "pageRef": "p. 146",
+            "href": "/parameters/magnetek-impulse-g-mini#param-b05-02"
+          },
+          {
+            "slug": "durapulse-gs3",
+            "manufacturer": "AutomationDirect",
+            "exactModel": "DURApulse GS3",
+            "code": "P1.02",
+            "pageRef": "p. 3–8",
+            "href": "/parameters/durapulse-gs3#param-p1-02"
           }
         ]
       },
@@ -8897,9 +8941,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           }
         ]
       },
@@ -8919,9 +8963,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs20",
@@ -9099,9 +9143,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           }
         ]
       },
@@ -11302,9 +11346,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           }
         ]
       },
@@ -11324,9 +11368,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs20",
@@ -12355,9 +12399,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           }
         ]
       },
@@ -12377,9 +12421,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs20",
@@ -13950,9 +13994,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           }
         ]
       },
@@ -13972,9 +14016,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs20",
@@ -15409,9 +15453,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           }
         ]
       },
@@ -15431,9 +15475,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs20",
@@ -21460,9 +21504,9 @@
             "slug": "automationdirect-gs2",
             "manufacturer": "AutomationDirect",
             "exactModel": "GS2 AC Drive",
-            "code": "P 1.02",
-            "pageRef": "p. 40",
-            "href": "/parameters/automationdirect-gs2#param-p-1-02"
+            "code": "P1.01",
+            "pageRef": "p. 4–2",
+            "href": "/parameters/automationdirect-gs2#param-p1-01"
           }
         ]
       },
@@ -21482,9 +21526,9 @@
             "slug": "durapulse-gs10",
             "manufacturer": "AutomationDirect",
             "exactModel": "DURApulse GS10",
-            "code": "P01.19",
-            "pageRef": "p. 6–13",
-            "href": "/parameters/durapulse-gs10#param-p01-19"
+            "code": "P01.13",
+            "pageRef": "p. 4–69",
+            "href": "/parameters/durapulse-gs10#param-p01-13"
           },
           {
             "slug": "durapulse-gs20",

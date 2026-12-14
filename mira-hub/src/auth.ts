@@ -21,6 +21,7 @@ declare module "next-auth" {
       tenantId: string;
       status: string;
       trialExpiresAt?: string | null;
+      plan?: string | null;
       /** Derived fresh from hub_users.role on every session read (#2360); "" = least privilege. */
       role: ResolvedRole;
     };
@@ -32,6 +33,7 @@ declare module "next-auth" {
     tenantId?: string;
     status?: string;
     trialExpiresAt?: string | null;
+    plan?: string | null;
   }
 }
 
@@ -42,6 +44,7 @@ declare module "next-auth/jwt" {
     tid?: string;
     status?: string;
     trialExpiresAt?: string | null;
+    plan?: string | null;
   }
 }
 
@@ -71,6 +74,7 @@ const providers: NextAuthOptions["providers"] = [
         status: user.status,
         credentialEpoch: credentialEpoch(user),
         trialExpiresAt: user.trialExpiresAt?.toISOString() ?? null,
+        plan: user.plan ?? null,
       };
     },
   }),
@@ -104,6 +108,7 @@ const providers: NextAuthOptions["providers"] = [
         name: snapshot.name,
         tenantId: snapshot.tenantId,
         status: snapshot.status,
+        plan: snapshot.plan,
         credentialEpoch: credentialEpoch(snapshot),
         trialExpiresAt: snapshot.trialExpiresAt,
       };
@@ -165,6 +170,7 @@ export const authOptions: NextAuthOptions = {
         user.email = snapshot.email;
         user.tenantId = snapshot.tenantId;
         user.status = snapshot.status;
+        user.plan = snapshot.plan;
         user.credentialEpoch = credentialEpoch(snapshot);
         user.trialExpiresAt = snapshot.trialExpiresAt;
       }
@@ -177,10 +183,11 @@ export const authOptions: NextAuthOptions = {
         token.status = user.status ?? "trial";
         token.credentialEpoch = user.credentialEpoch ?? 0;
         token.trialExpiresAt = user.trialExpiresAt ?? null;
+        token.plan = user.plan ?? null;
         return token;
       }
       // #4362 / Codex #4664 F3: a session minted under the old 7-day trial kept
-      // its day-8 deadline until the next sign-in. Re-read status + deadline on
+      // its day-8 deadline until the next sign-in. Re-read status + deadline + plan on
       // every later session read; any failure keeps the existing claims.
       return refreshEntitlementClaims(token, findUserById);
     },
@@ -190,6 +197,7 @@ export const authOptions: NextAuthOptions = {
         session.user.tenantId = token.tid ?? "";
         session.user.status = token.status ?? "trial";
         session.user.trialExpiresAt = token.trialExpiresAt ?? null;
+        session.user.plan = token.plan ?? null;
         // Same rule as lib/session.ts requireSession (#2360): the role is a DB
         // read, not a JWT claim, so revocation is instant; a failed lookup is
         // least-privilege, never a default up. Without this the client-side

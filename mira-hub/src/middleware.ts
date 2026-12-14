@@ -12,7 +12,7 @@ import { landingRedirect } from "@/capabilities/hub-landing";
 // the next-auth session JWE with top-level `jose` 5 (resolves to the
 // Web-Crypto build via the `worker` export condition).
 
-const GATE_PATHS = ["/pending-approval", "/upgrade", "/magic"];
+const GATE_PATHS = ["/pending-approval", "/upgrade", "/magic", "/api/billing/portal"];
 const SECURE_NAME = "__Secure-next-auth.session-token";
 const REGULAR_NAME = "next-auth.session-token";
 const HKDF_INFO = "NextAuth.js Generated Encryption Key";

@@ -384,6 +384,10 @@ export const GUIDE_EXTRA_CSS = `
 .oem-source-card dd{margin:2px 0 0;font-size:14px;font-weight:600}
 .oem-checks{margin:6px 0 0;padding-left:18px;font-size:14px}
 .oem-checks li{margin:2px 0}
+tr[id]{scroll-margin-top:84px}
+.fault-scope-card{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;border:1px solid var(--border,rgba(255,255,255,.12));border-radius:10px;padding:14px 16px;margin:16px 0 24px;background:var(--surface,#131A2B);font-size:14px}
+.fault-scope-card h3{margin:0 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted,#94A3B8)}
+.fault-scope-card p{margin:0}
 .guide-cta-strip{margin:28px 0;padding:22px 24px;border:1px solid var(--border-hi,rgba(255,255,255,.16));border-radius:14px;background:var(--surface,#131A2B);display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px}
 .guide-cta-strip p{margin:4px 0 0;color:var(--muted,#94A3B8);max-width:44ch}
 .pillar-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px;margin:24px 0}
@@ -394,6 +398,10 @@ export const GUIDE_EXTRA_CSS = `
 .pillar-links a{font-size:14px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
 `;
 
+function slugifyFaultAnchor(code: string): string {
+  return code.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
 export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly includePricing?: boolean } = {}): string {
   const isFaultGuide = guide.kind === "fault";
   const clearLabel = isFaultGuide ? "Before a reset" : "Clearing a fault";
@@ -402,13 +410,18 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     ? `${escapeHtml(guide.clearing.heading)} (${escapeHtml(clearingRef)})`
     : escapeHtml(guide.clearing.heading);
   const jsonLd = buildEquipmentGuideJsonLd(guide);
+  const seenAnchors = new Set<string>();
   const rows = guide.faults
     .map((f) => {
       const checks = f.oemChecks.map((c) => `<li>${escapeHtml(c)}</li>`).join("");
       const page = f.manualUrl?.startsWith("https://")
         ? `<a href="${escapeHtml(f.manualUrl)}">${escapeHtml(f.pageRef)}</a>`
         : escapeHtml(f.pageRef);
-      return `<tr><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${page}</td></tr>`;
+      const baseAnchor = slugifyFaultAnchor(f.code);
+      const rowId = baseAnchor && !seenAnchors.has(baseAnchor)
+        ? (seenAnchors.add(baseAnchor), ` id="${escapeHtml(baseAnchor)}"`)
+        : "";
+      return `<tr${rowId}><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${page}</td></tr>`;
     })
     .join("\n");
 
@@ -420,8 +433,8 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     ? `<p><a href="${escapeHtml(guide.source.officialUrl)}">Open OEM manual</a></p>`
     : "";
   const guideCtas = isFaultGuide
-    ? `${opts.includePricing ? '<a class="btn btn-ghost" href="/pricing" data-cta="view_pricing">View MIRA pricing</a>' : ""}<a class="btn btn-ghost" href="/demo?intent=connected-pilot" data-cta="request_connected_pilot">Request a pilot</a>`
-    : '<a class="btn btn-ghost" href="/demo">Request a demo</a>';
+    ? `<a class="btn btn-ghost" href="/fault-sheet" data-cta="fault_sheet">Free 2-page fault sheet</a>${opts.includePricing ? '<a class="btn btn-ghost" href="/pricing" data-cta="view_pricing">View MIRA pricing</a>' : ""}<a class="btn btn-ghost" href="/demo?intent=connected-pilot" data-cta="request_connected_pilot">Request a pilot</a>`
+    : '<a class="btn btn-ghost" href="/fault-sheet" data-cta="fault_sheet">Free 2-page fault sheet</a><a class="btn btn-ghost" href="/demo">Request a demo</a>';
   const clearingItems = guide.clearing.steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("\n");
   const faqItems = guide.faqs
     .map((faq) => `<h3>${escapeHtml(faq.question)}</h3>\n<p>${escapeHtml(faq.answer)}</p>`)
@@ -429,6 +442,32 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
   const relatedItems = guide.relatedLinks
     .map((r) => `<a href="${escapeHtml(r.href)}"><b>${escapeHtml(r.title)}</b><span>${escapeHtml(r.subtitle)}</span></a>`)
     .join("");
+  const sourceCardHtml = `<div class="oem-source-card" id="source">
+  <strong>Verified OEM source reference</strong>
+  <dl>
+    <div><dt>Equipment model</dt><dd>${escapeHtml(guide.manufacturer)} ${escapeHtml(guide.exactModel)}</dd></div>
+    <div><dt>Document</dt><dd>${escapeHtml(guide.source.title)}</dd></div>
+    <div><dt>Publication / revision</dt><dd>${escapeHtml(guide.source.publicationNumber)} · ${escapeHtml(guide.source.revision)} (${escapeHtml(guide.source.publishedDate)})</dd></div>
+    <div><dt>Verified pages</dt><dd>${escapeHtml(guide.source.section)} · ${escapeHtml(guide.source.pages)} (checked ${escapeHtml(guide.source.verifiedDate)})</dd></div>
+  </dl>
+  <p style="margin-top:10px;font-size:14px">${escapeHtml(guide.source.scopeNote)}</p>${sourceLink}${secondarySourceHtml}
+</div>`;
+  const faultTableHtml = `<h2 id="list">Verified fault codes</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Code</th><th>Fault</th><th>Type / Class</th><th>OEM description &amp; checks</th><th>Manual page</th></tr></thead>
+<tbody>
+${rows}
+</tbody></table></div>`;
+  const primaryFault = guide.faults[0];
+  const faultScopeHtml = isFaultGuide && primaryFault
+    ? `<div class="fault-scope-card" aria-label="Known versus unknown from the code alone">
+  <div><h3>What ${escapeHtml(primaryFault.code)} confirms</h3><p>${escapeHtml(primaryFault.summary)} (${escapeHtml(guide.source.publicationNumber)}, ${escapeHtml(primaryFault.pageRef)}).</p></div>
+  <div><h3>What remains unknown</h3><p>The keypad code alone does not tell you root cause, line readings, or whether it is safe to restart. Capture machine state and follow site lockout/tagout before inspection.</p></div>
+</div>`
+    : "";
+  const tocHtml = isFaultGuide
+    ? `<nav class="toc" aria-label="On this page"><a href="#list">Fault meaning</a><a href="#source">OEM source</a><a href="#clear">${clearLabel}</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav>`
+    : `<nav class="toc" aria-label="On this page"><a href="#source">OEM source</a><a href="#list">Fault code list</a><a href="#clear">${clearLabel}</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav>`;
 
   return `${renderHead({
     title: guide.title,
@@ -441,24 +480,14 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
 ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero"><div class="wrap"><p class="eyebrow">${escapeHtml(guide.eyebrow)}</p><h1>${escapeHtml(guide.h1)}</h1><p class="lede">${escapeHtml(guide.lede)}</p></div></section>
-<section class="doc"><div class="wrap doc-grid"><nav class="toc" aria-label="On this page"><a href="#source">OEM source</a><a href="#list">Fault code list</a><a href="#clear">${clearLabel}</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav><div>
-<div class="oem-source-card" id="source">
-  <strong>Verified OEM source reference</strong>
-  <dl>
-    <div><dt>Equipment model</dt><dd>${escapeHtml(guide.manufacturer)} ${escapeHtml(guide.exactModel)}</dd></div>
-    <div><dt>Document</dt><dd>${escapeHtml(guide.source.title)}</dd></div>
-    <div><dt>Publication / revision</dt><dd>${escapeHtml(guide.source.publicationNumber)} · ${escapeHtml(guide.source.revision)} (${escapeHtml(guide.source.publishedDate)})</dd></div>
-    <div><dt>Verified pages</dt><dd>${escapeHtml(guide.source.section)} · ${escapeHtml(guide.source.pages)} (checked ${escapeHtml(guide.source.verifiedDate)})</dd></div>
-  </dl>
-  <p style="margin-top:10px;font-size:14px">${escapeHtml(guide.source.scopeNote)}</p>${sourceLink}${secondarySourceHtml}
-</div>
-${isFaultGuide ? `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>` : ""}
-<h2 id="list">Verified fault codes</h2>
-<div class="table-wrap"><table>
-<thead><tr><th>Code</th><th>Fault</th><th>Type / Class</th><th>OEM description &amp; checks</th><th>Manual page</th></tr></thead>
-<tbody>
-${rows}
-</tbody></table></div>
+<section class="doc"><div class="wrap doc-grid">${tocHtml}<div>
+${isFaultGuide
+    ? `${faultTableHtml}
+${faultScopeHtml}
+<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>
+${sourceCardHtml}`
+    : `${sourceCardHtml}
+${faultTableHtml}`}
 ${guide.cautionNote ? `<div class="safety-card"><p>${escapeHtml(guide.cautionNote)}</p></div>` : ""}
 <h2 id="clear">${clearingHeading}</h2>
 ${isFaultGuide ? '<p class="fine">FactoryLM hand-off checklist — follow site procedures and the OEM manual cited above before resetting.</p>' : `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>`}
@@ -481,7 +510,7 @@ ${faqItems}
 </div></div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=27551aa32a44" defer></script>
 </body>
 </html>`;
 }
@@ -606,7 +635,7 @@ ${faqHtml}
 </div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=27551aa32a44" defer></script>
 </body>
 </html>`;
 }

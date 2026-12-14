@@ -22,7 +22,7 @@ import { createMagicToken } from "@/lib/users";
 import { releasePilotSeatReservation, reservePilotSeat } from "../pilot-access";
 
 const TENANT = "tenant-1";
-const session = { userId: "u_admin", tenantId: TENANT, email: "admin@example.com" };
+const session = { userId: "u_admin", tenantId: TENANT, email: "admin@example.com", role: "owner", status: "trial" };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const queryMock = (pool as any).query as ReturnType<typeof vi.fn>;
@@ -38,6 +38,7 @@ function postReq(body: Record<string, unknown>) {
 beforeEach(() => {
   vi.clearAllMocks();
   process.env.NEON_DATABASE_URL = "postgres://test";
+  delete process.env.RESEND_API_KEY;
   vi.mocked(sessionOr401).mockResolvedValue(session as never);
   queryMock.mockImplementation((sql: string) => {
     if (/SELECT role, status/.test(sql)) {
@@ -57,6 +58,22 @@ describe("POST /api/team — F4 seat release on token-creation failure", () => {
 
     expect(res.status).toBe(500);
     expect(releasePilotSeatReservation).toHaveBeenCalledWith(TENANT, "fifth@example.com");
+  });
+
+  it("releases a reserved seat when the capped plan cannot acquire a connection", async () => {
+    vi.mocked(sessionOr401).mockResolvedValue({ ...session, status: "approved", plan: "plant_team" } as never);
+    const connect = vi.fn().mockRejectedValue(new Error("connection unavailable"));
+    const db = pool as unknown as { connect?: typeof connect };
+    db.connect = connect;
+    try {
+      const res = await POST(postReq({ email: "fifth@example.com", role: "technician" }));
+      expect(res.status).toBe(500);
+      expect(connect).toHaveBeenCalledOnce();
+      expect(createMagicToken).not.toHaveBeenCalled();
+      expect(releasePilotSeatReservation).toHaveBeenCalledWith(TENANT, "fifth@example.com");
+    } finally {
+      delete db.connect;
+    }
   });
 
   it("CONTROL — does not release the reservation when createMagicToken succeeds", async () => {

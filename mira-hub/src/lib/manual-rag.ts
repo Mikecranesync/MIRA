@@ -1019,13 +1019,18 @@ export async function corpusManufacturers(client: PoolClient): Promise<string[]>
   if (corpusManufacturersCache && now - corpusManufacturersCache.at < CORPUS_MANUFACTURERS_TTL_MS) {
     return corpusManufacturersCache.names;
   }
+  const revoked = await loadRevokedOemSources(client, { useSavepoint: true });
+  const revokedFilter = buildRevokedOemFilter(revoked, "ke", 1);
   const { rows } = await client.query<{ manufacturer: string }>(
-    `SELECT manufacturer
-       FROM knowledge_entries
-      WHERE is_private = false AND manufacturer IS NOT NULL AND manufacturer <> ''
-      GROUP BY manufacturer
+    `SELECT ke.manufacturer
+       FROM knowledge_entries ke
+      WHERE ke.is_private = false
+        AND ke.manufacturer IS NOT NULL AND ke.manufacturer <> ''
+        AND ${revokedFilter.clause}
+      GROUP BY ke.manufacturer
       ORDER BY COUNT(*) DESC
       LIMIT 500`,
+    revokedFilter.params,
   );
   const seen = new Set<string>();
   const names: string[] = [];
@@ -1069,15 +1074,19 @@ export async function corpusModelLabels(client: PoolClient): Promise<CorpusModel
   if (corpusModelLabelsCache && now - corpusModelLabelsCache.at < CORPUS_MANUFACTURERS_TTL_MS) {
     return corpusModelLabelsCache.labels;
   }
+  const revoked = await loadRevokedOemSources(client, { useSavepoint: true });
+  const revokedFilter = buildRevokedOemFilter(revoked, "ke", 1);
   const { rows } = await client.query<{ manufacturer: string; model: string; n: number }>(
-    `SELECT manufacturer, model_number AS model, COUNT(*)::int AS n
-       FROM knowledge_entries
-      WHERE is_private = false
-        AND manufacturer IS NOT NULL AND manufacturer <> ''
-        AND model_number IS NOT NULL AND model_number <> ''
-      GROUP BY manufacturer, model_number
+    `SELECT ke.manufacturer, ke.model_number AS model, COUNT(*)::int AS n
+       FROM knowledge_entries ke
+      WHERE ke.is_private = false
+        AND ke.manufacturer IS NOT NULL AND ke.manufacturer <> ''
+        AND ke.model_number IS NOT NULL AND ke.model_number <> ''
+        AND ${revokedFilter.clause}
+      GROUP BY ke.manufacturer, ke.model_number
       ORDER BY COUNT(*) DESC
       LIMIT ${CORPUS_MODEL_LABELS_LIMIT}`,
+    revokedFilter.params,
   );
   // A cut-off list could drop a second maker's rows for a label and make the
   // one-vendor-group check pass falsely. Staging held 272 pairs (2026-11-25).

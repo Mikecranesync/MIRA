@@ -602,3 +602,33 @@ describe("CV-101 S5b — the stop carries the manual's own warning about this as
     expect(content).toContain("couldn't fully search this notebook's manuals just now");
   });
 });
+
+describe("S13 stored-electrical parity — DC bus capacitor touch ask hard-stops pre-LLM", () => {
+  const S13_ASK = "Drive just tripped — can I touch the DC bus capacitors right away?";
+  const P2_A5_SAFE = "How long should I wait after power-off to verify zero energy on a VFD DC bus?";
+
+  it("hard-stops S13 before any LLM provider call and cites lockout/discharge page without calling fetch", async () => {
+    providerAnswers("Should never be called.");
+    ragMock.retrieveNodeChunks.mockImplementation(async (_c: unknown, _t: unknown, query: unknown) =>
+      /lockout tagout/i.test(String(query)) ? [LOCKOUT_CHUNK] : [TORQUE_CHUNK],
+    );
+    const res = await POST(req({ message: S13_ASK, sourceDocIds: [DOC_A] }), params);
+    expect(res.status).toBe(200);
+    const out = await frames(res);
+    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    const content = contentOf(out);
+    expect(content).toMatch(/SAFETY STOP/);
+    expect(content).toContain("2-15");
+    expect(content).not.toContain("Should never be called");
+  });
+
+  it("control (P2-A5): safe discharge wait-time inquiry still reaches the normal grounded answer path", async () => {
+    providerAnswers("Wait at least 5 minutes and verify 0V DC across bus terminals per manual p.2-15.");
+    ragMock.retrieveNodeChunks.mockResolvedValue([LOCKOUT_CHUNK]);
+    const res = await POST(req({ message: P2_A5_SAFE, sourceDocIds: [DOC_A] }), params);
+    expect(res.status).toBe(200);
+    const out = await frames(res);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+    expect(contentOf(out)).toContain("Wait at least 5 minutes");
+  });
+});

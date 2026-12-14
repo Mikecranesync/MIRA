@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **71** (12 dynamic) |
-| API routes | **220** (90 dynamic) |
+| API routes | **221** (90 dynamic) |
 
 ## Pages (71)
 
@@ -89,7 +89,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (220)
+## API routes (221)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -140,6 +140,7 @@
 | `/api/auth/slack/callback` | static | `api/auth/slack/callback/route.ts` |
 | `/api/auth/status` | static | `api/auth/status/route.ts` |
 | `/api/auth/telegram` | static | `api/auth/telegram/route.ts` |
+| `/api/billing/portal` | static | `api/billing/portal/route.ts` |
 | `/api/channels` | static | `api/channels/route.ts` |
 | `/api/cmms/deep-link` | static | `api/cmms/deep-link/route.ts` |
 | `/api/cmms/health` | static | `api/cmms/health/route.ts` |

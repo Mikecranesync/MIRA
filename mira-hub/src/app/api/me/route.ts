@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import { findUserById } from "@/lib/users";
 import { getCapabilities } from "@/lib/capabilities";
+import { resolvePlanEntitlements } from "@/capabilities/plan-entitlements";
 
 export const dynamic = "force-dynamic";
 
@@ -22,11 +23,17 @@ export async function GET() {
       email: user.email,
       role: user.role,
       status: user.status,
+      plan: user.plan ?? null,
       tenantId: user.tenantId,
       initials,
       // Authorization for the nav — derived from the session (the email
       // allowlist + status), the SAME source the API guards use. See #1932.
       capabilities: getCapabilities(ctx),
+      entitlements: resolvePlanEntitlements({
+        status: user.status,
+        plan: user.plan,
+        trialExpiresAt: user.trialExpiresAt,
+      }),
     });
   } catch (err) {
     console.error("[api/me]", err);

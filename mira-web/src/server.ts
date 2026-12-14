@@ -37,6 +37,7 @@ import { deployIdentity } from "./capabilities/deploy-identity.js";
 import { hubUrl } from "./capabilities/hub-origin.js";
 import {
   isCheckoutEnabled,
+  isCheckoutConfigured,
   isMiraCheckoutPlan,
   miraCheckoutPriceId,
   resolveCheckoutCompleteLocation,
@@ -113,7 +114,10 @@ import {
   createDriveCommanderCheckoutSession,
   createPortalSession,
   constructWebhookEvent,
+  currentBillingSubscription,
+  hasPaidSubscription,
   listCheckoutSessionPriceIds,
+  stripeModeAttestation,
 } from "./lib/stripe.js";
 import {
   claimStripeEvent,
@@ -134,8 +138,10 @@ import {
 } from "./capabilities/partner-key-revocation.js";
 import { ensureDCProTenant } from "./lib/dc-pro-activation.js";
 import {
-  activateHubUserByEmail,
   expireHubUserByEmail,
+  hubPlanFromStripeCheckout,
+  hubPlanFromStripeSubscription,
+  syncHubUserPlanByEmail,
 } from "./lib/hub-user-activation.js";
 import {
   recordPendingHubProvisioning,
@@ -422,6 +428,49 @@ app.get("/", (c) => {
 // src/capabilities/deploy-identity.ts.
 app.get("/api/health", (c) => c.json(deployIdentity()));
 
+// Dependency-aware readiness probe: unlike /api/health
+// liveness, /api/ready verifies real Neon/PostgreSQL connectivity (SELECT 1)
+// and Stripe environment-mode consistency (never leaks secrets), returning 503
+// during database outages or unconfigured DB state.
+app.get("/api/ready", async (c) => {
+  const identity = deployIdentity();
+  const stripe = {
+    ...stripeModeAttestation(),
+    checkoutEnabled: isCheckoutEnabled(),
+    checkoutConfigured: isCheckoutConfigured(),
+  };
+  const dbUrl = (process.env.NEON_DATABASE_URL || "").trim();
+  if (!dbUrl) {
+    return c.json(
+      { ...identity, status: "degraded", ready: false, db: "unconfigured", stripe },
+      503,
+    );
+  }
+  try {
+    const { neon } = await import("@neondatabase/serverless");
+    const sql = neon(dbUrl);
+    await sql`SELECT 1 AS ok`;
+    if ((stripe.mode !== "unconfigured" && !stripe.consistent) ||
+        (stripe.checkoutEnabled && !stripe.checkoutConfigured)) {
+      return c.json(
+        { ...identity, status: "degraded", ready: false, db: "ok", stripe },
+        503,
+      );
+    }
+    const ready = true;
+    return c.json(
+      { ...identity, status: "ok", ready, db: "ok", stripe },
+      200,
+    );
+  } catch {
+    console.warn("[ready] DB probe failed");
+    return c.json(
+      { ...identity, status: "degraded", ready: false, db: "unavailable", stripe },
+      503,
+    );
+  }
+});
+
 // Service status (CRA-280) — reads /tmp/probe-state.jsonl written by external probe
 app.route("/api/probe-state", probeStateRoute);
 
@@ -620,12 +669,14 @@ app.get("/feature/:slug", (c) => {
 // (301) to the canonical clean-room /equipment, /*-fault-codes, and
 // /parameters/* pages. Zero verbatim OEM prose is rendered here.
 // ---------------------------------------------------------------------------
-app.get("/drive-commander", (c) =>
-  c.redirect(driveCommanderRedirectTarget(c.req.path), 301),
-);
-app.get("/drive-commander/*", (c) =>
-  c.redirect(driveCommanderRedirectTarget(c.req.path), 301),
-);
+app.get("/drive-commander", (c) => {
+  const search = new URL(c.req.url).search;
+  return c.redirect(`${driveCommanderRedirectTarget(c.req.path)}${search}`, 301);
+});
+app.get("/drive-commander/*", (c) => {
+  const search = new URL(c.req.url).search;
+  return c.redirect(`${driveCommanderRedirectTarget(c.req.path)}${search}`, 301);
+});
 
 // Static demo work orders for unauthenticated hero ticker
 app.get("/demo/work-orders", (c) =>
@@ -745,8 +796,16 @@ function getClientIp(headers: Headers, fallback = "unknown"): string {
 // Empty/null Origin (same-origin or curl) is allowed; any cross-origin Origin must
 // be in the allowlist. ALLOWED_ORIGINS env override comma-separated.
 const REGISTER_ALLOWED_ORIGINS = (process.env.PLG_REGISTER_ALLOWED_ORIGINS ||
-  "https://factorylm.com,https://www.factorylm.com,http://localhost:3000,http://localhost:3200")
+  "https://factorylm.com,https://www.factorylm.com,https://staging.factorylm.com,http://localhost:3000,http://localhost:3200")
   .split(",").map(s => s.trim()).filter(Boolean);
+
+function isUniqueEmailViolation(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  if (code === "23505") return true;
+  const msg = String((err as { message?: unknown }).message ?? "").toLowerCase();
+  return msg.includes("duplicate key value violates unique constraint");
+}
 
 app.post("/api/register", async (c) => {
   const origin = c.req.header("origin");
@@ -764,8 +823,20 @@ app.post("/api/register", async (c) => {
     );
   }
 
-  const body = await c.req.json();
-  const { email, company, firstName } = body;
+  let body: Record<string, unknown>;
+  try {
+    const parsed = await c.req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: "Invalid JSON body" }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const company = typeof body.company === "string" ? body.company.trim() : "";
+  const firstName = typeof body.firstName === "string" ? body.firstName.trim() : "";
 
   if (!email || !company) {
     return c.json({ error: "email and company are required" }, 400);
@@ -775,54 +846,54 @@ app.post("/api/register", async (c) => {
   }
 
   try {
-    // Check if tenant already exists
+    // Check if tenant already exists.
+    // SECURITY: NEVER mint a session JWT or Set-Cookie from
+    // an unauthenticated /api/register email submission. Existing active accounts
+    // MUST prove ownership via verified sign-in (password or single-use magic link).
     const existing = await findTenantByEmail(email);
     if (existing) {
-      // Active user returning — give them a token
-      if (existing.tier === "active") {
-        const token = await signToken({
-          tenantId: existing.id,
-          email,
-          tier: existing.tier,
-          atlasCompanyId: 0,
-          atlasUserId: 0,
-          atlasRole: "USER",
-        });
-        c.header("Set-Cookie", buildSessionCookie(token));
-        // A paying customer touched us — sweep any queued Hub provisioning
-        // (e.g. they paid before registering on the Hub). Fire-and-forget.
-        reconcilePendingHubProvisioning({ email }).catch((err) =>
-          console.error("[register] Hub provisioning reconcile failed:", err),
-        );
-        captureServerEvent({
-          event: "register_submitted",
-          distinctId: existing.id,
-          properties: { tier: "active", path: "returning_active", company },
-        });
-        return c.json({ success: true, token, tenantId: existing.id });
-      }
-      // Pending/churned — still in nurture or needs to resubscribe
       captureServerEvent({
         event: "register_submitted",
         distinctId: existing.id,
-        properties: { tier: existing.tier, path: "returning_pending_or_churned", company },
+        properties: {
+          tier: existing.tier,
+          path: existing.tier === "active" ? "returning_active_requires_signin" : "returning_pending_or_churned",
+          company,
+        },
       });
-      return c.json({ success: true, pending: true, message: "Check your email for next steps" });
+      return c.json({
+        success: true,
+        pending: true,
+        message: "Check your email for next steps.",
+      });
     }
 
     const tenantId = crypto.randomUUID();
 
-    // Create tenant as pending — no product access until payment
-    await createTenant({
-      id: tenantId,
-      email,
-      company,
-      firstName: firstName || "",
-      tier: "pending",
-      atlasPassword: "",
-      atlasCompanyId: 0,
-      atlasUserId: 0,
-    });
+    // Create tenant as pending — no product access until payment.
+    // Concurrent duplicate signups for the same new email hit unique constraint 23505;
+    // treat that race idempotently as a pending response rather than HTTP 500.
+    try {
+      await createTenant({
+        id: tenantId,
+        email,
+        company,
+        firstName: firstName || "",
+        tier: "pending",
+        atlasPassword: "",
+        atlasCompanyId: 0,
+        atlasUserId: 0,
+      });
+    } catch (createErr) {
+      if (isUniqueEmailViolation(createErr)) {
+        return c.json({
+          success: true,
+          pending: true,
+          message: "Check your email for next steps.",
+        });
+      }
+      throw createErr;
+    }
 
     const meta = requestMetadata(c);
     void recordAuditEvent({
@@ -846,7 +917,7 @@ app.post("/api/register", async (c) => {
       properties: { tier: "pending", path: "new_tenant", company },
     });
 
-    return c.json({ success: true, pending: true, message: "Check your email" });
+    return c.json({ success: true, pending: true, message: "Check your email for next steps." });
   } catch (err) {
     console.error("[register] Error:", err);
     return c.json({ error: "Registration failed. Please try again." }, 500);
@@ -1162,6 +1233,9 @@ function magicLinkErrorPage(msg: string): string {
 
 // Direct checkout — no email required, Stripe collects it. Used by pricing page buttons.
 app.get("/api/checkout/session", async (c) => {
+  // A direct link cannot bypass the marketing checkout gate.
+  if (!isCheckoutEnabled()) return c.json({ error: "Online MIRA checkout is unavailable." }, 410);
+  if (!isCheckoutConfigured()) return c.json({ error: "Online MIRA checkout is unavailable." }, 503);
   const product = c.req.query("product");
   if (product === "drive-commander-pro") {
     // Graceful until the price is provisioned: fall back to the pricing page
@@ -1177,8 +1251,6 @@ app.get("/api/checkout/session", async (c) => {
       return c.redirect("/pricing?product=drive-commander-pro&checkout=error", 303);
     }
   }
-  // A direct link cannot bypass the marketing checkout gate.
-  if (!isCheckoutEnabled()) return c.json({ error: "Online MIRA checkout is unavailable." }, 410);
   // Every return to pricing goes to the canonical plan page, or is refused when that page is not served.
   const backToPricing = (search = "") => {
     const to = pricingReturnLocation(c.req.url, c.req.raw.headers, search);
@@ -1217,38 +1289,20 @@ app.get("/api/checkout/complete", (c) => {
   return c.redirect(target, 303);
 });
 
-// Checkout redirect (unauthenticated — called from payment email link)
-app.get("/api/checkout", async (c) => {
-  const tid = c.req.query("tid");
-  const email = c.req.query("email");
-
-  if (!tid || !email) {
-    return c.json({ error: "Missing tid or email" }, 400);
-  }
-
-  try {
-    const tenant = await findTenantById(tid);
-    if (!tenant) return c.json({ error: "Tenant not found" }, 404);
-    if (String(tenant.email) !== email) {
-      return c.json({ error: "Email mismatch" }, 400);
-    }
-
-    // Already active — redirect to dashboard
-    if (tenant.tier === "active") {
-      return c.redirect("/cmms?payment=success", 303);
-    }
-
-    const checkoutUrl = await createCheckoutSession(tid, email);
-    captureServerEvent({
-      event: "checkout_started",
-      distinctId: tid,
-      properties: { source: "email_link" },
-    });
-    return c.redirect(checkoutUrl, 303);
-  } catch (err) {
-    console.error("[checkout] Error:", err);
-    return c.json({ error: "Failed to create checkout session" }, 500);
-  }
+// Permanently retired (#4369 / revenue blocker closure): legacy $97/mo
+// email-link checkout route bypassed PLG_CHECKOUT_ENABLED and Option B SKUs.
+// Always returns HTTP 410 Gone; direct buyers to /pricing or
+// GET /api/checkout/session?product=solo-tech|plant-team.
+app.get("/api/checkout", (c) => {
+  return c.json(
+    {
+      error:
+        "Legacy checkout link has been permanently retired. Choose a plan at /pricing or use GET /api/checkout/session?product=solo-tech|plant-team.",
+      retired: true,
+      replacement: "/pricing",
+    },
+    410
+  );
 });
 
 // Permanently retired (#4369): legacy $97/mo STRIPE_PRICE_ID checkout route.
@@ -1265,6 +1319,19 @@ app.post("/api/checkout/start", (c) => {
     410
   );
 });
+
+const subscriptionUpdateDeps = {
+  isBoundPartnerApiSubscription,
+  findTenantById,
+  findTenantByStripeCustomerId,
+  applyBillingSignal,
+  billingDeps: defaultBillingDeps,
+  revocationDeps: defaultPartnerKeyRevocationDeps,
+  syncHubUserPlanByEmail,
+  expireHubUserByEmail,
+  markHubProvisioningDoneByEmail,
+  recordPendingHubProvisioning,
+};
 
 // Stripe webhook (unauthenticated — Stripe sends events here)
 app.post("/api/stripe/webhook", async (c) => {
@@ -1302,8 +1369,12 @@ app.post("/api/stripe/webhook", async (c) => {
 
   try {
   switch (event.type) {
+    case "checkout.session.async_payment_succeeded":
     case "checkout.session.completed": {
       const session = event.data.object;
+      // Delayed methods send a separate success event. Neither an unsigned
+      // redirect nor a completed but unpaid session can provision a customer.
+      if (session.payment_status !== "paid") break;
 
       // Drive Commander Pro (individual $29/mo) — record the purchase and STOP.
       // This is NOT a CMMS team tenant: no tier activation, no Atlas, no Hub
@@ -1352,6 +1423,22 @@ app.post("/api/stripe/webhook", async (c) => {
         ? session.subscription
         : session.subscription?.id || "";
 
+      if (session.mode !== "subscription" || !customerId || !subscriptionId || !session.id) break;
+      const prices = await listCheckoutSessionPriceIds(session.id);
+      if (!hubPlanFromStripeCheckout(prices)) {
+        if (session.metadata?.mira_plan === "solo-tech" || session.metadata?.mira_plan === "plant-team") {
+          throw new Error("Hub checkout does not match a configured recurring price");
+        }
+        break;
+      }
+      const current = await currentBillingSubscription(subscriptionId, customerId);
+      const hubPlan = hubPlanFromStripeSubscription(current);
+      if (["canceled", "unpaid", "incomplete_expired"].includes(current.status)) break;
+      if (!hasPaidSubscription(current) || !hubPlan) {
+        // A paid Checkout event can precede final invoice visibility. Release
+        // the claim so delivery can retry instead of dropping a paid signup.
+        throw new Error("Paid checkout awaiting a verifiable subscription");
+      }
       let tenantId = session.metadata?.tenant_id;
 
       // No tenant_id — direct checkout from pricing page. Find or create by email.
@@ -1384,14 +1471,19 @@ app.post("/api/stripe/webhook", async (c) => {
         console.log("[stripe-webhook] Matched tenant via email:", tenantId, email);
       }
 
+      const existingTenant = await findTenantById(tenantId);
+      if (!existingTenant || (existingTenant.tier === "active" &&
+          existingTenant.stripe_subscription_id && existingTenant.stripe_subscription_id !== subscriptionId)) {
+        throw new Error("Cannot replace another active Hub subscription");
+      }
       await updateTenantStripe(tenantId, customerId, subscriptionId);
       await updateTenantTier(tenantId, "active");
-      console.log("[stripe-webhook] Tenant activated:", tenantId);
+      console.log("[stripe-webhook] Tenant activated:", tenantId, "plan=", hubPlan ?? "unspecified");
 
       captureServerEvent({
         event: "checkout_completed",
         distinctId: tenantId,
-        properties: { subscription_id: subscriptionId },
+        properties: { subscription_id: subscriptionId, plan: hubPlan ?? "unspecified" },
       });
 
       void recordAuditEvent({
@@ -1400,7 +1492,7 @@ app.post("/api/stripe/webhook", async (c) => {
         actorId: "stripe.webhook",
         action: "tenant.activated",
         resource: subscriptionId,
-        metadata: { customer_id: customerId, subscription_id: subscriptionId },
+        metadata: { customer_id: customerId, subscription_id: subscriptionId, plan: hubPlan },
       });
 
       const tenant = await findTenantById(tenantId);
@@ -1409,16 +1501,17 @@ app.post("/api/stripe/webhook", async (c) => {
         break;
       }
 
-      // Bridge to mira-hub: flip hub_users.status → 'approved' so the Hub
-      // middleware stops redirecting paying customers to /pending-approval
-      // or /upgrade. Idempotent UPDATE — silently 0 rows if the user
-      // hasn't registered on the Hub yet.
+      // Bridge to mira-hub: flip hub_users.status → 'approved' (and assign
+      // hub_users.plan when known) so the Hub middleware stops redirecting
+      // paying customers to /pending-approval or /upgrade and enforces exact
+      // Solo Tech vs Plant Team tier entitlements.
       try {
-        const result = await activateHubUserByEmail(tenant.email);
+        const result = await syncHubUserPlanByEmail(tenant.email, hubPlan);
         console.log(
-          "[stripe-webhook] Hub user activation: matched=%d email=%s",
+          "[stripe-webhook] Hub user activation: matched=%d email=%s plan=%s",
           result.matched,
           tenant.email,
+          hubPlan ?? "unspecified",
         );
         if (result.matched > 0) {
           // A prior delivery of this event may have queued a pending
@@ -1432,11 +1525,13 @@ app.post("/api/stripe/webhook", async (c) => {
             email: tenant.email,
             tenantId,
             kind: "activate",
+            plan: hubPlan,
             lastError: "hub_user_not_found",
           });
           console.warn(
-            "[stripe-webhook] Hub user missing for %s — queued for reconcile",
+            "[stripe-webhook] Hub user missing for %s — queued for reconcile (plan=%s)",
             tenant.email,
+            hubPlan ?? "unspecified",
           );
         }
       } catch (err) {
@@ -1447,10 +1542,12 @@ app.post("/api/stripe/webhook", async (c) => {
             email: tenant.email,
             tenantId,
             kind: "activate",
+            plan: hubPlan,
             lastError: err instanceof Error ? err.message : String(err),
           });
         } catch (queueErr) {
           console.error("[stripe-webhook] Failed to queue Hub retry:", queueErr);
+          throw queueErr;
         }
       }
 
@@ -1485,25 +1582,81 @@ app.post("/api/stripe/webhook", async (c) => {
     // subscriptions from Hub billing_status, and revoke partner API keys on
     // terminal states (canceled / unpaid / incomplete_expired).
     case "customer.subscription.updated": {
-      const outcome = await handleSubscriptionUpdatedWebhook(event, {
-        isBoundPartnerApiSubscription,
-        findTenantByStripeCustomerId,
-        applyBillingSignal,
-        billingDeps: defaultBillingDeps,
-        revocationDeps: defaultPartnerKeyRevocationDeps,
-      });
+      const sub = event.data.object;
+      // Deletions and terminal status events must still revoke when Stripe's
+      // read API is unavailable. Only a grant needs current paid evidence.
+      if (sub.status === "active" || sub.status === "trialing") {
+        const customerId = typeof sub.customer === "string" ? sub.customer : sub.customer.id;
+        const current = await currentBillingSubscription(sub.id, customerId);
+        if (!hasPaidSubscription(current)) break;
+        event.data.object = current;
+      }
+      const outcome = await handleSubscriptionUpdatedWebhook(event, subscriptionUpdateDeps);
+      if (outcome.planSyncOutcome.action === "error") {
+        throw new Error("Subscription sync failed and must be retried");
+      }
       console.log("[stripe-webhook] Subscription updated:", outcome);
       break;
     }
 
-    // Failed / recovered invoice payments: record billing_status + audit row.
+    // Failed / recovered invoice payments: isolate standalone partner-api and
+    // drive-commander-pro invoices from Hub billing_status, then record status + audit row.
     case "invoice.payment_failed":
     case "invoice.paid":
     case "invoice.payment_succeeded": {
+      const invoiceObj = event.data.object as unknown as {
+        subscription?: string | { id?: string } | null;
+        parent?: {
+          subscription_details?: {
+            subscription?: string | { id?: string } | null;
+            metadata?: Record<string, string | null | undefined> | null;
+          } | null;
+        } | null;
+        subscription_details?: {
+          metadata?: Record<string, string | null | undefined> | null;
+        } | null;
+      };
+      const rawInvoiceSub =
+        invoiceObj.subscription ?? invoiceObj.parent?.subscription_details?.subscription ?? null;
+      const invoiceSubId =
+        typeof rawInvoiceSub === "string" ? rawInvoiceSub : rawInvoiceSub?.id ?? "";
+      const invoiceProduct = (
+        invoiceObj.parent?.subscription_details?.metadata?.product ??
+        invoiceObj.subscription_details?.metadata?.product ??
+        ""
+      )
+        .trim()
+        .toLowerCase();
+      const isStandaloneInvoice =
+        invoiceProduct === "partner-api" ||
+        invoiceProduct === "drive-commander-pro" ||
+        (invoiceSubId ? await isBoundPartnerApiSubscription(invoiceSubId) : false);
+      if (isStandaloneInvoice) {
+        console.log(
+          "[stripe-webhook] Skipping Hub billing status %s for standalone subscription %s",
+          event.type,
+          invoiceSubId || invoiceProduct,
+        );
+        break;
+      }
       const signal = billingSignalFromEvent(event);
-      if (signal) {
-        const outcome = await applyBillingSignal(signal, defaultBillingDeps());
-        console.log("[stripe-webhook] Billing status %s:", event.type, outcome);
+      if (!signal || !invoiceSubId) break;
+      const tenant = await findTenantByStripeCustomerId(signal.customerId);
+      if (!tenant || tenant.stripe_subscription_id !== invoiceSubId) break;
+      const current = await currentBillingSubscription(invoiceSubId, signal.customerId);
+      const invoice = current.latest_invoice;
+      if (!invoice || typeof invoice === "string" || invoice.id !== signal.reference) break;
+
+      if (event.type === "invoice.payment_failed") {
+        // A delayed failure cannot mark a recovered account past due.
+        if (invoice.status === "open") await applyBillingSignal(signal, defaultBillingDeps());
+      } else if (hasPaidSubscription(current)) {
+        // A price-change event may have arrived while the invoice was open.
+        // Reconcile its current paid price even if Stripe sends no further update.
+        const outcome = await handleSubscriptionUpdatedWebhook(event, subscriptionUpdateDeps, current);
+        if (outcome.planSyncOutcome.action === "error") {
+          throw new Error("Paid invoice sync failed and must be retried");
+        }
       }
       break;
     }
@@ -1553,6 +1706,9 @@ app.get("/api/billing-portal", requireAuth, async (c) => {
 
   try {
     const url = await createPortalSession(String(tenant.stripe_customer_id));
+    if ((c.req.header("accept") || "").includes("text/html")) {
+      return c.redirect(url, 303);
+    }
     return c.json({ url });
   } catch (err) {
     console.error("[billing-portal] Error:", err);
@@ -2108,13 +2264,14 @@ app.notFound((c) => {
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
 
-// Run schema migration on startup
+// Run schema migration on startup, then start drip scheduler only once tables exist
+// to prevent missing-table errors on fresh databases.
 Promise.all([ensureSchema(), ensureConnectSchema(), ensurePilotRequestSchema()])
-  .then(() => console.log("[startup] NeonDB schema verified"))
-  .catch((err) => console.warn("[startup] Schema migration skipped:", err));
-
-// Start drip email scheduler
-startDripScheduler();
+  .then(() => {
+    console.log("[startup] NeonDB schema verified");
+    startDripScheduler();
+  })
+  .catch((err) => console.warn("[startup] Schema migration skipped; drip scheduler deferred:", err));
 
 console.log(`[mira-web] Starting on port ${PORT}`);
 

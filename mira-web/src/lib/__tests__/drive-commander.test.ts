@@ -104,6 +104,17 @@ describe("retired /drive-commander/* routes — 301 redirects & zero verbatim pr
     }
   });
 
+  test("live HTTP 301 redirects on /drive-commander/* preserve UTM query parameters (#6577)", async () => {
+    const res = await app.request(
+      "https://factorylm.com/drive-commander/powerflex-525/faults/F005?utm_source=youtube&utm_medium=video&utm_campaign=ep1",
+      { headers: { host: "factorylm.com" } },
+    );
+    expect(res.status).toBe(301);
+    expect(res.headers.get("location")).toBe(
+      "/powerflex-525-fault-codes?utm_source=youtube&utm_medium=video&utm_campaign=ep1",
+    );
+  });
+
   test("with marketing-next enabled, every /drive-commander/* redirect lands on a live HTTP 200 clean-room page", async () => {
     const prevNext = process.env.FACTORYLM_MARKETING_NEXT;
     const prevFree = process.env.MIRA_FREE_TECHNICIANS;

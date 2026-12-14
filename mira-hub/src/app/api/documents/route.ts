@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOrDemo } from "@/lib/demo-auth";
 import pool from "@/lib/db";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -66,34 +67,38 @@ export async function GET(req: Request) {
     const where: string[] = ["(is_private = false OR tenant_id = $1)"];
     if (mfr) {
       params.push(mfr);
-      where.push(`LOWER(manufacturer) = LOWER($${params.length})`);
+      where.push(`LOWER(ke.manufacturer) = LOWER($${params.length})`);
     }
     if (model) {
       params.push(model);
-      where.push(`model_number ILIKE '%' || $${params.length} || '%'`);
+      where.push(`ke.model_number ILIKE '%' || $${params.length} || '%'`);
     }
+    const revoked = await loadRevokedOemSources(pool);
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", params.length + 1);
+    where.push(revokedFilter.clause);
+    params.push(...revokedFilter.params);
 
     // ARPK 1d — doc-scoped-chat keys. For a v2 upload group, source_url embeds
     // the uploadId, so doc_id / node_id / filename are constant within the
     // group (MIN is just the aggregate-safe way to project them). Shared OEM
     // rows have no doc_id/node_id → NULL → the UI renders no Chat action.
     const sql = `
-      SELECT source_url,
-             MIN(equipment_type) AS equipment_type,
-             MIN(manufacturer)   AS manufacturer,
-             MIN(model_number)   AS model_number,
-             COUNT(*)::int       AS chunk_count,
-             MAX(created_at)     AS last_indexed,
-             BOOL_OR(verified)   AS verified,
-             MIN(doc_id::text)            AS doc_id,
-             MIN(metadata->>'node_id')    AS node_id,
-             MIN(metadata->>'filename')   AS filename,
-             MAX(page_end)::int           AS pages,
-             BOOL_OR(is_private)          AS mine
-        FROM knowledge_entries
+      SELECT ke.source_url,
+             MIN(ke.equipment_type) AS equipment_type,
+             MIN(ke.manufacturer)   AS manufacturer,
+             MIN(ke.model_number)   AS model_number,
+             COUNT(*)::int          AS chunk_count,
+             MAX(ke.created_at)     AS last_indexed,
+             BOOL_OR(ke.verified)   AS verified,
+             MIN(ke.doc_id::text)            AS doc_id,
+             MIN(ke.metadata->>'node_id')    AS node_id,
+             MIN(ke.metadata->>'filename')   AS filename,
+             MAX(ke.page_end)::int           AS pages,
+             BOOL_OR(ke.is_private)          AS mine
+        FROM knowledge_entries ke
        WHERE ${where.join(" AND ")}
-       GROUP BY source_url
-       ORDER BY MAX(created_at) DESC NULLS LAST
+       GROUP BY ke.source_url
+       ORDER BY MAX(ke.created_at) DESC NULLS LAST
        LIMIT ${limit}`;
 
     const rows = await pool

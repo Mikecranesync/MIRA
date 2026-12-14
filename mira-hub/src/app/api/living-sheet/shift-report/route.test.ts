@@ -11,7 +11,14 @@ import { NextRequest } from "next/server";
 const TENANT = "11111111-1111-4111-8111-111111111111";
 
 vi.mock("@/lib/session", () => ({
-  sessionOr401: vi.fn(async () => ({ tenantId: TENANT, userId: "tech-1", email: "tech1@example.com" })),
+  sessionOr401: vi.fn(async () => ({
+    tenantId: TENANT,
+    userId: "tech-1",
+    email: "tech1@example.com",
+    status: "approved",
+    plan: "solo_tech",
+    trialExpiresAt: null,
+  })),
 }));
 vi.mock("@/lib/db", () => ({ default: { query: vi.fn(async () => ({ rows: [] })) } }));
 

@@ -440,9 +440,57 @@ test("site.js propagates sanitized UTM params to Hub signup/login and /demo link
   expect(firstPageLinks[4].hrefOf()).toBe("mailto:mike@factorylm.com");
 
   // Navigating to a second internal page without query string still forwards session UTMs
-  const secondPageLinks = [makeLink("https://app-staging.factorylm.com/signup/")];
+  const secondPageLinks = [
+    makeLink("https://app-staging.factorylm.com/signup/"),
+    makeLink("/mira"),
+    makeLink("/fault-sheet"),
+  ];
   runPage("", secondPageLinks);
   expect(secondPageLinks[0].hrefOf()).toBe(
     "https://app-staging.factorylm.com/signup/?utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001",
   );
+  expect(secondPageLinks[1].hrefOf()).toBe(
+    "/mira?utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001",
+  );
+  expect(secondPageLinks[2].hrefOf()).toBe(
+    "/fault-sheet?utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001",
+  );
+});
+
+test("/fault-sheet serves OEM-cited landing page, PDF asset, and staging-rewritten signup links (#6577)", async () => {
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
+  const server = app();
+
+  const res = await server.request("/fault-sheet");
+  expect(res.status).toBe(200);
+  const html = await res.text();
+  expect(html).toContain('<link rel="canonical" href="https://factorylm.com/fault-sheet">');
+  expect(html).toContain('href="/factorylm-next-assets/assets/FactoryLM_Shop_Floor_Fault_Cheat_Sheet.pdf"');
+  expect(html).toContain('data-cta="download_fault_sheet"');
+  expect(html).toContain("https://app-staging.factorylm.com/signup/");
+  expect(html).not.toContain("https://app.factorylm.com/signup/");
+  expect(html).toContain("520-UM001O-EN-E, p. 161");
+  expect(html).toContain("/powerflex-40-fault-codes#f007");
+  expect(html).toContain("/siemens-sinamics-g120-fault-codes#f30003");
+  expect(res.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+
+  const pdf = await server.request("/factorylm-next-assets/assets/FactoryLM_Shop_Floor_Fault_Cheat_Sheet.pdf");
+  expect(pdf.status).toBe(200);
+  expect(pdf.headers.get("content-type")).toBe("application/pdf");
+  const pdfBytes = new Uint8Array(await pdf.arrayBuffer());
+  expect(Buffer.from(pdfBytes.subarray(0, 5)).toString("ascii")).toBe("%PDF-");
+
+  const { buildFaultSheet, groups } = await import("../../scripts/generate-fault-sheet");
+  expect(Buffer.from(pdfBytes).equals(Buffer.from(await buildFaultSheet()))).toBe(true);
+  const { PDFDocument } = await import("pdf-lib");
+  expect((await PDFDocument.load(pdfBytes)).getPageCount()).toBe(2);
+  for (const { url, rows } of groups) {
+    expect(html).toContain(url);
+    for (const [code] of rows) expect(html).toContain(code);
+  }
+
+  const slash = await server.request("/fault-sheet/?utm_source=youtube");
+  expect(slash.status).toBe(302);
+  expect(slash.headers.get("location")).toBe("/fault-sheet?utm_source=youtube");
 });

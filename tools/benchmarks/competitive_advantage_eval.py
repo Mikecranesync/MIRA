@@ -651,6 +651,8 @@ class StdioMCPClient:
         self._proc.stdin.flush()
 
     def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        import selectors
+
         assert (
             self._proc is not None
             and self._proc.stdin is not None
@@ -662,9 +664,41 @@ class StdioMCPClient:
         self._proc.stdin.write(json.dumps(frame) + "\n")
         self._proc.stdin.flush()
 
-        line = self._proc.stdout.readline()
+        # Enforce self.timeout_s with a monotonic deadline so a stalled MCP child
+        # cannot block indefinitely.
+        fd = self._proc.stdout.fileno()
+        deadline = time.monotonic() + float(self.timeout_s)
+        buf = bytearray()
+        sel = selectors.DefaultSelector()
+        try:
+            sel.register(fd, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._proc.kill()
+                    try:
+                        self._proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
+                    self._proc = None
+                    raise TimeoutError(
+                        f"MCP stdio {method} timed out after {self.timeout_s:.3f}s"
+                    )
+                events = sel.select(timeout=remaining)
+                if not events:
+                    continue
+                chunk = os.read(fd, 1)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if chunk == b"\n":
+                    break
+        finally:
+            sel.close()
+
+        line = buf.decode("utf-8", errors="replace")
         if not line:
-            err_text = self._proc.stderr.read() if self._proc.stderr else ""
+            err_text = self._proc.stderr.read() if self._proc and self._proc.stderr else ""
             raise RuntimeError(
                 f"MCP stdio server closed unexpectedly on {method}: {err_text[:300]}"
             )

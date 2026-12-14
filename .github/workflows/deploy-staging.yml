@@ -251,6 +251,32 @@ jobs:
             echo "::error::the staging deploy identity can read factorylm/prd — STOP (#3930 safeguard 3)"
             exit 1
           fi
+          # Reject a live, unknown or incomplete billing config before changing the stack.
+          # No credential is interpolated into the workflow or emitted in the log.
+          doppler run --project factorylm --config stg -- sh -eu -c '
+            case "${PLG_HUB_URL:-https://app-staging.factorylm.com}" in
+              https://app-staging.factorylm.com|https://app-staging.factorylm.com/) ;;
+              *) echo "::error::Checkout must return to staging Hub"; exit 1 ;;
+            esac
+            case "${NEXTAUTH_URL:-https://app-staging.factorylm.com/api/auth}" in
+              https://app-staging.factorylm.com|https://app-staging.factorylm.com/|https://app-staging.factorylm.com/api/auth|https://app-staging.factorylm.com/api/auth/) ;;
+              *) echo "::error::Authentication must stay on staging Hub"; exit 1 ;;
+            esac
+            case "${STRIPE_SECRET_KEY:-}" in
+              sk_test_?*|rk_test_?*|"") ;;
+              *) echo "::error::Staging requires a Stripe sandbox key"; exit 1 ;;
+            esac
+            case "${PLG_CHECKOUT_ENABLED:-}" in
+              1|true)
+                printf "%s" "${STRIPE_SECRET_KEY:-}" | grep -Eq "^(sk|rk)_test_[A-Za-z0-9]+$" &&
+                printf "%s" "${STRIPE_WEBHOOK_SECRET:-}" | grep -Eq "^whsec_[A-Za-z0-9]+$" &&
+                printf "%s" "${STRIPE_PRICE_SOLO_MONTHLY:-}" | grep -Eq "^price_[A-Za-z0-9]+$" &&
+                printf "%s" "${STRIPE_PRICE_PLANT_MONTHLY:-}" | grep -Eq "^price_[A-Za-z0-9]+$" &&
+                test "$STRIPE_PRICE_SOLO_MONTHLY" != "$STRIPE_PRICE_PLANT_MONTHLY" ||
+                  { echo "::error::Incomplete staging checkout configuration"; exit 1; }
+                ;;
+            esac
+          '
           STG_DB_HOST="$(doppler run --project factorylm --config stg -- sh -c 'printf %s "${NEON_DATABASE_URL:-}"' | sed -E 's#^[a-z+]+://[^@]*@([^/?:]+).*#\1#')"
           [ -n "$STG_DB_HOST" ] || { echo "::error::factorylm/stg has no NEON_DATABASE_URL — STOP (#3930 safeguard 2)"; exit 1; }
           # (2) database identity: staging must not share production's endpoint. The

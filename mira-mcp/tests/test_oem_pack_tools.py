@@ -2105,3 +2105,40 @@ def test_p2_a2_two_way_altivar_atv_parity_without_sibling_collision(
         )
         assert sib["status"] == "ok"
         assert [h["doc_id"] for h in sib["hits"]] == [expected_doc]
+
+
+def test_crosswalk_drops_voltage_threshold_rows_misclassified_under_accel_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit #275 HIGH (GS10 P06.00): swap_equipment_crosswalk must drop DC-bus /
+    voltage-threshold rows misclassified under param:accel_time_1 at query time."""
+    db_path = tmp_path / "crosswalk_filter.db"
+    conn = _create_full_schema_pack_db(db_path)
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?,?,?,?,?,?)",
+        [
+            ("AUTOMATIONDIRECT_GS10", "AutomationDirect", "DURApulse GS10", "s1", "official_oem_pdf", "gs10.json"),
+            ("SIEMENS_G120", "Siemens", "SINAMICS G120", "s2", "official_oem_pdf", "g120.json"),
+        ],
+    )
+    conn.execute(
+        "INSERT INTO canonical_concepts (concept_id, kind, label) VALUES (?,?,?)",
+        ("param:accel_time_1", "parameter", "Acceleration Ramp Time 1"),
+    )
+    conn.executemany(
+        "INSERT INTO concept_mappings (concept_id, doc_id, series, code, title, page_ref, excerpt, item_id) VALUES (?,?,?,?,?,?,?,?)",
+        [
+            ("param:accel_time_1", "SIEMENS_G120", "SINAMICS G120", "p1120", "Ramp-up time", "p. 124", "", None),
+            ("param:accel_time_1", "AUTOMATIONDIRECT_GS10", "DURApulse GS10", "P01.12", "Acceleration time 1", "p. 4-69", "", None),
+            ("param:accel_time_1", "AUTOMATIONDIRECT_GS10", "DURApulse GS10", "P06.00", "Low Voltage Level / DC-bus over-voltage stall prevention", "p. 4-110", "", None),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    res = store.swap_equipment_crosswalk("SINAMICS G120", "DURApulse GS10", code="p1120", db_path=db_path)
+    assert res["status"] == "ok"
+    target_codes = [p["target_code"] for p in res["pairs"]]
+    assert "P01.12" in target_codes
+    assert "P06.00" not in target_codes

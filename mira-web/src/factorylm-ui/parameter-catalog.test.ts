@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { PACK_EQUIPMENT_GUIDES } from "./equipment-guides-data";
 import {
   PACK_PARAMETER_GUIDES,
   PARAMETER_GUIDE_BY_PATH,
@@ -76,6 +77,21 @@ describe("Universal Parameter Lookup catalog & SEO gates (PR 5B-1)", () => {
       }
     }
     expect(equivCount).toBeGreaterThanOrEqual(100);
+  });
+
+  test("GS2-M pp. 4–2 and 4–14 distinguish the two ramp defaults on both pages", () => {
+    const slug = "automationdirect-gs2";
+    const catalog = PACK_PARAMETER_GUIDES.find((row) => row.slug === slug)!;
+    const equipment = PACK_EQUIPMENT_GUIDES.find((row) => row.slug === slug)!;
+    expect(catalog.revision).toBe("Pack SHA c4b5626fc2");
+    expect(equipment.source.revision).toBe(catalog.revision);
+    for (const [code, value] of [["P1.01", "10.0 sec"], ["P1.02", "30.0 sec"]]) {
+      const param = catalog.parameters.find((row) => row.code === code)!;
+      const entry = equipment.faults.find((row) => row.code === code)!;
+      expect(param.defaultValue).toBe(value);
+      expect(param.whatItDoes).toContain(`default ${value}`);
+      expect(entry.summary).toContain(`default ${value}`);
+    }
   });
 
   test("escapes XSS payloads safely in rendered parameter HTML and JSON-LD", () => {

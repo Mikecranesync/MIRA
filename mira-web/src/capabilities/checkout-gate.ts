@@ -16,12 +16,25 @@
  * unit-testable without importing server.ts.
  */
 import { hubUrl } from "./hub-origin.js";
+import { stripeModeAttestation } from "../lib/stripe-mode.js";
 
 export function isCheckoutEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.PLG_CHECKOUT_ENABLED;
   return raw === "1" || raw === "true";
 }
 
+
+/** Readiness and checkout must agree. Missing or ambiguous product IDs can
+ * otherwise charge a customer without granting the purchased tier. */
+export function isCheckoutConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  const { consistent } = stripeModeAttestation(env.STRIPE_SECRET_KEY ?? "", env.PUBLIC_URL ?? "", env.MIRA_BILLING_ENV ?? "");
+  const solo = miraCheckoutPriceId("solo-tech", env);
+  const plant = miraCheckoutPriceId("plant-team", env);
+  const ids = [solo, plant, miraCheckoutPriceId("partner-api", env), env.STRIPE_DRIVE_COMMANDER_PRICE_ID?.trim()].filter(Boolean);
+  return consistent && /^whsec_[a-zA-Z0-9]+$/.test(env.STRIPE_WEBHOOK_SECRET ?? "") &&
+    /^price_[a-zA-Z0-9]+$/.test(solo ?? "") && /^price_[a-zA-Z0-9]+$/.test(plant ?? "") &&
+    new Set(ids).size === ids.length;
+}
 
 export type MiraCheckoutPlan = "solo-tech" | "plant-team" | "partner-api";
 

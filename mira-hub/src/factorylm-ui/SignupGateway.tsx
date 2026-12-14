@@ -65,11 +65,12 @@ export function SignupGateway({ children }: {
         return children;
     return <RequestSetup policy={state.policy} pilot={state.pilot}/>;
 }
-function Frame({ title, children }: {
+function Frame({ title, policy, children }: {
+    policy: Policy;
     title: string;
     children: ReactNode;
 }) {
-    return <div role="main" style={outer}><section style={card}><a href="https://factorylm.com" style={{ ...link, fontWeight: 700, fontSize: 20 }}>FactoryLM</a><h1 style={{ fontSize: 30, lineHeight: 1.2, fontWeight: 700, margin: "20px 0" }}>{title}</h1>{children}<p style={{ fontSize: 14, marginTop: 24 }}><a style={link} href={`${API_BASE}/login/`}>Sign in to an existing account</a></p></section></div>;
+    return <div role="main" style={outer}><section style={card}><a href={new URL("/", policy.policyUrl).href} style={{ ...link, fontWeight: 700, fontSize: 20 }}>FactoryLM</a><h1 style={{ fontSize: 30, lineHeight: 1.2, fontWeight: 700, margin: "20px 0" }}>{title}</h1>{children}<p style={{ fontSize: 14, marginTop: 24 }}><a style={link} href={`${API_BASE}/login/`}>Sign in to an existing account</a></p></section></div>;
 }
 function RequestSetup({ policy, pilot }: {
     policy: Policy;
@@ -100,7 +101,7 @@ function RequestSetup({ policy, pilot }: {
             setBusy(false);
         }
     }
-    return <Frame title={pilot ? "Apply for a plant pilot" : "Start your free MIRA workspace"}>
+    return <Frame policy={policy} title={pilot ? "Apply for a plant pilot" : "Start your free MIRA workspace"}>
  <p style={{ marginBottom: 24 }}>{pilot ? "Plant pilots require review and approval. Verify your email to apply." : "Free for technicians. One personal workspace for you, with no trial deadline or credit card."}</p>
  {!available && <p>Online applications are currently closed. Email Mike below to discuss access.</p>}
  {available && !done && <form onSubmit={submit} style={{ width: "100%", display: "block" }}><label style={{ display: "block", fontSize: 16 }}>Work email<input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} style={field}/></label><Agreement policy={policy} accepted={accepted} onChange={setAccepted}/><button disabled={busy || !accepted} style={{ ...button, opacity: busy || !accepted ? 0.55 : 1 }}>{busy ? "Sending…" : "Email me a setup link"}</button></form>}
@@ -138,5 +139,5 @@ function ConfirmSetup({ token, policy }: {
             setBusy(false);
         }
     }
-    return <Frame title="Verify your email and finish setup"><p>This single-use link confirms your email. Review the account agreement before finishing setup.</p><Agreement policy={policy} accepted={accepted} onChange={setAccepted}/><button disabled={busy || !accepted} style={{ ...button, opacity: busy || !accepted ? 0.55 : 1 }} onClick={() => void confirm()}>{busy ? "Verifying…" : "Agree and finish setup"}</button>{message && <p role="status" style={{ marginTop: 20 }}>{message}</p>}<p style={{ marginTop: 24, fontSize: 14 }}><a href={EMAIL} style={link}>Contact Mike about a plant pilot or account recovery</a></p></Frame>;
+    return <Frame policy={policy} title="Verify your email and finish setup"><p>This single-use link confirms your email. Review the account agreement before finishing setup.</p><Agreement policy={policy} accepted={accepted} onChange={setAccepted}/><button disabled={busy || !accepted} style={{ ...button, opacity: busy || !accepted ? 0.55 : 1 }} onClick={() => void confirm()}>{busy ? "Verifying…" : "Agree and finish setup"}</button>{message && <p role="status" style={{ marginTop: 20 }}>{message}</p>}<p style={{ marginTop: 24, fontSize: 14 }}><a href={EMAIL} style={link}>Contact Mike about a plant pilot or account recovery</a></p></Frame>;
 }

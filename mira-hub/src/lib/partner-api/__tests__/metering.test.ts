@@ -498,6 +498,9 @@ describe("Durable Neon Postgres Partner API Metering (Migration 124)", () => {
       expect(r.allowed).toBe(true);
       expect(r.dailyRemaining).toBe(14 - i);
     }
+    // The route also prunes expired windows using Date.now(). Keep its clock
+    // in the same minute and UTC day as the persisted pre-restart requests.
+    vi.spyOn(Date, "now").mockReturnValue(t0 + 10_000);
     // Call 51 via authenticateAndMeterPartnerRequest (shared by REST + MCP) -> 429!
     const authBlocked = await reloadedHandler.authenticateAndMeterPartnerRequest(
       new Request("https://app.factorylm.com/api/v1/mcp/", {
@@ -941,5 +944,47 @@ describe("Durable Neon Postgres Partner API Metering (Migration 124)", () => {
     expect(compatText).toContain(
       `expand ${sha} mira-hub/db/migrations/124_partner_api_durable_metering.sql`,
     );
+  });
+
+  it("fails closed with metering_unavailable when db is null and degradedPolicy is fail_closed", async () => {
+    const paidHash = hashKey(PAID_KEY);
+    const res = await consumePartnerQuota(
+      { tenantId: TENANT_A, keyHash: paidHash, dailyLimit: 50 },
+      { db: null, degradedPolicy: "fail_closed" },
+    );
+    expect(res.allowed).toBe(false);
+    expect(res.reason).toBe("metering_unavailable");
+    expect(res.source).toBe("postgres_unavailable");
+  });
+
+  it("acquires pg_advisory_xact_lock in a preceding statement inside BEGIN...COMMIT when db.connect is available", async () => {
+    const store = new FakePostgresMeteringStore();
+    const paidHash = hashKey(PAID_KEY);
+    const txStatements: string[] = [];
+    const release = vi.fn();
+    const poolLikeDb = {
+      query: store.query.bind(store),
+      connect: vi.fn(async () => ({
+        query: async (sql: string, params?: unknown[]) => {
+          txStatements.push(sql);
+          if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK" || /pg_advisory_xact_lock/.test(sql)) {
+            return { rows: [], rowCount: 0 };
+          }
+          return store.query(sql, params);
+        },
+        release,
+      })),
+    };
+
+    const res = await consumePartnerQuota(
+      { tenantId: TENANT_A, keyHash: paidHash, dailyLimit: 50 },
+      { db: poolLikeDb, nowMs: Date.parse("2026-12-14T12:00:00.000Z"), touchLastUsed: false, opportunisticPrune: false },
+    );
+    expect(res.allowed).toBe(true);
+    expect(txStatements[0]).toBe("BEGIN");
+    expect(txStatements[1]).toMatch(/pg_advisory_xact_lock/);
+    expect(txStatements[2]).toContain("partner_api_rate_windows");
+    expect(txStatements[3]).toBe("COMMIT");
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });

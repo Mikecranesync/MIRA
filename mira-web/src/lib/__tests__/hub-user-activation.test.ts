@@ -70,14 +70,16 @@ describe("activateHubUserByEmail", () => {
 });
 
 describe("expireHubUserByEmail", () => {
-  test("issues an UPDATE that sets status to expired", async () => {
-    scriptedReturns = [[{ id: "user-456" }]];
+  test("issues an UPDATE that sets status to expired, bumps credential_epoch, and revokes owner teammates", async () => {
+    scriptedReturns = [[{ id: "user-456" }, { id: "teammate-789" }]];
     const { expireHubUserByEmail } = await import("../hub-user-activation");
     const out = await expireHubUserByEmail("paid@x.com");
-    expect(out.matched).toBe(1);
+    expect(out.matched).toBe(2);
     const sql = capturedQueries[0].strings.join("?");
     expect(sql).toContain("UPDATE hub_users");
     expect(sql).toContain("status = 'expired'");
+    expect(sql).toContain("credential_epoch = COALESCE(credential_epoch, 0) + 1");
+    expect(sql).toContain("tenant_id IN");
     expect(sql).not.toContain("trial_expires_at"); // intentionally untouched
   });
 
@@ -86,5 +88,230 @@ describe("expireHubUserByEmail", () => {
     const out = await expireHubUserByEmail("");
     expect(out.matched).toBe(0);
     expect(capturedQueries.length).toBe(0);
+  });
+});
+
+describe("hubPlanFromStripeCheckout & plan-aware activateHubUserByEmail", () => {
+  test("only an unambiguous purchased price can prove a Hub tier", async () => {
+    const { hubPlanFromStripeCheckout, hubPlanFromStripeSubscription } = await import("../hub-user-activation");
+    const env = {
+      STRIPE_PRICE_SOLO_MONTHLY: "price_solo_29",
+      STRIPE_PRICE_PLANT_MONTHLY: "price_plant_499",
+    };
+    expect(hubPlanFromStripeCheckout(["price_solo_29"], env)).toBe("solo_tech");
+    expect(hubPlanFromStripeCheckout(["price_plant_499"], env)).toBe("plant_team");
+    for (const prices of [[], ["price_other"], ["price_solo_29", "price_plant_499"]]) {
+      expect(hubPlanFromStripeCheckout(prices, env)).toBeNull();
+      expect(hubPlanFromStripeSubscription({
+        metadata: { mira_plan: "plant-team" }, items: { data: prices.map((price) => ({ price })) },
+      }, env)).toBeNull();
+    }
+    expect(hubPlanFromStripeCheckout(["price_solo_29"], {
+      ...env, STRIPE_PRICE_PLANT_MONTHLY: "price_solo_29",
+    })).toBeNull();
+  });
+
+  test("persists hub_users.plan when plan is passed to activateHubUserByEmail", async () => {
+    scriptedReturns = [[{ id: "user-789" }]];
+    const { activateHubUserByEmail } = await import("../hub-user-activation");
+    const out = await activateHubUserByEmail("buyer@plant.com", "plant_team");
+    expect(out.matched).toBe(1);
+    const sql = capturedQueries[0].strings.join("?");
+    expect(sql).toContain("status = 'approved'");
+    expect(sql).toContain("plan = ?");
+    expect(capturedQueries[0].values).toEqual(["plant_team", "buyer@plant.com"]);
+  });
+});
+
+describe("hubPlanFromStripeSubscription & customer.subscription.updated tier sync", () => {
+  const ENV = {
+    STRIPE_PRICE_SOLO_MONTHLY: "price_solo_29",
+    STRIPE_PRICE_PLANT_MONTHLY: "price_plant_499",
+  };
+
+  test("prefers active line-item price ID over stale metadata.mira_plan on Billing Portal upgrades & downgrades", async () => {
+    const { hubPlanFromStripeSubscription } = await import("../hub-user-activation");
+    // User originally bought Solo Tech (stale metadata) and upgraded to Plant Team in Billing Portal
+    expect(
+      hubPlanFromStripeSubscription(
+        {
+          metadata: { mira_plan: "solo-tech" },
+          items: { data: [{ price: { id: "price_plant_499" } }] },
+        },
+        ENV,
+      ),
+    ).toBe("plant_team");
+
+    // User originally bought Plant Team (stale metadata) and downgraded to Solo Tech in Billing Portal
+    expect(
+      hubPlanFromStripeSubscription(
+        {
+          metadata: { mira_plan: "plant-team" },
+          items: { data: [{ price: { id: "price_solo_29" } }] },
+        },
+        ENV,
+      ),
+    ).toBe("solo_tech");
+  });
+
+  test("syncHubUserPlanByEmail protects admins, avoids approving pending rows on plant_team, and expires teammates on solo_tech downgrade", async () => {
+    scriptedReturns = [[{ id: "owner-1" }, { id: "member-2" }]];
+    const { syncHubUserPlanByEmail } = await import("../hub-user-activation");
+    const outPlant = await syncHubUserPlanByEmail("owner@plant.com", "plant_team");
+    expect(outPlant.matched).toBe(2);
+    const plantSql = capturedQueries[0].strings.join("?");
+    expect(plantSql).toContain("LOWER(COALESCE(status, '')) <> 'admin'");
+    expect(plantSql).toContain("status IN ('approved', 'trial')");
+
+    // Downgrade to 1-seat solo_tech keeps buyer approved and expires non-owner teammates
+    capturedQueries.length = 0;
+    scriptedReturns = [[{ id: "owner-1" }], [{ id: "member-2" }]];
+    const outSolo = await syncHubUserPlanByEmail("owner@plant.com", "solo_tech");
+    expect(outSolo.matched).toBe(1);
+    expect(capturedQueries.length).toBe(1);
+    expect(capturedQueries[0].strings.join("?")).toContain("plan = 'solo_tech'");
+    const expireSql = capturedQueries[0].strings.join("?");
+    expect(expireSql).toContain("WITH buyer AS");
+    expect(expireSql).toContain("SELECT id FROM buyer");
+    expect(expireSql).toContain("status = 'expired'");
+    expect(expireSql).toContain("email_lower <> LOWER(");
+    expect(expireSql).toContain("credential_epoch = COALESCE(credential_epoch, 0) + 1");
+    expect(expireSql).toContain("LOWER(COALESCE(status, '')) <> 'admin'");
+  });
+
+  test("handleSubscriptionUpdatedWebhook syncs upgrade, downgrade, and terminal cancellation without leaking to non-Hub products", async () => {
+    const { handleSubscriptionUpdatedWebhook } = await import(
+      "../../capabilities/partner-key-revocation"
+    );
+    const synced: Array<{ email: string; plan: string }> = [];
+    const expired: string[] = [];
+
+    const makeDeps = () => ({
+      isBoundPartnerApiSubscription: async () => false,
+      findTenantByStripeCustomerId: async (cid: string) =>
+        cid === "cus_hub_1"
+          ? { id: "t-1", email: "tech@plant.com", stripe_subscription_id: "sub_hub_1" }
+          : null,
+      applyBillingSignal: async () => ({ updated: true } as never),
+      billingDeps: () => ({} as never),
+      revocationDeps: () => ({
+        findPartnerSubscriptionsBySubId: async () => [],
+        findPartnerSubscriptionsByCustomerId: async () => [],
+        findPlgTenantForSubscription: async () => null,
+        findHubTenantIdsByEmail: async () => [],
+        disableKeysByIds: async () => [],
+        disableKeysByTenantIds: async () => [],
+        markPartnerSubscriptionsRevoked: async () => undefined,
+        recordAuditEvent: async () => undefined,
+      } as never),
+      syncHubUserPlanByEmail: async (email: string, plan: string) => {
+        synced.push({ email, plan });
+        return { matched: 1 };
+      },
+      expireHubUserByEmail: async (email: string) => {
+        expired.push(email);
+        return { matched: 1 };
+      },
+      env: ENV,
+    });
+
+    // 1. Upgrade Solo Tech -> Plant Team (even with stale metadata)
+    const up = await handleSubscriptionUpdatedWebhook(
+      {
+        id: "evt_up",
+        type: "customer.subscription.updated",
+        data: {
+          object: {
+            id: "sub_hub_1",
+            customer: "cus_hub_1",
+            status: "active",
+            metadata: { mira_plan: "solo-tech" },
+            items: { data: [{ price: { id: "price_plant_499" } }] },
+          },
+        },
+      } as never,
+      makeDeps(),
+    );
+    expect(up.planSyncOutcome).toEqual({ action: "synced", plan: "plant_team", matched: 1 });
+
+    // Payment can finish after the price update. The event object remains
+    // an invoice for the billing audit. Only the refreshed subscription grants.
+    const recovered = await handleSubscriptionUpdatedWebhook(
+      { id: "evt_paid", type: "invoice.paid", data: { object: {
+        id: "in_paid", customer: "cus_hub_1", status: "paid",
+      } } } as never,
+      makeDeps(),
+      { id: "sub_hub_1", customer: "cus_hub_1", status: "active",
+        latest_invoice: { id: "in_paid", status: "paid" },
+        items: { data: [{ price: { id: "price_plant_499" } }] },
+      } as never,
+    );
+    expect(recovered.planSyncOutcome).toEqual({ action: "synced", plan: "plant_team", matched: 1 });
+    expect(synced.pop()).toEqual({ email: "tech@plant.com", plan: "plant_team" });
+
+    // 2. Downgrade Plant Team -> Solo Tech
+    const down = await handleSubscriptionUpdatedWebhook(
+      {
+        id: "evt_down",
+        type: "customer.subscription.updated",
+        data: {
+          object: {
+            id: "sub_hub_1",
+            customer: "cus_hub_1",
+            status: "active",
+            metadata: { mira_plan: "plant-team" },
+            items: { data: [{ price: { id: "price_solo_29" } }] },
+          },
+        },
+      } as never,
+      makeDeps(),
+    );
+    expect(down.planSyncOutcome).toEqual({ action: "synced", plan: "solo_tech", matched: 1 });
+
+    // 3. Terminal status -> expires Hub user immediately
+    const term = await handleSubscriptionUpdatedWebhook(
+      {
+        id: "evt_cancel",
+        type: "customer.subscription.updated",
+        data: {
+          object: {
+            id: "sub_hub_1",
+            customer: "cus_hub_1",
+            status: "canceled",
+            metadata: { mira_plan: "solo-tech" },
+            items: { data: [{ price: { id: "price_solo_29" } }] },
+          },
+        },
+      } as never,
+      makeDeps(),
+    );
+    expect(term.planSyncOutcome).toEqual({ action: "expired", matched: 1 });
+
+    // 4. Standalone partner-api & drive-commander-pro updates MUST NOT sync or expire Hub users
+    for (const product of ["partner-api", "drive-commander-pro"]) {
+      const nonHub = await handleSubscriptionUpdatedWebhook(
+        {
+          id: `evt_nonhub_${product}`,
+          type: "customer.subscription.updated",
+          data: {
+            object: {
+              id: "sub_other_99",
+              customer: "cus_hub_1",
+              status: "canceled",
+              metadata: { product },
+            },
+          },
+        } as never,
+        makeDeps(),
+      );
+      expect(nonHub.skippedHubBilling).toBe(true);
+      expect(nonHub.planSyncOutcome).toEqual({ action: "none" });
+    }
+
+    expect(synced).toEqual([
+      { email: "tech@plant.com", plan: "plant_team" },
+      { email: "tech@plant.com", plan: "solo_tech" },
+    ]);
+    expect(expired).toEqual(["tech@plant.com"]);
   });
 });

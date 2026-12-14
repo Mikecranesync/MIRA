@@ -10,6 +10,7 @@ type Me = {
   email: string;
   role: string;
   status: string;
+  plan?: string | null;
   tenantId: string;
 };
 
@@ -19,6 +20,13 @@ const STATUS_LABEL: Record<string, string> = {
   trial: "Trial",
   pending: "Pending",
   expired: "Expired",
+};
+
+const PLAN_LABEL: Record<string, string> = {
+  technician_free: "Free Tech Pocket ($0/mo)",
+  solo_tech: "Solo Tech ($29/mo)",
+  plant_team: "Plant Team ($499/mo)",
+  enterprise: "Enterprise",
 };
 
 function Row({ label, value }: { label: string; value: string }) {
@@ -33,6 +41,8 @@ function Row({ label, value }: { label: string; value: string }) {
 export default function OrganizationSettingsPage() {
   const [me, setMe] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [portalError, setPortalError] = useState<string | null>(null);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/me/`)
@@ -41,6 +51,31 @@ export default function OrganizationSettingsPage() {
       .catch(() => {})
       .finally(() => setLoading(false));
   }, []);
+
+  async function openBillingPortal() {
+    setPortalBusy(true);
+    setPortalError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/billing/portal/`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!res.ok || !body.url) {
+        setPortalError(body.error ?? "No active Stripe subscription found for this account.");
+        return;
+      }
+      window.location.assign(body.url);
+    } catch {
+      setPortalError("Could not reach billing portal. Please try again.");
+    } finally {
+      setPortalBusy(false);
+    }
+  }
+
+  const planDisplay = me
+    ? `${me.plan ? (PLAN_LABEL[me.plan] ?? me.plan) : "Standard"} · ${STATUS_LABEL[me.status] ?? me.status}`
+    : "—";
 
   return (
     <div className="min-h-full" style={{ backgroundColor: "var(--background)" }}>
@@ -59,13 +94,30 @@ export default function OrganizationSettingsPage() {
         ) : (
           <div className="card p-4">
             <Row label="Workspace ID" value={me?.tenantId ?? "—"} />
-            <Row label="Plan / status" value={me ? (STATUS_LABEL[me.status] ?? me.status) : "—"} />
+            <Row label="Plan / status" value={planDisplay} />
             <Row label="Primary contact" value={me?.email ?? "—"} />
-            <div className="pt-3">
-              <p className="text-xs" style={{ color: "var(--foreground-subtle)" }}>
-                Editing workspace details isn&apos;t available yet. Contact support to change your plan or workspace name.
-              </p>
+            <div className="pt-4 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={openBillingPortal}
+                disabled={portalBusy}
+                data-cta="settings-billing-portal"
+                className="px-3.5 py-2 rounded-lg text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-60 transition-colors"
+              >
+                {portalBusy ? "Opening billing portal…" : "Manage subscription & billing"}
+              </button>
+              <Link
+                href="/upgrade"
+                className="text-sm font-medium text-blue-400 hover:text-blue-300"
+              >
+                Compare plans →
+              </Link>
             </div>
+            {portalError && (
+              <p className="pt-2 text-xs text-amber-400" role="alert">
+                {portalError}
+              </p>
+            )}
           </div>
         )}
       </div>

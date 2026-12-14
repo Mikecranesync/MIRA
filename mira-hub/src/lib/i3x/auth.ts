@@ -36,12 +36,19 @@ export function resolveKeyFromRow(row: KeyRow | null): I3xKeyIdentity | null {
     : null;
 }
 
+export class PartnerAuthBackendError extends Error {
+  constructor(message = "i3x key lookup backend unavailable") {
+    super(message);
+    this.name = "PartnerAuthBackendError";
+  }
+}
+
 /**
- * Resolve the tenant and key label for a request from its bearer key. Runs as
- * owner (the key identifies the tenant before any RLS context exists). Returns
- * null on any failure — callers turn that into a 401. NEVER logs the plaintext key.
+ * Resolve the tenant and key label from its bearer key, distinguishing backend
+ * database failures (throws `PartnerAuthBackendError` -> HTTP 503) from missing
+ * or invalid keys (returns `null` -> HTTP 401). NEVER logs the plaintext key.
  */
-export async function resolveI3xKey(req: Request): Promise<I3xKeyIdentity | null> {
+export async function resolveI3xKeyStrict(req: Request): Promise<I3xKeyIdentity | null> {
   const token = parseBearer(req.headers.get("authorization"));
   if (!token) return null;
   try {
@@ -52,6 +59,19 @@ export async function resolveI3xKey(req: Request): Promise<I3xKeyIdentity | null
     return resolveKeyFromRow(rows[0] ?? null);
   } catch {
     console.error("i3x key lookup failed");
+    throw new PartnerAuthBackendError();
+  }
+}
+
+/**
+ * Resolve the tenant and key label for a request from its bearer key. Runs as
+ * owner (the key identifies the tenant before any RLS context exists). Returns
+ * null on any failure — callers turn that into a 401. NEVER logs the plaintext key.
+ */
+export async function resolveI3xKey(req: Request): Promise<I3xKeyIdentity | null> {
+  try {
+    return await resolveI3xKeyStrict(req);
+  } catch {
     return null;
   }
 }

@@ -55,7 +55,8 @@ describe("POST /api/reports/generate", () => {
       tenantId: TENANT_ID,
       userId: "user-123",
       email: "test@example.com",
-      status: "active",
+      status: "approved",
+      plan: "solo_tech",
       trialExpiresAt: null,
     });
 

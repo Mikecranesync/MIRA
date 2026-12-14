@@ -247,3 +247,28 @@ def test_parameter_catalog_clean_room_equivalents_and_anti_thin(tmp_path):
     assert not any(
         f"PRIVATE_{field}_PROSE" in serialized for field in ("RANGE", "DEFAULT", "UNITS", "LABEL")
     )
+
+
+def test_gs2_default_correction_is_bound_to_manual_revision_and_code(tmp_path):
+    db = _create_fixture_db(tmp_path / "packs.db")
+    doc = "AUTOMATIONDIRECT_GS2_DIRECT"
+    sha = "c4b5626fc2d70e4421890e34bc00b4db9722444b28d87b464cf8db71e67bc59e"
+    with sqlite3.connect(db) as conn:
+        conn.execute("INSERT INTO pack_manifests VALUES (?, ?, ?, ?, ?, ?)",
+                     (doc, "AutomationDirect", "GS2", sha, "verified", "gs2.pdf"))
+        for code, title in [("P1.01", "Acceleration Time"), ("P1.02", "Deceleration Time")]:
+            conn.execute(
+                "INSERT INTO pack_items (doc_id,kind,code,title,body,pdf_page,printed_page,provenance_tier) "
+                "VALUES (?, 'parameter', ?, ?, 'Default: 10.0 sec | Units: sec', '44', '4–2', 'manual_cited')",
+                (doc, code, title),
+            )
+
+    def defaults():
+        gs2 = next(g for g in gen.generate_parameter_catalog(db, min_params=2)
+                   if g["exactModel"] == "GS2 AC Drive")
+        return {p["code"]: p["defaultValue"] for p in gs2["parameters"]}
+
+    assert defaults() == {"P1.01": "10.0 sec", "P1.02": "30.0 sec"}
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE pack_manifests SET pdf_sha256=? WHERE doc_id=?", ("a" * 64, doc))
+    assert defaults()["P1.02"] == "10.0 sec"

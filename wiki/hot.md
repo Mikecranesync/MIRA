@@ -1,3 +1,11 @@
+# Launch integration on Bravo — 2026-12-14
+
+[Work claim](https://github.com/Mikecranesync/MIRA/issues/6577#issuecomment-7701760200) and [current release record](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7701765333). Five verified inputs replayed on `c1351f8f7ade6e1796069f44f7545c02e94aed12`. Local browser, database and provider simulations cover sign-in, purchase timing, activation, plan changes and revocation. The previous staging run failed Siemens acceptance. Its receipt cannot qualify this branch.
+
+Hold the release for independent R3 review, hosted checks, owner approval, sandbox-only billing, matching application and Nginx deploys, live retrieval and a real Stripe test transaction. Verify the full Git revision and deployment generation on both services before and after QA. The linked release record tracks later results.
+
+---
+
 # Notebook false refusals core (carved out of #6030) - 2026-11-28
 
 Owner option C: #6030 closed; its reviewed-passing parts moved to draft branch `fix/notebook-false-refusals-core` (hub 2.70.2). Tables are bounded exactly as on main (1200 characters). Kept: distinct same-page passages shown once under one citation (line-broken copy wins), "see page N" references read upstream into one evidence set by printed label, one document-aware source key for prompt, chips, citations and validators, and one output-hygiene check on every buffered release candidate. Fixtures 73 and 76 run through the real notebook POST; the pipeline runner excludes them (#6157). Still open: late table rows past 1200 characters (#6200, with rounds 3-6 history and the R6 findings), retrieval ranking of pp.161-162 (#5998), #6194-#6197, #6169, staging/prod/device verification, and the pre-existing Next.js SecurityFatalError build gate. Details: `docs/investigations/2026-11-26-notebook-false-refusals.md`.

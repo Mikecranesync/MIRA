@@ -181,14 +181,21 @@ function ensureMagicSchema(): Promise<void> {
 
 export async function createMagicToken(
   email: string,
-  opts: { tenantId?: string; role?: string; invitedBy?: string; onboarding?: OnboardingReceipt } = {},
+  opts: {
+    tenantId?: string;
+    role?: string;
+    invitedBy?: string;
+    onboarding?: OnboardingReceipt;
+    client?: { query: typeof pool.query };
+  } = {},
 ): Promise<string> {
   await ensureMagicSchema();
   const { randomUUID } = await import("crypto");
   const token = randomUUID();
   const kind = opts.tenantId ? "invite" : "login";
   const ttlMinutes = magicTokenTtlMinutes(kind);
-  await pool.query(
+  const queryable = opts.client ?? pool;
+  await queryable.query(
     `INSERT INTO hub_magic_tokens (token, email, tenant_id, role, invited_by, expires_at, purpose, onboarding)
      VALUES ($1, $2, $3, $4, $5, NOW() + ($6::int * INTERVAL '1 minute'), $7, $8::jsonb)
      ON CONFLICT (token) DO NOTHING`,
@@ -496,13 +503,14 @@ export interface SessionSnapshot {
   name: string | null;
   tenantId: string;
   status: string;
+  plan: string | null;
   credentialEpoch: number;
   trialExpiresAt: string | null;
 }
 
 export async function readSessionSnapshot(db: Pick<Pool, "query">, userId: string): Promise<SessionSnapshot | null> {
   const { rows } = await db.query(
-    `SELECT id, email, name, tenant_id, status, credential_epoch, trial_expires_at FROM hub_users WHERE id = $1`,
+    `SELECT id, email, name, tenant_id, status, plan, credential_epoch, trial_expires_at FROM hub_users WHERE id = $1`,
     [userId],
   );
   const r = rows[0];
@@ -513,6 +521,7 @@ export async function readSessionSnapshot(db: Pick<Pool, "query">, userId: strin
     name: r.name == null ? null : String(r.name),
     tenantId: String(r.tenant_id),
     status: String(r.status ?? "trial"),
+    plan: r.plan == null ? null : String(r.plan),
     credentialEpoch: Number(r.credential_epoch ?? 0),
     trialExpiresAt: r.trial_expires_at ? new Date(r.trial_expires_at).toISOString() : null,
   };

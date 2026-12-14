@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
+import { planCapabilityOr403 } from "@/capabilities/plan-entitlements";
 import { atlasAccountKey, runInAtlasAccountLane } from "@/lib/atlas/client";
 
 export const dynamic = "force-dynamic";
@@ -75,6 +76,8 @@ function countFromResponse(data: unknown): number {
 export async function GET() {
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
+  const denied = planCapabilityOr403(ctx, "canUseCmmsSync");
+  if (denied) return denied;
 
   const { token, reason } = await getToken();
   if (!token) {

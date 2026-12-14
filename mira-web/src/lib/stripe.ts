@@ -23,13 +23,27 @@ import {
   type MiraCheckoutPlan,
 } from "../capabilities/checkout-gate.js";
 
+import { stripeModeAttestation } from "./stripe-mode.js";
+export { stripeModeAttestation } from "./stripe-mode.js";
+export type { StripeModeAttestation } from "./stripe-mode.js";
+
 let _stripe: Stripe | null = null;
+let _stripeKeyLoaded: string | null = null;
+
+export async function cancelStripeSubscription(id: string): Promise<void> {
+  await getStripe().subscriptions.cancel(id);
+}
 
 function getStripe(): Stripe {
-  if (_stripe) return _stripe;
-  const key = process.env.STRIPE_SECRET_KEY;
+  const key = (process.env.STRIPE_SECRET_KEY ?? "").trim();
   if (!key) throw new Error("STRIPE_SECRET_KEY not set");
+  const att = stripeModeAttestation(key);
+  if (!att.consistent) {
+    throw new Error(att.reason || "Stripe mode does not match environment");
+  }
+  if (_stripe && _stripeKeyLoaded === key) return _stripe;
   _stripe = new Stripe(key, { apiVersion: "2025-03-31.basil" });
+  _stripeKeyLoaded = key;
   return _stripe;
 }
 
@@ -212,6 +226,30 @@ export async function verifyDCProSession(
   }
 }
 
+/** Read the current subscription rather than trusting an out-of-order event.
+ * A paid checkout cannot reactivate a canceled subscription or another customer.
+ */
+export async function currentBillingSubscription(
+  subscriptionId: string, customerId: string,
+): Promise<Stripe.Subscription> {
+  if (!subscriptionId || !customerId) throw new Error("Missing Stripe subscription identity");
+  const current = await getStripe().subscriptions.retrieve(subscriptionId, {
+    expand: ["latest_invoice"],
+  });
+  const customer = typeof current.customer === "string" ? current.customer : current.customer?.id;
+  if (current.id !== subscriptionId || customer !== customerId ||
+      current.livemode !== (stripeModeAttestation().mode === "live")) {
+    throw new Error("Stripe subscription identity does not match");
+  }
+  return current;
+}
+
+export function hasPaidSubscription(subscription: Stripe.Subscription): boolean {
+  const invoice = subscription.latest_invoice;
+  return subscription.status === "active" && !!invoice && typeof invoice !== "string" &&
+    invoice.status === "paid";
+}
+
 /**
  * Fetch the Stripe price IDs purchased in a Checkout Session.
  * Used by `checkout.session.completed` webhook routing when line items are not
@@ -224,6 +262,7 @@ export async function listCheckoutSessionPriceIds(
   const items = await stripe.checkout.sessions.listLineItems(sessionId, {
     limit: 10,
   });
+  if (items.has_more) throw new Error("Incomplete checkout line items");
   return items.data
     .map((item) => item.price?.id ?? "")
     .filter((id): id is string => Boolean(id));
@@ -241,5 +280,9 @@ export async function constructWebhookEvent(
 
   const stripe = getStripe();
   // Use async version — Bun's SubtleCrypto doesn't support sync HMAC
-  return await stripe.webhooks.constructEventAsync(rawBody, signature, secret);
+  const event = await stripe.webhooks.constructEventAsync(rawBody, signature, secret);
+  if (event.livemode !== (stripeModeAttestation().mode === "live")) {
+    throw new Error("Stripe event mode does not match this deployment");
+  }
+  return event;
 }

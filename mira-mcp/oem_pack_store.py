@@ -1077,6 +1077,38 @@ def _search_kinds(
         conn.close()
 
     hits = [_format_hit(r, external=external) for r in rows]
+    # Audit #275 MEDIUM: align external stdio projection with hosted MCP/REST —
+    # when a verified-citation row (printed_page or pdf_page present) exists for a
+    # (manufacturer, series, code) tuple, drop uncitable legacy null-page duplicates.
+    if external and hits:
+        cited_keys = {
+            (
+                (h.get("manufacturer") or "").strip().lower(),
+                (h.get("series") or "").strip().lower(),
+                (h.get("code") or "").strip().lower(),
+            )
+            for h in hits
+            if (h.get("code") or "").strip()
+            and (
+                str(h.get("printed_page") or "").strip()
+                or str(h.get("pdf_page") or "").strip()
+            )
+        }
+        if cited_keys:
+            hits = [
+                h
+                for h in hits
+                if (
+                    str(h.get("printed_page") or "").strip()
+                    or str(h.get("pdf_page") or "").strip()
+                    or (
+                        (h.get("manufacturer") or "").strip().lower(),
+                        (h.get("series") or "").strip().lower(),
+                        (h.get("code") or "").strip().lower(),
+                    )
+                    not in cited_keys
+                )
+            ]
     return {
         "status": "ok" if hits else "not_found",
         "pack_sha256": _pack_sha256(path),
@@ -1264,6 +1296,22 @@ def swap_equipment_crosswalk(
         conn.close()
 
     pairs = [_format_pair(r, external=external) for r in rows]
+    # Audit #275 HIGH (GS10 P06.00): defend at query time against misclassified
+    # voltage/DC-bus/threshold/stall-prevention parameters in legacy SQLite packs
+    # mapped under acceleration/deceleration ramp time concepts.
+    _RAMP_EXCLUDE_RE = re.compile(
+        r"\b(dc[- ]?bus|voltage|over[- ]?voltage|under[- ]?voltage|threshold|level|trip|braking|stall\s+prevention)\b",
+        re.IGNORECASE,
+    )
+    filtered_pairs = []
+    for pair in pairs:
+        if pair.get("concept_id") in ("param:accel_time_1", "param:decel_time_1"):
+            src_title = str(pair.get("source_title") or "")
+            tgt_title = str(pair.get("target_title") or "")
+            if _RAMP_EXCLUDE_RE.search(src_title) or _RAMP_EXCLUDE_RE.search(tgt_title):
+                continue
+        filtered_pairs.append(pair)
+    pairs = filtered_pairs
     return {
         "status": "ok" if pairs else "not_found",
         "pack_sha256": _pack_sha256(path),

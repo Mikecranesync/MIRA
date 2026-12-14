@@ -50,7 +50,8 @@ function manifest() {
 const MIME: Record<string, string> = {
   html: "text/html; charset=utf-8", css: "text/css; charset=utf-8",
   js: "application/javascript; charset=utf-8", svg: "image/svg+xml",
-  webp: "image/webp", jpg: "image/jpeg", xml: "application/xml; charset=utf-8", txt: "text/plain; charset=utf-8",
+  webp: "image/webp", jpg: "image/jpeg", pdf: "application/pdf",
+  xml: "application/xml; charset=utf-8", txt: "text/plain; charset=utf-8",
 };
 
 /** Whether this adapter owns the path under the current rollout flags. */

@@ -83,4 +83,67 @@ describe("trailingSlashRedirectTarget", () => {
     const headers = new Headers({ host: "factorylm.com", "x-forwarded-proto": "https" });
     expect(trailingSlashRedirectTarget("http://127.0.0.1/", headers)).toBeNull();
   });
+
+  it("keeps staging.factorylm.com trailing-slash redirects on staging and rejects prod X-Forwarded-Host spoofing", () => {
+    const prev = process.env.PUBLIC_URL;
+    process.env.PUBLIC_URL = "https://staging.factorylm.com";
+    try {
+      const headers = new Headers({
+        "x-forwarded-host": "staging.factorylm.com",
+        "x-forwarded-proto": "https",
+      });
+      expect(trailingSlashRedirectTarget("http://127.0.0.1:3000/api/health/", headers)).toBe(
+        "https://staging.factorylm.com/api/health",
+      );
+      expect(trailingSlashRedirectTarget("http://127.0.0.1:3000/fault-sheet/", headers)).toBe(
+        "https://staging.factorylm.com/fault-sheet",
+      );
+      // Hostile production X-Forwarded-Host on staging MUST stay pinned to staging.
+      const spoofedProd = new Headers({
+        "x-forwarded-host": "factorylm.com",
+        "x-forwarded-proto": "https",
+      });
+      expect(trailingSlashRedirectTarget("http://127.0.0.1:3000/api/health/", spoofedProd)).toBe(
+        "https://staging.factorylm.com/api/health",
+      );
+    } finally {
+      if (prev === undefined) delete process.env.PUBLIC_URL;
+      else process.env.PUBLIC_URL = prev;
+    }
+  });
+
+  it("rejects staging X-Forwarded-Host spoofing on production", () => {
+    const prev = process.env.PUBLIC_URL;
+    process.env.PUBLIC_URL = "https://factorylm.com";
+    try {
+      const spoofedStaging = new Headers({
+        "x-forwarded-host": "staging.factorylm.com",
+        "x-forwarded-proto": "https",
+      });
+      expect(trailingSlashRedirectTarget("http://127.0.0.1:3000/pricing/", spoofedStaging)).toBe(
+        "https://factorylm.com/pricing",
+      );
+    } finally {
+      if (prev === undefined) delete process.env.PUBLIC_URL;
+      else process.env.PUBLIC_URL = prev;
+    }
+  });
+
+  it("falls back to configured PUBLIC_URL staging host when headers are untrusted", () => {
+    const prev = process.env.PUBLIC_URL;
+    process.env.PUBLIC_URL = "https://staging.factorylm.com";
+    try {
+      const headers = new Headers({
+        "x-forwarded-host": "evil.example",
+        "x-forwarded-proto": "https",
+        host: "mira-web:3000",
+      });
+      expect(trailingSlashRedirectTarget("http://10.10.10.10:3000/api/health/", headers)).toBe(
+        "https://staging.factorylm.com/api/health",
+      );
+    } finally {
+      if (prev === undefined) delete process.env.PUBLIC_URL;
+      else process.env.PUBLIC_URL = prev;
+    }
+  });
 });

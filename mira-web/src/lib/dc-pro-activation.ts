@@ -73,8 +73,10 @@ export async function ensureDCProTenant(
 
   if (!tenant) return null;
 
-  // updateTenantStripe is idempotent — safe to call every time.
-  await updateTenantStripe(tenant.id, verified.customerId, verified.subscriptionId).catch(() => null);
+  // A standalone purchase must never replace the Hub subscription binding.
+  if (tenant.tier !== "active") {
+    await updateTenantStripe(tenant.id, verified.customerId, verified.subscriptionId);
+  }
 
   // Preserve "active" tier (paid CMMS subscriber who also bought DC Pro).
   // Any other tier gets bumped to drive_commander_pro.

@@ -293,6 +293,25 @@ describe("focused fault troubleshooting guides", () => {
     expect(await head.text()).toBe("");
   });
 
+  test("renders stable fault row anchors on drive guides and surfaces fault meaning above #source on focused guides (#6577)", async () => {
+    const server = createTestApp();
+    const f005Html = await (await server.request("/powerflex-525-f005")).text();
+    expect(f005Html).toContain('<tr id="f005">');
+    expect(f005Html).toContain("What F005 confirms");
+    expect(f005Html).toContain("What remains unknown");
+    expect(f005Html).toContain('href="/fault-sheet" data-cta="fault_sheet"');
+    expect(f005Html.indexOf('<tr id="f005">')).toBeLessThan(f005Html.indexOf('id="source"'));
+
+    const pf40Html = await (await server.request("/powerflex-40-fault-codes")).text();
+    expect(pf40Html).toContain('<tr id="f007">');
+    expect(pf40Html).toContain('<tr id="f081">');
+
+    const g120Html = await (await server.request("/siemens-sinamics-g120-fault-codes")).text();
+    expect(g120Html).toContain('<tr id="f30001">');
+    expect(g120Html).toContain('<tr id="f30003">');
+    expect(g120Html).toContain('<tr id="f30011">');
+  });
+
   test("discovers all ten fault guides via the equipment hub, both sitemaps and both llms indexes", async () => {
     const server = createTestApp();
     const hub = await (await server.request("/equipment")).text();

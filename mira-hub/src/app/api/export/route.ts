@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { PassThrough } from "stream";
 import archiver from "archiver";
 import { sessionOr401 } from "@/lib/session";
+import { planCapabilityOr403 } from "@/capabilities/plan-entitlements";
 import { withTenantContext } from "@/lib/tenant-context";
 // Use the shared serialiser so this bulk export gets the same RFC 4180 quoting
 // AND spreadsheet formula-injection neutralisation as the per-table exports.
@@ -17,6 +18,8 @@ export async function GET() {
   }
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
+  const denied = planCapabilityOr403(ctx, "canExportShiftReports");
+  if (denied) return denied;
 
   const date = new Date().toISOString().split("T")[0];
 

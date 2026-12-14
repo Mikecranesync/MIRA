@@ -149,13 +149,17 @@ describe("loadHarvestNotebooks / loadLibraryKeys", () => {
     const s = fakeDb(() => [{ manufacturer: "siemens", model: "3rv20" }]);
     const notebooks = await loadHarvestNotebooks(t.db, A);
     const lib = await loadLibraryKeys(s.db, A, notebooks);
-    for (const c of [...t.calls, ...s.calls]) {
+    const tenantBoundCalls = [...t.calls, ...s.calls].filter(
+      (c) => !c.sql.includes("/* revoked-oem-sources */"),
+    );
+    for (const c of tenantBoundCalls) {
       expect(c.sql).toMatch(/tenant_id = \$1::(uuid|text)/);
       expect(c.params[0]).toBe(A);
     }
     // decision_traces.tenant_id is TEXT since migration 070; a ::uuid compare errors live.
     expect(t.calls.find((c) => c.sql.includes("FROM decision_traces"))?.sql).toMatch(/tenant_id = \$1::text/);
-    expect(s.calls[0].sql).toMatch(/\(is_private = false OR tenant_id = \$1::uuid\)/);
+    const libCall = s.calls.find((c) => c.sql.includes("FROM knowledge_entries"));
+    expect(libCall?.sql).toMatch(/\(is_private = false OR tenant_id = \$1::uuid\)/);
     expect(rankManualProposals(notebooks, lib).proposals[0].alreadyInLibrary).toBe(true);
   });
 

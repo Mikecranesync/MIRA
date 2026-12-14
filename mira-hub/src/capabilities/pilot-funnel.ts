@@ -191,6 +191,7 @@ export async function recordPilotApplication(
  */
 export const PILOT_FUNNEL_EVENTS = [
   "pilot_application_submitted",
+  "free_account_verified",
   "pilot_approved",
   "pilot_first_manual_uploaded",
   "pilot_first_cited_answer",
@@ -427,6 +428,8 @@ export async function handlePilotApplicationSubmitted(
     utm_source: input.attribution.utmSource,
     utm_medium: input.attribution.utmMedium,
     utm_campaign: input.attribution.utmCampaign,
+    utm_content: input.attribution.utmContent,
+    utm_term: input.attribution.utmTerm,
   });
 
   if (isPilotApprovalRequired()) {
@@ -438,4 +441,39 @@ export async function handlePilotApplicationSubmitted(
       attribution: input.attribution,
     });
   }
+}
+
+export interface FreeTechnicianVerifiedInput {
+  tenantId: string;
+  userId: string;
+  attribution: PilotAttribution;
+}
+
+/**
+ * Best-effort funnel hook called after a NEW free Tech Pocket account is
+ * verified via `redeemVerifiedOnboarding`.
+ *
+ * - First-touch attribution is already persisted transactionally in
+ *   `hub_magic_tokens.onboarding` (alongside `createdTenantId`), and
+ *   `redeemVerifiedOnboarding` enforces single-use token locking plus
+ *   `created: true` gating so this runs once per new free workspace.
+ * - Deliberately does NOT insert into `pilot_applications` (which is reserved
+ *   for pilot applications — see `free-technician-signup.integration.test.ts`).
+ * - Deliberately never emails the pilot owner (`notifyOwnerOfApplication` is
+ *   for gated pilot applications only).
+ */
+export async function handleFreeTechnicianVerified(
+  input: FreeTechnicianVerifiedInput,
+): Promise<void> {
+  captureFunnelEvent("free_account_verified", input.tenantId, {
+    has_gclid: input.attribution.hasGclid,
+    has_fbclid: input.attribution.hasFbclid,
+    utm_source: input.attribution.utmSource,
+    utm_medium: input.attribution.utmMedium,
+    utm_campaign: input.attribution.utmCampaign,
+    utm_content: input.attribution.utmContent,
+    utm_term: input.attribution.utmTerm,
+    intent: "technician",
+    plan: "technician_free",
+  });
 }

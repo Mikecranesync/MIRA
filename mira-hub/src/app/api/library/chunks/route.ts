@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -80,33 +81,40 @@ export async function GET(req: Request) {
 
   try {
     const data = await (async () => {
+      const revoked = await loadRevokedOemSources(pool);
+      const revokedMetaFilter = buildRevokedOemFilter(revoked, "ke", 3);
+      const revokedChunksFilter = buildRevokedOemFilter(revoked, "ke", 5);
       const { rows: meta } = await pool.query(
         `SELECT
-            metadata->>'title' AS title,
-            COUNT(*)::text     AS total_chunks
-          FROM knowledge_entries
-          WHERE (is_private = false OR tenant_id = $1) AND source_url = $2
-          GROUP BY metadata->>'title'
+            ke.metadata->>'title' AS title,
+            COUNT(*)::text        AS total_chunks
+          FROM knowledge_entries ke
+          WHERE (ke.is_private = false OR ke.tenant_id = $1)
+            AND ke.source_url = $2
+            AND ${revokedMetaFilter.clause}
+          GROUP BY ke.metadata->>'title'
           ORDER BY total_chunks DESC NULLS LAST
           LIMIT 1`,
-        [ctx.tenantId, sourceUrl],
+        [ctx.tenantId, sourceUrl, ...revokedMetaFilter.params],
       );
       const { rows: chunks } = await pool.query(
         `SELECT
-            id::text,
-            LEFT(content, 220) AS preview,
-            source_page,
-            metadata->>'section' AS section,
-            metadata->>'chunk_index' AS chunk_index,
-            source_type,
-            data_type,
-            equipment_entity_id::text,
-            created_at
-          FROM knowledge_entries
-          WHERE (is_private = false OR tenant_id = $1) AND source_url = $2
-          ORDER BY source_page NULLS LAST, (metadata->>'chunk_index')::int NULLS LAST
+            ke.id::text,
+            LEFT(ke.content, 220) AS preview,
+            ke.source_page,
+            ke.metadata->>'section' AS section,
+            ke.metadata->>'chunk_index' AS chunk_index,
+            ke.source_type,
+            ke.data_type,
+            ke.equipment_entity_id::text,
+            ke.created_at
+          FROM knowledge_entries ke
+          WHERE (ke.is_private = false OR ke.tenant_id = $1)
+            AND ke.source_url = $2
+            AND ${revokedChunksFilter.clause}
+          ORDER BY ke.source_page NULLS LAST, (ke.metadata->>'chunk_index')::int NULLS LAST
           LIMIT $3 OFFSET $4`,
-        [ctx.tenantId, sourceUrl, limit, offset],
+        [ctx.tenantId, sourceUrl, limit, offset, ...revokedChunksFilter.params],
       );
       // Fault codes attached to ANY chunk from this document, deduped.
       // We join through kg_relationships.source_chunk_id (every fault
@@ -127,8 +135,9 @@ export async function GET(req: Request) {
             AND r.relation_type = 'has_fault'
             AND (ke.is_private = false OR ke.tenant_id = $1)
             AND ke.source_url = $2
+            AND ${revokedMetaFilter.clause}
           ORDER BY code NULLS LAST, name`,
-        [ctx.tenantId, sourceUrl],
+        [ctx.tenantId, sourceUrl, ...revokedMetaFilter.params],
       );
       return { meta, chunks, faults };
     })();

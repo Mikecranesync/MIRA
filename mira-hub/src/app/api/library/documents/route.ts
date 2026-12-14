@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -42,39 +43,47 @@ export async function GET(req: Request) {
   }
 
   // Translate sentinel values into NULL/empty filters.
-  const mfrPredicate =
-    mfr === SENTINEL_MFR
-      ? "(manufacturer IS NULL OR TRIM(manufacturer) = '')"
-      : "TRIM(manufacturer) = $2";
-  const modelPredicate = model
-    ? model === SENTINEL_MODEL
-      ? "AND (model_number IS NULL OR TRIM(model_number) = '')"
-      : "AND TRIM(model_number) = $3"
-    : "";
-
   const params: unknown[] = [ctx.tenantId];
-  if (mfr !== SENTINEL_MFR) params.push(mfr);
-  if (model && model !== SENTINEL_MODEL) params.push(model);
+  let mfrPredicate: string;
+  if (mfr === SENTINEL_MFR) {
+    mfrPredicate = "(ke.manufacturer IS NULL OR TRIM(ke.manufacturer) = '')";
+  } else {
+    params.push(mfr);
+    mfrPredicate = `TRIM(ke.manufacturer) = $${params.length}`;
+  }
+  let modelPredicate = "";
+  if (model) {
+    if (model === SENTINEL_MODEL) {
+      modelPredicate = "AND (ke.model_number IS NULL OR TRIM(ke.model_number) = '')";
+    } else {
+      params.push(model);
+      modelPredicate = `AND TRIM(ke.model_number) = $${params.length}`;
+    }
+  }
 
   try {
+    const revoked = await loadRevokedOemSources(pool);
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", params.length + 1);
+    const queryParams = [...params, ...revokedFilter.params];
     const rows = await pool
       .query(
         `SELECT
-            source_url,
-            source_type,
-            data_type,
-            metadata->>'title'  AS title,
-            MIN(equipment_entity_id::text) AS equipment_entity_id,
-            MIN(created_at)     AS first_seen,
-            MAX(created_at)     AS last_seen,
-            COUNT(*)::text      AS chunk_count
-          FROM knowledge_entries
-          WHERE (is_private = false OR tenant_id = $1)
+            ke.source_url,
+            ke.source_type,
+            ke.data_type,
+            ke.metadata->>'title'  AS title,
+            MIN(ke.equipment_entity_id::text) AS equipment_entity_id,
+            MIN(ke.created_at)     AS first_seen,
+            MAX(ke.created_at)     AS last_seen,
+            COUNT(*)::text         AS chunk_count
+          FROM knowledge_entries ke
+          WHERE (ke.is_private = false OR ke.tenant_id = $1)
             AND ${mfrPredicate}
             ${modelPredicate}
-          GROUP BY source_url, source_type, data_type, metadata->>'title'
+            AND ${revokedFilter.clause}
+          GROUP BY ke.source_url, ke.source_type, ke.data_type, ke.metadata->>'title'
           ORDER BY chunk_count DESC NULLS LAST`,
-        params,
+        queryParams,
       )
       .then((r) => r.rows);
 

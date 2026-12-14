@@ -11,6 +11,7 @@
  */
 import { NextRequest, NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
+import { planCapabilityOr403 } from "@/capabilities/plan-entitlements";
 import { livingSheetEnabled } from "@/capabilities/living-sheet/flag";
 import { listJobsActiveBetween, livingSheetStorageUnavailable } from "@/capabilities/living-sheet/store";
 import { shiftReport } from "@/capabilities/living-sheet/shift-report";
@@ -23,6 +24,8 @@ export async function GET(req: NextRequest) {
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
   if (!livingSheetEnabled()) return NextResponse.json(DISABLED, { status: 404 });
+  const denied = planCapabilityOr403(ctx, "canExportShiftReports");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const fromParam = searchParams.get("from");

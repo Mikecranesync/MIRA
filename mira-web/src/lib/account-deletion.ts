@@ -24,7 +24,7 @@
  * runs continue from where they left off.
  */
 
-import Stripe from "stripe";
+import { cancelStripeSubscription } from "./stripe.js";
 import {
   findTenantById,
   markTenantDeleted,
@@ -62,8 +62,7 @@ export async function requestSoftDelete(
       if (!key) {
         console.warn("[deletion] STRIPE_SECRET_KEY not set; skipping cancel");
       } else {
-        const stripe = new Stripe(key);
-        await stripe.subscriptions.cancel(args.tenant.stripe_subscription_id);
+        await cancelStripeSubscription(args.tenant.stripe_subscription_id);
         stripeStatus = "ok";
       }
     } catch (err) {

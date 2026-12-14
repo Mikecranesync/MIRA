@@ -21,6 +21,7 @@ import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
 import { withTenantContext } from "@/lib/tenant-context";
 import { listFilesForTarget } from "@/lib/workspace-files";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -103,23 +104,26 @@ export async function GET(
     // Hybrid read (#4250, .claude/rules/knowledge-entries-tenant-scoping.md): the
     // shared OEM corpus plus this tenant's own uploads, on the raw pool — the RLS
     // tenant context hides every is_private = false OEM row.
+    const revoked = await loadRevokedOemSources(pool);
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", 4);
     const rows = await pool
       .query(
         `SELECT
-           source_url,
-           MIN(equipment_type) AS equipment_type,
-           MIN(model_number)   AS model_number,
-           COUNT(*)::int       AS chunk_count,
-           MAX(created_at)     AS last_indexed,
-           BOOL_OR(verified)   AS verified
-         FROM knowledge_entries
+           ke.source_url,
+           MIN(ke.equipment_type) AS equipment_type,
+           MIN(ke.model_number)   AS model_number,
+           COUNT(*)::int          AS chunk_count,
+           MAX(ke.created_at)     AS last_indexed,
+           BOOL_OR(ke.verified)   AS verified
+         FROM knowledge_entries ke
          WHERE (is_private = false OR tenant_id = $1)
-           AND LOWER(manufacturer) = LOWER($2)
-           AND ($3 = '' OR model_number ILIKE '%' || $3 || '%')
-         GROUP BY source_url
-         ORDER BY MAX(created_at) DESC NULLS LAST
+           AND LOWER(ke.manufacturer) = LOWER($2)
+           AND ($3 = '' OR ke.model_number ILIKE '%' || $3 || '%')
+           AND ${revokedFilter.clause}
+         GROUP BY ke.source_url
+         ORDER BY MAX(ke.created_at) DESC NULLS LAST
          LIMIT 50`,
-        [ctx.tenantId, mfr, model],
+        [ctx.tenantId, mfr, model, ...revokedFilter.params],
       )
       .then((r) => r.rows);
 

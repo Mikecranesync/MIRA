@@ -5500,23 +5500,23 @@
         ]
       },
       {
-        "code": "P 1.01",
-        "name": "Volts/Hertz Settings",
+        "code": "P1.01",
+        "name": "Acceleration Time",
         "faultType": "Parameter",
-        "pageRef": "p. 40",
-        "summary": "GS2 AC Drive parameter P 1.01: Volts/Hertz Settings. Cited in GS2-M (p. 40).",
+        "pageRef": "p. 4–2",
+        "summary": "GS2 AC Drive parameter P1.01: Acceleration Time (range 0.1 to 600.0 sec; default 10.0 sec). Cited in GS2-M (p. 4–2).",
         "oemChecks": [
-          "Check GS2 AC Drive parameter P 1.01 (Volts/Hertz Settings) in GS2-M (p. 40) and record the as-found value before editing."
+          "Check GS2 AC Drive parameter P1.01 (Acceleration Time) in GS2-M (p. 4–2) and record the as-found value before editing."
         ]
       },
       {
-        "code": "P 1.02",
-        "name": "Acceleration Time",
+        "code": "P1.02",
+        "name": "Deceleration Time",
         "faultType": "Parameter",
-        "pageRef": "p. 40",
-        "summary": "GS2 AC Drive parameter P 1.02: Acceleration Time. Cited in GS2-M (p. 40).",
+        "pageRef": "p. 4–2",
+        "summary": "GS2 AC Drive parameter P1.02: Deceleration Time (range 0.1 to 600.0 sec; default 30.0 sec). Cited in GS2-M (p. 4–2).",
         "oemChecks": [
-          "Check GS2 AC Drive parameter P 1.02 (Acceleration Time) in GS2-M (p. 40) and record the as-found value before editing."
+          "Check GS2 AC Drive parameter P1.02 (Deceleration Time) in GS2-M (p. 4–2) and record the as-found value before editing."
         ]
       },
       {

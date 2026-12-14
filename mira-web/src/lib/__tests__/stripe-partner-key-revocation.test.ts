@@ -214,9 +214,7 @@ const fakeDb: SqlTag = async (strings: TemplateStringsArray, ...values: unknown[
     const match = dbState.plgTenants.find(
       (t) =>
         t.stripe_customer_id === cusId &&
-        (t.stripe_subscription_id === null ||
-          t.stripe_subscription_id === "" ||
-          t.stripe_subscription_id === subId),
+        t.stripe_subscription_id === subId,
     );
     return match ? [{ id: match.id, email: match.email }] : [];
   }
@@ -934,6 +932,9 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     expect(updateTenantTier).toHaveBeenCalledWith(plgTenantId, "churned");
     expect(expireHubUserByEmail).toHaveBeenCalledWith("plant-lead@acme.example");
     expect(currentWebhookRes.revocationOutcome?.revokedCount).toBe(1);
+    const audit = dbState.auditEvents.find((row) => row.action === "billing.partner_api_keys_revoked");
+    expect(audit?.tenant_id).toBe(plgTenantId);
+    expect(JSON.parse(audit!.metadata!).key_tenant_id).toBe(hubTenantId);
     expect(authenticateBearerAgainstDb(keyHubTarget).status).toBe(401);
     expect(authenticateBearerAgainstDb(keyHubOther).status).toBe(200);
   });

@@ -86,6 +86,16 @@ def test_verify_rejects_generation_from_a_different_staging_run():
     assert any("generation.staging_run_id" in p for p in _verify(data))
 
 
+def _dogfood_rows(flag="passed"):
+    return [
+        {
+            "scenario": name, flag: True, "trace_id": f"trace-{i}",
+            "checks": [{"name": key, "ok": True} for key in sorted(checks | {"http 200"})],
+        }
+        for i, (name, checks) in enumerate(ar._DOGFOOD_CHECKS.items())
+    ]
+
+
 def _good(**overrides) -> dict:
     kwargs = dict(
         repository="Mikecranesync/MIRA",
@@ -93,6 +103,8 @@ def _good(**overrides) -> dict:
         deployed_sha=SHA,
         rows=_rows(2, 0),
         capture_status="PASS",
+        dogfood_status="PASS",
+        dogfood_rows=_dogfood_rows(),
         identity_end=SHA,
         built_at_start=BUILT_AT,
         built_at_end=BUILT_AT,
@@ -187,12 +199,13 @@ def test_capture_fail_sets_overall_fail():
     assert data["overall"] == "FAIL"
 
 
-def test_capture_skipped_overall_pass_but_blocks_when_capture_required():
+def test_capture_skipped_never_authorizes_even_for_a_retrieval_only_caller():
     data = _good(capture_status="SKIPPED")
-    assert data["overall"] == "PASS"
+    assert data["overall"] == "FAIL"
+    assert data["authorizes"] is False
     problems = _verify(data, required_capabilities=("retrieval", "capture"))
     assert any("capability capture" in p and "SKIPPED" in p for p in problems), problems
-    assert _verify(data, required_capabilities=("retrieval",)) == []
+    assert _verify(data, required_capabilities=("retrieval",)) != []
 
 
 def test_no_staging_receipt_means_no_generation_and_no_authorization():
@@ -259,7 +272,11 @@ def _cli(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _build_argv(rows_path, out, **extra) -> list[str]:
+    dogfood = rows_path.with_name("dogfood.json")
+    dogfood.write_text(json.dumps(_dogfood_rows()))
     flags = {
+        "--dogfood-status": "PASS",
+        "--dogfood-rows": str(dogfood),
         "--repository": "Mikecranesync/MIRA",
         "--base-url": "https://stg.example",
         "--deployed-sha": SHA,
@@ -555,3 +572,112 @@ def test_cli_verify_staging_receipt_binding(tmp_path):
     assert _cli(*base, "--staging-receipt", str(same)).returncode == 0
     res = _cli(*base, "--staging-receipt", str(rerun))
     assert res.returncode == 1 and "SUPERSEDED" in res.stderr
+
+
+def test_failed_dogfood_regression_forces_overall_fail_and_blocks_authorization():
+    """Audit #275 HIGH: a failed dogfood check (e.g. Siemens CM 1241 707 V DC) must
+    NEVER produce overall=PASS or authorizes=True."""
+    df_rows = {
+        "rows": [
+            {"scenario": "dogfood_6309_wildcard_family_manual", "pass": True, "trace_id": "t1"},
+            {"scenario": "dogfood_6300_siemens_spec_table", "pass": False, "trace_id": "t2"},
+        ]
+    }
+    data = _good(dogfood_status="FAIL", dogfood_rows=df_rows)
+    assert data["dogfood_status"] == "FAIL"
+    assert data["overall"] == "FAIL"
+    assert data["authorizes"] is False
+    problems = _verify(data, required_capabilities=("retrieval", "dogfood"))
+    assert any("dogfood" in p for p in problems), problems
+    assert any("overall: expected PASS" in p for p in problems), problems
+
+
+def test_skipped_dogfood_regression_forces_overall_fail_and_blocks_authorization():
+    """Audit #275 HIGH: a skipped mandatory dogfood check must fail closed."""
+    data = _good(dogfood_status="SKIPPED")
+    assert data["dogfood_status"] == "SKIPPED"
+    assert data["overall"] == "FAIL"
+    assert data["authorizes"] is False
+    problems = _verify(data, required_capabilities=("retrieval", "dogfood"))
+    assert any("SKIPPED" in p for p in problems), problems
+
+
+def test_passing_dogfood_rows_with_status_pass_authorizes():
+    df_rows = {"rows": _dogfood_rows("pass")}
+    data = _good(dogfood_status="PASS", dogfood_rows=df_rows)
+    assert data["dogfood_status"] == "PASS"
+    assert data["overall"] == "PASS"
+    assert data["authorizes"] is True
+    assert _verify(data, required_capabilities=("retrieval", "dogfood")) == []
+
+
+def test_dogfood_top_level_list_with_passed_key_matches_live_workflow_output():
+    """dogfood_regression_acceptance.py writes a top-level JSON list with boolean
+    `'passed'` keys (not `{'rows': [{'pass': ...}]}`). Verify both fail and pass."""
+    failing_list = [
+        {"scenario": "dogfood_6309_wildcard_family_manual", "passed": True, "trace_id": "t1"},
+        {"scenario": "dogfood_6300_siemens_spec_table", "passed": False, "trace_id": "t2"},
+    ]
+    failed = _good(dogfood_status="FAIL", dogfood_rows=failing_list)
+    assert failed["dogfood_status"] == "FAIL"
+    assert failed["overall"] == "FAIL"
+    assert failed["authorizes"] is False
+    assert any(
+        s["name"] == "dogfood_6300_siemens_spec_table"
+        and s["capability"] == "dogfood"
+        and s["verdict"] == "FAIL"
+        for s in failed["scenarios"]
+    )
+
+    passing_list = _dogfood_rows()
+    passed = _good(dogfood_status="PASS", dogfood_rows=passing_list)
+    assert passed["dogfood_status"] == "PASS"
+    assert passed["overall"] == "PASS"
+    assert passed["authorizes"] is True
+    assert _verify(passed, required_capabilities=("retrieval", "dogfood")) == []
+
+    # Non-boolean `passed` value must fail closed with ValueError.
+    with pytest.raises(ValueError, match="dogfood_rows"):
+        _good(
+            dogfood_status="PASS",
+            dogfood_rows=[{"scenario": "dogfood_bad", "passed": "yes"}],
+        )
+
+@pytest.mark.parametrize("defect", [
+    "missing", "partial", "duplicate", "contradiction", "no_trace", "empty_checks",
+    "failed_check", "missing_siemens_check", "not_applicable",
+])
+def test_summary_cannot_substitute_for_live_dogfood_evidence(defect):
+    rows = _dogfood_rows()
+    siemens = next(row for row in rows if "siemens" in row["scenario"])
+    if defect == "missing":
+        rows = None
+    elif defect == "partial":
+        rows.remove(siemens)
+    elif defect == "duplicate":
+        rows.append(siemens)
+    elif defect == "contradiction":
+        siemens["pass"] = False
+    elif defect == "no_trace":
+        siemens["trace_id"] = ""
+    elif defect == "empty_checks":
+        siemens["checks"] = []
+    elif defect == "failed_check":
+        siemens["checks"][0]["ok"] = False
+    elif defect == "missing_siemens_check":
+        siemens["checks"] = [c for c in siemens["checks"] if "707" not in c["name"]]
+    status = "NOT_APPLICABLE" if defect == "not_applicable" else "PASS"
+    receipt = _good(dogfood_rows=rows, dogfood_status=status)
+    assert receipt["overall"] == "FAIL" and receipt["authorizes"] is False
+    assert _verify(receipt)
+
+
+def test_reject_a_legacy_or_tampered_receipt_even_when_summaries_claim_success():
+    legacy = _good()
+    legacy.pop("dogfood_status")
+    legacy["scenarios"] = [r for r in legacy["scenarios"] if r["capability"] != "dogfood"]
+    legacy["capabilities"].remove("dogfood")
+    assert any("dogfood" in problem for problem in _verify(legacy))
+    forged = _good()
+    next(r for r in forged["scenarios"] if "siemens" in r["name"])["passed_checks"] = []
+    assert any("dogfood" in problem for problem in _verify(forged))

@@ -339,6 +339,8 @@ jobs:
           ASSESSMENT: ${{ steps.identity_end.outputs.assessment || 'INFRA_UNASSESSED' }}
           CAPTURE_OUTCOME: ${{ steps.capture.outcome }}
           CAPTURE_SKIPPED: ${{ steps.capnb.outputs.skipped }}
+          DOGFOOD_OUTCOME: ${{ steps.dogfood.outcome }}
+          DOGFOOD_SKIPPED: ${{ steps.dogfood.outputs.skipped }}
           STAGING_RUN_ID: ${{ github.event.workflow_run.id }}
           STAGING_RECEIPT: ${{ steps.staging_receipt.outputs.path }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -351,15 +353,21 @@ jobs:
           elif [ "$CAPTURE_OUTCOME" = "success" ]; then capture=PASS
           elif [ "$CAPTURE_OUTCOME" = "failure" ]; then capture=FAIL
           else capture=SKIPPED; fi
+          if [ "$DOGFOOD_SKIPPED" = "true" ]; then dogfood=SKIPPED
+          elif [ "$DOGFOOD_OUTCOME" = "success" ]; then dogfood=PASS
+          elif [ "$DOGFOOD_OUTCOME" = "failure" ]; then dogfood=FAIL
+          else dogfood=SKIPPED; fi
           args=( build --repository "$GITHUB_REPOSITORY" --base-url "$ACCEPT_BASE" --deployed-sha "$DEPLOYED_SHA"
-                 --rows /tmp/retrieval-acceptance.json --capture-status "$capture" --identity-end "$IDENTITY_END"
+                 --rows /tmp/retrieval-acceptance.json --capture-status "$capture" --dogfood-status "$dogfood"
+                 --identity-end "$IDENTITY_END"
                  --built-at-start "$BUILT_AT_START" --built-at-end "$BUILT_AT_END" --assessment "$ASSESSMENT"
                  --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --run-url "$RUN_URL"
                  --out "$RUNNER_TEMP/acceptance-receipt.json" )
+          [ -s /tmp/dogfood-regression-acceptance.json ] && args+=( --dogfood-rows /tmp/dogfood-regression-acceptance.json )
           [ -n "$STAGING_RUN_ID" ] && args+=( --staging-run-id "$STAGING_RUN_ID" )
           [ -n "$STAGING_RECEIPT" ] && args+=( --staging-receipt "$STAGING_RECEIPT" )
           python3 "$RUNNER_TEMP/acceptance_receipt.py" "${args[@]}"
-          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("acceptance receipt: overall=%s authorizes=%s capture=%s identity_end=%s" % (r["overall"], r["authorizes"], r["capture_status"], r["identity_end"]))' "$RUNNER_TEMP/acceptance-receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("acceptance receipt: overall=%s authorizes=%s capture=%s dogfood=%s identity_end=%s" % (r["overall"], r["authorizes"], r["capture_status"], r.get("dogfood_status"), r["identity_end"]))' "$RUNNER_TEMP/acceptance-receipt.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the acceptance receipt (90-day retention)
         if: always() && steps.receipt.outcome == 'success'
@@ -377,6 +385,24 @@ jobs:
           name: retrieval-acceptance-${{ github.run_id }}
           path: /tmp/retrieval-acceptance.json
           retention-days: 30
+
+      # Preserve failed evidence above, then enforce the generation-bound verdict.
+      # Manual diagnostics have no triggering deployment and cannot authorize.
+      - name: Require an authorizing receipt from the triggering deployment
+        if: always() && github.event_name == 'workflow_run' && steps.deployed.outputs.sha != ''
+        env:
+          DEPLOYED_SHA: ${{ steps.deployed.outputs.sha }}
+          STAGING_RUN_ID: ${{ github.event.workflow_run.id }}
+          STAGING_RECEIPT: ${{ steps.staging_receipt.outputs.path }}
+        run: |
+          set -euo pipefail
+          test -s "$STAGING_RECEIPT"
+          python3 "$RUNNER_TEMP/acceptance_receipt.py" verify \
+            --receipt "$RUNNER_TEMP/acceptance-receipt.json" \
+            --approved-rc-sha "$DEPLOYED_SHA" \
+            --staging-receipt "$STAGING_RECEIPT" \
+            --expect-staging-run-id "$STAGING_RUN_ID" \
+            --require-capabilities retrieval,capture,dogfood
 
       - name: Sweep the stranger's auth rows
         if: always() && steps.provision.outputs.BETA_GATE_TENANT != ''

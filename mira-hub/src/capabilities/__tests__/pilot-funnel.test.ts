@@ -10,6 +10,7 @@ import pool from "@/lib/db";
 import {
   attributionFromRequest,
   captureFunnelEvent,
+  handleFreeTechnicianVerified,
   handlePilotApplicationSubmitted,
   isPilotApprovalRequired,
   notifyOwnerOfApplication,
@@ -425,9 +426,93 @@ describe("handlePilotApplicationSubmitted", () => {
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
+  it("forwards utm_content and utm_term to PostHog in pilot_application_submitted", async () => {
+    process.env.PLG_POSTHOG_KEY = "phk_test";
+    mockPoolQuery.mockResolvedValueOnce({ rows: [{ id: "row-2" }] });
+
+    await handlePilotApplicationSubmitted({
+      ...baseInput,
+      attribution: {
+        utmSource: "youtube",
+        utmMedium: "video",
+        utmCampaign: "series1_ep1_pf525_f005",
+        utmContent: "description",
+        utmTerm: "pf525_f005",
+        hasGclid: false,
+        hasFbclid: false,
+      },
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(body.event).toBe("pilot_application_submitted");
+    expect(body.properties).toMatchObject({
+      utm_source: "youtube",
+      utm_medium: "video",
+      utm_campaign: "series1_ep1_pf525_f005",
+      utm_content: "description",
+      utm_term: "pf525_f005",
+    });
+  });
+
   it("never throws even when everything fails", async () => {
     mockPoolQuery.mockRejectedValueOnce(new Error("db is down"));
     mockFetch.mockRejectedValue(new Error("network down"));
     await expect(handlePilotApplicationSubmitted(baseInput)).resolves.toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleFreeTechnicianVerified — free Tech Pocket attribution (MIRA #6577)
+// ---------------------------------------------------------------------------
+
+describe("handleFreeTechnicianVerified", () => {
+  const freeInput = {
+    tenantId: "tenant-free-1",
+    userId: "user-free-1",
+    attribution: {
+      utmSource: "youtube",
+      utmMedium: "video",
+      utmCampaign: "series1_ep1_pf525_f005",
+      utmContent: "pinned",
+      utmTerm: "f005_overvoltage",
+      hasGclid: false,
+      hasFbclid: false,
+    },
+  };
+
+  it("emits free_account_verified with utm_content/utm_term without writing to pilot_applications or emailing the pilot owner", async () => {
+    process.env.PLG_POSTHOG_KEY = "phk_test";
+    process.env.RESEND_API_KEY = "re_test";
+    process.env.MIRA_PILOT_APPROVAL_REQUIRED = "1";
+
+    await handleFreeTechnicianVerified(freeInput);
+
+    // Must NOT insert into pilot_applications (reserved for pilot applications).
+    expect(mockPoolQuery).not.toHaveBeenCalled();
+    // Exactly 1 fetch call (PostHog) — Resend owner notification is NEVER called.
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][0]).toBe("https://us.i.posthog.com/capture/");
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+    expect(body.event).toBe("free_account_verified");
+    expect(body.distinct_id).toBe("tenant-free-1");
+    expect(body.properties).toMatchObject({
+      utm_source: "youtube",
+      utm_medium: "video",
+      utm_campaign: "series1_ep1_pf525_f005",
+      utm_content: "pinned",
+      utm_term: "f005_overvoltage",
+      intent: "technician",
+      plan: "technician_free",
+    });
+  });
+
+  it("is a no-op when PLG_POSTHOG_KEY is unset and never throws on network failure", async () => {
+    await handleFreeTechnicianVerified(freeInput);
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    process.env.PLG_POSTHOG_KEY = "phk_test";
+    mockFetch.mockRejectedValueOnce(new Error("network down"));
+    await expect(handleFreeTechnicianVerified(freeInput)).resolves.toBeUndefined();
   });
 });

@@ -6,7 +6,8 @@ vi.mock("@/lib/session", () => ({
     tenantId: "11111111-1111-4111-8111-111111111111",
     userId: "user-1",
     email: "owner@example.com",
-    status: "active",
+    status: "approved",
+    plan: "plant_team",
     trialExpiresAt: null,
   })),
 }));

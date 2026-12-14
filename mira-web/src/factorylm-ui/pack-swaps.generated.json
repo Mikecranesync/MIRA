@@ -812,9 +812,14 @@
           "pageRef": "p.37"
         },
         "param:accel_time_1": {
-          "code": "P 1.02",
+          "code": "P1.01",
           "title": "Acceleration Time",
-          "pageRef": "p.40"
+          "pageRef": "p.4–2"
+        },
+        "param:decel_time_1": {
+          "code": "P1.02",
+          "title": "Deceleration Time",
+          "pageRef": "p.4–2"
         },
         "param:min_freq": {
           "code": "P2.06",

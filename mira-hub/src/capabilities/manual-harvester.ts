@@ -23,6 +23,7 @@
  * (.claude/rules/knowledge-entries-tenant-scoping.md).
  */
 import { acquisitionKey, applicableEnabledSource } from "@/capabilities/notebook-manual-acquisition";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 import type { NotebookSource } from "@/lib/equipment-notebooks";
 
 export type QueryDb = {
@@ -160,14 +161,6 @@ const REFUSALS_SQL = `
      AND notebook_id = ANY($2::uuid[])
    GROUP BY notebook_id`;
 
-const LIBRARY_SQL = `
-  SELECT DISTINCT lower(btrim(manufacturer)) AS manufacturer,
-                  lower(btrim(model_number)) AS model
-    FROM knowledge_entries
-   WHERE (is_private = false OR tenant_id = $1::uuid)
-     AND lower(btrim(manufacturer)) = ANY($2::text[])
-     AND lower(btrim(model_number)) = ANY($3::text[])`;
-
 function ms(v: unknown): number {
   const t = v instanceof Date ? v.getTime() : Date.parse(String(v ?? ""));
   return Number.isFinite(t) ? t : 0;
@@ -242,6 +235,17 @@ export async function loadLibraryKeys(
   if (open.length === 0) return new Set();
   const mfrs = [...new Set(open.map((n) => normalizeIdentityPart(n.manufacturer)))];
   const models = [...new Set(open.map((n) => normalizeIdentityPart(n.model)))];
-  const lib = await sharedDb.query(LIBRARY_SQL, [tenantId, mfrs, models]);
+  const revoked = await loadRevokedOemSources(sharedDb);
+  const revokedFilter = buildRevokedOemFilter(revoked, "ke", 4);
+  const lib = await sharedDb.query(
+    `SELECT DISTINCT lower(btrim(ke.manufacturer)) AS manufacturer,
+                     lower(btrim(ke.model_number)) AS model
+       FROM knowledge_entries ke
+      WHERE (is_private = false OR tenant_id = $1::uuid)
+        AND lower(btrim(ke.manufacturer)) = ANY($2::text[])
+        AND lower(btrim(ke.model_number)) = ANY($3::text[])
+        AND ${revokedFilter.clause}`,
+    [tenantId, mfrs, models, ...revokedFilter.params],
+  );
   return new Set(lib.rows.map((r) => libKey(String(r.manufacturer ?? ""), String(r.model ?? ""))));
 }

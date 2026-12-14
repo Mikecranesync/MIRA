@@ -368,7 +368,7 @@ ${renderSharedHeader()}
 </main>
 ${renderSharedFooter()}
 ${renderMatrixDataTag()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=27551aa32a44" defer></script>
 </body>
 </html>`;
 }
@@ -497,7 +497,7 @@ ${renderSharedHeader()}
 </main>
 ${renderSharedFooter()}
 ${renderMatrixDataTag()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=27551aa32a44" defer></script>
 </body>
 </html>`;
 }

@@ -3,6 +3,12 @@ import { decode } from "next-auth/jwt";
 import { cookies } from "next/headers";
 import { findUserById } from "@/lib/users";
 import { credentialsAreCurrent } from "@/capabilities/verified-identity";
+import {
+  planCapabilityOr403,
+  type BooleanPlanCapability,
+} from "@/capabilities/plan-entitlements";
+
+export { planCapabilityOr403, type BooleanPlanCapability };
 
 export interface SessionContext {
   userId: string;
@@ -10,6 +16,8 @@ export interface SessionContext {
   email: string;
   status: string;
   trialExpiresAt: string | null;
+  /** DB-fresh subscription plan (`hub_users.plan`), never trusted from stale JWT. */
+  plan?: string | null;
   /**
    * The caller's tenant role, derived fresh from `hub_users.role` on every
    * request (issue #2360). Lowercased; "" when it can't be resolved (deleted
@@ -45,6 +53,8 @@ class SessionWorkspaceMismatchError extends UnauthorizedError {}
 
 type SessionOptions = {
   requireCurrentUser?: boolean | "report_workspace_mismatch";
+  /** Allow authenticated users whose DB status is `expired` (used ONLY by `/api/billing/portal` so churned subscribers can resubscribe/update payment). */
+  allowExpired?: boolean;
 };
 
 /**
@@ -190,6 +200,10 @@ export async function requireSession(options?: SessionOptions): Promise<SessionC
 
   role = (user?.role ?? "").toLowerCase().trim();
   platformAdmin = user?.status === "admin";
+  // When a user row was deleted (`!user`), never leave `plan = null` —
+  // `resolvePlanEntitlements` treats `{ status: "approved", plan: null }` as
+  // legacy enterprise. Use an unrecognized sentinel so plan gates fail closed.
+  const plan: string | null = user ? (user.plan ?? null) : "__missing_user__";
   if (user) {
     status = user.status;
     trialExpiresAt = user.trialExpiresAt ? user.trialExpiresAt.toISOString() : null;
@@ -202,7 +216,7 @@ export async function requireSession(options?: SessionOptions): Promise<SessionC
   // out of the API on the first deploy, a much wider change than ending a
   // pilot needs. pending/admin/approved/in-date-or-past-date-trial sessions
   // are unaffected.
-  if (user && status === "expired") {
+  if (user && status === "expired" && !options?.allowExpired) {
     throw new SessionUpgradeRequiredError();
   }
 
@@ -215,9 +229,10 @@ export async function requireSession(options?: SessionOptions): Promise<SessionC
   return {
     userId: token.uid as string,
     tenantId: tid,
-    email: (token.email as string) ?? "",
+    email: user?.email ?? (token.email as string) ?? "",
     status,
     trialExpiresAt,
+    plan,
     role,
     platformAdmin,
   };

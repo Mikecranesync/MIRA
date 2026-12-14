@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import {
   isCheckoutEnabled,
+  isCheckoutConfigured,
   isMiraCheckoutPlan,
   miraCheckoutPriceId,
   checkoutCompletePath,
@@ -97,6 +98,23 @@ describe("Option B paid SKU selection", () => {
   });
 });
 
+describe("checkout readiness", () => {
+  const valid = {
+    STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: "whsec_fixture",
+    PUBLIC_URL: "https://staging.factorylm.com", MIRA_BILLING_ENV: "staging",
+    STRIPE_PRICE_SOLO_MONTHLY: "price_solo", STRIPE_PRICE_PLANT_MONTHLY: "price_plant",
+  };
+  test("distinct configured prices, origin and matching billing mode are mandatory", () => {
+    expect(isCheckoutConfigured(valid)).toBe(true);
+    for (const bad of [
+      { STRIPE_SECRET_KEY: "" }, { STRIPE_SECRET_KEY: "sk_live_fixture" },
+      { STRIPE_WEBHOOK_SECRET: "missing" }, { PUBLIC_URL: "https://factorylm.com" },
+      { STRIPE_PRICE_SOLO_MONTHLY: "" }, { STRIPE_PRICE_PLANT_MONTHLY: "price_solo" },
+      { STRIPE_PRICE_API_MONTHLY: "price_plant" }, { STRIPE_DRIVE_COMMANDER_PRICE_ID: "price_solo" },
+    ]) expect(isCheckoutConfigured({ ...valid, ...bad })).toBe(false);
+  });
+});
+
 describe("paid-before-signup checkout completion routing", () => {
   test("checkoutSuccessUrl targets /api/checkout/complete on the environment Hub origin", () => {
     expect(checkoutCompletePath("solo-tech")).toBe("/api/checkout/complete?plan=solo-tech");
@@ -136,5 +154,49 @@ describe("paid-before-signup checkout completion routing", () => {
         env: { PLG_HUB_URL: "https://app-staging.factorylm.com" },
       })
     ).toBe("https://app-staging.factorylm.com/v3/?checkout=success");
+  });
+
+  test("GET /api/checkout is permanently retired (410 Gone) and never invokes legacy createCheckoutSession", () => {
+    const serverSrc = fs.readFileSync(path.join(import.meta.dir, "..", "server.ts"), "utf8");
+    const getIdx = serverSrc.indexOf('app.get("/api/checkout",');
+    const startIdx = serverSrc.indexOf('app.post("/api/checkout/start"');
+    expect(getIdx).toBeGreaterThan(-1);
+    expect(startIdx).toBeGreaterThan(getIdx);
+    const slice = serverSrc.slice(getIdx, startIdx);
+    expect(slice).toContain("410");
+    expect(slice).toContain("retired: true");
+    expect(slice).not.toContain("createCheckoutSession");
+  });
+
+  test("staging compose forwards PUBLIC_URL and Option B + API/Pilot Stripe SKU env vars with safe defaults", () => {
+    const composePath = path.join(import.meta.dir, "..", "..", "..", "docker-compose.staging-vps.yml");
+    const composeSrc = fs.readFileSync(composePath, "utf8");
+    for (const key of [
+      "PUBLIC_URL=https://staging.factorylm.com",
+      "MIRA_BILLING_ENV=staging",
+      "STRIPE_PRICE_SOLO_MONTHLY=${STRIPE_PRICE_SOLO_MONTHLY:-}",
+      "STRIPE_PRICE_PLANT_MONTHLY=${STRIPE_PRICE_PLANT_MONTHLY:-}",
+      "STRIPE_PRICE_API_MONTHLY=${STRIPE_PRICE_API_MONTHLY:-}",
+      "STRIPE_PRICE_PILOT_ONETIME=${STRIPE_PRICE_PILOT_ONETIME:-}",
+      "STRIPE_DRIVE_COMMANDER_PRICE_ID=${STRIPE_DRIVE_COMMANDER_PRICE_ID:-}",
+    ]) {
+      expect(composeSrc).toContain(key);
+    }
+  });
+
+  test("server.ts enforces checkout kill-switch before drive-commander-pro, falls back to line-item price IDs, and isolates standalone invoices", () => {
+    const serverSrc = fs.readFileSync(path.join(import.meta.dir, "..", "server.ts"), "utf8");
+    const sessionIdx = serverSrc.indexOf('app.get("/api/checkout/session"');
+    const gateIdx = serverSrc.indexOf("isCheckoutEnabled()", sessionIdx);
+    const dcIdx = serverSrc.indexOf('product === "drive-commander-pro"', sessionIdx);
+    expect(gateIdx).toBeGreaterThan(sessionIdx);
+    expect(dcIdx).toBeGreaterThan(gateIdx);
+
+    expect(serverSrc).toContain("listCheckoutSessionPriceIds(session.id)");
+    const invoiceIdx = serverSrc.indexOf('case "invoice.payment_failed":');
+    const nextCaseIdx = serverSrc.indexOf('case "customer.subscription.deleted":', invoiceIdx);
+    const invoiceSlice = serverSrc.slice(invoiceIdx, nextCaseIdx);
+    expect(invoiceSlice).toContain("isBoundPartnerApiSubscription(invoiceSubId)");
+    expect(invoiceSlice).toContain('invoiceProduct === "drive-commander-pro"');
   });
 });

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
+import { planCapabilityOr403, resolvePlanEntitlements } from "@/capabilities/plan-entitlements";
 import pool from "@/lib/db";
 import { inviteLinkExpiryCopy } from "@/capabilities/trial-access";
 import {
@@ -21,6 +22,16 @@ export async function GET() {
   }
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
+  const canReadTeam =
+    ctx.platformAdmin === true || ctx.role === "owner" || ctx.role === "admin";
+  if (!canReadTeam) {
+    return NextResponse.json(
+      { error: "Only workspace admins can view team members" },
+      { status: 403 },
+    );
+  }
+  const denied = planCapabilityOr403(ctx, "canManageTeam");
+  if (denied) return denied;
   await ensureSchema();
   try {
     const { rows } = await pool.query(
@@ -140,6 +151,9 @@ export async function POST(req: Request) {
     if (!canInvite) {
       return NextResponse.json({ error: "Only workspace admins can invite members" }, { status: 403 });
     }
+    const planDenied = planCapabilityOr403(ctx, "canInviteTeam");
+    if (planDenied) return planDenied;
+
     await assertTeamInvitesAllowed(pool, ctx.tenantId);
 
     const existing = await pool.query(
@@ -156,29 +170,102 @@ export async function POST(req: Request) {
       );
     }
 
+    // Enforce plan maxSeats cap (e.g. Plant Team = 10 seats) atomically via a
+    // tenant-scoped transaction lock held across BOTH the seat count and the
+    // `hub_magic_tokens` invite insert (eliminates TOCTOU race).
+    const entitlements = resolvePlanEntitlements({
+      status: ctx.status,
+      plan: ctx.plan,
+      trialExpiresAt: ctx.trialExpiresAt,
+    });
+    const alreadyMemberInTenant =
+      Boolean(existing.rows[0]) && String(existing.rows[0].tenant_id) === ctx.tenantId;
+    const enforceSeatCap =
+      !ctx.platformAdmin && entitlements.maxSeats !== null && !alreadyMemberInTenant;
+
     // #4878 (F1/F2/F4): no-op when the flag is off or this tenant isn't an
     // active pilot (reservePilotSeat checks hub_tenants.pilot_status itself).
     await reservePilotSeat(ctx.tenantId, email);
 
-    // F4 (Codex #4664 / #4878 review round 1): if the reservation above
-    // succeeded but the token itself can't be created, release the seat
-    // immediately rather than stranding it — otherwise a transient DB error
-    // here would permanently occupy the final seat with no usable invite.
-    // Safe even under a concurrent resend: redemption (admitPilotInvite)
-    // re-validates capacity itself, so releasing a pending reservation can
-    // never cause overbooking.
     let token: string;
-    try {
-      token = await createMagicToken(email, {
-        tenantId: ctx.tenantId,
-        role,
-        invitedBy: ctx.userId,
-      });
-    } catch (tokenErr) {
-      await releasePilotSeatReservation(ctx.tenantId, email).catch((releaseErr) => {
-        console.error("[api/team] failed to release seat after token creation failure", releaseErr);
-      });
-      throw tokenErr;
+    if (enforceSeatCap) {
+      if (typeof pool.connect !== "function") {
+        await releasePilotSeatReservation(ctx.tenantId, email).catch(() => {});
+        return NextResponse.json(
+          {
+            error: "Seat enforcement unavailable — please retry shortly",
+            code: "seat_enforcement_unavailable",
+          },
+          { status: 503 },
+        );
+      }
+      let seatClient;
+      try {
+        seatClient = await pool.connect();
+        await seatClient.query("BEGIN");
+        await seatClient.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended('team-seat:' || $1, 0))",
+          [ctx.tenantId],
+        );
+        const { rows: seatRows } = await seatClient.query<{ used_seats: string | number }>(
+          `SELECT (
+             (SELECT COUNT(*) FROM hub_users WHERE tenant_id = $1)
+             + (SELECT COUNT(DISTINCT LOWER(email)) FROM hub_magic_tokens
+                WHERE tenant_id = $1 AND purpose = 'invite' AND used_at IS NULL AND expires_at > NOW()
+                  AND LOWER(email) <> LOWER($2)
+                  AND LOWER(email) NOT IN (SELECT email_lower FROM hub_users WHERE tenant_id = $1))
+           )::integer AS used_seats`,
+          [ctx.tenantId, email],
+        );
+        const usedSeats = Number(seatRows[0]?.used_seats ?? NaN);
+        if (!Number.isSafeInteger(usedSeats) || usedSeats < 0) {
+          throw new Error("Seat count unavailable");
+        }
+        if (usedSeats >= entitlements.maxSeats!) {
+          await seatClient.query("ROLLBACK");
+          await releasePilotSeatReservation(ctx.tenantId, email).catch(() => {});
+          return NextResponse.json(
+            {
+              error: `Your ${entitlements.tier.replace("_", " ")} plan includes up to ${entitlements.maxSeats} seats (${usedSeats} used/pending). Upgrade to Enterprise for additional seats.`,
+              code: "seat_limit_reached",
+              max_seats: entitlements.maxSeats,
+              used_seats: usedSeats,
+            },
+            { status: 409 },
+          );
+        }
+        token = await createMagicToken(email, {
+          tenantId: ctx.tenantId,
+          role,
+          invitedBy: ctx.userId,
+          client: seatClient as unknown as { query: typeof pool.query },
+        });
+        await seatClient.query("COMMIT");
+      } catch (seatErr) {
+        await seatClient?.query("ROLLBACK").catch(() => {});
+        await releasePilotSeatReservation(ctx.tenantId, email).catch((releaseErr) => {
+          console.error("[api/team] failed to release seat after token creation failure", releaseErr);
+        });
+        throw seatErr;
+      } finally {
+        seatClient?.release();
+      }
+    } else {
+      // F4 (Codex #4664 / #4878 review round 1): if the reservation above
+      // succeeded but the token itself can't be created, release the seat
+      // immediately rather than stranding it.
+      try {
+        token = await createMagicToken(email, {
+          tenantId: ctx.tenantId,
+          role,
+          invitedBy: ctx.userId,
+        });
+      } catch (tokenErr) {
+        await releasePilotSeatReservation(ctx.tenantId, email).catch((releaseErr) => {
+          console.error("[api/team] failed to release seat after token creation failure", releaseErr);
+        });
+        throw tokenErr;
+      }
     }
     const emailSent = await sendInviteEmail(email, token, ctx.email);
     return NextResponse.json({

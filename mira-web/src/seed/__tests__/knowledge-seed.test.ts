@@ -44,6 +44,9 @@ let linkedChunksResult = 3;
 // ---------------------------------------------------------------------------
 
 mock.module("@neondatabase/serverless", () => ({
+  Client: class {
+    constructor() { throw new Error("Unexpected direct database access in seed tests"); }
+  },
   neon: (_url: string) => {
     // Returns a tagged-template-literal compatible async function
     return async function sql(strings: TemplateStringsArray, ...values: unknown[]) {

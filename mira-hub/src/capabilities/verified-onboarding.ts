@@ -3,7 +3,7 @@ import { ensureSchema, readSessionSnapshot } from "@/lib/users";
 import { publicSignupPolicy, type SignupIntent } from "./free-technician-signup";
 import { ONBOARDING_VERSION, ONBOARDING_SHA256 } from "./onboarding-policy";
 import { claimVerifiedEmail } from "./verified-identity";
-import { attributionFromRequest, handlePilotApplicationSubmitted, type PilotAttribution } from "./pilot-funnel";
+import { attributionFromRequest, handleFreeTechnicianVerified, handlePilotApplicationSubmitted, type PilotAttribution } from "./pilot-funnel";
 export interface OnboardingReceipt {
     intent: SignupIntent;
     agreementVersion: string;
@@ -59,6 +59,61 @@ export async function redeemVerifiedOnboarding(token: string, agreementVersion: 
         const user = await client.query("INSERT INTO hub_users (email,tenant_id,status,trial_expires_at,plan,terms_version,terms_sha256,terms_accepted_at,email_verified_at,password_provenance) VALUES ($1,$2,$3,NULL,$4,$5,$6,NOW(),NOW(),'none') RETURNING id", [address, tenantId, free ? "approved" : "pending", free ? "technician_free" : null, ONBOARDING_VERSION, ONBOARDING_SHA256]);
         const id = String(user.rows[0].id);
         await client.query("UPDATE hub_tenants SET owner_user_id=$1 WHERE id=$2", [id, tenantId]);
+        // Pay-first reconciliation: if Stripe checkout.session.completed arrived before
+        // the buyer signed up on Hub, promote the newly created account atomically inside
+        // this transaction before minting the session snapshot — UNLESS a newer pending
+        // `expire` row supersedes it (buyer paid then canceled before signing up).
+        // Guarded by a SAVEPOINT so minimal test DBs without plg_pending_hub_provisioning stay clean.
+        await client.query("SAVEPOINT sp_pending_hub_prov");
+        try {
+            const pendingProv = await client.query(
+                `SELECT stripe_event_id, kind, plan
+                   FROM plg_pending_hub_provisioning
+                  WHERE LOWER(email) = LOWER($1)
+                    AND kind IN ('activate', 'expire')
+                    AND status = 'pending'
+                  ORDER BY created_at DESC, (kind = 'expire') DESC, stripe_event_id DESC
+                  LIMIT 1
+                  FOR UPDATE`,
+                [address],
+            );
+            const pendingRow = pendingProv.rows[0] as { stripe_event_id?: string; kind?: string; plan?: string | null } | undefined;
+            const paidPlan = pendingRow?.kind === "activate" &&
+                (pendingRow.plan === "solo_tech" || pendingRow.plan === "plant_team") ? pendingRow.plan : null;
+            if (paidPlan) {
+                await client.query(
+                    `UPDATE hub_users
+                        SET status = 'approved',
+                            plan = $2,
+                            trial_expires_at = NULL,
+                            updated_at = NOW()
+                      WHERE id = $1`,
+                    [id, paidPlan],
+                );
+            }
+            if (pendingRow?.kind === "expire" || paidPlan) {
+                await client.query(
+                    `UPDATE plg_pending_hub_provisioning
+                        SET status = 'done',
+                            attempts = attempts + 1,
+                            last_error = NULL,
+                            completed_at = NOW(),
+                            updated_at = NOW()
+                      WHERE LOWER(email) = LOWER($1)
+                        AND kind IN ('activate', 'expire')
+                        AND status = 'pending'`,
+                    [address],
+                );
+            }
+            await client.query("RELEASE SAVEPOINT sp_pending_hub_prov");
+        }
+        catch (err) {
+            const pgCode = (err as { code?: string } | null)?.code;
+            if (pgCode !== "42P01" && pgCode !== "42703") {
+                throw err;
+            }
+            await client.query("ROLLBACK TO SAVEPOINT sp_pending_hub_prov").catch(() => { });
+        }
         // Codex F32: the spent token carries a receipt of the workspace IT created,
         // so cleanup tooling can prove ownership instead of inferring it.
         await client.query("UPDATE hub_magic_tokens SET used_at=NOW(),onboarding=onboarding||jsonb_build_object('createdTenantId',$2::text) WHERE token=$1", [token, tenantId]);
@@ -67,7 +122,9 @@ export async function redeemVerifiedOnboarding(token: string, agreementVersion: 
         if (!snapshot)
             throw new Error("Account vanished during setup.");
         await client.query("COMMIT");
-        if (!free)
+        if (free)
+            void handleFreeTechnicianVerified({ tenantId, userId: id, attribution: receipt.attribution ?? attributionFromRequest(new Request("https://app.factorylm.com/signup/?intent=technician")) }).catch(() => { });
+        else
             void handlePilotApplicationSubmitted({ tenantId, userId: id, email: address, name: null, tenantName: address, attribution: receipt.attribution ?? attributionFromRequest(new Request("https://app.factorylm.com/signup/?intent=pilot")) }).catch(() => { });
         return { ...snapshot, created: true };
     }

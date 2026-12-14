@@ -4,13 +4,14 @@ import {
 } from "@/lib/partner-api/catalog";
 import {
   consumePartnerQuota,
+  isPostgresMeteringConfigured,
   PARTNER_DAILY_WINDOW_MS,
   PARTNER_MINUTE_LIMIT,
   PARTNER_MINUTE_WINDOW_MS,
   PARTNER_PAID_DAILY_LIMIT,
   PARTNER_TRIAL_DAILY_LIMIT,
 } from "@/lib/partner-api/metering";
-import { hashKey, parseBearer, resolveI3xKey } from "@/lib/i3x/auth";
+import { hashKey, parseBearer, PartnerAuthBackendError, resolveI3xKeyStrict } from "@/lib/i3x/auth";
 import { evaluate, type Verdict } from "../../../../packages/mira-safety-guard/ts/index";
 
 export const REQUEST_LIMIT = PARTNER_MINUTE_LIMIT;
@@ -71,7 +72,21 @@ export async function authenticateAndMeterPartnerRequest(
     Response.json(body, { status, headers });
 
   const token = parseBearer(request.headers.get("authorization"));
-  const identity = token ? await resolveI3xKey(request) : null;
+  let identity = null;
+  if (token) {
+    try {
+      identity = await resolveI3xKeyStrict(request);
+    } catch (err) {
+      if (err instanceof PartnerAuthBackendError) {
+        headers.set("Retry-After", "5");
+        return {
+          ok: false,
+          response: json({ error: "auth_unavailable" }, 503),
+        };
+      }
+      identity = null;
+    }
+  }
   if (!token || !identity) {
     headers.set("WWW-Authenticate", 'Bearer realm="FactoryLM"');
     return { ok: false, response: json({ error: "unauthorized" }, 401) };
@@ -80,12 +95,20 @@ export async function authenticateAndMeterPartnerRequest(
 
   const keyHash = hashKey(token);
   const dailyLimit = dailyLimitForLabel(label);
-  const metering = await consumePartnerQuota({
-    tenantId,
-    keyHash,
-    minuteLimit: REQUEST_LIMIT,
-    dailyLimit,
-  });
+  const metering = await consumePartnerQuota(
+    {
+      tenantId,
+      keyHash,
+      minuteLimit: REQUEST_LIMIT,
+      dailyLimit,
+    },
+    {
+      degradedPolicy:
+        isPostgresMeteringConfigured() || process.env.NODE_ENV === "production"
+          ? "fail_closed"
+          : "memory_fallback",
+    },
+  );
 
   headers.set("X-RateLimit-Daily-Limit", String(metering.dailyLimit));
   headers.set("X-RateLimit-Daily-Remaining", String(metering.dailyRemaining));
@@ -95,6 +118,12 @@ export async function authenticateAndMeterPartnerRequest(
   if (!metering.allowed) {
     if (metering.retryAfterSeconds !== null) {
       headers.set("Retry-After", String(metering.retryAfterSeconds));
+    }
+    if (metering.reason === "metering_unavailable") {
+      return {
+        ok: false,
+        response: json({ error: "metering_unavailable" }, 503),
+      };
     }
     return {
       ok: false,

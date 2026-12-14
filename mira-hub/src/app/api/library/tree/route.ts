@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -67,28 +68,33 @@ export async function GET() {
 
   try {
     const data = await (async () => {
+      const revoked = await loadRevokedOemSources(pool);
+      const revokedFilter = buildRevokedOemFilter(revoked, "ke", 2);
+      const queryParams = [ctx.tenantId, ...revokedFilter.params];
       // Pull every (manufacturer, model, source_url, title) bucket once
       // and shape it client-side. With ~74K rows and roughly hundreds of
       // distinct sources, this is well under 1 round-trip's worth of
       // payload — and it lets the tree render without N+1 follow-ups.
       const { rows: sources } = await pool.query(
         `SELECT
-            COALESCE(NULLIF(TRIM(manufacturer), ''), '__unknown__') AS manufacturer,
-            COALESCE(NULLIF(TRIM(model_number), ''), '__unknown__') AS model_number,
-            source_url,
-            source_type,
-            metadata->>'title' AS title,
+            COALESCE(NULLIF(TRIM(ke.manufacturer), ''), '__unknown__') AS manufacturer,
+            COALESCE(NULLIF(TRIM(ke.model_number), ''), '__unknown__') AS model_number,
+            ke.source_url,
+            ke.source_type,
+            ke.metadata->>'title' AS title,
             COUNT(*)::text AS chunk_count
-          FROM knowledge_entries
-          WHERE (is_private = false OR tenant_id = $1)
-          GROUP BY manufacturer, model_number, source_url, source_type, metadata->>'title'
+          FROM knowledge_entries ke
+          WHERE (ke.is_private = false OR ke.tenant_id = $1)
+            AND ${revokedFilter.clause}
+          GROUP BY ke.manufacturer, ke.model_number, ke.source_url, ke.source_type, ke.metadata->>'title'
           ORDER BY chunk_count DESC NULLS LAST`,
-        [ctx.tenantId],
+        queryParams,
       );
       const { rows: totals } = await pool.query(
-        `SELECT COUNT(*)::text AS total_chunks FROM knowledge_entries
-          WHERE (is_private = false OR tenant_id = $1)`,
-        [ctx.tenantId],
+        `SELECT COUNT(*)::text AS total_chunks FROM knowledge_entries ke
+          WHERE (ke.is_private = false OR ke.tenant_id = $1)
+            AND ${revokedFilter.clause}`,
+        queryParams,
       );
       return { sources: sources as SourceRow[], totalChunks: Number(totals[0]?.total_chunks ?? 0) };
     })();

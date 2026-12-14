@@ -297,6 +297,57 @@ def run_powered_battery_and_negative_control(hub: Hub, tmp: Path) -> list[Row]:
     return [r1, r2, r3]
 
 
+def _siemens_checks(answer: str) -> dict[str, bool]:
+    """Grade per-model evidence, including markdown tables with one model per column."""
+    cm, sm = r"\bCM\s*1241\b", r"\bSM\s*1232\b"
+    text = re.sub(r"[*_\x60]", "", answer, flags=re.I)
+    parts = {"CM": [], "SM": []}
+    columns = {}
+    prose = []
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) > 1:
+            matches = {
+                model: i for model, pattern in (("CM", cm), ("SM", sm))
+                for i, cell in enumerate(cells) if re.search(pattern, cell, re.I)
+            }
+            if len(set(matches.values())) == 2:
+                columns = matches
+                continue
+            if columns and len(cells) > max(columns.values()):
+                label = cells[0] if 0 not in columns.values() else ""
+                for model, index in columns.items():
+                    parts[model].append(f"{label} {cells[index]}")
+                continue
+        columns = {}
+        prose.append(line)
+    chunks = re.split(f"({cm}|{sm})", "\n".join(prose), flags=re.I)
+    for model, body in zip(chunks[1::2], chunks[2::2]):
+        parts[model[:2].upper()].append(body)
+    module, signal = (" ".join(parts[key]) for key in ("CM", "SM"))
+
+    def rating(section: str, value: str) -> bool:
+        return bool(re.search(r"(?<![\d.])" + value + r"\b", section, re.I))
+
+    no_isolation = (
+        r"\b(?:no|without)\s+(?:galvanic\s+)?isolation\b|\bnot\s+isolated\b"
+        r"|\bisolation\b[^.;\n]{0,45}\b(?:none|no)\b"
+    )
+    return {
+        "SM 1232 1.8 W": rating(signal, r"1\.8\s*W"),
+        "SM 1232 80 mA (SM bus)": rating(signal, r"80\s*mA"),
+        "SM 1232 45 mA (24 V DC)": rating(signal, r"45\s*mA"),
+        "SM 1232 no isolation": bool(re.search(no_isolation, signal, re.I))
+        and not rating(signal, r"707\s*V"),
+        "CM 1241 1.1 W": rating(module, r"1\.1\s*W"),
+        "CM 1241 220 mA": rating(module, r"220\s*mA"),
+        "CM 1241 707 V DC isolation": rating(module, r"707\s*V\s*DC")
+        and bool(re.search(r"\bisolat(?:ion|ed)\b", module, re.I))
+        and not re.search(no_isolation, module, re.I)
+        and not rating(module, r"707\s*V\s*AC"),
+    }
+
+
 def run_siemens_spec_table(hub: Hub, tmp: Path) -> Row:
     row = Row(
         scenario="dogfood_6300_siemens_spec_table",
@@ -391,12 +442,8 @@ def run_siemens_spec_table(hub: Hub, tmp: Path) -> Row:
     row.observed = f"http={w['http']} status={w.get('status')} citations={w['citations']}"
     row.check("http 200", w["http"] == 200, str(w["http"]))
     row.check("at least 2 citations", w["citations"] >= 2, str(w["citations"]))
-    row.check("SM 1232 1.8 W", bool(re.search(r"1\.8\s*W", ans, re.I)), ans[:200])
-    row.check("SM 1232 80 mA (SM bus)", bool(re.search(r"80\s*mA", ans, re.I)), ans[:200])
-    row.check("SM 1232 45 mA (24 V DC)", bool(re.search(r"45\s*mA", ans, re.I)), ans[:200])
-    row.check("CM 1241 1.1 W", bool(re.search(r"1\.1\s*W", ans, re.I)), ans[:200])
-    row.check("CM 1241 220 mA", bool(re.search(r"220\s*mA", ans, re.I)), ans[:200])
-    row.check("CM 1241 707 V DC isolation", bool(re.search(r"707\s*V", ans, re.I)), ans[:200])
+    for name, passed in _siemens_checks(ans).items():
+        row.check(name, passed, ans[:200])
     return row
 
 

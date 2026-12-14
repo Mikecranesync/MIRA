@@ -114,10 +114,19 @@ beforeEach(() => {
   auditLog.length = 0;
   stripeCancelCalls.length = 0;
   stripeCancelShouldFail = false;
+  process.env.PUBLIC_URL = "http://localhost:3200";
   process.env.STRIPE_SECRET_KEY = "sk_test_dummy";
 });
 
 describe("requestSoftDelete", () => {
+  test("a staging deletion cannot cancel a live Stripe subscription", async () => {
+    process.env.PUBLIC_URL = "https://staging.factorylm.com";
+    process.env.STRIPE_SECRET_KEY = "sk_live_never_use";
+    const result = await requestSoftDelete({ tenant: store.get(T1.id)! as any });
+    expect(result.stripeCanceled).toBe("failed");
+    expect(stripeCancelCalls).toEqual([]);
+  });
+
   test("flags tenant deleted, cancels Stripe, audits", async () => {
     const tenant = store.get(T1.id)!;
     const result = await requestSoftDelete({

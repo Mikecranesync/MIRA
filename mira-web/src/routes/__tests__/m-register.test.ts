@@ -24,7 +24,9 @@ describe("GET /m/:asset_tag/register", () => {
     expect(res.status).toBe(200);
     const html = await res.text();
     expect(html).toContain("PUMP-99");
-    expect(html).toContain("Register this equipment");
+    expect(html).toContain("Sign in to register");
+    expect(html).toContain('name="register_tag" value="PUMP-99"');
+    expect(html).not.toContain("/api/m/auto-register");
     expect(html).toContain("Equipment name");
   });
 
@@ -35,13 +37,15 @@ describe("GET /m/:asset_tag/register", () => {
     });
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain("/api/m/auto-register");
+    expect(html).toContain("Register this equipment");
+    expect(html).toContain('method="POST" action="/api/m/auto-register"');
     expect(html).toContain("PUMP-99");
   });
 
   test("400 on malformed asset_tag", async () => {
     const res = await app.request("/m/<BAD!>/register");
-    expect(res.status).toBe(404); // Hono won't match the route (tag never reaches handler)
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid asset tag" });
   });
 });
 

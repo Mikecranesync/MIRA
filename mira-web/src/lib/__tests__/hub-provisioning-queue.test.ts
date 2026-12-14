@@ -134,6 +134,20 @@ describe("markHubProvisioningDoneByEmail", () => {
 });
 
 describe("reconcilePendingHubProvisioning", () => {
+  test("a pending row without a verified plan cannot grant access", async () => {
+    scriptedReturns = [[{
+      stripe_event_id: "evt_unknown", email: "payer@example.com", tenant_id: "t-5",
+      kind: "activate", plan: null, status: "pending", attempts: 0, last_error: null,
+    }]];
+    const { reconcilePendingHubProvisioning } = await import("../hub-provisioning-queue");
+    expect(await reconcilePendingHubProvisioning()).toEqual({
+      scanned: 1, completed: 0, stillPending: 0, errors: 1,
+    });
+    expect(capturedQueries).toHaveLength(2);
+    expect(joinedSql(1)).toContain("UPDATE plg_pending_hub_provisioning");
+    expect(capturedQueries[1].values).toContain("Pending activation requires a verified paid plan");
+  });
+
   test("completes matched rows and keeps unmatched rows pending", async () => {
     scriptedReturns = [
       // 1. SELECT pending rows
@@ -143,6 +157,7 @@ describe("reconcilePendingHubProvisioning", () => {
           email: "landed@example.com",
           tenant_id: "t-1",
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 0,
           last_error: null,
@@ -152,6 +167,7 @@ describe("reconcilePendingHubProvisioning", () => {
           email: "not-yet@example.com",
           tenant_id: "t-2",
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 2,
           last_error: "hub_user_not_found",
@@ -178,6 +194,8 @@ describe("reconcilePendingHubProvisioning", () => {
     });
     expect(capturedQueries.length).toBe(5);
     expect(joinedSql(0)).toContain("FROM plg_pending_hub_provisioning");
+    expect(joinedSql(0)).toContain("DISTINCT ON (LOWER(email))");
+    expect(joinedSql(0).indexOf("created_at DESC")).toBeLessThan(joinedSql(0).indexOf("WHERE status = 'pending'"));
     expect(joinedSql(0)).toContain("status = 'pending'");
     expect(joinedSql(1)).toContain("UPDATE hub_users");
     expect(joinedSql(1)).toContain("status = 'approved'");
@@ -240,6 +258,7 @@ describe("reconcilePendingHubProvisioning", () => {
           email: "blip@example.com",
           tenant_id: "t-3",
           kind: "activate",
+          plan: "solo_tech",
           status: "pending",
           attempts: 0,
           last_error: null,
@@ -262,5 +281,32 @@ describe("reconcilePendingHubProvisioning", () => {
     expect(capturedQueries[capturedQueries.length - 1].values).toContain(
       "connection reset",
     );
+  });
+
+  test("preserves plan (plant_team) from pending queue into hub_users UPDATE on reconcile", async () => {
+    scriptedReturns = [
+      [
+        {
+          stripe_event_id: "evt_plan_1",
+          email: "plant@example.com",
+          tenant_id: "t-plant",
+          kind: "activate",
+          plan: "plant_team",
+          status: "pending",
+          attempts: 0,
+          last_error: "hub_user_not_found",
+        },
+      ],
+      [{ id: "hub-user-plant" }],
+      [],
+    ];
+    const { reconcilePendingHubProvisioning } = await import(
+      "../hub-provisioning-queue"
+    );
+    const result = await reconcilePendingHubProvisioning({ email: "plant@example.com" });
+    expect(result).toEqual({ scanned: 1, completed: 1, stillPending: 0, errors: 0 });
+    expect(joinedSql(1)).toContain("UPDATE hub_users");
+    expect(joinedSql(1)).toContain("plan = ?");
+    expect(capturedQueries[1].values).toEqual(["plant_team", "plant@example.com", "plant@example.com"]);
   });
 });

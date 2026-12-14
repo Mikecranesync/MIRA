@@ -597,6 +597,7 @@ export async function ensureSchema(): Promise<void> {
       email           TEXT NOT NULL,
       tenant_id       TEXT,
       kind            TEXT NOT NULL DEFAULT 'activate',
+      plan            TEXT,
       status          TEXT NOT NULL DEFAULT 'pending',
       attempts        INTEGER NOT NULL DEFAULT 0,
       last_error      TEXT,
@@ -604,6 +605,9 @@ export async function ensureSchema(): Promise<void> {
       updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       completed_at    TIMESTAMPTZ
     )`;
+  await db`
+    ALTER TABLE plg_pending_hub_provisioning
+      ADD COLUMN IF NOT EXISTS plan TEXT`;
   await db`
     CREATE INDEX IF NOT EXISTS idx_plg_pending_hub_prov_pending
       ON plg_pending_hub_provisioning (created_at)

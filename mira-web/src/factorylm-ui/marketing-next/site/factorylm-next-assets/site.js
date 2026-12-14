@@ -129,7 +129,10 @@
     if (HUB_HOSTS[host] && (path.indexOf('/signup') === 0 || path.indexOf('/login') === 0)) {
       return true;
     }
-    if (targetUrl.origin === window.location.origin && (path === '/demo' || path === '/demo/')) {
+    if (
+      targetUrl.origin === window.location.origin &&
+      (path === '/demo' || path === '/demo/' || path === '/mira' || path === '/mira/' || path === '/fault-sheet' || path === '/fault-sheet/')
+    ) {
       return true;
     }
     return false;

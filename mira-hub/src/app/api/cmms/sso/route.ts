@@ -1,6 +1,7 @@
 import { SignJWT } from "jose";
 import { NextRequest, NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
+import { planCapabilityOr403 } from "@/capabilities/plan-entitlements";
 
 export const dynamic = "force-dynamic";
 
@@ -46,6 +47,8 @@ async function createHubAssertion(args: {
 export async function GET(req: NextRequest) {
   const ctx = await sessionOr401();
   if (ctx instanceof NextResponse) return ctx;
+  const denied = planCapabilityOr403(ctx, "canUseCmmsSync");
+  if (denied) return denied;
 
   let assertion: string;
   try {

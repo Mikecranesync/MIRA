@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/session", () => ({
-  sessionOr401: vi.fn(async () => ({ tenantId: "tenant-1", userId: "user-1" })),
+  sessionOr401: vi.fn(async () => ({
+    tenantId: "tenant-1",
+    userId: "user-1",
+    status: "approved",
+    plan: "plant_team",
+    trialExpiresAt: null,
+  })),
 }));
 
 // #5205: Atlas v1.8.0 returns 500 when one account sends concurrent searches,

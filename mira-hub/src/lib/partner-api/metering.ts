@@ -51,12 +51,21 @@ export interface PartnerMeteringOptions {
   touchLastUsed?: boolean;
   /** Whether opportunistic 1-hour window pruning may run (default true). */
   opportunisticPrune?: boolean;
+  /**
+   * Explicit degraded-mode policy when durable Postgres fails:
+   * - `"fail_closed"`: reject with `reason: "metering_unavailable"` (HTTP 503) so
+   *   exhausted durable limits can never be bypassed during an outage.
+   * - `"memory_fallback"` (default for direct callers): fall back to in-memory
+   *   throttling while still honoring any key already observed as daily-exhausted
+   *   today on Postgres.
+   */
+  degradedPolicy?: "fail_closed" | "memory_fallback";
 }
 
 export interface PartnerMeteringResult {
   allowed: boolean;
-  reason: "ok" | "rate_limited" | "daily_quota_exceeded";
-  source: "postgres" | "memory_fallback";
+  reason: "ok" | "rate_limited" | "daily_quota_exceeded" | "metering_unavailable";
+  source: "postgres" | "memory_fallback" | "postgres_unavailable";
   minuteLimit: number;
   minuteCount: number;
   minuteRemaining: number;
@@ -67,21 +76,27 @@ export interface PartnerMeteringResult {
 }
 
 /**
- * Single-statement atomic CTE enforcing BOTH:
+ * Atomic CTE enforcing BOTH:
  *   1. Per-minute UTC burst window in `partner_api_rate_windows`
  *   2. Daily UTC quota & usage accounting in `partner_api_usage_daily`
  *
  * Atomicity & concurrency properties:
- * - Conditional `INSERT ... ON CONFLICT DO UPDATE ... WHERE request_count < limit`
- *   serializes concurrent writers on each counter row via PostgreSQL row locks +
- *   EvalPlanQual so bursts cannot slip past either cap under concurrency.
+ * - When executed via `consumePartnerQuota` against a transaction-capable
+ *   Postgres pool (`connect()`), the caller acquires
+ *   `pg_advisory_xact_lock(hashtextextended(tenant_id || ':' || key_hash, 0))`
+ *   in a separate statement inside the SAME `BEGIN ... COMMIT` transaction
+ *   BEFORE running this CTE. Under PostgreSQL READ COMMITTED, acquiring the
+ *   advisory lock in a preceding statement forces this CTE to take a fresh
+ *   post-lock MVCC snapshot of `existing_daily` and `existing_minute`, so
+ *   concurrent daily-cap rejections NEVER increment the minute burst counter.
  * - `daily_upsert` runs ONLY when `minute_upsert` succeeded (`EXISTS (SELECT 1 FROM minute_upsert)`),
  *   so requests rejected by the per-minute burst limit NEVER charge `partner_api_usage_daily`.
  * - When daily quota is already exhausted (`existing_daily >= daily_limit`), neither
  *   counter is incremented.
- * - Every request acquires row locks in the same table order
- *   (`partner_api_rate_windows` -> `partner_api_usage_daily`), preventing deadlocks.
  */
+export const PARTNER_QUOTA_LOCK_SQL =
+  "SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 0))";
+
 export const CONSUME_PARTNER_QUOTA_SQL = `
 WITH
   params AS (
@@ -229,11 +244,13 @@ type RawConsumeRow = {
 };
 
 const lastKeyTouchByHash = new Map<string, number>();
+const exhaustedDailyKeysByUtcDate = new Map<string, string>();
 let lastOpportunisticPruneAtMs = 0;
 
 /** Reset in-process debounce timers (test helper for restart simulation). */
 export function resetMeteringProcessStateForTests(): void {
   lastKeyTouchByHash.clear();
+  exhaustedDailyKeysByUtcDate.clear();
   lastOpportunisticPruneAtMs = 0;
 }
 
@@ -587,16 +604,34 @@ export async function consumePartnerQuota(
         : null;
 
   if (!db) {
+    if (options.degradedPolicy === "fail_closed") {
+      logMeteringWarning(
+        "[partner-api/metering] durable Postgres metering unconfigured; failing closed (503)",
+      );
+      return {
+        allowed: false,
+        reason: "metering_unavailable",
+        source: "postgres_unavailable",
+        minuteLimit,
+        minuteCount: 0,
+        minuteRemaining: 0,
+        dailyLimit,
+        dailyCount: 0,
+        dailyRemaining: 0,
+        retryAfterSeconds: 5,
+      };
+    }
     return consumeInMemoryFallback(input, minuteLimit);
   }
 
   const bucketKey = `${input.tenantId}:${input.keyHash}`;
   const nowMs = options.nowMs ?? Date.now();
+  const utcDay = new Date(nowMs).toISOString().slice(0, 10);
   const nowIso =
-    options.nowMs !== undefined ? new Date(options.nowMs).toISOString() : null;
+    options.nowMs !== undefined ? new Date(nowMs).toISOString() : null;
 
   try {
-    const { rows } = await db.query<RawConsumeRow>(CONSUME_PARTNER_QUOTA_SQL, [
+    const queryParams = [
       input.tenantId,
       input.keyHash,
       bucketKey,
@@ -604,7 +639,42 @@ export async function consumePartnerQuota(
       nowIso,
       minuteLimit,
       dailyLimit,
-    ]);
+    ];
+    let rows: RawConsumeRow[];
+    const maybePool = db as MeteringQueryable & {
+      connect?: () => Promise<MeteringQueryable & { release: () => void }>;
+    };
+    if (typeof maybePool.connect === "function") {
+      const client = await maybePool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(PARTNER_QUOTA_LOCK_SQL, [
+          input.tenantId,
+          input.keyHash,
+        ]);
+        const result = await client.query<RawConsumeRow>(
+          CONSUME_PARTNER_QUOTA_SQL,
+          queryParams,
+        );
+        await client.query("COMMIT");
+        rows = result.rows;
+      } catch (txError) {
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          // Best-effort rollback on connection error.
+        }
+        throw txError;
+      } finally {
+        client.release();
+      }
+    } else {
+      const result = await db.query<RawConsumeRow>(
+        CONSUME_PARTNER_QUOTA_SQL,
+        queryParams,
+      );
+      rows = result.rows;
+    }
 
     const parsed = parseConsumeRow(rows[0], minuteLimit, dailyLimit);
     if (!parsed) {
@@ -613,6 +683,13 @@ export async function consumePartnerQuota(
         { code: "INVALID_RESULT" },
       );
       throw invalidErr;
+    }
+
+    if (parsed.reason === "daily_quota_exceeded" || parsed.dailyRemaining === 0) {
+      for (const [k, day] of exhaustedDailyKeysByUtcDate) {
+        if (day !== utcDay) exhaustedDailyKeysByUtcDate.delete(k);
+      }
+      exhaustedDailyKeysByUtcDate.set(bucketKey, utcDay);
     }
 
     if (options.touchLastUsed !== false) {
@@ -625,6 +702,44 @@ export async function consumePartnerQuota(
 
     return parsed;
   } catch (error) {
+    if (options.degradedPolicy === "fail_closed") {
+      logMeteringWarning(
+        `[partner-api/metering] durable Postgres metering unavailable (code=${safeErrorCode(error)}); failing closed (503)`,
+      );
+      return {
+        allowed: false,
+        reason: "metering_unavailable",
+        source: "postgres_unavailable",
+        minuteLimit,
+        minuteCount: 0,
+        minuteRemaining: 0,
+        dailyLimit,
+        dailyCount: 0,
+        dailyRemaining: 0,
+        retryAfterSeconds: 5,
+      };
+    }
+
+    // Even under memory_fallback, NEVER allow a key already confirmed daily-exhausted
+    // today on durable Postgres.
+    if (exhaustedDailyKeysByUtcDate.get(bucketKey) === utcDay) {
+      logMeteringWarning(
+        `[partner-api/metering] durable Postgres metering unavailable (code=${safeErrorCode(error)}); key already exhausted today — denying`,
+      );
+      return {
+        allowed: false,
+        reason: "daily_quota_exceeded",
+        source: "memory_fallback",
+        minuteLimit,
+        minuteCount: 0,
+        minuteRemaining: 0,
+        dailyLimit,
+        dailyCount: dailyLimit,
+        dailyRemaining: 0,
+        retryAfterSeconds: 60,
+      };
+    }
+
     logMeteringWarning(
       `[partner-api/metering] durable Postgres metering unavailable (code=${safeErrorCode(error)}); falling back to in-memory rate limit`,
     );

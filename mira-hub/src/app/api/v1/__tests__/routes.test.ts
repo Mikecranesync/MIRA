@@ -574,7 +574,8 @@ describe("FactoryLM Partner API v1 routes", () => {
     const authFailure = await getFaults(request("faults", { q: "overvoltage" }));
     const catalogFailure = await getFaults(request("faults", { q: "overvoltage" }));
 
-    expect(authFailure.status).toBe(401);
+    expect(authFailure.status).toBe(503);
+    expect(await authFailure.clone().json()).toEqual({ error: "auth_unavailable" });
     expect(catalogFailure.status).toBe(503);
     expect(await catalogFailure.clone().json()).toMatchObject({ items: [] });
     expect(itemLookup).toHaveBeenCalledTimes(1);

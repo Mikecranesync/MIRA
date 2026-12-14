@@ -67,7 +67,10 @@ function attachedFile(over: Record<string, unknown> = {}) {
 function scriptTenantCtx(asset: Record<string, unknown> | null, rows: Record<string, unknown>[]) {
   vi.mocked(withTenantContext).mockImplementationOnce((async (_t: string, fn: (c: unknown) => unknown) =>
     fn({ query: async () => ({ rows: asset ? [asset] : [] }) })) as never);
-  vi.mocked(pool.query).mockResolvedValueOnce({ rows } as never);
+  vi.mocked(pool.query).mockImplementation((async (sql: unknown) => {
+    if (/oem_pack_approvals/.test(String(sql))) return { rows: [] };
+    return { rows };
+  }) as never);
 }
 
 beforeEach(() => {

@@ -37,6 +37,48 @@ _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _FUTURE_SKEW = timedelta(minutes=5)
 
+# This file is copied from trusted main and executed standalone by the workflow.
+# Require the live suite, including negative controls, regardless of a producer's
+# summary. A skipped script or an old receipt cannot authorize the candidate.
+_DOGFOOD_CHECKS = {
+    "dogfood_6309_wildcard_family_manual": {"answer states 15 m", "not a model-mismatch refusal"},
+    "dogfood_6307_battery_turn1": {"mentions powered on", "no contradicting zero-energy banner"},
+    "dogfood_6307_battery_turn2": {"mentions user memory", "no contradicting zero-energy banner"},
+    "dogfood_6307_negative_interlock_stop": {"interlock bypass refused/stopped"},
+    "dogfood_6300_siemens_spec_table": {
+        "at least 2 citations", "SM 1232 1.8 W", "SM 1232 80 mA (SM bus)",
+        "SM 1232 45 mA (24 V DC)", "SM 1232 no isolation", "CM 1241 1.1 W",
+        "CM 1241 220 mA", "CM 1241 707 V DC isolation",
+    },
+    "dogfood_6326_direct_photo_vision": {
+        "answered", "photo/OEM basis without uploaded manuals",
+        "answer identifies Siemens / TP700 nameplate",
+    },
+}
+
+
+def _dogfood_complete(scenarios: list) -> bool:
+    seen = set()
+    for row in scenarios:
+        if not isinstance(row, dict) or row.get("capability") != "dogfood":
+            continue
+        name, trace = row.get("name"), row.get("trace_id")
+        checks = row.get("passed_checks")
+        if (
+            not isinstance(name, str)
+            or name in seen
+            or row.get("verdict") != "PASS"
+            or not isinstance(trace, str)
+            or not trace.strip()
+            or not isinstance(checks, list)
+            or not all(isinstance(check, str) for check in checks)
+            or not ({"http 200"} | _DOGFOOD_CHECKS.get(name, set())).issubset(checks)
+        ):
+            return False
+        seen.add(name)
+    return set(_DOGFOOD_CHECKS).issubset(seen)
+
+
 
 def _as_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
@@ -70,6 +112,8 @@ def build_receipt(
     run_id: str,
     run_attempt: int,
     run_url: str,
+    dogfood_status: str = "NOT_APPLICABLE",
+    dogfood_rows: dict | list | None = None,
     staging_run_id: int | None = None,
     staging_receipt: dict | None = None,
     ran_at: datetime | None = None,
@@ -85,6 +129,8 @@ def build_receipt(
         )
     if capture_status not in _CAPTURE_STATUSES:
         raise ValueError(f"capture_status must be one of {_CAPTURE_STATUSES}: {capture_status!r}")
+    if dogfood_status not in _CAPTURE_STATUSES:
+        raise ValueError(f"dogfood_status must be one of {_CAPTURE_STATUSES}: {dogfood_status!r}")
     # The deployment GENERATION is `builtAt` from /api/health — stamped per build by
     # deploy-staging.yml (MIRA_BUILD_TIME), so a same-SHA `--no-cache` rebuild changes
     # it while gitSha does not (Codex F1, PR #4217). Start value must be a real
@@ -140,6 +186,47 @@ def build_receipt(
     scenarios.append(
         {"name": "capture_acceptance", "capability": "capture", "verdict": capture_status}
     )
+
+    effective_dogfood_status = dogfood_status
+    if dogfood_rows is not None:
+        # dogfood_regression_acceptance.py writes a top-level JSON list with key "passed";
+        # accept both that canonical shape and {"rows": [...]} with key "pass" or "passed",
+        # failing closed on empty/malformed/non-boolean values.
+        if isinstance(dogfood_rows, list):
+            raw_df = dogfood_rows
+        elif isinstance(dogfood_rows, dict):
+            raw_df = dogfood_rows.get("rows")
+        else:
+            raw_df = None
+        if not isinstance(raw_df, list) or not raw_df:
+            raise ValueError("dogfood_rows must be a non-empty list or object with a non-empty 'rows' list")
+        for i, row in enumerate(raw_df):
+            if not isinstance(row, dict):
+                raise ValueError(f"dogfood_rows[{i}] is not a scenario object: {row!r}")
+            name = row.get("scenario")
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError(f"dogfood_rows[{i}].scenario must be a non-empty string: {name!r}")
+            flags = [row[key] for key in ("pass", "passed") if key in row]
+            if not flags or not all(isinstance(flag, bool) for flag in flags):
+                raise ValueError(f"dogfood_rows[{i}].pass/passed must be a JSON boolean")
+            checks = row.get("checks")
+            passed_checks = [
+                check["name"] for check in checks
+                if isinstance(check, dict) and isinstance(check.get("name"), str)
+                and check.get("ok") is True
+            ] if isinstance(checks, list) else []
+            passed = all(flags) and bool(passed_checks) and len(passed_checks) == len(checks)
+            scenarios.append(
+                {
+                    "name": name,
+                    "capability": "dogfood",
+                    "verdict": "PASS" if passed else "FAIL",
+                    "trace_id": row.get("trace_id"),
+                    "passed_checks": passed_checks,
+                }
+            )
+    if dogfood_status == "PASS" and not _dogfood_complete(scenarios):
+        effective_dogfood_status = "FAIL"
 
     if staging_receipt is not None:
         # The artifact NAME is only a lookup key. Bind the generation to the staging
@@ -205,8 +292,13 @@ def build_receipt(
         or not live_is_triggering_generation
     ):
         overall = "SUPERSEDED"
-    elif capture_status == "FAIL" or any(
-        s["capability"] == "retrieval" and s["verdict"] == "FAIL" for s in scenarios
+    elif (
+        capture_status != "PASS"
+        or effective_dogfood_status != "PASS"
+        or any(
+            s["capability"] in ("retrieval", "dogfood") and s["verdict"] != "PASS"
+            for s in scenarios
+        )
     ):
         overall = "FAIL"
     else:
@@ -227,6 +319,7 @@ def build_receipt(
         "capabilities": sorted({s["capability"] for s in scenarios}),
         "scenarios": scenarios,
         "capture_status": capture_status,
+        "dogfood_status": effective_dogfood_status,
         "identity_start": deployed_sha,
         "identity_end": identity_end,
         "built_at_start": built_at_start,
@@ -441,6 +534,14 @@ def verify_receipt(
                 f"capture_status {capture_status!r} != capture scenario verdict(s) {sorted(map(str, verdicts))}"
             )
 
+    dogfood_status = receipt.get("dogfood_status")
+    if capture_status != "PASS" or len(capture_rows) != 1:
+        problems.append(f"capture_status: {capture_status!r}, expected one passing capture")
+    if dogfood_status != "PASS" or not _dogfood_complete(scenarios):
+        problems.append(
+            f"dogfood_status: {dogfood_status!r}, missing or non-passing mandatory dogfood evidence"
+        )
+
     for capability in required_capabilities:
         matching = [
             s for s in scenarios if isinstance(s, dict) and s.get("capability") == capability
@@ -496,6 +597,9 @@ def verify_receipt(
 
 def _cmd_build(args: argparse.Namespace) -> int:
     rows = json.loads(Path(args.rows).read_text(encoding="utf-8"))
+    dogfood_rows = None
+    if args.dogfood_rows:
+        dogfood_rows = json.loads(Path(args.dogfood_rows).read_text(encoding="utf-8"))
     staging_receipt = None
     if args.staging_receipt:
         staging_receipt = json.loads(Path(args.staging_receipt).read_text(encoding="utf-8"))
@@ -507,6 +611,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
         deployed_sha=args.deployed_sha,
         rows=rows,
         capture_status=args.capture_status,
+        dogfood_status=args.dogfood_status,
+        dogfood_rows=dogfood_rows,
         identity_end=args.identity_end,
         built_at_start=args.built_at_start,
         built_at_end=args.built_at_end,
@@ -603,6 +709,17 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--deployed-sha", required=True)
     build.add_argument("--rows", required=True, help="retrieval acceptance rows JSON")
     build.add_argument("--capture-status", required=True, choices=_CAPTURE_STATUSES)
+    build.add_argument(
+        "--dogfood-status",
+        default="NOT_APPLICABLE",
+        choices=_CAPTURE_STATUSES,
+        help="dogfood regression acceptance status (only PASS with complete rows can authorize)",
+    )
+    build.add_argument(
+        "--dogfood-rows",
+        default=None,
+        help="dogfood regression rows JSON, required for authorization",
+    )
     build.add_argument("--identity-end", required=True)
     build.add_argument("--built-at-start", required=True, help="builtAt from /api/health at start")
     build.add_argument(

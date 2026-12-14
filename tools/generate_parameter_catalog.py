@@ -657,6 +657,14 @@ def generate_parameter_catalog(
                     printed_pages.append(str(r["printed_page"]))
 
                 rng, dfl, units = _parse_structured_fields(r["body"])
+                # GS2-M pp. 4–2 and 4–14. The legacy extraction copied P1.01's
+                # adjacent factory default into P1.02. Never infer across revisions.
+                if (
+                    mf["pdf_sha256"] == "c4b5626fc2d70e4421890e34bc00b4db9722444b28d87b464cf8db71e67bc59e"
+                    and meta.pub_number == "GS2-M"
+                    and code_key == "P1.02"
+                ):
+                    dfl = "30.0 sec"
                 cid = doc_code_concept.get((doc_id, code_val.lower()))
                 if cid and not supports_oem_concept(cid, r["title"]):
                     cid = None

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "./revoked-oem-sources";
 
 /**
  * #5268 owner decision 2026-11-07 (option A): on a plate that shows a serial
@@ -17,14 +18,17 @@ export async function publicManualSeries(client: PoolClient, manufacturer: strin
   if (maker.length < 3 || !/[A-Za-z]/.test(code) || !/\d/.test(code) || code.replace(/[^A-Za-z0-9]/g, "").length < 4) return null;
   const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   try {
+    const revoked = await loadRevokedOemSources(client, { useSavepoint: true });
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", 3);
     const { rows } = await client.query<{ model_number: string | null }>(
-      `SELECT model_number
-         FROM knowledge_entries
+      `SELECT ke.model_number
+         FROM knowledge_entries ke
         WHERE is_private = false
-          AND lower(regexp_replace(manufacturer, '[^A-Za-z0-9]', '', 'g')) = $1
-          AND content ~* $2
+          AND lower(regexp_replace(ke.manufacturer, '[^A-Za-z0-9]', '', 'g')) = $1
+          AND ke.content ~* $2
+          AND ${revokedFilter.clause}
         LIMIT 1`,
-      [maker, `(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`],
+      [maker, `(^|[^A-Za-z0-9])${escaped}([^A-Za-z0-9]|$)`, ...revokedFilter.params],
     );
     return rows.length > 0 ? (rows[0].model_number ?? "").trim() : null;
   } catch (err) {

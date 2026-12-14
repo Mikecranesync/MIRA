@@ -20,6 +20,7 @@ export interface EntitlementRow {
   credentialEpoch?: number;
   status: string;
   trialExpiresAt: Date | null;
+  plan?: string | null;
 }
 
 export type EntitlementLookup = (userId: string) => Promise<EntitlementRow | null>;
@@ -29,6 +30,7 @@ export interface EntitlementClaims {
   uid?: unknown;
   status?: unknown;
   trialExpiresAt?: unknown;
+  plan?: unknown;
 }
 
 export async function refreshEntitlementClaims<T extends EntitlementClaims>(
@@ -45,11 +47,12 @@ export async function refreshEntitlementClaims<T extends EntitlementClaims>(
   }
   if (!row) return token;
   if (!credentialsAreCurrent(token, row)) {
-    return { ...token, uid: undefined, tid: undefined, status: "expired", trialExpiresAt: null };
+    return { ...token, uid: undefined, tid: undefined, status: "expired", trialExpiresAt: null, plan: null };
   }
   return {
     ...token,
     status: row.status,
     trialExpiresAt: row.trialExpiresAt ? row.trialExpiresAt.toISOString() : null,
+    ...(row.plan !== undefined ? { plan: row.plan } : {}),
   };
 }
