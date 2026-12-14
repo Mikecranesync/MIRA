@@ -164,10 +164,11 @@ _MFG_NAME_TOKENS = frozenset(
 )
 _PRODUCT_FAMILY_MFG_TOKENS = frozenset({"altivar", "sinamics", "simatic", "pacsystems"})
 _RE_ALTIVAR_SERIES = re.compile(
-    r"\baltivar(?:[\s_-]+(?:machine|process|lift|easy|solar|plus))?[\s_-]+(?:atv[\s_-]*)?(\d{2,4}[a-z0-9]*)\b",
+    r"\baltivar(?:[\s_-]+(?:machine|process|lift|easy|solar|plus))?[\s_-]*(?:atv[\s_-]*)?(\d{2,4}[a-z0-9]*)\b",
     re.I,
 )
 _RE_ATV_SPACED = re.compile(r"\batv[\s_-]+(\d{2,4}[a-z0-9]*)\b", re.I)
+_RE_ATV_CANONICAL = re.compile(r"^atv(\d{2,4}[a-z]?)$", re.I)
 
 
 def _normalize_model_aliases(text: str) -> str:
@@ -277,9 +278,20 @@ def _build_series_sql_clause(col_expr: str, model_text: str) -> tuple[str, list[
     preds: list[str] = []
     params: list[str] = []
     for tok in tokens:
-        escaped = _escape_like(tok)
-        preds.append(f"{norm_col} LIKE ? ESCAPE '\\'")
-        params.append(f"% {escaped} %")
+        m_atv = _RE_ATV_CANONICAL.match(tok)
+        if m_atv:
+            num = _escape_like(m_atv.group(1))
+            atv_tok = _escape_like(tok)
+            alt_tok = _escape_like(f"altivar{m_atv.group(1)}")
+            preds.append(
+                f"({norm_col} LIKE ? ESCAPE '\\' OR {norm_col} LIKE ? ESCAPE '\\' "
+                f"OR ({norm_col} LIKE '% altivar %' ESCAPE '\\' AND {norm_col} LIKE ? ESCAPE '\\'))"
+            )
+            params.extend([f"% {atv_tok} %", f"% {alt_tok} %", f"% {num} %"])
+        else:
+            escaped = _escape_like(tok)
+            preds.append(f"{norm_col} LIKE ? ESCAPE '\\'")
+            params.append(f"% {escaped} %")
     return "(" + " AND ".join(preds) + ")", params
 
 
@@ -661,7 +673,15 @@ def _build_fts_expr(
     wanted = [c for c in wanted_cols if c in cols]
     prefix = f"{{{' '.join(wanted)}}}: " if wanted else ""
     joiner = " OR " if operator.upper() == "OR" else " AND "
-    terms = joiner.join(f'"{t}"' for t in tokens)
+
+    def _fts_term(tok: str) -> str:
+        m_atv = _RE_ATV_CANONICAL.match(tok)
+        if m_atv:
+            num = m_atv.group(1)
+            return f'("{tok}" OR "altivar{num}" OR ("altivar" AND "{num}"))'
+        return f'"{tok}"'
+
+    terms = joiner.join(_fts_term(t) for t in tokens)
     return f"{prefix}({terms})"
 
 

@@ -773,6 +773,89 @@ describe("Durable Neon Postgres Partner API Metering (Migration 124)", () => {
     clock.mockRestore();
   });
 
+  it("does not extend the minute sliding window when rejected 429 retries occur mid-window (P2-A1)", async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      vi.setSystemTime(new Date("2026-12-14T16:00:00.000Z"));
+      const retryKeyHash = hashKey("flm_pk_fallback_midwindow_retry_test");
+      const brokenDb: MeteringQueryable = {
+        query: vi.fn(async () => {
+          throw Object.assign(new Error("db offline"), { code: "ECONNREFUSED" });
+        }),
+      };
+
+      // t = 0s: consume all 60 allowed minute-burst slots.
+      for (let i = 1; i <= PARTNER_MINUTE_LIMIT; i += 1) {
+        const res = await consumePartnerQuota(
+          {
+            tenantId: TENANT_A,
+            keyHash: retryKeyHash,
+            minuteLimit: PARTNER_MINUTE_LIMIT,
+            dailyLimit: PARTNER_PAID_DAILY_LIMIT,
+          },
+          { db: brokenDb },
+        );
+        expect(res.allowed).toBe(true);
+        expect(res.source).toBe("memory_fallback");
+      }
+
+      // t = 30s: caller floods 75 retries (> minuteLimit) while still rate-limited.
+      // Rejected 429 timestamps must NOT be pushed into the minute bucket or daily bucket!
+      vi.advanceTimersByTime(30_000);
+      for (let r = 0; r < 75; r += 1) {
+        const rejected = await consumePartnerQuota(
+          {
+            tenantId: TENANT_A,
+            keyHash: retryKeyHash,
+            minuteLimit: PARTNER_MINUTE_LIMIT,
+            dailyLimit: PARTNER_PAID_DAILY_LIMIT,
+          },
+          { db: brokenDb },
+        );
+        expect(rejected).toEqual({
+          allowed: false,
+          reason: "rate_limited",
+          source: "memory_fallback",
+          minuteLimit: PARTNER_MINUTE_LIMIT,
+          minuteCount: PARTNER_MINUTE_LIMIT,
+          minuteRemaining: 0,
+          dailyLimit: PARTNER_PAID_DAILY_LIMIT,
+          dailyCount: PARTNER_MINUTE_LIMIT,
+          dailyRemaining: PARTNER_PAID_DAILY_LIMIT - PARTNER_MINUTE_LIMIT,
+          retryAfterSeconds: 30,
+        });
+      }
+
+      // t = 61s: original t = 0s window has expired; rejected t = 30s retries must NOT lock out the caller!
+      vi.advanceTimersByTime(31_000);
+      const recovered = await consumePartnerQuota(
+        {
+          tenantId: TENANT_A,
+          keyHash: retryKeyHash,
+          minuteLimit: PARTNER_MINUTE_LIMIT,
+          dailyLimit: PARTNER_PAID_DAILY_LIMIT,
+        },
+        { db: brokenDb },
+      );
+      expect(recovered).toEqual({
+        allowed: true,
+        reason: "ok",
+        source: "memory_fallback",
+        minuteLimit: PARTNER_MINUTE_LIMIT,
+        minuteCount: 1,
+        minuteRemaining: PARTNER_MINUTE_LIMIT - 1,
+        dailyLimit: PARTNER_PAID_DAILY_LIMIT,
+        dailyCount: 61,
+        dailyRemaining: PARTNER_PAID_DAILY_LIMIT - 61,
+        retryAfterSeconds: null,
+      });
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("prunes partner_api_rate_windows older than 1 hour and rate-limits opportunistic cleanup", async () => {
     const store = new FakePostgresMeteringStore();
     const paidHash = hashKey(PAID_KEY);
