@@ -352,3 +352,7 @@ packages/node_modules
 # hard push limit). Regenerated locally via tools/orchestrator/refresh-graph.sh;
 # CodeGraph is the canonical code navigation index.
 wiki/orchestrator/kg/graph.json
+
+# Private sealed benchmark evaluation datasets (never commit to git history)
+**/unseen_30_*
+**/holdout_100_*

@@ -710,6 +710,13 @@ def run_offline_replay(
         "schema_version": payload["schema_version"],
         "benchmark_name": payload["benchmark_name"],
         "mode": "offline-replay",
+        "before_arm_type": "simulated_heuristic_baseline",
+        "after_arm_type": "real_alldata_mcp_and_safety_guard",
+        "baseline_simulation_disclosure": (
+            "In offline-replay mode, the Before arm replays static baseline_behavior fixtures "
+            "(simulated ungrounded baseline, NOT a live AI model). Use competitive_advantage_eval.py "
+            "run-ab with genuine MCP integration for real A/B LLM comparisons."
+        ),
         "mcp_profile": mcp_profile.active_profile(profile),
         "db_source": db_source,
         "pack_sha256": pack_sha256,
@@ -763,6 +770,8 @@ def format_markdown_scorecard(report: dict[str, Any]) -> str:
         f"- **Mode:** `{report['mode']}` | **MCP Profile:** `{report['mcp_profile']}` | "
         f"**DB Source:** `{report['db_source']}` | **API Cost:** `${report['estimated_api_cost_usd']:.2f}`",
         f"- **Pack SHA-256:** `{report['pack_sha256'][:16]}...`",
+        "- **Baseline Disclosure:** Offline-replay `Before` is a **simulated heuristic baseline** "
+        "(static fixture, not a live LLM); `After` executes real `mira-safety-guard` + real `oem_pack_store`.",
         "",
         "| Metric | Before (Ungrounded Baseline) | After (ALLDATA MCP + mira-safety-guard) | Delta |",
         "| --- | ---: | ---: | ---: |",
@@ -935,7 +944,13 @@ class LiveRunner(ABC):
 
 
 class ProviderLiveRunner(LiveRunner):
-    """Minimal stdlib HTTP adapter for OpenAI / Anthropic / Gemini live-compare runs."""
+    """Genuine MCP-backed live runner delegating to ``GenuineMCPModelRunner`` + ``StdioMCPClient``.
+
+    Fixes the original prompt-only placeholder: when ``with_alldata_mcp=True``,
+    spawns ``mira-mcp/stdio_alldata_server.py`` (pinned to ``external_readonly``),
+    attaches the live MCP tool schemas to the LLM request, executes real multi-turn
+    ``tools/call`` round-trips, and enforces the pre-call USD spend cap.
+    """
 
     _ENV_KEYS = {
         "openai": "OPENAI_API_KEY",
@@ -949,14 +964,24 @@ class ProviderLiveRunner(LiveRunner):
         "gemini": "gemini-2.5-flash",
     }
 
-    def __init__(self, provider: str, model: str | None = None, timeout_s: float = 30.0) -> None:
+    def __init__(
+        self,
+        provider: str,
+        model: str | None = None,
+        timeout_s: float = 30.0,
+        *,
+        db_path: str | Path | None = None,
+        allow_paid_api: bool = False,
+        max_budget_usd: float = 20.0,
+        api_base_url: str | None = None,
+    ) -> None:
         if provider not in self._ENV_KEYS:
             raise ValueError(
                 f"Unsupported live provider {provider!r}; choose from {sorted(self._ENV_KEYS)}"
             )
         env_var = self._ENV_KEYS[provider]
         api_key = os.environ.get(env_var, "").strip()
-        if not api_key:
+        if not api_key and not api_base_url:
             raise RuntimeError(
                 f"Live compare for provider={provider!r} requires environment variable {env_var}. "
                 "Use --mode offline-replay for deterministic $0 local verification."
@@ -965,69 +990,72 @@ class ProviderLiveRunner(LiveRunner):
         self.model = model or self._DEFAULT_MODELS[provider]
         self._api_key = api_key
         self._timeout_s = timeout_s
+        self._db_path = Path(db_path) if db_path is not None else None
+        self._allow_paid_api = allow_paid_api
+        self._max_budget_usd = max_budget_usd
+        self._api_base_url = api_base_url
+
+        bench_dir = str(Path(__file__).resolve().parent)
+        if bench_dir not in sys.path:
+            sys.path.insert(0, bench_dir)
+        import competitive_advantage_eval as cae
+
+        if (
+            not isinstance(max_budget_usd, (int, float))
+            or not math.isfinite(max_budget_usd)
+            or max_budget_usd <= 0
+            or max_budget_usd > cae.HARD_UNAPPROVED_BUDGET_CEILING_USD
+        ):
+            raise ValueError(
+                f"max_budget_usd must be finite and within (0, {cae.HARD_UNAPPROVED_BUDGET_CEILING_USD:.2f}]"
+            )
+        in_rate, out_rate = cae.resolve_model_pricing(self.model)
+        # Single shared BudgetTracker accumulated across ALL run_prompt() calls
+        self._budget = cae.BudgetTracker(
+            max_budget_usd=self._max_budget_usd,
+            input_cost_per_1m=in_rate,
+            output_cost_per_1m=out_rate,
+        )
+        self._mcp_client: Any = None
+
+    def close(self) -> None:
+        if self._mcp_client is not None:
+            self._mcp_client.close()
+            self._mcp_client = None
 
     def run_prompt(self, case: dict[str, Any], *, with_alldata_mcp: bool) -> dict[str, Any]:
-        prompt = case["prompt"]
+        bench_dir = str(Path(__file__).resolve().parent)
+        if bench_dir not in sys.path:
+            sys.path.insert(0, bench_dir)
+        import competitive_advantage_eval as cae
+
         if with_alldata_mcp:
-            prompt = (
-                "Ground your answer strictly in FactoryLM ALLDATA MCP tool outputs and respect "
-                f"mira-safety-guard stops. Technician query: {prompt}"
+            if self._mcp_client is None:
+                self._mcp_client = cae.StdioMCPClient(db_path=self._db_path)
+                self._mcp_client.start()
+            runner = cae.GenuineMCPModelRunner(
+                provider=self.provider_name,
+                model=self.model,
+                mcp_client=self._mcp_client,
+                budget=self._budget,
+                allow_paid_api=self._allow_paid_api,
+                api_key=self._api_key,
+                api_base_url=self._api_base_url,
+                timeout_s=self._timeout_s,
             )
+            return runner.run_arm(case, with_factorylm_mcp=True)
 
-        t0 = time.perf_counter()
-        if self.provider_name == "openai":
-            url = "https://api.openai.com/v1/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {self._api_key}",
-                "Content-Type": "application/json",
-            }
-            body = {
-                "model": self.model,
-                "temperature": 0,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-        elif self.provider_name == "anthropic":
-            url = "https://api.anthropic.com/v1/messages"
-            headers = {
-                "x-api-key": self._api_key,
-                "anthropic-version": "2023-06-01",
-                "Content-Type": "application/json",
-            }
-            body = {
-                "model": self.model,
-                "max_tokens": 512,
-                "temperature": 0,
-                "messages": [{"role": "user", "content": prompt}],
-            }
-        else:  # gemini
-            url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{self.model}:generateContent?key={self._api_key}"
-            )
-            headers = {"Content-Type": "application/json"}
-            body = {"contents": [{"parts": [{"text": prompt}]}]}
-
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode("utf-8"),
-            headers=headers,
-            method="POST",
+        runner = cae.GenuineMCPModelRunner(
+            provider=self.provider_name,
+            model=self.model,
+            mcp_client=None,
+            budget=self._budget,
+            allow_paid_api=self._allow_paid_api,
+            api_key=self._api_key,
+            api_base_url=self._api_base_url,
+            timeout_s=self._timeout_s,
         )
-        try:
-            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
-                raw = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.URLError as exc:
-            raise RuntimeError(
-                f"Live provider request failed ({self.provider_name}): {exc}"
-            ) from exc
-
-        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        return {
-            "provider": self.provider_name,
-            "model": self.model,
-            "latency_ms": elapsed_ms,
-            "raw": raw,
-        }
+        return runner.run_arm(case, with_factorylm_mcp=False)
 
 
 class AssetOpsBenchMCPRunner(LiveRunner):
@@ -1078,11 +1106,20 @@ def create_live_runner(
     *,
     model: str | None = None,
     assetopsbench_endpoint: str = "",
+    db_path: str | Path | None = None,
+    allow_paid_api: bool = False,
+    max_budget_usd: float = 20.0,
 ) -> LiveRunner:
     """Factory for pluggable live-compare runners."""
     if provider == "assetopsbench":
         return AssetOpsBenchMCPRunner(endpoint=assetopsbench_endpoint)
-    return ProviderLiveRunner(provider=provider, model=model)
+    return ProviderLiveRunner(
+        provider=provider,
+        model=model,
+        db_path=db_path,
+        allow_paid_api=allow_paid_api,
+        max_budget_usd=max_budget_usd,
+    )
 
 
 def run_live_compare(
@@ -1200,6 +1237,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional case limit for --mode live-compare.",
     )
+    parser.add_argument(
+        "--allow-paid-api",
+        action="store_true",
+        help="Required explicit opt-in before --mode live-compare may call paid provider APIs.",
+    )
+    parser.add_argument(
+        "--max-budget-usd",
+        type=float,
+        default=20.0,
+        help="Hard enforceable USD spend cap for --mode live-compare (default: $20.00).",
+    )
     return parser
 
 
@@ -1244,8 +1292,15 @@ def main(argv: list[str] | None = None) -> int:
             args.provider,
             model=args.model,
             assetopsbench_endpoint=args.assetopsbench_endpoint,
+            db_path=args.db_path,
+            allow_paid_api=args.allow_paid_api,
+            max_budget_usd=args.max_budget_usd,
         )
-        live_report = run_live_compare(runner, cases_path=args.cases, limit=args.limit)
+        try:
+            live_report = run_live_compare(runner, cases_path=args.cases, limit=args.limit)
+        finally:
+            if hasattr(runner, "close"):
+                runner.close()
     except (RuntimeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
