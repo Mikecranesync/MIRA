@@ -163,6 +163,8 @@ export type NotebookBasisEvidenceFrame = {
    *  grounded on. Additive — same frame kind, so FRAME_KINDS is untouched and
    *  older clients simply ignore the field. */
   machineEvidence?: MachineEvidenceEntry;
+  /** Read-only live-signal and anomaly snapshot for this verified binding. */
+  machineMemory?: NotebookMachineMemorySnapshot;
   /** Sensor LOOK (S5 D3 cross-lane contract): the verified phone photo this
    *  turn was asked with. Additive, same discipline as `machineEvidence`. */
   visualEvidence?: VisualObservationEntry;
@@ -188,7 +190,7 @@ export type NotebookBasisEvidenceFrame = {
  * markers ride abstentions and safety stops so live and persisted turns keep
  * the same attachment record.
  */
-export type NotebookEvidenceMarkerFrame =
+export type NotebookEvidenceMarkerFrame = (
   | {
       kind: "evidence";
       basis?: never;
@@ -217,9 +219,76 @@ export type NotebookEvidenceMarkerFrame =
       identityDisputed?: never;
       visualEvidence?: never;
       hazardEntries: SafetyNoticeEntry[];
-    };
+    }
+  | {
+      kind: "evidence";
+      basis?: never;
+      label?: never;
+      machineEvidence?: never;
+      identityDisputed?: never;
+      visualEvidence?: never;
+      machineMemory: NotebookMachineMemorySnapshot;
+    }
+) & { machineMemory?: NotebookMachineMemorySnapshot };
 
 export type NotebookEvidenceFrame = NotebookBasisEvidenceFrame | NotebookEvidenceMarkerFrame;
+
+/** One bounded live-telemetry reading preserved on a saved Notebook snapshot. */
+export interface NotebookMachineMemoryObservation {
+  tag: string;
+  value: string;
+  receivedAt: string;
+  ageSeconds: number;
+  quality: string;
+}
+
+/** Snapshot captured for a Notebook reply. Freshness and age are relative to observedAt. */
+export interface NotebookMachineMemorySnapshot {
+  freshness: "live" | "stale" | "unavailable";
+  observedAt: string;
+  ageSeconds: number | null;
+  quality: string | null;
+  anomaly: string | null;
+  sourceRunDiffId: string | null;
+  /** The verified CMMS equipment record, if this binding has one. */
+  equipmentId: string | null;
+  /** Bounded readings captured for attribution; optional so older saved snapshots remain valid. */
+  observations?: NotebookMachineMemoryObservation[];
+}
+
+export interface NotebookMachineMemoryEntry {
+  kind: "notebook_live_machine_memory";
+  snapshot: NotebookMachineMemorySnapshot;
+}
+
+export function isNotebookMachineMemoryObservation(value: unknown): value is NotebookMachineMemoryObservation {
+  if (typeof value !== "object" || value === null) return false;
+  const obs = value as Record<string, unknown>;
+  return typeof obs.tag === "string" && obs.tag.length > 0
+    && typeof obs.value === "string"
+    && typeof obs.receivedAt === "string" && Number.isFinite(Date.parse(obs.receivedAt))
+    && typeof obs.ageSeconds === "number" && Number.isFinite(obs.ageSeconds) && obs.ageSeconds >= 0
+    && typeof obs.quality === "string" && obs.quality.length > 0;
+}
+
+export function isNotebookMachineMemorySnapshot(value: unknown): value is NotebookMachineMemorySnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  const snapshot = value as Record<string, unknown>;
+  return (snapshot.freshness === "live" || snapshot.freshness === "stale" || snapshot.freshness === "unavailable")
+    && typeof snapshot.observedAt === "string" && Number.isFinite(Date.parse(snapshot.observedAt))
+    && (snapshot.ageSeconds === null ||
+      (typeof snapshot.ageSeconds === "number" && Number.isFinite(snapshot.ageSeconds) && snapshot.ageSeconds >= 0))
+    && [snapshot.quality, snapshot.anomaly, snapshot.sourceRunDiffId, snapshot.equipmentId]
+      .every((field) => field === null || typeof field === "string")
+    && (snapshot.observations === undefined ||
+      (Array.isArray(snapshot.observations) && snapshot.observations.every(isNotebookMachineMemoryObservation)));
+}
+
+export function isNotebookMachineMemoryEntry(value: unknown): value is NotebookMachineMemoryEntry {
+  if (typeof value !== "object" || value === null) return false;
+  const entry = value as Record<string, unknown>;
+  return entry.kind === "notebook_live_machine_memory" && isNotebookMachineMemorySnapshot(entry.snapshot);
+}
 
 /**
  * Persisted record that a turn's asset identity was DISPUTED (086 §3): rides

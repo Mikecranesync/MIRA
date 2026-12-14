@@ -32,6 +32,7 @@ import { sameManufacturerModel } from "../../../packages/factorylm-interaction/s
 import type {
   EvidenceCitation,
   MachineEvidenceEntry,
+  NotebookMachineMemorySnapshot,
   ManualSafetyStatementEntry,
   SafetyNoticeEntry,
   VisualObservationEntry,
@@ -40,6 +41,7 @@ import { componentAttributionText, isComponentAttributionEntry } from "@/capabil
 import { isTerminalSafetyNotice, safetyNoticesOf } from "@/capabilities/conversation-history";
 import {
   isMachineEvidenceEntry,
+  isNotebookMachineMemoryEntry,
   isManualSafetyStatementEntry,
   isIncidentNoticeEntry,
   type IncidentNoticeEntry,
@@ -60,6 +62,11 @@ import type { PersistedTurn, StreamResult } from "@/components/equipment/noteboo
 import { BASIS_LABEL, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 
 type StatusAwareStreamResult = StreamResult & { statusMessage?: string | null };
+
+/** Machine telemetry is Hub-owned presentation attached to the answer it came from. */
+export interface HubInteractionTurn extends InteractionTurn {
+  readonly machineMemory?: NotebookMachineMemorySnapshot;
+}
 
 // #6030 F8: the server's output-hygiene status is technician copy too, shown live and on reload alike.
 const PROVIDER_FAILURE_MESSAGES = new Set([...Object.values(PROVIDER_EXHAUSTION_COPY), OUTPUT_HYGIENE_STATUS_MESSAGE]);
@@ -491,6 +498,10 @@ export function partsFromStream(
   return safetyFirst(withComponentAttribution(parts, opts.componentLabel));
 }
 
+export function machineMemoryForStream(result: StreamResult, stopped = false): NotebookMachineMemorySnapshot | undefined {
+  return !stopped && result.sawStatus && result.status !== "error" ? result.machineMemory : undefined;
+}
+
 /**
  * Lifecycle precedence: stopped > truncated/failed > safety_stop > completed.
  * `safety_stop` is FIRST-CLASS in the interaction contract (Codex #3839 F2): a
@@ -536,7 +547,7 @@ export function persistedMeta(
 /** A persisted GET row → its two turns (question, answer). STOPPED-TURN CONTRACT
  *  (STRM-2): `answerStatus==="error"` with text is a stopped turn (partial shown,
  *  no citations/basis/evidence); with null text it is the provider-failure copy. */
-export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, meta: HubNotebookMeta): InteractionTurn[] {
+export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, meta: HubNotebookMeta): HubInteractionTurn[] {
   const at = row.createdAt ?? meta.capturedAt;
   const stopped = row.answerStatus === "error" && !!row.answerText;
   const disputed = hasIdentityDispute(row.evidence);
@@ -625,11 +636,15 @@ export function turnsFromPersisted(row: PersistedTurn & { createdAt?: string }, 
         : "completed";
   // #5504 Codex r2 F1: the saved attribution, never the header (persisted with the turn).
   const attribution = (row.evidence as readonly unknown[]).find(isComponentAttributionEntry);
-  const answer: InteractionTurn = {
+  const machineMemory = !disputed && row.answerStatus !== "error"
+    ? row.evidence.find(isNotebookMachineMemoryEntry)?.snapshot
+    : undefined;
+  const answer: HubInteractionTurn = {
     id: answerId,
     threadId,
     role: "assistant",
     parts: safetyFirst(withComponentAttribution(parts, attribution?.label)),
+    ...(machineMemory ? { machineMemory } : {}),
     lifecycle,
     context,
     createdAt: at,

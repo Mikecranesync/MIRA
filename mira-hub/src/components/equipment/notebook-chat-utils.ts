@@ -4,6 +4,7 @@
 
 import {
   isMachineEvidenceEntry,
+  isNotebookMachineMemorySnapshot,
   isManualSafetyStatementEntry,
   isSafetyNoticeEntry,
   isSafetyStopEntry,
@@ -19,6 +20,8 @@ import {
   type NotebookChatFrame,
   type NotebookIdentityProposalEvent,
   type NotebookManualSearchStatusFrame,
+  type NotebookMachineMemoryEntry,
+  type NotebookMachineMemorySnapshot,
   type NotebookProgressFrame,
   type SafetyNoticeEntry,
   type SafetyStopEntry,
@@ -153,6 +156,7 @@ export type StreamResult = {
   followups: string[];
   /** Sensor REPLAY (D5): the machine window the turn was grounded on, if any. */
   machineEvidence: MachineEvidenceEntry | null;
+  machineMemory?: NotebookMachineMemorySnapshot;
   /** Sensor LOOK (S5 D3): the server-verified photo the turn was asked with. */
   visualEvidence: VisualObservationEntry | null;
   /** Safety hard-stop marker: present when the turn was a LOTO/arc-flash refusal. */
@@ -317,6 +321,7 @@ export async function readNotebookStream(
         else if (frame.kind === "evidence") {
           if (frame.basis) out.basis = frame.basis;
           if (isMachineEvidenceEntry(frame.machineEvidence)) out.machineEvidence = frame.machineEvidence;
+          if (isNotebookMachineMemorySnapshot(frame.machineMemory)) out.machineMemory = frame.machineMemory;
           if (isVisualObservationEntry(frame.visualEvidence)) out.visualEvidence = frame.visualEvidence;
           // #3841: the energized-electrical directive rides here (never a
           // `safety` frame — mobile treats any live safety frame as a stop).
@@ -477,7 +482,8 @@ export type PersistedTurn = {
    *  pair (`safety_notice` display data + `safety_stop` terminal identity).
    *  Non-document entries are split out, never rendered as citations. */
   evidence: Array<
-    EvidenceCitation | MachineEvidenceEntry | VisualObservationEntry | SafetyNoticeEntry | SafetyStopEntry | StoppedAttemptEntry
+    EvidenceCitation | MachineEvidenceEntry | NotebookMachineMemoryEntry | VisualObservationEntry
+    | SafetyNoticeEntry | SafetyStopEntry | StoppedAttemptEntry
   >;
   basis?: string | null;
 };
