@@ -30,7 +30,8 @@ export async function GET() {
            DATE(created_at AT TIME ZONE 'UTC') AS day,
            COUNT(*)::bigint AS count
          FROM knowledge_entries ke
-         WHERE created_at > NOW() - INTERVAL '30 days'
+         WHERE ke.is_private = false
+           AND created_at > NOW() - INTERVAL '30 days'
            AND ${revokedFilter.clause}
          GROUP BY 1
          ORDER BY 1 ASC`,
@@ -39,7 +40,8 @@ export async function GET() {
       pool.query(
         `SELECT COUNT(*)::bigint AS prior_count
            FROM knowledge_entries ke
-          WHERE created_at <= NOW() - INTERVAL '30 days'
+          WHERE ke.is_private = false
+            AND created_at <= NOW() - INTERVAL '30 days'
             AND ${revokedFilter.clause}`,
         revokedFilter.params,
       ),

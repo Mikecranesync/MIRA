@@ -42,7 +42,8 @@ export async function GET() {
       const { rows } = await client.query<{ manufacturer: string; count: string }>(
         `SELECT manufacturer, COUNT(*)::text AS count
            FROM knowledge_entries ke
-          WHERE manufacturer IS NOT NULL
+          WHERE ke.is_private = false
+            AND manufacturer IS NOT NULL
             AND manufacturer <> ''
             AND ${revokedFilter.clause}
           GROUP BY manufacturer

@@ -43,7 +43,8 @@ export async function GET() {
              AS manufacturer_count,
            MAX(created_at) AS last_ingested
          FROM knowledge_entries ke
-         WHERE ${revokedFilter.clause}`,
+         WHERE ke.is_private = false
+           AND ${revokedFilter.clause}`,
         revokedFilter.params,
       ),
       pool.query(
@@ -52,20 +53,23 @@ export async function GET() {
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::bigint  AS week,
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '30 days')::bigint AS month
          FROM knowledge_entries ke
-         WHERE ${revokedFilter.clause}`,
+         WHERE ke.is_private = false
+           AND ${revokedFilter.clause}`,
         revokedFilter.params,
       ),
       pool.query(
         `SELECT COUNT(*)::bigint AS chunks_7d
            FROM knowledge_entries ke
-          WHERE created_at > NOW() - INTERVAL '7 days'
+          WHERE ke.is_private = false
+            AND created_at > NOW() - INTERVAL '7 days'
             AND ${revokedFilter.clause}`,
         revokedFilter.params,
       ),
       pool.query(
         `SELECT COUNT(*)::bigint AS chunks_1h
            FROM knowledge_entries ke
-          WHERE created_at > NOW() - INTERVAL '1 hour'
+          WHERE ke.is_private = false
+            AND created_at > NOW() - INTERVAL '1 hour'
             AND ${revokedFilter.clause}`,
         revokedFilter.params,
       ),
@@ -85,7 +89,8 @@ export async function GET() {
            END AS manufacturer,
            COUNT(*)::bigint AS chunk_count
          FROM knowledge_entries ke
-         WHERE ${revokedFilter.clause}
+         WHERE ke.is_private = false
+           AND ${revokedFilter.clause}
          GROUP BY 1
          ORDER BY chunk_count DESC
          LIMIT 10`,
