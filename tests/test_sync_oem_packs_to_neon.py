@@ -855,3 +855,65 @@ def test_retained_evidence_and_mapping_targets_survive_publication(
             check()
     else:
         check()
+
+
+def test_real_registry_demag_other_revocation_satisfies_revoke_doc() -> None:
+    """Verify the shipped sources.json quarantines/revokes DEMAG_OTHER cleanly for --revoke-doc."""
+    registry = sync_mod._load_canonical_registry()
+    demag = next(
+        (e for e in registry["manuals"] if e.get("manual_id") == "oem_catalog_demag_other"),
+        None,
+    )
+    assert demag is not None
+    assert demag["pack_trust_status"] == "quarantined"
+    extraction_sha = demag["oem_catalog"]["extraction_sha256"]
+    pdf_sha = demag["pdf_sha256"]
+
+    class RevokeCursor:
+        rowcount = 1
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def execute(self, _sql: str, _params=None) -> None:
+            pass
+
+    class RevokeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def cursor(self):
+            return RevokeCursor()
+
+        def close(self) -> None:
+            pass
+
+    receipt = sync_mod.revoke_oem_pack_revision(
+        "postgres://unused",
+        doc_id="DEMAG_OTHER",
+        expected_extraction_sha256=extraction_sha,
+        registry=registry,
+        connect_fn=lambda _dsn: RevokeConn(),
+    )
+    assert receipt["mode"] == "revoked"
+    assert receipt["doc_id"] == "DEMAG_OTHER"
+    assert receipt["canonical_pack_ref"] == "drive-pack:demag_other@v1"
+
+    with pytest.raises(ValueError, match="canonical"):
+        sync_mod.approve_oem_pack_revision(
+            "postgres://unused",
+            doc_id="DEMAG_OTHER",
+            expected_pdf_sha256=pdf_sha,
+            expected_extraction_sha256=extraction_sha,
+            canonical_pack_ref="drive-pack:demag_other@v1",
+            approved_by="mike@factorylm.com",
+            approval_source="canonical_drive_pack_registry",
+            registry=registry,
+            connect_fn=lambda _dsn: RevokeConn(),
+        )

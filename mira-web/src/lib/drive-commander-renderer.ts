@@ -1,5 +1,10 @@
 /**
- * Server-side HTML renderer for the public Drive Commander surface.
+ * @deprecated Live `/drive-commander/*` HTML routes have been retired in
+ * `src/server.ts` (replaced by 301 redirects to the clean-room `/equipment`,
+ * `/*-fault-codes`, and `/parameters/*` pages) to avoid publishing verbatim
+ * OEM troubleshooting prose. Do NOT wire these renderers into live HTTP routes.
+ *
+ * Historical note: Server-side HTML renderer for the legacy Drive Commander surface.
  *
  *   GET /drive-commander/:model                 -> renderDriveLandingPage
  *   GET /drive-commander/:model/faults/:code    -> renderFaultPage / renderFaultNotFound

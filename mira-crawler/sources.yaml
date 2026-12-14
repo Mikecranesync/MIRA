@@ -18,6 +18,9 @@ tiers:
       type: curriculum
       format: pdf
       license: CC-BY-4.0
+      license_url: "https://creativecommons.org/licenses/by/4.0/"
+      author: "Tony R. Kuphaldt"
+      attribution: "Tony R. Kuphaldt, 'Lessons In Industrial Instrumentation' v2.32 (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/) — attribution and license notice required on any redistribution or derivative"
       description: "Lessons In Industrial Instrumentation v2.32 (~1800 pages)"
       priority: 1
 
@@ -272,13 +275,8 @@ tiers:
       crawl_pattern: direct
       description: "Interroll MultiControl Analog Interface user manual — conveyor drum-motor controller wiring, configuration, diagnostics"
 
-    demag_other:
-      url: "https://www.demagcranes.com/sites/default/files/media/documents/21115144_100331_2.pdf"
-      type: equipment_manual
-      format: pdf
-      manufacturer: Demag
-      crawl_pattern: direct
-      description: "Demag crane/hoist equipment manual (no specific model recorded in the source CSV row)"
+    # NOTE: demag_other quarantined 2026-12-13 — see prohibited_or_quarantined below
+    # (unknown crane/hoist model pending verified OEM manual and PE safety sign-off).
 
     magnetek_impulse_g_mini:
       url: "https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-mini-manual.pdf"
@@ -358,12 +356,8 @@ tiers:
       manufacturer: ABB
       description: "How to Read a NEMA Motor Nameplate — SF, FLA, insulation class, NEMA design letters"
 
-    skf_vibration_cm5003:
-      url: "https://forums.ni.com/attachments/ni/170/107329/1/CM5003%20Vibration%20Guide1.pdf"
-      type: reference
-      format: pdf
-      manufacturer: SKF
-      description: "SKF CM5003 Vibration Diagnostic Guide — spectral signatures, bearing defect frequencies"
+    # NOTE: skf_vibration_cm5003 (forums.ni.com third-party re-host) quarantined
+    # 2026-12-13 — see prohibited_or_quarantined below.
 
     abb_softstarter_handbook:
       url: "https://library.e.abb.com/public/6b4e1a3530814df0c12579bb0030e58b/1SFC132060M0201.pdf"
@@ -407,25 +401,9 @@ tiers:
       manufacturer: SKF
       description: "SKF Spectrum Analysis guide — reading FFT spectra, fault identification"
 
-    stle_grease_volumes:
-      url: "https://www.stle.org/images/pdf/STLE_ORG/BOK/LS/Grease/Lubricant%20Application_Grease%20Volumes%20and%20Frequencies_tlt%20article_April09.pdf"
-      type: reference
-      format: pdf
-      manufacturer: STLE
-      description: "Grease Volumes and Frequencies — re-lubrication calculations, over-greasing data"
-
-    iaeng_starting_methods:
-      url: "https://www.iaeng.org/publication/IMECS2009/IMECS2009_pp1558-1563.pdf"
-      type: reference
-      format: pdf
-      description: "DOL vs Star-Delta vs Autotransformer starting — quantitative inrush/torque comparison"
-
-    nema_mg1_part31:
-      url: "https://www.nema.org/docs/default-source/standards-document-library/mg-1-part-31-watermark.pdf"
-      type: reference
-      format: pdf
-      manufacturer: NEMA
-      description: "NEMA MG-1 Part 31 — insulation class temperature limits, motor design letters"
+    # NOTE: stle_grease_volumes (magazine article), iaeng_starting_methods
+    # (conference paper), and nema_mg1_part31 (watermarked proprietary standard)
+    # quarantined 2026-12-13 — see prohibited_or_quarantined below.
 
     emerson_vibration_brochure:
       url: "https://www.emerson.com/documents/automation/brochure-vibration-analysis-for-machinery-health-diagnosis-ams-en-6652272.pdf"
@@ -471,3 +449,39 @@ tiers:
       equipment_id: GS30
       crawl_pattern: direct
       description: "GS30 HVAC-rated AC Drive manual — BACnet, airflow compensation, fire/smoke mode"
+
+# ── PROHIBITED / QUARANTINED SOURCES (NEVER CRAWL) ──────────────────────────
+# Kept OUTSIDE `tiers:` (and without `url:` keys) so neither CurriculumCrawler
+# nor ManufacturerCrawler will ever discover or fetch them. Mirrors the
+# FANUC/KUKA exclusion rule above (zero-login, official-origin, license-clean,
+# model-verified sources only).
+prohibited_or_quarantined:
+  - id: nema_mg1_part31
+    status: quarantined
+    quarantined_date: "2026-12-13"
+    quarantined_url: "https://www.nema.org/docs/default-source/standards-document-library/mg-1-part-31-watermark.pdf"
+    reason: "Tier-4 watermarked proprietary industry standard (NEMA MG-1 Part 31); requires paid standards license."
+
+  - id: stle_grease_volumes
+    status: quarantined
+    quarantined_date: "2026-12-13"
+    quarantined_url: "https://www.stle.org/images/pdf/STLE_ORG/BOK/LS/Grease/Lubricant%20Application_Grease%20Volumes%20and%20Frequencies_tlt%20article_April09.pdf"
+    reason: "Tier-4 copyrighted trade magazine article (STLE TLT April 2009); not an OEM publication or CC-licensed textbook."
+
+  - id: iaeng_starting_methods
+    status: quarantined
+    quarantined_date: "2026-12-13"
+    quarantined_url: "https://www.iaeng.org/publication/IMECS2009/IMECS2009_pp1558-1563.pdf"
+    reason: "Tier-4 copyrighted conference paper (IMECS 2009); lacks open redistribution license."
+
+  - id: skf_vibration_cm5003
+    status: quarantined
+    quarantined_date: "2026-12-13"
+    quarantined_url: "https://forums.ni.com/attachments/ni/170/107329/1/CM5003%20Vibration%20Guide1.pdf"
+    reason: "Tier-4 third-party forum re-host (forums.ni.com attachment), not an official SKF origin."
+
+  - id: demag_other
+    status: quarantined
+    quarantined_date: "2026-12-13"
+    quarantined_url: "https://www.demagcranes.com/sites/default/files/media/documents/21115144_100331_2.pdf"
+    reason: "Unknown crane/hoist model ('no specific model recorded') quarantined pending verified OEM manual and PE safety sign-off."

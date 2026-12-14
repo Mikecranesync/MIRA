@@ -114,7 +114,6 @@ import {
   createPortalSession,
   constructWebhookEvent,
   listCheckoutSessionPriceIds,
-  verifyDCProSession,
 } from "./lib/stripe.js";
 import {
   claimStripeEvent,
@@ -154,14 +153,7 @@ import {
   ensureConnectSchema,
 } from "./lib/connect.js";
 import { FEATURES, renderFeaturePage } from "./lib/feature-renderer.js";
-import { getPack, getFault, getParameter } from "./lib/drive-pack-data.js";
-import {
-  renderDriveLandingPage,
-  renderFaultPage,
-  renderFaultNotFound,
-  renderParameterPage,
-  renderParameterNotFound,
-} from "./lib/drive-commander-renderer.js";
+import { driveCommanderRedirectTarget } from "./lib/drive-pack-data.js";
 import {
   getLiveFaultCodes,
   getLiveBlogPosts,
@@ -617,81 +609,17 @@ app.get("/feature/:slug", (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// Drive Commander — public, indexable pack pages (AB-1: PowerFlex 525)
-//   GET /drive-commander/:model                -> landing (fault-code library)
-//   GET /drive-commander/:model/faults/:code   -> cited fault page
-// Content is served from a vendored, committed pack (src/data/drive-packs/*.json);
-// every answer is cited from the pack — no generic AI. No auth; free tier only.
+// Drive Commander — retired verbatim OEM prose routes (Gate 0A legal hygiene)
+// All /drive-commander and /drive-commander/* requests permanently redirect
+// (301) to the canonical clean-room /equipment, /*-fault-codes, and
+// /parameters/* pages. Zero verbatim OEM prose is rendered here.
 // ---------------------------------------------------------------------------
-app.get("/drive-commander/:model", async (c) => {
-  const pack = getPack(c.req.param("model"));
-  if (!pack) return c.notFound();
-
-  const checkout = c.req.query("checkout");
-  const sessionId = c.req.query("session_id") ?? "";
-  let isPro = false;
-
-  // 1. Verify a fresh Stripe checkout session to grant a Pro entitlement cookie.
-  // The webhook may arrive after this redirect, so we upsert the tenant here
-  // (ensureDCProTenant is idempotent — the webhook becomes a no-op backup).
-  if (checkout === "success" && sessionId) {
-    const verified = await verifyDCProSession(sessionId).catch(() => null);
-    if (verified) {
-      const dcTenant = await ensureDCProTenant(verified).catch(() => null);
-      // Grant isPro from the verified session regardless of the tenant DB state —
-      // the upsert above guarantees tier is set, but we never block on it.
-      isPro = true;
-      const tok = await signToken({
-        tenantId: dcTenant?.id ?? verified.customerId,
-        email: dcTenant?.email ?? verified.email,
-        tier: "drive_commander_pro",
-        atlasCompanyId: 0,
-        atlasUserId: 0,
-        atlasRole: "USER",
-      });
-      c.header("Set-Cookie", buildSessionCookie(tok));
-    }
-  }
-
-  // 2. Accept existing session JWT (cookie) for returning Pro subscribers.
-  if (!isPro) {
-    const raw = c.req.header("cookie") ?? "";
-    const cookies = Object.fromEntries(
-      raw.split(";").map((s) => {
-        const [k, ...v] = s.trim().split("=");
-        return [k ?? "", v.join("=")];
-      }),
-    );
-    const sessionCookie = cookies["mira_session"] ?? "";
-    if (sessionCookie) {
-      const { verifyToken } = await import("./lib/auth.js");
-      const payload = await verifyToken(sessionCookie).catch(() => null);
-      if (payload?.tier === "drive_commander_pro") {
-        isPro = true;
-      }
-    }
-  }
-
-  return c.html(
-    renderDriveLandingPage(pack, { checkout, isPro }),
-  );
-});
-
-app.get("/drive-commander/:model/faults/:code", (c) => {
-  const pack = getPack(c.req.param("model"));
-  if (!pack) return c.notFound();
-  const fault = getFault(pack, c.req.param("code"));
-  if (!fault) return c.html(renderFaultNotFound(pack, c.req.param("code")), 404);
-  return c.html(renderFaultPage(pack, fault));
-});
-
-app.get("/drive-commander/:model/parameters/:pid", (c) => {
-  const pack = getPack(c.req.param("model"));
-  if (!pack) return c.notFound();
-  const param = getParameter(pack, c.req.param("pid"));
-  if (!param) return c.html(renderParameterNotFound(pack, c.req.param("pid")), 404);
-  return c.html(renderParameterPage(pack, param));
-});
+app.get("/drive-commander", (c) =>
+  c.redirect(driveCommanderRedirectTarget(c.req.path), 301),
+);
+app.get("/drive-commander/*", (c) =>
+  c.redirect(driveCommanderRedirectTarget(c.req.path), 301),
+);
 
 // Static demo work orders for unauthenticated hero ticker
 app.get("/demo/work-orders", (c) =>
