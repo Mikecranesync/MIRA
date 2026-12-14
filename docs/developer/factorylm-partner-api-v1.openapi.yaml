@@ -188,10 +188,11 @@ paths:
         Enforces a 64 KiB maximum request body size (`413 Payload Too Large`).
         Exposes strictly 3 read-only tools: `lookup_oem_fault`, `lookup_oem_spec`,
         and `swap_equipment_crosswalk`, with full WS2 `structured_facts` and
-        multi-code `code` parity with the REST API. `/api/v1/mcp/` is the canonical
-        URL under Hub `trailingSlash: true`; `POST /api/v1/mcp` (without trailing
-        slash) is also served directly without a 308 redirect so strict MCP clients
-        never hit a POST-to-GET redirect surprise.
+        multi-code `code` parity with the REST API. The trailing slash on
+        `/api/v1/mcp/` is required because Hub runs with Next.js
+        `trailingSlash: true` (bare `/api/v1/mcp` returns HTTP 308 redirect,
+        which can strip `Authorization` headers or drop POST bodies on strict
+        HTTP clients).
       requestBody:
         required: true
         content:

@@ -83,19 +83,7 @@ const nextConfig: NextConfig = {
   // from /hub → /hub/. Next.js's default `trailingSlash: false` then 308s
   // /hub/ → /hub, producing an infinite redirect loop on the basePath root.
   // Forcing trailingSlash: true keeps Next.js consistent with nginx.
-  //
-  // However, Next.js's built-in trailingSlash 308 redirect executes BEFORE
-  // middleware and rewrites, which breaks external Streamable-HTTP MCP clients
-  // and strict HTTP callers that POST to `/api/v1/mcp` without a trailing slash
-  // (308 redirects can drop Authorization headers or convert POST to GET).
-  // Setting `skipTrailingSlashRedirect: true` and re-declaring Next.js's exact
-  // trailing-slash redirects below — while exempting the four external Partner
-  // API v1 bearer routes (`/api/v1/{faults,specs,crosswalk,mcp}`) — keeps
-  // `/api/v1/mcp/` canonical while serving BOTH `/api/v1/mcp/` and `/api/v1/mcp`
-  // directly without a 308 redirect, and preserves identical trailing-slash
-  // normalization for every other Hub path.
   trailingSlash: true,
-  skipTrailingSlashRedirect: true,
   // #3762: never bake a SQLite database (or its WAL/SHM sidecars) into the
   // standalone output. The compiler root is the REPO ROOT (see turbopack.root
   // above), so the sibling mira-bridge data directory IS inside the tracing root;
@@ -112,51 +100,10 @@ const nextConfig: NextConfig = {
   // basePath is "/hub" — when basePath is "" (staging), / is already the hub
   // root and this redirect would send it to a non-existent /hub/ path.
   async redirects() {
-    const rules: Array<{
-      source: string;
-      destination: string;
-      permanent: boolean;
-      basePath?: false;
-      missing?: Array<{ type: "header"; key: string }>;
-    }> = [];
-
-    if (basePath) {
-      rules.push({
-        source: basePath,
-        destination: `${basePath}/`,
-        basePath: false,
-        permanent: true,
-      });
-    }
     if (basePath === "/hub") {
-      rules.push({
-        source: "/",
-        destination: "/hub/",
-        basePath: false,
-        permanent: false,
-      });
+      return [{ source: "/", destination: "/hub/", basePath: false, permanent: false }];
     }
-
-    // Replicate Next.js's built-in `trailingSlash: true` redirects verbatim
-    // (next/dist/lib/load-custom-routes.js), exempting only the four external
-    // Partner API v1 bearer routes so POST /api/v1/mcp and GET /api/v1/* work
-    // without a 308 redirect while `/api/v1/mcp/` remains the canonical URL.
-    rules.push(
-      {
-        source: "/:file((?!\\.well-known(?:/.*)?)(?:[^/]+/)*[^/]+\\.\\w+)/",
-        destination: "/:file",
-        permanent: true,
-        missing: [{ type: "header", key: "x-nextjs-data" }],
-      },
-      {
-        source:
-          "/:notfile((?!\\.well-known(?:/.*)?|api/v1/(?:faults|specs|crosswalk|mcp)$)(?:[^/]+/)*[^/\\.]+)",
-        destination: "/:notfile/",
-        permanent: true,
-      },
-    );
-
-    return rules;
+    return [];
   },
 };
 

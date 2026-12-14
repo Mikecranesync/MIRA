@@ -373,6 +373,65 @@ describe("partner catalog lookups", () => {
     expect(targetSql).toContain("lower(trim(t.code)) = lower($3)");
   });
 
+  it("supports two-series-only crosswalk lookups (fromSeries + toSeries) while returning empty for single-series or zero criteria", async () => {
+    const pair = {
+      concept_id: "fault:overcurrent",
+      kind: "fault",
+      label: "Overcurrent",
+      source: catalogRow({
+        doc_id: "IMPULSE_G_PLUS_MINI",
+        manufacturer: "Magnetek",
+        series: "IMPULSE G+ Mini",
+        code: "oC",
+        title: "Overcurrent",
+        pdf_page: "90",
+        printed_page: "5-4",
+        structured_facts: { trip_threshold_pct: 200, body: "must strip" },
+      }),
+      target: catalogRow({
+        doc_id: "GS20_MANUAL",
+        manufacturer: "AutomationDirect",
+        series: "GS20",
+        code: "ocA",
+        title: "Overcurrent during accel",
+        pdf_page: "125",
+        printed_page: "",
+        structured_facts: { voltage_v: 480, file_path: "/Users/internal/gs20.pdf" },
+      }),
+    };
+    mocks.query.mockResolvedValueOnce({ rows: [pair] });
+
+    const twoSeriesRes = await lookupPartnerCrosswalk(TENANT, {
+      fromSeries: "IMPULSE G+ Mini",
+      toSeries: "GS20",
+      limit: 5,
+    });
+
+    expect(twoSeriesRes.catalogAvailable).toBe(true);
+    expect(twoSeriesRes.items).toHaveLength(1);
+    expect(twoSeriesRes.items[0].source.code).toBe("oC");
+    expect(twoSeriesRes.items[0].source.structured_facts).toEqual({ trip_threshold_pct: 200 });
+    expect(twoSeriesRes.items[0].target.code).toBe("ocA");
+    expect(twoSeriesRes.items[0].target.structured_facts).toEqual({ voltage_v: 480 });
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+    const [sql, params] = mocks.query.mock.calls[0];
+    assertContiguousParams(sql, params);
+    expect(params[1]).toBeNull();
+
+    // Single-series-only or zero criteria (no concept, q, or code) must fail closed with zero DB queries
+    mocks.query.mockClear();
+    await expect(
+      lookupPartnerCrosswalk(TENANT, { fromSeries: "GS10", limit: 5 }),
+    ).resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(
+      lookupPartnerCrosswalk(TENANT, { toSeries: "GS20", limit: 5 }),
+    ).resolves.toEqual({ catalogAvailable: true, items: [] });
+    await expect(
+      lookupPartnerCrosswalk(TENANT, { limit: 5 }),
+    ).resolves.toEqual({ catalogAvailable: true, items: [] });
+    expect(mocks.query).not.toHaveBeenCalled();
+  });
+
   it.each(["42P01", "42703"])("fails closed if catalog tables or migration columns are missing (%s)", async (code) => {
     mocks.query.mockRejectedValue({ code });
     await expect(lookupPartnerCrosswalk(TENANT, { q: "overcurrent", limit: 8 }))

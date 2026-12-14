@@ -607,8 +607,8 @@ async function executeHostedTool(
 
 /**
  * Stateless Streamable-HTTP JSON-RPC 2.0 MCP handler for `POST /api/v1/mcp/`
- * (canonical under Hub `trailingSlash: true`; `POST /api/v1/mcp` is also
- * served directly without a 308 redirect via `next.config.ts`).
+ * (trailing slash required under Hub `trailingSlash: true`; bare `/api/v1/mcp`
+ * receives Next.js's built-in HTTP 308 redirect).
  *
  * Enforces the exact same partner Bearer authentication, tenant isolation,
  * 60/min burst rate limit, and daily quota metering as `/api/v1/{faults,specs,crosswalk}`.

@@ -362,10 +362,6 @@ export async function lookupPartnerCrosswalk(
     return { catalogAvailable: true, items: [] };
   }
 
-  if (!concept && !query && !code) {
-    return { catalogAvailable: true, items: [] };
-  }
-
   const fromFilter =
     input.fromSeries !== undefined ? buildSeriesSqlFilter(input.fromSeries) : null;
   if (fromFilter && !fromFilter.valid) {
@@ -375,6 +371,10 @@ export async function lookupPartnerCrosswalk(
   const toFilter =
     input.toSeries !== undefined ? buildSeriesSqlFilter(input.toSeries) : null;
   if (toFilter && !toFilter.valid) {
+    return { catalogAvailable: true, items: [] };
+  }
+
+  if (!concept && !query && !code && !(fromFilter && toFilter)) {
     return { catalogAvailable: true, items: [] };
   }
 

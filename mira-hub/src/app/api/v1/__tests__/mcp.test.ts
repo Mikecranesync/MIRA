@@ -1,6 +1,4 @@
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
-import loadCustomRoutes from "next/dist/lib/load-custom-routes";
-import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import nextConfig from "../../../../../next.config";
@@ -960,49 +958,48 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp/)", () => {
     expect(unstable_doesMiddlewareMatch({ config, url: "/api/v1/mcp-debug" })).toBe(true);
   });
 
-  it("serves BOTH canonical /api/v1/mcp/ and trailing-slash-free /api/v1/mcp without 308 redirect surprises", async () => {
-    // 1. Route handler succeeds identically on both URLs
-    for (const url of [
+  it("keeps standard Next.js trailingSlash: true (no custom trailing-slash redirects) and serves canonical POST /api/v1/mcp/ end-to-end", async () => {
+    // 1. Canonical POST /api/v1/mcp/ works end-to-end through the route handler
+    const pingRes = await callMcp(
+      { jsonrpc: "2.0", id: "canonical-ping", method: "ping" },
+      KEY_A,
       "https://app.factorylm.com/api/v1/mcp/",
-      "https://app.factorylm.com/api/v1/mcp",
-    ]) {
-      const res = await callMcp({ jsonrpc: "2.0", id: url, method: "ping" }, KEY_A, url);
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ jsonrpc: "2.0", id: url, result: {} });
-    }
-
-    // 2. Next.js config keeps trailingSlash: true canonical while exempting Partner API v1
-    //    from the automatic 308 trailing-slash redirect (so POST /api/v1/mcp never hits 308)
-    expect(nextConfig.trailingSlash).toBe(true);
-    expect(nextConfig.skipTrailingSlashRedirect).toBe(true);
-
-    const basePath = nextConfig.basePath ?? "";
-    const loaded = await loadCustomRoutes({
-      ...nextConfig,
-      basePath,
-      experimental: nextConfig.experimental ?? {},
-    } as Parameters<typeof loadCustomRoutes>[0]);
-    const matchers = loaded.redirects.map((rule) => ({
-      rule,
-      match: getPathMatch(rule.source, { strict: true, removeUnnamedParams: true }),
-    }));
-    const findRedirect = (pathname: string) =>
-      matchers.find((entry) => Boolean(entry.match(pathname)))?.rule;
-
-    // External Partner API v1 routes (both canonical trailing-slash and bare forms) never 308
-    for (const endpoint of ["mcp", "faults", "specs", "crosswalk"]) {
-      expect(findRedirect(`${basePath}/api/v1/${endpoint}`)).toBeUndefined();
-      expect(findRedirect(`${basePath}/api/v1/${endpoint}/`)).toBeUndefined();
-    }
-
-    // Other Hub routes keep canonical trailing-slash 308 normalization intact
-    expect(findRedirect(`${basePath}/feed`)?.permanent).toBe(true);
-    expect(findRedirect(`${basePath}/api/assets`)?.permanent).toBe(true);
-    expect(findRedirect(`${basePath}/api/v1/mcp/admin`)?.permanent).toBe(true);
-    expect(findRedirect(`${basePath}/api/v1/mcp-extra`)?.permanent).toBe(true);
-    expect(findRedirect(`${basePath}/feed/`)).toBeUndefined();
-    expect(findRedirect(`${basePath}/assets/bundle.js/`)?.destination).toBe(
-      `${basePath}/:file`,
     );
+    expect(pingRes.status).toBe(200);
+    expect(await pingRes.json()).toEqual({ jsonrpc: "2.0", id: "canonical-ping", result: {} });
+
+    itemLookup.mockResolvedValueOnce({ catalogAvailable: true, items: [faultWithProse] });
+    const toolRes = await callMcp(
+      {
+        jsonrpc: "2.0",
+        id: "canonical-fault",
+        method: "tools/call",
+        params: { name: "lookup_oem_fault", arguments: { query: "overcurrent" } },
+      },
+      KEY_A,
+      "https://app.factorylm.com/api/v1/mcp/",
+    );
+    expect(toolRes.status).toBe(200);
+    const toolBody = await toolRes.json();
+    expect(toolBody.result.structuredContent).toEqual({
+      status: "ok",
+      catalogAvailable: true,
+      items: [expectedCleanFault],
+      advisory: EXTERNAL_ADVISORY,
+    });
+
+    // 2. next.config.ts preserves standard Next.js trailingSlash: true without
+    //    skipTrailingSlashRedirect or custom trailing-slash redirects (which
+    //    cannot set internal: true and would cause infinite 308 loops)
+    expect(nextConfig.trailingSlash).toBe(true);
+    expect(nextConfig.skipTrailingSlashRedirect).toBeUndefined();
+    const customRedirects = (await nextConfig.redirects?.()) ?? [];
+    for (const rule of customRedirects) {
+      expect(rule.source).not.toContain(":notfile");
+      expect(rule.source).not.toContain(":file");
+    }
+
+    // 3. Session middleware explicitly exempts canonical /api/v1/mcp/
+    expect(unstable_doesMiddlewareMatch({ config, url: "/api/v1/mcp/" })).toBe(false);
   });
 });

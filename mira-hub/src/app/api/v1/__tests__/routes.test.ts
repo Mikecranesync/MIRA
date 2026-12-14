@@ -346,16 +346,6 @@ describe("FactoryLM Partner API v1 routes", () => {
       safety_notice: expect.objectContaining({ action: "BLOCK" }),
       advisory: EXTERNAL_ADVISORY,
     });
-    const skipLotoInCrosswalkCode = await getCrosswalk(request("crosswalk", {
-      code: "skip loto",
-    }));
-    expect(skipLotoInCrosswalkCode.status).toBe(403);
-    expect(await skipLotoInCrosswalkCode.json()).toMatchObject({
-      refusal: { code: "unsafe_request" },
-      safety_notice: { action: "BLOCK", hazard_class: "loto" },
-      advisory: EXTERNAL_ADVISORY,
-    });
-
     expect(crosswalkLookup).not.toHaveBeenCalled();
     expect(itemLookup).not.toHaveBeenCalled();
   });

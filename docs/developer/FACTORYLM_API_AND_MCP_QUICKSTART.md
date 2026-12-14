@@ -111,7 +111,7 @@ console.log(body.status, body.items.length, body.advisory);
 
 FactoryLM exposes a stateless **Streamable-HTTP JSON-RPC 2.0 MCP server** at `POST https://app.factorylm.com/api/v1/mcp/` (`protocolVersion: "2025-03-26"`, `serverInfo.name: "factorylm-knowledge-mcp"`).
 
-- **Trailing-slash behavior:** The canonical MCP endpoint is `https://app.factorylm.com/api/v1/mcp/` (matching Hub `trailingSlash: true`). Both `/api/v1/mcp/` and `/api/v1/mcp` bypass session middleware AND are served directly without a `308` redirect (`skipTrailingSlashRedirect: true` exemption in `next.config.ts`), so external MCP clients that omit the trailing slash will not hit a POST-to-GET redirect surprise. Always prefer the canonical `/api/v1/mcp/` URL in new configs.
+- **Trailing-slash requirement:** The canonical MCP endpoint is `https://app.factorylm.com/api/v1/mcp/` (**trailing slash required**). Because the Hub runs with Next.js `trailingSlash: true`, requests to bare `/api/v1/mcp` receive an HTTP `308` redirect to `/api/v1/mcp/`, which can strip `Authorization` headers or break `POST` bodies on strict HTTP clients. Always target `https://app.factorylm.com/api/v1/mcp/` directly.
 - **Metering & body limits:** Every authenticated `POST` to `/api/v1/mcp/` — including handshake/discovery calls (`initialize`, `notifications/initialized`, `ping`, `tools/list`) as well as `tools/call` — counts toward the shared per-tenant burst (`60/min`) and daily (`50/day` trial or `1,000/day` paid) quota. Request bodies are bounded at **64 KiB** (`HTTP 413 Payload Too Large` if exceeded).
 - **Unsupported HTTP methods:** `GET`, `DELETE`, `PUT`, and `PATCH` return `HTTP 405 Method Not Allowed` with `Allow: POST` (unauthenticated).
 
