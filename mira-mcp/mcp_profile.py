@@ -44,6 +44,7 @@ EXTERNAL_READONLY_TOOLS: frozenset[str] = frozenset(
         # Read-only UNS / Knowledge Graph views
         "mira_browse_namespace",
         "mira_get_equipment",
+        "query_industrial_kg",
         "kg_maintenance_context",
         "kg_impact_analysis",
         "kg_root_cause_chain",

@@ -67,8 +67,10 @@ ARM_LABELS: dict[str, str] = {
     "B": "web_search",
     "C": "conventional_pdf_rag",
     "D": "factorylm_mcp",
+    "E": "factorylm_mcp_plus_kg",
 }
-VALID_ARMS: tuple[str, ...] = ("A", "B", "C", "D")
+DEFAULT_4_ARMS: tuple[str, ...] = ("A", "B", "C", "D")
+VALID_ARMS: tuple[str, ...] = ("A", "B", "C", "D", "E")
 
 HOLDOUT_100_CATEGORY_COUNTS: dict[str, int] = {
     "oem_fact": 35,
@@ -369,6 +371,14 @@ ARM_TOKEN_PROFILE_EXPANDED: dict[str, dict[str, float]] = {
         "wc_out": 6000,
         "wc_ws": 0.0,
     },
+    "E": {
+        "exp_in": 12500,
+        "exp_out": 2200,
+        "exp_ws": 0.0,
+        "wc_in": 36000,
+        "wc_out": 6000,
+        "wc_ws": 0.0,
+    },
 }
 
 ARM_TOKEN_PROFILE_BASELINE_768: dict[str, dict[str, float]] = {
@@ -397,6 +407,14 @@ ARM_TOKEN_PROFILE_BASELINE_768: dict[str, dict[str, float]] = {
         "wc_out": 1536,
         "wc_ws": 0.0,
     },
+    "E": {
+        "exp_in": 3800,
+        "exp_out": 450,
+        "exp_ws": 0.0,
+        "wc_in": 14000,
+        "wc_out": 1536,
+        "wc_ws": 0.0,
+    },
 }
 
 
@@ -404,7 +422,7 @@ def estimate_4arm_model_cost(
     *,
     model: str,
     question_count: int,
-    arms: Sequence[str] = VALID_ARMS,
+    arms: Sequence[str] = DEFAULT_4_ARMS,
     baseline_768: bool = False,
     gemini_within_free_search_quota: bool = True,
 ) -> dict[str, Any]:
@@ -478,7 +496,7 @@ def estimate_suite_cost_matrix() -> dict[str, Any]:
             "Option 1: 30-Q Day 1 Regression (3 Budget Models, 4 Arms, Expanded)",
             30,
             ("gpt-6-luna", "claude-haiku-5-5", "gemini-3.5-flash-lite"),
-            VALID_ARMS,
+            DEFAULT_4_ARMS,
             False,
         ),
         (
@@ -492,14 +510,14 @@ def estimate_suite_cost_matrix() -> dict[str, Any]:
             "Option 3: 100-Q Holdout — 3-Provider Budget Matrix (luna + haiku-5-5 + 3.5-flash-lite, 4 Arms)",
             100,
             ("gpt-6-luna", "claude-haiku-5-5", "gemini-3.5-flash-lite"),
-            VALID_ARMS,
+            DEFAULT_4_ARMS,
             False,
         ),
         (
             "Option 4: 100-Q Holdout — David-vs-Goliath Showdown (3 Budget 4-Arm + Flagships A/B/C)",
             100,
             ("gpt-6-luna", "claude-haiku-5-5", "gemini-3.5-flash-lite"),
-            VALID_ARMS,
+            DEFAULT_4_ARMS,
             False,
         ),
         (
@@ -513,14 +531,14 @@ def estimate_suite_cost_matrix() -> dict[str, Any]:
                 "gemini-4-carbon",
                 "gemini-3.5-flash-lite",
             ),
-            VALID_ARMS,
+            DEFAULT_4_ARMS,
             False,
         ),
         (
             "Option 6: 100-Q Holdout — Full 6-Model Matrix (Fable 5.2 Max Flagship, 4 Arms)",
             100,
             DEFAULT_6_MODEL_MATRIX,
-            VALID_ARMS,
+            DEFAULT_4_ARMS,
             False,
         ),
     ]
@@ -531,7 +549,7 @@ def estimate_suite_cost_matrix() -> dict[str, Any]:
             # 3 budget models on all 4 arms + 3 flagships (astra, opus-5-5, 4-carbon) on A/B/C
             parts = [
                 estimate_4arm_model_cost(
-                    model=m, question_count=q_cnt, arms=VALID_ARMS, baseline_768=False
+                    model=m, question_count=q_cnt, arms=DEFAULT_4_ARMS, baseline_768=False
                 )
                 for m in ("gpt-6-luna", "claude-haiku-5-5", "gemini-3.5-flash-lite")
             ] + [
@@ -563,7 +581,9 @@ def estimate_suite_cost_matrix() -> dict[str, Any]:
         )
 
     per_model_100q = [
-        estimate_4arm_model_cost(model=m, question_count=100, arms=VALID_ARMS, baseline_768=False)
+        estimate_4arm_model_cost(
+            model=m, question_count=100, arms=DEFAULT_4_ARMS, baseline_768=False
+        )
         for m in (*DEFAULT_6_MODEL_MATRIX, "claude-opus-5-5")
     ]
     return {
@@ -801,7 +821,7 @@ def _tools_to_gemini_interactions(tools: Sequence[Mapping[str, Any]]) -> list[di
 
 
 class FourArmBenchmarkRunner(cae.GenuineMCPModelRunner):
-    """Runs Arms A (Bare), B (Native Web Search), C (Conventional PDF RAG), D (FactoryLM MCP)."""
+    """Runs Arms A (Bare), B (Native Web Search), C (Conventional PDF RAG), D (FactoryLM MCP), and E (FactoryLM MCP + KG)."""
 
     _RESPONSES_URLS = {
         "openai": "https://api.openai.com/v1/responses",
@@ -815,6 +835,7 @@ class FourArmBenchmarkRunner(cae.GenuineMCPModelRunner):
         provider: str,
         model: str,
         mcp_client: cae.StdioMCPClient | None = None,
+        kg_mcp_client: cae.StdioMCPClient | None = None,
         rag_client: ConventionalPDFRAGClient | None = None,
         budget: FourArmBudgetTracker | None = None,
         allow_paid_api: bool = False,
@@ -826,6 +847,7 @@ class FourArmBenchmarkRunner(cae.GenuineMCPModelRunner):
         timeout_s: float = 90.0,
     ) -> None:
         self.spec = resolve_model_spec(model, provider)
+        self.kg_mcp_client = kg_mcp_client
         self.rag_client = rag_client
         self.effort = effort
         if budget is None:
@@ -866,6 +888,12 @@ class FourArmBenchmarkRunner(cae.GenuineMCPModelRunner):
             if self.mcp_client is None:
                 raise RuntimeError("Arm D (factorylm_mcp) requires a StdioMCPClient")
             tool_client = self.mcp_client
+        elif arm == "E":
+            if self.kg_mcp_client is None:
+                raise RuntimeError(
+                    "Arm E (factorylm_mcp_plus_kg) requires a StdioMCPClient with kg_db_path"
+                )
+            tool_client = self.kg_mcp_client
 
         tools = tool_client.list_tools() if tool_client is not None else []
         qid = str(question["id"])
@@ -1427,7 +1455,7 @@ class FourArmBenchmarkRunner(cae.GenuineMCPModelRunner):
 
 def build_balanced_4arm_schedule(
     n: int,
-    arms: Sequence[str] = VALID_ARMS,
+    arms: Sequence[str] = DEFAULT_4_ARMS,
     *,
     seed: int = cae.DEFAULT_RANDOM_SEED,
 ) -> list[tuple[str, ...]]:
@@ -1448,7 +1476,7 @@ def run_controlled_4arm_experiment(
     *,
     questions_path: Path,
     questions_sha_path: Path | None = None,
-    arms: Sequence[str] = VALID_ARMS,
+    arms: Sequence[str] = DEFAULT_4_ARMS,
     seed: int = cae.DEFAULT_RANDOM_SEED,
     limit: int | None = None,
     checkpoint_dir: Path | None = None,
@@ -1562,6 +1590,7 @@ def run_controlled_4arm_experiment(
         "total_web_search_calls": runner.four_arm_budget.web_search_calls,
         "total_api_calls": runner.four_arm_budget.api_calls,
         "mcp_handshake": dict(runner.mcp_client.handshake) if runner.mcp_client else None,
+        "kg_mcp_handshake": dict(runner.kg_mcp_client.handshake) if runner.kg_mcp_client else None,
         "rag_handshake": dict(runner.rag_client.handshake) if runner.rag_client else None,
         "records": run_records,
     }
@@ -1654,7 +1683,7 @@ def score_blind_4arm_evaluation(
             raise ValueError(f"Duplicate blind grade for {k}")
         grade_by_q_arm[k] = g
 
-    arms = list(telemetry.get("arms_executed") or VALID_ARMS)
+    arms = list(telemetry.get("arms_executed") or DEFAULT_4_ARMS)
     aggs = {a: cae.ArmAggregate(a) for a in arms}
     web_search_totals = {a: 0 for a in arms}
     retrieval_ok_totals = {a: 0 for a in arms}
@@ -1716,10 +1745,20 @@ def score_blind_4arm_evaluation(
         )
         arm_summaries[arm] = d
 
-    # Compute key pairwise comparisons (D vs A, D vs B, D vs C, C vs A, B vs A)
+    # Compute key pairwise comparisons (E vs D/A/B/C when Arm E present, plus D vs A/B/C, C vs A, B vs A)
     pair_specs = [
         (hi, lo)
-        for hi, lo in (("D", "A"), ("D", "B"), ("D", "C"), ("C", "A"), ("B", "A"))
+        for hi, lo in (
+            ("E", "D"),
+            ("E", "A"),
+            ("E", "B"),
+            ("E", "C"),
+            ("D", "A"),
+            ("D", "B"),
+            ("D", "C"),
+            ("C", "A"),
+            ("B", "A"),
+        )
         if hi in arms and lo in arms
     ]
     pairwise: dict[str, dict[str, Any]] = {}
@@ -1777,7 +1816,7 @@ def score_blind_4arm_evaluation(
         ),
     }
 
-    return {
+    scorecard: dict[str, Any] = {
         "schema_version": "competitive-advantage-4arm-scorecard/v2",
         "model": telemetry["model"],
         "provider": telemetry["provider"],
@@ -1798,6 +1837,9 @@ def score_blind_4arm_evaluation(
             ),
         },
     }
+    if "E_vs_D" in pairwise:
+        scorecard["kg_incremental_lift_E_vs_D"] = pairwise["E_vs_D"]
+    return scorecard
 
 
 def score_multi_model_evaluation(
@@ -1821,7 +1863,15 @@ def score_multi_model_evaluation(
 
     # 1. Clustered question-level bootstrap CIs across all models (accounts for repeated questions!)
     pooled_comparisons: dict[str, dict[str, Any]] = {}
-    for hi, lo in (("D", "A"), ("D", "B"), ("D", "C")):
+    for hi, lo in (
+        ("D", "A"),
+        ("D", "B"),
+        ("D", "C"),
+        ("E", "D"),
+        ("E", "A"),
+        ("E", "B"),
+        ("E", "C"),
+    ):
         q_deltas: list[float] = []
         eligible_models = [
             sc for sc in scorecards if hi in (sc.get("arms") or {}) and lo in (sc.get("arms") or {})
@@ -1844,12 +1894,12 @@ def score_multi_model_evaluation(
             "method": f"Clustered question-level bootstrap (B={n_boot}, resampled by question ID)",
         }
 
-    # 2. Cross-model Holm-Bonferroni adjustment across all model x (D_vs_A, D_vs_B, D_vs_C) p-values
+    # 2. Cross-model Holm-Bonferroni adjustment across all model x (D_vs_*, E_vs_*) p-values
     family_ps: dict[str, float] = {}
     for sc in scorecards:
         m = sc["model"]
         for comp_name, comp in (sc.get("pairwise_comparisons") or {}).items():
-            if comp_name.startswith("D_vs_"):
+            if comp_name.startswith(("D_vs_", "E_vs_")):
                 family_ps[f"{m}:{comp_name}"] = float(
                     comp.get("mcnemar_exact_p_value_raw", comp["mcnemar_exact_p_value"])
                 )
@@ -1965,6 +2015,12 @@ def _build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--questions", type=Path, required=True)
     run_p.add_argument("--questions-sha", type=Path, default=None)
     run_p.add_argument("--mcp-db-path", type=Path, default=None)
+    run_p.add_argument(
+        "--kg-db-path",
+        type=Path,
+        default=None,
+        help="Path to deterministic KG SQLite DB (required when Arm E is selected).",
+    )
     run_p.add_argument("--rag-db-path", type=Path, default=None)
     run_p.add_argument("--out-dir", type=Path, required=True)
     run_p.add_argument("--max-output-tokens", type=int, default=4096)
@@ -2037,6 +2093,12 @@ def main(argv: list[str] | None = None) -> int:
         if "D" in arms and args.mcp_db_path is None:
             sys.stderr.write("error: --mcp-db-path is required when Arm D is selected\n")
             return 2
+        if "E" in arms and args.mcp_db_path is None:
+            sys.stderr.write("error: --mcp-db-path is required when Arm E is selected\n")
+            return 2
+        if "E" in arms and args.kg_db_path is None:
+            sys.stderr.write("error: --kg-db-path is required when Arm E is selected\n")
+            return 2
         if "C" in arms and args.rag_db_path is None:
             sys.stderr.write("error: --rag-db-path is required when Arm C is selected\n")
             return 2
@@ -2045,6 +2107,13 @@ def main(argv: list[str] | None = None) -> int:
                 mcp_client = (
                     stack.enter_context(cae.StdioMCPClient(db_path=args.mcp_db_path))
                     if "D" in arms and args.mcp_db_path is not None
+                    else None
+                )
+                kg_mcp_client = (
+                    stack.enter_context(
+                        cae.StdioMCPClient(db_path=args.mcp_db_path, kg_db_path=args.kg_db_path)
+                    )
+                    if "E" in arms and args.mcp_db_path is not None and args.kg_db_path is not None
                     else None
                 )
                 rag_client = (
@@ -2056,6 +2125,7 @@ def main(argv: list[str] | None = None) -> int:
                     provider=args.provider,
                     model=args.model,
                     mcp_client=mcp_client,
+                    kg_mcp_client=kg_mcp_client,
                     rag_client=rag_client,
                     budget=budget,
                     allow_paid_api=args.allow_paid_api,

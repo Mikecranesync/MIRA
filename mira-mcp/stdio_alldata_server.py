@@ -39,6 +39,7 @@ for _p in (_THIS_DIR, _SAFETY_GUARD_DIR):
     if _p.is_dir() and _ps not in sys.path:
         sys.path.insert(0, _ps)
 
+import kg_sqlite_store  # noqa: E402
 import mcp_profile  # noqa: E402
 import oem_pack_store  # noqa: E402
 
@@ -172,11 +173,79 @@ ALLDATA_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     },
 )
 
+KG_TOOL_SPEC: dict[str, Any] = {
+    "name": "query_industrial_kg",
+    "description": (
+        "Traverse FactoryLM's verified deterministic industrial Knowledge Graph (read-only). "
+        "Runs deterministic OSHA 1910.147 / NFPA 70E / fuel-gas safety screening before reading "
+        "SQLite. Supports four cycle-protected multi-hop operations strictly over verified nodes "
+        "and edges: maintenance_context, root_cause_chain, impact_analysis, and traverse_chain "
+        "(plus optional cross-vendor Rosetta Stone similar_to edges)."
+    ),
+    "annotations": READONLY_ANNOTATIONS,
+    "inputSchema": {
+        "type": "object",
+        "required": ["operation", "entity_query"],
+        "additionalProperties": False,
+        "properties": {
+            "operation": {
+                "type": "string",
+                "enum": list(kg_sqlite_store.VALID_OPERATIONS),
+                "description": (
+                    "Traversal operation: 'maintenance_context', 'root_cause_chain', "
+                    "'impact_analysis', or 'traverse_chain'."
+                ),
+            },
+            "entity_query": {
+                "type": "string",
+                "description": (
+                    "Equipment ID, fault code, parameter code, electrical tag, or symptom "
+                    "query to resolve the verified anchor entity."
+                ),
+            },
+            "manufacturer": {
+                "type": "string",
+                "default": "",
+                "description": "Optional OEM manufacturer filter (e.g. 'Rockwell Automation', 'AutomationDirect').",
+            },
+            "relationship_chain": {
+                "type": "array",
+                "items": {
+                    "type": "string",
+                    "enum": list(kg_sqlite_store.RELATIONSHIP_TYPES),
+                },
+                "description": (
+                    "Ordered list of canonical relationship types (required for "
+                    "operation='traverse_chain')."
+                ),
+            },
+            "max_depth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 5,
+                "default": 3,
+                "description": "Maximum traversal hop depth (clamped 1..5).",
+            },
+            "include_similar": {
+                "type": "boolean",
+                "default": True,
+                "description": "Include verified cross-vendor Rosetta Stone 'similar_to' edges.",
+            },
+        },
+    },
+}
+
 
 def _clamp_limit(raw: Any, default: int = 5) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int):
         return default
     return max(1, min(20, raw))
+
+
+def _clamp_depth(raw: Any, default: int = 3) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return default
+    return max(1, min(5, raw))
 
 
 class AlldataMCPDispatcher:
@@ -186,6 +255,7 @@ class AlldataMCPDispatcher:
         self,
         *,
         db_path: str | Path | None = None,
+        kg_db_path: str | Path | None = None,
         profile: str = "external_readonly",
     ) -> None:
         validated = mcp_profile.active_profile(profile)
@@ -196,6 +266,13 @@ class AlldataMCPDispatcher:
         self.profile = validated
         os.environ["MIRA_MCP_PROFILE"] = self.profile
         self.db_path = Path(db_path) if db_path is not None else None
+        if kg_db_path is not None:
+            raw_kg = str(kg_db_path).strip()
+            self.kg_db_path: Path | None = Path(raw_kg) if raw_kg else None
+        else:
+            env_kg = os.environ.get("MIRA_KG_DB", "").strip()
+            self.kg_db_path = Path(env_kg) if env_kg else None
+
         self._tool_specs: list[dict[str, Any]] = [
             spec
             for spec in ALLDATA_TOOL_SPECS
@@ -206,6 +283,13 @@ class AlldataMCPDispatcher:
             "lookup_oem_spec": self._call_lookup_oem_spec,
             "swap_equipment_crosswalk": self._call_swap_equipment_crosswalk,
         }
+        # Expose query_industrial_kg ONLY when kg_db_path is explicitly provided (Arm E),
+        # keeping Arm D strictly at the exact original 3 tools.
+        if self.kg_db_path is not None and mcp_profile.is_tool_enabled(
+            KG_TOOL_SPEC["name"], self.profile
+        ):
+            self._tool_specs.append(KG_TOOL_SPEC)
+            self._handlers[KG_TOOL_SPEC["name"]] = self._call_query_industrial_kg
 
     def _call_lookup_oem_fault(self, args: dict[str, Any]) -> dict[str, Any]:
         query = args.get("query")
@@ -245,6 +329,28 @@ class AlldataMCPDispatcher:
             target_model=target_model,
             code=str(args.get("code") or ""),
             db_path=self.db_path,
+        )
+
+    def _call_query_industrial_kg(self, args: dict[str, Any]) -> dict[str, Any]:
+        operation = args.get("operation")
+        entity_query = args.get("entity_query")
+        if not isinstance(operation, str) or not operation.strip():
+            raise ValueError("Missing required string argument 'operation'")
+        if not isinstance(entity_query, str) or not entity_query.strip():
+            raise ValueError("Missing required string argument 'entity_query'")
+        rel_chain = args.get("relationship_chain")
+        if rel_chain is not None and not isinstance(rel_chain, list):
+            raise ValueError("Argument 'relationship_chain' must be a list of strings")
+        raw_include_similar = args.get("include_similar", True)
+        include_similar = raw_include_similar if isinstance(raw_include_similar, bool) else True
+        return kg_sqlite_store.query_industrial_kg(
+            db_path=self.kg_db_path,
+            operation=operation,
+            entity_query=entity_query,
+            manufacturer=str(args.get("manufacturer") or ""),
+            relationship_chain=rel_chain,
+            max_depth=_clamp_depth(args.get("max_depth", 3)),
+            include_similar=include_similar,
         )
 
     @staticmethod
@@ -406,6 +512,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to mira_offline_packs.db (defaults to MIRA_OEM_PACK_DB env var).",
     )
     parser.add_argument(
+        "--kg-db-path",
+        type=Path,
+        default=None,
+        help=(
+            "Optional path to deterministic KG SQLite DB (Arm E). When omitted and MIRA_KG_DB "
+            "is unset, only the original 3 ALLDATA tools are exposed (Arm D)."
+        ),
+    )
+    parser.add_argument(
         "--profile",
         default="external_readonly",
         choices=("external_readonly",),
@@ -414,7 +529,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     os.environ["MIRA_MCP_PROFILE"] = "external_readonly"
-    dispatcher = AlldataMCPDispatcher(db_path=args.db_path, profile=args.profile)
+    dispatcher = AlldataMCPDispatcher(
+        db_path=args.db_path,
+        kg_db_path=args.kg_db_path,
+        profile=args.profile,
+    )
     return serve_stdio(dispatcher)
 
 

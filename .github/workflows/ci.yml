@@ -458,21 +458,27 @@ jobs:
             --collect-only -q > /dev/null \
             || { echo "::error::MCP OEM pack guard test not collected — it is not gating anything"; exit 1; }
 
-      - name: Competitive advantage MCP benchmark & 4-arm guards (run by name)
-        # Guards mira-mcp/stdio_alldata_server.py, tools/benchmarks/competitive_advantage_eval.py,
+      - name: Competitive advantage MCP benchmark, 4-arm & Arm E KG guards (run by name)
+        # Guards mira-mcp/stdio_alldata_server.py, mira-mcp/kg_sqlite_store.py,
+        # tools/benchmarks/compile_deterministic_kg.py, tools/benchmarks/competitive_advantage_eval.py,
         # tools/benchmarks/four_arm_eval.py, tools/benchmarks/alldata_before_after_eval.py,
-        # synthetic SHA-256 lockfile/anti-leakage checks, enforceable $20 spend guard, and
-        # IBM AssetOpsBench stdio adapter (private unseen_30/holdout_100 datasets stay out of git).
-        # Hermetic ($0, localhost mock HTTP + real subprocess MCP stdio, <3s). Named explicitly
-        # because root tests/ is not collected wholesale inside the enforcing test-unit job.
+        # synthetic SHA-256 lockfile/anti-leakage checks, enforceable $20 spend guard, Arm E KG
+        # determinism/safety/clean-room isolation, and IBM AssetOpsBench stdio adapter (private
+        # unseen_30/holdout_100 datasets stay out of git). Hermetic ($0, localhost mock HTTP +
+        # real subprocess MCP stdio + tmp_path SQLite, <5s). Named explicitly because root tests/
+        # is not collected wholesale inside the enforcing test-unit job.
         run: |
           set -euo pipefail
           PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
-            pytest tests/test_alldata_before_after_eval.py tests/test_competitive_advantage_eval.py tests/test_four_arm_eval.py -v
+            pytest tests/test_alldata_before_after_eval.py tests/test_competitive_advantage_eval.py tests/test_four_arm_eval.py tests/test_deterministic_kg_arm.py -v
           PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
             pytest "tests/test_competitive_advantage_eval.py::test_synthetic_30_case_freeze_lockfile_validation_and_cli" \
             --collect-only -q > /dev/null \
             || { echo "::error::Competitive advantage benchmark guard test not collected"; exit 1; }
+          PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
+            pytest "tests/test_deterministic_kg_arm.py::test_safety_stop_blocks_hazardous_manufacturer_field_before_db_open" \
+            --collect-only -q > /dev/null \
+            || { echo "::error::Deterministic KG Arm E guard test not collected"; exit 1; }
 
       - name: Golden-case harvester (flywheel Phase 4a)
         # Pure core of tools/harvest_golden_cases.py — renders corrected

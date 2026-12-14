@@ -536,6 +536,7 @@ class StdioMCPClient:
         *,
         command: Sequence[str] | None = None,
         db_path: str | Path | None = None,
+        kg_db_path: str | Path | None = None,
         profile: str = "external_readonly",
         timeout_s: float = 15.0,
     ) -> None:
@@ -544,6 +545,7 @@ class StdioMCPClient:
             raise ValueError("Controlled benchmark MCP client requires profile='external_readonly'")
         self.profile = validated
         self.db_path = Path(db_path) if db_path is not None else None
+        self.kg_db_path = Path(kg_db_path) if kg_db_path is not None else None
         self.timeout_s = timeout_s
         if command is not None:
             self.command = list(command)
@@ -551,6 +553,8 @@ class StdioMCPClient:
             cmd = [sys.executable, str(STDIO_SERVER_PATH), "--profile", "external_readonly"]
             if self.db_path is not None:
                 cmd.extend(["--db-path", str(self.db_path)])
+            if self.kg_db_path is not None:
+                cmd.extend(["--kg-db-path", str(self.kg_db_path)])
             self.command = cmd
 
         self._proc: subprocess.Popen[str] | None = None
@@ -572,6 +576,11 @@ class StdioMCPClient:
         env["MIRA_MCP_PROFILE"] = self.profile
         if self.db_path is not None:
             env["MIRA_OEM_PACK_DB"] = str(self.db_path)
+        if self.kg_db_path is not None:
+            env["MIRA_KG_DB"] = str(self.kg_db_path)
+        else:
+            # Ensure ambient MIRA_KG_DB never leaks the Arm E tool into 3-tool Arm D runs
+            env.pop("MIRA_KG_DB", None)
 
         self._proc = subprocess.Popen(
             self.command,
