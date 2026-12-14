@@ -14,7 +14,7 @@ Before publishing any page, post, or changelog entry, keep the distinction betwe
 | Public parameter catalog (`/parameters`) | `factorylm.com` | 28 model pages covering 1,893 structured parameters | Structured clean-room metadata only |
 | Public swap crosswalk (`/swap`) | `factorylm.com` | 45 indexed canonical A→B drive swap pairs across 20 models and 53 canonical concepts | Verify every swap against both OEM manuals before commissioning |
 | Partner REST API (`/api/v1/{faults,specs,crosswalk}`) | `app.factorylm.com` | 16 owner-approved public OEM packs currently live in `oem_pack_approvals` | Extraction-bound SHA-256 verification; do **not** claim unapproved OEMs (e.g., Rockwell, ABB, Danfoss, Yaskawa, Omron) are live in `/api/v1/*` until owner approval completes |
-| Hosted Read-Only MCP (`POST /api/v1/mcp`) | `app.factorylm.com` | Streamable-HTTP JSON-RPC 2.0 (`2025-03-26`), 3 read-only tools (`lookup_oem_fault`, `lookup_oem_spec`, `swap_equipment_crosswalk`) | Shares tenant Bearer auth, `mira-safety-guard`, 60/min burst & 50/day or 1,000/day quotas with `/api/v1/*` |
+| Hosted Read-Only MCP (`POST /api/v1/mcp/`) | `app.factorylm.com` | Streamable-HTTP JSON-RPC 2.0 (`2025-03-26`), 3 read-only tools (`lookup_oem_fault`, `lookup_oem_spec`, `swap_equipment_crosswalk`) | Shares tenant Bearer auth, `mira-safety-guard`, 60/min burst & 50/day or 1,000/day quotas with `/api/v1/*`; both `/api/v1/mcp/` (canonical) and `/api/v1/mcp` served directly without 308 redirects |
 
 > **Benchmark & SME Verification Gate (Explicit Placeholder):**
 > - **[PLUG-IN: LIVE V2 BENCHMARK RESULTS]** — Do not publish win-rate percentages or benchmark counts until the live v2 held-out benchmark run completes and its report SHA is committed.
@@ -83,7 +83,7 @@ Publish deep, shop-floor-accurate engineering posts that earn organic bookmarks,
 - **Audience:** Industrial software developers, CMMS vendors, systems integrators.
 - **Outline:**
   1. Why external agents need a strict 3-tool read-only surface (`lookup_oem_fault`, `lookup_oem_spec`, `swap_equipment_crosswalk`) instead of unrestricted CMMS write access.
-  2. Stateless Streamable-HTTP JSON-RPC 2.0 (`POST /api/v1/mcp`) walkthrough (`initialize` -> `tools/list` -> `tools/call`).
+  2. Stateless Streamable-HTTP JSON-RPC 2.0 (`POST /api/v1/mcp/`) walkthrough (`initialize` -> `tools/list` -> `tools/call`).
   3. Copy-paste configs for Claude Desktop, Cursor, and OpenAI Responses API.
   4. Built-in commercial hygiene: per-tenant Bearer keys, SHA-256-only storage, `60/min` burst + daily quotas, instant revocation on subscription cancel.
 
@@ -101,10 +101,10 @@ Publish deep, shop-floor-accurate engineering posts that earn organic bookmarks,
 
 Keep external AI search engines, coding agents, and developer directories aligned with verified live endpoints:
 
-- [x] **`/llms.txt` and `/llms-full.txt`** on `factorylm.com` list exact verified REST (`/api/v1/{faults,specs,crosswalk}`) and Hosted MCP (`POST /api/v1/mcp`) endpoints, strict read-only capability limits, and all 5 flagship OEM equipment guides.
+- [x] **`/llms.txt` and `/llms-full.txt`** on `factorylm.com` list exact verified REST (`/api/v1/{faults,specs,crosswalk}`) and Hosted MCP (`POST /api/v1/mcp/`) endpoints, strict read-only capability limits, and all 5 flagship OEM equipment guides.
 - [x] **`marketing-next/manifest.json`** SHA-256 hashes verified whenever static files under `mira-web/src/factorylm-ui/marketing-next/site/` change.
-- [x] **OpenAPI 3.1 Spec** (`docs/developer/factorylm-partner-api-v1.openapi.yaml`) accurately describes only shipped `/api/v1/*` and `/api/v1/mcp` endpoints (do not surface legacy CMMS draft specs).
+- [x] **OpenAPI 3.1 Spec** (`docs/developer/factorylm-partner-api-v1.openapi.yaml`) accurately describes only shipped `/api/v1/*` and `/api/v1/mcp/` endpoints (do not surface legacy CMMS draft specs).
 - [x] **Developer Quickstart** (`docs/developer/FACTORYLM_API_AND_MCP_QUICKSTART.md`) includes copy-paste `curl`, Python, TypeScript, Claude Desktop, Cursor, and OpenAI Responses MCP configs.
-- [ ] **MCP Registry / Directory Listings (Post-Deploy Gate):** Submit `factorylm-knowledge-mcp` (`https://app.factorylm.com/api/v1/mcp`) to public MCP server directories (Official MCP Registry, Glama, Smithery) **only after** production deployment of `/api/v1/mcp` is verified end-to-end and live v2 benchmark + legal pack audit sign-off are complete.
+- [ ] **MCP Registry / Directory Listings (Post-Deploy Gate):** Submit `factorylm-knowledge-mcp` (`https://app.factorylm.com/api/v1/mcp/`) to public MCP server directories (Official MCP Registry, Glama, Smithery) **only after** production deployment of `/api/v1/mcp/` is verified end-to-end and live v2 benchmark + legal pack audit sign-off are complete.
 - [ ] **GitHub README / Docs Cross-Links (Post-Merge Gate):** Link `FACTORYLM_API_AND_MCP_QUICKSTART.md` and `factorylm-partner-api-v1.openapi.yaml` from the public developer docs index once PR merges and deploys.
 - [ ] **Search Console & IndexNow Monitoring (Post-Deploy Gate):** Verify `/sitemap-site.xml`, `/equipment`, `/parameters`, and `/swap` indexing coverage without orphan 404s or stale redirect chains.

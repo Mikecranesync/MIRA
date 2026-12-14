@@ -5,11 +5,12 @@ info:
   summary: Read-only, clean-room OEM fault, specification, and cross-vendor crosswalk APIs plus Streamable-HTTP MCP.
   description: >
     Read-only HTTPS endpoints for looking up extraction-bound, owner-approved OEM
-    fault codes, technical specifications/parameters, and canonical Rosetta Stone
-    crosswalks. Verbatim OEM prose (`body`, `excerpt`) is never returned. Every
-    request passes deterministic industrial safety screening (`mira-safety-guard`)
-    on each supplied field individually and joined before querying the database,
-    and returns the canonical trademark non-affiliation and LOTO `advisory`.
+    fault codes, technical specifications/parameters, clean-room `structured_facts`,
+    and canonical Rosetta Stone crosswalks. Verbatim OEM prose (`body`, `excerpt`)
+    and host filesystem paths are stripped by construction. Every request passes
+    deterministic industrial safety screening (`mira-safety-guard`) on each
+    supplied field individually and joined before querying the database, and
+    returns the canonical trademark non-affiliation and LOTO `advisory`.
   contact:
     name: FactoryLM
     email: mike@factorylm.com
@@ -110,8 +111,11 @@ paths:
       summary: Look up cross-vendor OEM fault and parameter crosswalks
       description: >
         Maps equivalent fault codes and commissioning parameters between approved
-        OEM equipment series using canonical Rosetta Stone concepts. Requires
-        either `concept` or `q`. When both are supplied, `concept` governs lookup.
+        OEM equipment series using canonical Rosetta Stone concepts. Requires at
+        least one of `concept`, `q`, or `code`. When both `concept` and `q` are
+        supplied, `concept` governs lookup; `code` strictly filters matching
+        source or target codes (including comma/slash-separated multi-code
+        entries) and composes with `concept` or `q`.
       parameters:
         - name: concept
           in: query
@@ -123,21 +127,22 @@ paths:
         - name: q
           in: query
           required: false
-          description: Search text, fault code, or parameter code (required if `concept` omitted).
+          description: Search text, fault code, or parameter code (required if `concept` and `code` are omitted).
           schema:
             type: string
             maxLength: 256
+        - $ref: "#/components/parameters/CodeParam"
         - name: from_series
           in: query
           required: false
-          description: Exact source equipment series filter.
+          description: Source equipment series/model filter (canonical aliases and strict range bounds supported).
           schema:
             type: string
             maxLength: 256
         - name: to_series
           in: query
           required: false
-          description: Exact target equipment series filter.
+          description: Target equipment series/model filter (canonical aliases and strict range bounds supported).
           schema:
             type: string
             maxLength: 256
@@ -171,7 +176,7 @@ paths:
         "503":
           $ref: "#/components/responses/CatalogUnavailable"
 
-  /api/v1/mcp:
+  /api/v1/mcp/:
     post:
       operationId: invokeHostedMcp
       summary: Stateless Streamable-HTTP JSON-RPC 2.0 MCP endpoint
@@ -182,9 +187,11 @@ paths:
         `/api/v1/{faults,specs,crosswalk}` (including handshake/list calls).
         Enforces a 64 KiB maximum request body size (`413 Payload Too Large`).
         Exposes strictly 3 read-only tools: `lookup_oem_fault`, `lookup_oem_spec`,
-        and `swap_equipment_crosswalk`. Note: Hub runs with `trailingSlash: true`,
-        so strict HTTP clients that do not preserve POST bodies across 308
-        redirects should target `/api/v1/mcp/`.
+        and `swap_equipment_crosswalk`, with full WS2 `structured_facts` and
+        multi-code `code` parity with the REST API. `/api/v1/mcp/` is the canonical
+        URL under Hub `trailingSlash: true`; `POST /api/v1/mcp` (without trailing
+        slash) is also served directly without a 308 redirect so strict MCP clients
+        never hit a POST-to-GET redirect surprise.
       requestBody:
         required: true
         content:
@@ -296,7 +303,7 @@ components:
       name: manufacturer
       in: query
       required: false
-      description: Exact OEM manufacturer filter.
+      description: OEM manufacturer filter (canonical vendor aliases supported, e.g. Allen-Bradley / Rockwell Automation).
       schema:
         type: string
         maxLength: 256
@@ -304,7 +311,7 @@ components:
       name: series
       in: query
       required: false
-      description: Exact equipment series filter.
+      description: Equipment series/model filter (canonical aliases and strict range bounds supported, e.g. PF4 / PowerFlex 4, PSTB142 / PST(B)30...1050).
       schema:
         type: string
         maxLength: 256
@@ -312,7 +319,7 @@ components:
       name: code
       in: query
       required: false
-      description: Exact fault or parameter code filter.
+      description: Exact fault or parameter code filter (on `/api/v1/crosswalk`, matches single or comma/slash-separated multi-code entries on source or target and may be used alone or combined with `concept`/`q`).
       schema:
         type: string
         maxLength: 256
@@ -364,7 +371,7 @@ components:
         type: string
         example: 'Bearer realm="FactoryLM"'
     Allow:
-      description: Permitted HTTP methods on `/api/v1/mcp`.
+      description: Permitted HTTP methods on `/api/v1/mcp/`.
       schema:
         type: string
         example: POST
@@ -464,7 +471,7 @@ components:
               message:
                 type: string
     PayloadTooLarge:
-      description: Request body exceeded the 64 KiB maximum size limit on `POST /api/v1/mcp`
+      description: Request body exceeded the 64 KiB maximum size limit on `POST /api/v1/mcp/`
       headers:
         Cache-Control:
           $ref: "#/components/headers/Cache-Control"
@@ -586,6 +593,7 @@ components:
         - source_title
         - source_publication
         - source_revision
+        - structured_facts
       properties:
         doc_id: { type: string }
         manufacturer: { type: string }
@@ -604,6 +612,14 @@ components:
         source_title: { type: string }
         source_publication: { type: string }
         source_revision: { type: string }
+        structured_facts:
+          type: object
+          description: >
+            Clean-room structured technical facts extracted from the approved OEM
+            pack (numeric ratings, units, parameter bounds, reset modes, etc.).
+            Forbidden verbatim prose keys (`body`, `excerpt`, `raw_text`, `prose`)
+            and local host filesystem paths are stripped recursively.
+          additionalProperties: true
 
     PartnerCrosswalkPair:
       type: object

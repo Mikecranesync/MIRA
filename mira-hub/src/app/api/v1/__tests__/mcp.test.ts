@@ -1,6 +1,9 @@
 import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
+import loadCustomRoutes from "next/dist/lib/load-custom-routes";
+import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import nextConfig from "../../../../../next.config";
 import { hashKey } from "@/lib/i3x/auth";
 import {
   EXTERNAL_ADVISORY,
@@ -9,6 +12,7 @@ import {
   HOSTED_MCP_TOOL_NAMES,
   MCP_PROTOCOL_VERSION,
   MCP_SERVER_INFO,
+  sanitizePartnerItem,
 } from "@/lib/partner-api/hosted-mcp";
 import { config } from "@/middleware";
 
@@ -43,6 +47,7 @@ const faultWithProse = {
   title: "Overcurrent",
   body: "CONFIDENTIAL VERBATIM OEM PROSE MUST NOT LEAK",
   excerpt: "UNLICENSED EXCERPT MUST NOT LEAK",
+  source_file: "/Users/operator/private/gs10.pdf",
   pdf_page: "43",
   printed_page: "4-7",
   pdf_sha256: "a".repeat(64),
@@ -52,6 +57,20 @@ const faultWithProse = {
   source_title: "GS10 Drive User Manual",
   source_publication: "GS10_UMW",
   source_revision: "Rev C",
+  structured_facts: {
+    trip_threshold_pct: 200,
+    reset_mode: "manual",
+    body: "NESTED VERBATIM OEM PROSE MUST NOT LEAK",
+    verbatimExcerpt: "NESTED CAMEL EXCERPT MUST NOT LEAK",
+    file_path: "/Users/operator/manuals/gs10.pdf",
+    leaked_host_value: "/private/tmp/internal/gs10.pdf",
+    leaked_win_path: "C:\\oem\\manuals\\gs10.pdf",
+    nested: {
+      voltage_v: 480,
+      prose: "DEEP PROSE MUST NOT LEAK",
+      source_path: "file:///opt/mira/packs/gs10.db",
+    },
+  },
 };
 
 const expectedCleanFault = {
@@ -70,11 +89,22 @@ const expectedCleanFault = {
   source_title: "GS10 Drive User Manual",
   source_publication: "GS10_UMW",
   source_revision: "Rev C",
+  structured_facts: {
+    trip_threshold_pct: 200,
+    reset_mode: "manual",
+    nested: {
+      voltage_v: 480,
+    },
+  },
 };
 
-function mcpRequest(body: unknown, key: string | null = KEY_A): NextRequest {
+function mcpRequest(
+  body: unknown,
+  key: string | null = KEY_A,
+  url = "https://app.factorylm.com/api/v1/mcp/",
+): NextRequest {
   const payload = typeof body === "string" ? body : JSON.stringify(body);
-  return new NextRequest("https://app.factorylm.com/api/v1/mcp", {
+  return new NextRequest(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -84,8 +114,12 @@ function mcpRequest(body: unknown, key: string | null = KEY_A): NextRequest {
   });
 }
 
-function callMcp(body: unknown, key: string | null = KEY_A): Promise<Response> {
-  return postMcp(mcpRequest(body, key));
+function callMcp(
+  body: unknown,
+  key: string | null = KEY_A,
+  url = "https://app.factorylm.com/api/v1/mcp/",
+): Promise<Response> {
+  return postMcp(mcpRequest(body, key, url));
 }
 
 function faultsGet(params: Record<string, string>, key: string): NextRequest {
@@ -121,7 +155,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
+describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp/)", () => {
   it("returns 405 Method Not Allowed with Allow: POST on GET and DELETE", async () => {
     const getRes = getMcp();
     expect(getRes.status).toBe(405);
@@ -269,10 +303,17 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
     expect(body.result.content).toEqual([
       { type: "text", text: JSON.stringify(expectedPayload) },
     ]);
-    // Verify clean-room projection stripped unlicensed prose fields
+    // Verify clean-room projection stripped unlicensed prose fields and host paths
     const rawText = JSON.stringify(body);
     expect(rawText).not.toContain("CONFIDENTIAL VERBATIM OEM PROSE");
     expect(rawText).not.toContain("UNLICENSED EXCERPT");
+    expect(rawText).not.toContain("NESTED VERBATIM OEM PROSE");
+    expect(rawText).not.toContain("NESTED CAMEL EXCERPT");
+    expect(rawText).not.toContain("DEEP PROSE");
+    expect(rawText).not.toContain("/Users/operator");
+    expect(rawText).not.toContain("/private/tmp/internal");
+    expect(rawText).not.toContain("C:\\\\oem");
+    expect(rawText).not.toContain("file:///opt/mira");
 
     expect(itemLookup).toHaveBeenCalledWith(
       TENANT_A,
@@ -369,19 +410,131 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
     expect(body.result.structuredContent.items).toHaveLength(1);
     expect(body.result.structuredContent.items[0].source).not.toHaveProperty("body");
     expect(body.result.structuredContent.items[0].target).not.toHaveProperty("excerpt");
+    expect(body.result.structuredContent.items[0].source.structured_facts).toEqual(
+      expectedCleanFault.structured_facts,
+    );
+    expect(body.result.structuredContent.items[0].target.structured_facts).toEqual(
+      expectedCleanFault.structured_facts,
+    );
+    const rawCrosswalk = JSON.stringify(body);
+    expect(rawCrosswalk).not.toContain("/Users/operator");
+    expect(rawCrosswalk).not.toContain("NESTED VERBATIM OEM PROSE");
     expect(JSON.parse(body.result.content[0].text)).toEqual(body.result.structuredContent);
 
     expect(crosswalkLookup).toHaveBeenCalledWith(
       TENANT_A,
       {
         concept: undefined,
-        q: "OC",
+        q: undefined,
+        code: "OC",
         fromSeries: "GS10",
         toSeries: "GS20",
         limit: 10,
       },
       expect.any(AbortSignal),
     );
+  });
+
+  it("preserves WS2 code filter parity on swap_equipment_crosswalk (standalone, with concept, and with query)", async () => {
+    // 1. Standalone code filter (multi-code crosswalk lookup without q/concept)
+    const codeOnlyRes = await callMcp({
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: {
+        name: "swap_equipment_crosswalk",
+        arguments: {
+          code: "oPL2",
+          from_series: "IMPULSE G+ Mini",
+          to_series: "GS20",
+        },
+      },
+    });
+    expect(codeOnlyRes.status).toBe(200);
+    expect(crosswalkLookup).toHaveBeenLastCalledWith(
+      TENANT_A,
+      {
+        concept: undefined,
+        q: undefined,
+        code: "oPL2",
+        fromSeries: "IMPULSE G+ Mini",
+        toSeries: "GS20",
+        limit: 10,
+      },
+      expect.any(AbortSignal),
+    );
+
+    // 2. Combined concept + code filter (code must NOT be dropped when concept is supplied)
+    const conceptAndCodeRes = await callMcp({
+      jsonrpc: "2.0",
+      id: 14,
+      method: "tools/call",
+      params: {
+        name: "swap_equipment_crosswalk",
+        arguments: {
+          concept: "fault:overcurrent",
+          code: "oPL2",
+          from_series: "IMPULSE G+ Mini",
+          to_series: "GS20",
+        },
+      },
+    });
+    expect(conceptAndCodeRes.status).toBe(200);
+    expect(crosswalkLookup).toHaveBeenLastCalledWith(
+      TENANT_A,
+      {
+        concept: "fault:overcurrent",
+        q: undefined,
+        code: "oPL2",
+        fromSeries: "IMPULSE G+ Mini",
+        toSeries: "GS20",
+        limit: 10,
+      },
+      expect.any(AbortSignal),
+    );
+
+    // 3. Combined query + code filter (code must NOT be shadowed by query)
+    const queryAndCodeRes = await callMcp({
+      jsonrpc: "2.0",
+      id: 15,
+      method: "tools/call",
+      params: {
+        name: "swap_equipment_crosswalk",
+        arguments: {
+          query: "overcurrent",
+          code: "oPL2",
+        },
+      },
+    });
+    expect(queryAndCodeRes.status).toBe(200);
+    expect(crosswalkLookup).toHaveBeenLastCalledWith(
+      TENANT_A,
+      {
+        concept: undefined,
+        q: "overcurrent",
+        code: "oPL2",
+        fromSeries: undefined,
+        toSeries: undefined,
+        limit: 10,
+      },
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("defaults missing structured_facts to {} and strips prose/host paths in sanitizePartnerItem", () => {
+    const missingFacts = sanitizePartnerItem({
+      ...expectedCleanFault,
+      structured_facts: undefined as unknown as Record<string, unknown>,
+    });
+    expect(missingFacts.structured_facts).toEqual({});
+
+    const cleaned = sanitizePartnerItem(
+      faultWithProse as unknown as Parameters<typeof sanitizePartnerItem>[0],
+    );
+    expect(cleaned).toEqual(expectedCleanFault);
+    expect(cleaned).not.toHaveProperty("body");
+    expect(cleaned).not.toHaveProperty("excerpt");
+    expect(cleaned).not.toHaveProperty("source_file");
   });
 
   it("blocks unsafe requests FIRST with deterministic status='safety_stop' and ZERO DB lookups", async () => {
@@ -574,7 +727,7 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
 
     // Also fast-reject via Content-Length header
     const declaredTooBig = await postMcp(
-      new NextRequest("https://app.factorylm.com/api/v1/mcp", {
+      new NextRequest("https://app.factorylm.com/api/v1/mcp/", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -800,10 +953,56 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp)", () => {
     expect(raw).not.toContain(digest);
   });
 
-  it("exempts /api/v1/mcp from Hub session middleware while keeping sub-paths protected", () => {
+  it("exempts /api/v1/mcp and /api/v1/mcp/ from Hub session middleware while keeping sub-paths protected", () => {
     expect(unstable_doesMiddlewareMatch({ config, url: "/api/v1/mcp" })).toBe(false);
     expect(unstable_doesMiddlewareMatch({ config, url: "/api/v1/mcp/" })).toBe(false);
     expect(unstable_doesMiddlewareMatch({ config, url: "/api/v1/mcp/admin" })).toBe(true);
     expect(unstable_doesMiddlewareMatch({ config, url: "/api/v1/mcp-debug" })).toBe(true);
+  });
+
+  it("serves BOTH canonical /api/v1/mcp/ and trailing-slash-free /api/v1/mcp without 308 redirect surprises", async () => {
+    // 1. Route handler succeeds identically on both URLs
+    for (const url of [
+      "https://app.factorylm.com/api/v1/mcp/",
+      "https://app.factorylm.com/api/v1/mcp",
+    ]) {
+      const res = await callMcp({ jsonrpc: "2.0", id: url, method: "ping" }, KEY_A, url);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ jsonrpc: "2.0", id: url, result: {} });
+    }
+
+    // 2. Next.js config keeps trailingSlash: true canonical while exempting Partner API v1
+    //    from the automatic 308 trailing-slash redirect (so POST /api/v1/mcp never hits 308)
+    expect(nextConfig.trailingSlash).toBe(true);
+    expect(nextConfig.skipTrailingSlashRedirect).toBe(true);
+
+    const basePath = nextConfig.basePath ?? "";
+    const loaded = await loadCustomRoutes({
+      ...nextConfig,
+      basePath,
+      experimental: nextConfig.experimental ?? {},
+    } as Parameters<typeof loadCustomRoutes>[0]);
+    const matchers = loaded.redirects.map((rule) => ({
+      rule,
+      match: getPathMatch(rule.source, { strict: true, removeUnnamedParams: true }),
+    }));
+    const findRedirect = (pathname: string) =>
+      matchers.find((entry) => Boolean(entry.match(pathname)))?.rule;
+
+    // External Partner API v1 routes (both canonical trailing-slash and bare forms) never 308
+    for (const endpoint of ["mcp", "faults", "specs", "crosswalk"]) {
+      expect(findRedirect(`${basePath}/api/v1/${endpoint}`)).toBeUndefined();
+      expect(findRedirect(`${basePath}/api/v1/${endpoint}/`)).toBeUndefined();
+    }
+
+    // Other Hub routes keep canonical trailing-slash 308 normalization intact
+    expect(findRedirect(`${basePath}/feed`)?.permanent).toBe(true);
+    expect(findRedirect(`${basePath}/api/assets`)?.permanent).toBe(true);
+    expect(findRedirect(`${basePath}/api/v1/mcp/admin`)?.permanent).toBe(true);
+    expect(findRedirect(`${basePath}/api/v1/mcp-extra`)?.permanent).toBe(true);
+    expect(findRedirect(`${basePath}/feed/`)).toBeUndefined();
+    expect(findRedirect(`${basePath}/assets/bundle.js/`)?.destination).toBe(
+      `${basePath}/:file`,
+    );
   });
 });

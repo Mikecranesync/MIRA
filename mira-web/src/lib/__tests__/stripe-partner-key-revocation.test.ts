@@ -400,7 +400,7 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     expect(dbState.apiKeys).toHaveLength(2);
     expect(dbState.partnerSubs).toHaveLength(2);
     expect(dbState.partnerSubs[0].api_key_id).toBe(dbState.apiKeys[0].id);
-    expect(sentEmails[0].text).toContain("/api/v1/mcp");
+    expect(sentEmails[0].text).toContain("/api/v1/mcp/");
 
     const tenantA = deterministicSessionTenantId(sessionA.id);
     const tenantB = deterministicSessionTenantId(sessionB.id);

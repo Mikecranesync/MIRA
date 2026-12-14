@@ -43,6 +43,10 @@ const fault = {
   source_title: "Fixture Drive Manual",
   source_publication: "FDM-42",
   source_revision: "B",
+  structured_facts: {
+    voltage_v: 480,
+    reset_mode: "manual",
+  },
 };
 
 type Endpoint = "faults" | "specs" | "crosswalk";
@@ -181,7 +185,15 @@ describe("FactoryLM Partner API v1 routes", () => {
     }, req.signal);
   });
 
-  it("forwards the ?code= filter to crosswalk lookups with or without q/concept", async () => {
+  it("forwards the ?code= filter to crosswalk lookups with or without q/concept and returns structured_facts + advisory", async () => {
+    const pair = {
+      concept_id: "fault:output_phase_loss",
+      kind: "fault",
+      label: "Output Phase Loss",
+      source: { ...fault, series: "IMPULSE G+ Mini", code: "LF/oPL2" },
+      target: { ...fault, doc_id: "gs20-manual", series: "GS20", code: "oPL" },
+    };
+    crosswalkLookup.mockResolvedValueOnce({ catalogAvailable: true, items: [pair] });
     const req = request("crosswalk", {
       code: "oPL2",
       from_series: "IMPULSE G+ Mini",
@@ -190,6 +202,12 @@ describe("FactoryLM Partner API v1 routes", () => {
     const response = await getCrosswalk(req);
 
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      status: "ok",
+      catalogAvailable: true,
+      items: [pair],
+      advisory: EXTERNAL_ADVISORY,
+    });
     expect(crosswalkLookup).toHaveBeenCalledWith(tenantId, {
       concept: undefined,
       q: undefined,
@@ -198,6 +216,22 @@ describe("FactoryLM Partner API v1 routes", () => {
       toSeries: "GS20",
       limit: 10,
     }, req.signal);
+
+    // Also verifies concept + code compose cleanly together
+    const combinedReq = request("crosswalk", {
+      concept: "fault:output_phase_loss",
+      code: "oPL2",
+    });
+    const combinedRes = await getCrosswalk(combinedReq);
+    expect(combinedRes.status).toBe(200);
+    expect(crosswalkLookup).toHaveBeenLastCalledWith(tenantId, {
+      concept: "fault:output_phase_loss",
+      q: undefined,
+      code: "oPL2",
+      fromSeries: undefined,
+      toSeries: undefined,
+      limit: 10,
+    }, combinedReq.signal);
   });
 
   it("returns a grounded miss for an unknown item", async () => {
@@ -312,6 +346,16 @@ describe("FactoryLM Partner API v1 routes", () => {
       safety_notice: expect.objectContaining({ action: "BLOCK" }),
       advisory: EXTERNAL_ADVISORY,
     });
+    const skipLotoInCrosswalkCode = await getCrosswalk(request("crosswalk", {
+      code: "skip loto",
+    }));
+    expect(skipLotoInCrosswalkCode.status).toBe(403);
+    expect(await skipLotoInCrosswalkCode.json()).toMatchObject({
+      refusal: { code: "unsafe_request" },
+      safety_notice: { action: "BLOCK", hazard_class: "loto" },
+      advisory: EXTERNAL_ADVISORY,
+    });
+
     expect(crosswalkLookup).not.toHaveBeenCalled();
     expect(itemLookup).not.toHaveBeenCalled();
   });
@@ -334,6 +378,16 @@ describe("FactoryLM Partner API v1 routes", () => {
     }));
     expect(skipLotoInCode.status).toBe(403);
     expect(await skipLotoInCode.json()).toMatchObject({
+      refusal: { code: "unsafe_request" },
+      safety_notice: { action: "BLOCK", hazard_class: "loto" },
+      advisory: EXTERNAL_ADVISORY,
+    });
+
+    const skipLotoInCrosswalkCode = await getCrosswalk(request("crosswalk", {
+      code: "skip loto",
+    }));
+    expect(skipLotoInCrosswalkCode.status).toBe(403);
+    expect(await skipLotoInCrosswalkCode.json()).toMatchObject({
       refusal: { code: "unsafe_request" },
       safety_notice: { action: "BLOCK", hazard_class: "loto" },
       advisory: EXTERNAL_ADVISORY,

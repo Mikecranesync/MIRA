@@ -2,14 +2,14 @@
 
 Connect AI assistants, industrial diagnostic tools, and external CMMS integrations to FactoryLM's read-only OEM fault, specification, and cross-vendor crosswalk catalog over HTTPS.
 
-> **OpenAPI 3.1 Specification:** [factorylm-partner-api-v1.openapi.yaml](./factorylm-partner-api-v1.openapi.yaml) (covers strictly the shipped `/api/v1/faults`, `/api/v1/specs`, `/api/v1/crosswalk`, and `/api/v1/mcp` endpoints).
+> **OpenAPI 3.1 Specification:** [factorylm-partner-api-v1.openapi.yaml](./factorylm-partner-api-v1.openapi.yaml) (covers strictly the shipped `/api/v1/faults`, `/api/v1/specs`, `/api/v1/crosswalk`, and `/api/v1/mcp/` endpoints).
 
 ---
 
 ## Verified Capabilities & Architecture Scope
 
 - **Base URL:** `https://app.factorylm.com` (set `FACTORYLM_BASE_URL` without a trailing slash).
-- **Read-only clean-room catalog:** All `/api/v1/*` REST and MCP responses return structured equipment metadata and verifiable citations only (`doc_id`, `manufacturer`, `series`, `kind`, `code`, `title`, `pdf_page`, `printed_page`, `pdf_sha256`, `provenance_tier`, `trust_tier`, `source_url`, `source_title`, `source_publication`, `source_revision`). Verbatim OEM manual prose (`body`, `excerpt`) is omitted by construction.
+- **Read-only clean-room catalog:** All `/api/v1/*` REST and MCP responses return structured equipment metadata, verifiable citations, and clean-room `structured_facts` only (`doc_id`, `manufacturer`, `series`, `kind`, `code`, `title`, `pdf_page`, `printed_page`, `pdf_sha256`, `provenance_tier`, `trust_tier`, `source_url`, `source_title`, `source_publication`, `source_revision`, `structured_facts`). Verbatim OEM manual prose (`body`, `excerpt`) and host filesystem paths are stripped by construction.
 - **Extraction-bound provenance:** Only owner-approved public OEM packs (`oem_pack_approvals` with matching `pdf_sha256` and `extraction_sha256`) are eligible for external retrieval. Catalog pack coverage expands only as packs complete provenance and legal review; query results return `status: "not_found"` with `items: []` when a model or code is not in the approved catalog rather than guessing.
 - **Deterministic safety guard first:** Every REST lookup and MCP `tools/call` runs `mira-safety-guard` (OSHA 1910.147 LOTO, NFPA 70E energized-work, and fuel-gas rules) **before** querying the database:
   - `BLOCK` requests never query the catalog (`HTTP 403` with `refusal.code: "unsafe_request"` on REST; `status: "safety_stop"` on MCP).
@@ -25,7 +25,7 @@ Connect AI assistants, industrial diagnostic tools, and external CMMS integratio
 - **Self-serve trial keys:** Signed-in Hub workspaces can mint up to 3 `trial-50-per-day` keys via `POST /api/partner-keys`, list metadata via `GET /api/partner-keys`, and revoke a key via `DELETE /api/partner-keys?id=<uuid>`.
 - **Paid API subscription keys:** Completing Stripe checkout for the Fault & Parts API plan mints a tenant-scoped `founding-api-499` key, binds it to the Stripe subscription, and emails the plaintext key once.
 - **Automatic revocation:** When a Stripe subscription is deleted (`customer.subscription.deleted`) or enters a terminal non-payment state (`canceled`, `unpaid`, `incomplete_expired`), all active keys for that subscription's tenant are automatically and idempotently disabled (`enabled = false`), returning `HTTP 401` immediately without affecting other tenants.
-- **Rate limits & daily quotas** (shared across `/api/v1/faults`, `/api/v1/specs`, `/api/v1/crosswalk`, and `/api/v1/mcp`, partitioned by tenant + key):
+- **Rate limits & daily quotas** (shared across `/api/v1/faults`, `/api/v1/specs`, `/api/v1/crosswalk`, and `/api/v1/mcp/`, partitioned by tenant + key):
   - **Burst limit:** `60 requests / 60 seconds` (`X-RateLimit-Limit`, `X-RateLimit-Remaining`).
   - **Daily quota:** `50 requests / 24 hours` for `trial-50-per-day` keys; `1,000 requests / 24 hours` for `founding-api-499` keys (`X-RateLimit-Daily-Limit`, `X-RateLimit-Daily-Remaining`).
   - Exceeding either limit returns `HTTP 429` (`rate_limited` or `daily_quota_exceeded`) with a `Retry-After` header in seconds.
@@ -53,7 +53,7 @@ curl -sS --get "${FACTORYLM_BASE_URL}/api/v1/specs" \
   --data-urlencode "q=acceleration time" \
   --data-urlencode "limit=5"
 
-# Cross-vendor Rosetta Stone crosswalk
+# Cross-vendor Rosetta Stone crosswalk (by concept, query, or exact/multi-code ?code=)
 curl -sS --get "${FACTORYLM_BASE_URL}/api/v1/crosswalk" \
   -H "Authorization: Bearer ${FACTORYLM_API_KEY}" \
   --data-urlencode "concept=fault:overcurrent" \
@@ -107,11 +107,11 @@ console.log(body.status, body.items.length, body.advisory);
 
 ---
 
-## Hosted Read-Only MCP Quickstart (`POST /api/v1/mcp`)
+## Hosted Read-Only MCP Quickstart (`POST /api/v1/mcp/`)
 
 FactoryLM exposes a stateless **Streamable-HTTP JSON-RPC 2.0 MCP server** at `POST https://app.factorylm.com/api/v1/mcp/` (`protocolVersion: "2025-03-26"`, `serverInfo.name: "factorylm-knowledge-mcp"`).
 
-- **Trailing-slash note:** The Hub runs with Next.js `trailingSlash: true`. `/api/v1/mcp` and `/api/v1/mcp/` both bypass session middleware, but strict HTTP clients that do not preserve `POST` bodies across `308` redirects should target `https://app.factorylm.com/api/v1/mcp/` directly.
+- **Trailing-slash behavior:** The canonical MCP endpoint is `https://app.factorylm.com/api/v1/mcp/` (matching Hub `trailingSlash: true`). Both `/api/v1/mcp/` and `/api/v1/mcp` bypass session middleware AND are served directly without a `308` redirect (`skipTrailingSlashRedirect: true` exemption in `next.config.ts`), so external MCP clients that omit the trailing slash will not hit a POST-to-GET redirect surprise. Always prefer the canonical `/api/v1/mcp/` URL in new configs.
 - **Metering & body limits:** Every authenticated `POST` to `/api/v1/mcp/` — including handshake/discovery calls (`initialize`, `notifications/initialized`, `ping`, `tools/list`) as well as `tools/call` — counts toward the shared per-tenant burst (`60/min`) and daily (`50/day` trial or `1,000/day` paid) quota. Request bodies are bounded at **64 KiB** (`HTTP 413 Payload Too Large` if exceeded).
 - **Unsupported HTTP methods:** `GET`, `DELETE`, `PUT`, and `PATCH` return `HTTP 405 Method Not Allowed` with `Allow: POST` (unauthenticated).
 
@@ -121,9 +121,9 @@ Every tool carries MCP annotations `readOnlyHint: true`, `destructiveHint: false
 
 | Tool | Purpose | Key Arguments |
 |---|---|---|
-| `lookup_oem_fault` | Cite-verified OEM fault codes & titles | `query` (required), `manufacturer`, `series` / `model`, `code`, `limit` (1–25) |
-| `lookup_oem_spec` | Cite-verified OEM specs, parameters & safety cautions | `query` (required), `manufacturer`, `series` / `model`, `code`, `limit` (1–25) |
-| `swap_equipment_crosswalk` | Cross-vendor fault & parameter Rosetta Stone crosswalk | `concept`, `query` / `code`, `from_series` / `source_model`, `to_series` / `target_model`, `limit` (1–25) |
+| `lookup_oem_fault` | Cite-verified OEM fault codes, titles & `structured_facts` | `query` (required), `manufacturer`, `series` / `model`, `code`, `limit` (1–25) |
+| `lookup_oem_spec` | Cite-verified OEM specs, parameters, safety cautions & `structured_facts` | `query` (required), `manufacturer`, `series` / `model`, `code`, `limit` (1–25) |
+| `swap_equipment_crosswalk` | Cross-vendor fault & parameter Rosetta Stone crosswalk with `structured_facts` | `concept`, `query`, `code` (exact/multi-code filter, standalone or combined), `from_series` / `source_model`, `to_series` / `target_model`, `limit` (1–25) |
 
 Every `tools/call` response returns **both** `content: [{ type: "text", text: JSON.stringify(payload) }]` and `structuredContent: payload`.
 
@@ -131,7 +131,7 @@ Every `tools/call` response returns **both** `content: [{ type: "text", text: JS
 
 ```bash
 # 1. Initialize handshake
-curl -sS -X POST "${FACTORYLM_BASE_URL}/api/v1/mcp" \
+curl -sS -X POST "${FACTORYLM_BASE_URL}/api/v1/mcp/" \
   -H "Authorization: Bearer ${FACTORYLM_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
@@ -145,13 +145,13 @@ curl -sS -X POST "${FACTORYLM_BASE_URL}/api/v1/mcp" \
   }'
 
 # 2. List available read-only tools
-curl -sS -X POST "${FACTORYLM_BASE_URL}/api/v1/mcp" \
+curl -sS -X POST "${FACTORYLM_BASE_URL}/api/v1/mcp/" \
   -H "Authorization: Bearer ${FACTORYLM_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }'
 
 # 3. Call lookup_oem_fault
-curl -sS -X POST "${FACTORYLM_BASE_URL}/api/v1/mcp" \
+curl -sS -X POST "${FACTORYLM_BASE_URL}/api/v1/mcp/" \
   -H "Authorization: Bearer ${FACTORYLM_API_KEY}" \
   -H "Content-Type: application/json" \
   -d '{
@@ -177,7 +177,7 @@ Claude Desktop supports remote Streamable-HTTP MCP servers via `mcp-remote` (or 
       "args": [
         "-y",
         "mcp-remote",
-        "https://app.factorylm.com/api/v1/mcp",
+        "https://app.factorylm.com/api/v1/mcp/",
         "--header",
         "Authorization: Bearer ${FACTORYLM_API_KEY}"
       ],
@@ -195,7 +195,7 @@ Claude Desktop supports remote Streamable-HTTP MCP servers via `mcp-remote` (or 
 {
   "mcpServers": {
     "factorylm-knowledge": {
-      "url": "https://app.factorylm.com/api/v1/mcp",
+      "url": "https://app.factorylm.com/api/v1/mcp/",
       "headers": {
         "Authorization": "Bearer ${env:FACTORYLM_API_KEY}"
       }
@@ -217,7 +217,7 @@ const response = await client.responses.create({
     {
       type: "mcp",
       server_label: "factorylm-knowledge",
-      server_url: "https://app.factorylm.com/api/v1/mcp",
+      server_url: "https://app.factorylm.com/api/v1/mcp/",
       headers: {
         Authorization: `Bearer ${process.env.FACTORYLM_API_KEY}`,
       },
@@ -243,7 +243,7 @@ For air-gapped or offline bench workflows backed by an approved offline SQLite p
 
 ## Legal, Attribution & Industrial Safety Notice
 
-Every `/api/v1/*` and `/api/v1/mcp` response returns the following canonical `advisory`:
+Every `/api/v1/*` and `/api/v1/mcp/` response returns the following canonical `advisory`:
 
 > Structured technical facts extracted from public OEM documentation for interoperability; FactoryLM is not affiliated with or endorsed by the OEM. Confirm the exact equipment model and manual revision before acting, and follow your site lockout/tagout (LOTO) and zero-energy verification procedure.
 

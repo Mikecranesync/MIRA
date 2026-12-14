@@ -4,6 +4,7 @@ import {
   type PartnerCrosswalkPair,
   type PartnerItem,
 } from "@/lib/partner-api/catalog";
+import { sanitizeCleanRoomFacts } from "@/lib/partner-api/equipment-identity";
 import {
   authenticateAndMeterPartnerRequest,
   DEFAULT_RESULT_LIMIT,
@@ -54,7 +55,7 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "lookup_oem_fault",
     description:
-      "Look up cite-verified OEM fault codes and titles (read-only, clean-room). Runs deterministic industrial safety screening (OSHA 1910.147 / NFPA 70E / fuel-gas) before querying the approved OEM catalog. Returns structured equipment citations (doc_id, code, title, pdf_page, printed_page, pdf_sha256, source_url) without verbatim OEM prose.",
+      "Look up cite-verified OEM fault codes, titles, and clean-room structured_facts (read-only, clean-room). Runs deterministic industrial safety screening (OSHA 1910.147 / NFPA 70E / fuel-gas) before querying the approved OEM catalog. Returns structured equipment citations (doc_id, code, title, pdf_page, printed_page, pdf_sha256, source_url, structured_facts) without verbatim OEM prose.",
     inputSchema: {
       type: "object",
       properties: {
@@ -68,11 +69,11 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         manufacturer: {
           type: "string",
-          description: "Optional exact OEM manufacturer filter.",
+          description: "Optional OEM manufacturer filter (canonical aliases supported).",
         },
         series: {
           type: "string",
-          description: "Optional exact equipment series filter.",
+          description: "Optional equipment series/model filter (canonical aliases and ranges supported).",
         },
         model: {
           type: "string",
@@ -103,7 +104,7 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "lookup_oem_spec",
     description:
-      "Look up cite-verified OEM technical specifications, commissioning parameters, and safety cautions (read-only, clean-room). Runs deterministic safety screening first, then returns structured citations (doc_id, code, title, pdf_page, printed_page, pdf_sha256, source_url) without verbatim OEM prose.",
+      "Look up cite-verified OEM technical specifications, commissioning parameters, safety cautions, and clean-room structured_facts (read-only, clean-room). Runs deterministic safety screening first, then returns structured citations (doc_id, code, title, pdf_page, printed_page, pdf_sha256, source_url, structured_facts) without verbatim OEM prose.",
     inputSchema: {
       type: "object",
       properties: {
@@ -117,11 +118,11 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         manufacturer: {
           type: "string",
-          description: "Optional exact OEM manufacturer filter.",
+          description: "Optional OEM manufacturer filter (canonical aliases supported).",
         },
         series: {
           type: "string",
-          description: "Optional exact equipment series filter.",
+          description: "Optional equipment series/model filter (canonical aliases and ranges supported).",
         },
         model: {
           type: "string",
@@ -152,7 +153,7 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "swap_equipment_crosswalk",
     description:
-      "Translate equivalent fault codes and commissioning parameters between two OEM equipment series (read-only, clean-room). Uses canonical Rosetta Stone concepts and cites verified OEM manuals on both source and target sides without verbatim OEM prose.",
+      "Translate equivalent fault codes and commissioning parameters between two OEM equipment series (read-only, clean-room). Uses canonical Rosetta Stone concepts and cites verified OEM manuals plus clean-room structured_facts on both source and target sides without verbatim OEM prose.",
     inputSchema: {
       type: "object",
       properties: {
@@ -170,7 +171,8 @@ export const HOSTED_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         code: {
           type: "string",
-          description: "Optional fault or parameter code (used as query if query is omitted).",
+          description:
+            "Optional exact fault or parameter code filter (matches single or multi-code comma/slash entries on either source or target; can be used alone or combined with concept/query).",
         },
         from_series: {
           type: "string",
@@ -315,9 +317,10 @@ function jsonRpcError(
 }
 
 /**
- * Clean-room projection: explicitly allowlist ONLY structured citation fields,
- * guaranteeing that unlicensed prose fields (`body`, `excerpt`, etc.) can never
- * appear in hosted MCP responses.
+ * Clean-room projection: explicitly allowlist ONLY structured citation fields
+ * plus sanitized `structured_facts`, guaranteeing that unlicensed prose fields
+ * (`body`, `excerpt`, etc.) and local host paths can never appear in hosted
+ * MCP responses.
  */
 export function sanitizePartnerItem(item: PartnerItem): PartnerItem {
   return {
@@ -336,6 +339,7 @@ export function sanitizePartnerItem(item: PartnerItem): PartnerItem {
     source_title: item.source_title,
     source_publication: item.source_publication,
     source_revision: item.source_revision,
+    structured_facts: sanitizeCleanRoomFacts(item.structured_facts),
   };
 }
 
@@ -535,16 +539,17 @@ async function executeHostedTool(
   }
 
   const concept = conceptRes.value;
-  const q = queryRes.value ?? qAliasRes.value ?? codeRes.value;
+  const q = queryRes.value ?? qAliasRes.value;
+  const code = codeRes.value;
   const fromSeries = fromRes.value ?? sourceModelRes.value;
   const toSeries = toRes.value ?? targetModelRes.value;
 
-  if (!concept && !q && !(fromSeries && toSeries)) {
+  if (!concept && !q && !code && !(fromSeries && toSeries)) {
     return {
       ok: false,
       code: JSONRPC_INVALID_PARAMS,
       message:
-        'Provide "concept", "query"/"code", or both "from_series"/"source_model" and "to_series"/"target_model".',
+        'Provide "concept", "query", "code", or both "from_series"/"source_model" and "to_series"/"target_model".',
     };
   }
 
@@ -568,7 +573,7 @@ async function executeHostedTool(
   try {
     const lookup = await lookupPartnerCrosswalk(
       tenantId,
-      { concept, q, fromSeries, toSeries, limit },
+      { concept, q, ...(code ? { code } : {}), fromSeries, toSeries, limit },
       signal,
     );
     const items = lookup.items.map(sanitizeCrosswalkPair);
@@ -601,7 +606,9 @@ async function executeHostedTool(
 }
 
 /**
- * Stateless Streamable-HTTP JSON-RPC 2.0 MCP handler for `POST /api/v1/mcp`.
+ * Stateless Streamable-HTTP JSON-RPC 2.0 MCP handler for `POST /api/v1/mcp/`
+ * (canonical under Hub `trailingSlash: true`; `POST /api/v1/mcp` is also
+ * served directly without a 308 redirect via `next.config.ts`).
  *
  * Enforces the exact same partner Bearer authentication, tenant isolation,
  * 60/min burst rate limit, and daily quota metering as `/api/v1/{faults,specs,crosswalk}`.

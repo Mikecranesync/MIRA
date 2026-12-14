@@ -244,7 +244,7 @@ function buildPartnerApiEmail(plaintextKey: string, apiBase: string): {
   const faultsUrl = `${apiBase}/api/v1/faults`;
   const specsUrl = `${apiBase}/api/v1/specs`;
   const crosswalkUrl = `${apiBase}/api/v1/crosswalk`;
-  const mcpUrl = `${apiBase}/api/v1/mcp`;
+  const mcpUrl = `${apiBase}/api/v1/mcp/`;
 
   const subject = "Your FactoryLM Fault & Parts API Key + Quickstart";
   const text = [
