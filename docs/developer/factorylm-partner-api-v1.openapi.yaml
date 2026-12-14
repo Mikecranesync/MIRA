@@ -27,7 +27,8 @@ paths:
       summary: Look up cite-verified OEM fault codes
       description: >
         Searches owner-approved OEM fault entries (`kind = fault`) using full-text
-        search and exact code matching. Runs `mira-safety-guard` prior to DB query.
+        search and exact code matching. Requires at least one of `q` or `code`.
+        Runs `mira-safety-guard` prior to DB query.
       parameters:
         - $ref: "#/components/parameters/QueryParam"
         - $ref: "#/components/parameters/ManufacturerParam"
@@ -69,7 +70,8 @@ paths:
       summary: Look up cite-verified OEM specifications, parameters, and safety cautions
       description: >
         Searches owner-approved OEM specification, parameter, and safety caution
-        entries (`kind IN (spec, parameter, safety_caution)`).
+        entries (`kind IN (spec, parameter, safety_caution)`). Requires at least
+        one of `q` or `code`.
       parameters:
         - $ref: "#/components/parameters/QueryParam"
         - $ref: "#/components/parameters/ManufacturerParam"
@@ -295,8 +297,8 @@ components:
     QueryParam:
       name: q
       in: query
-      required: true
-      description: Non-empty search query (fault symptom, code, parameter, or specification keyword).
+      required: false
+      description: Search query (fault symptom, code, parameter, or specification keyword). Required unless `code` is provided.
       schema:
         type: string
         minLength: 1
@@ -321,7 +323,7 @@ components:
       name: code
       in: query
       required: false
-      description: Exact fault or parameter code filter (on `/api/v1/crosswalk`, matches single or comma/slash-separated multi-code entries on source or target and may be used alone or combined with `concept`/`q`).
+      description: Exact fault or parameter code filter (may be used alone without `q` or combined with `q`/`concept`; on `/api/v1/crosswalk`, matches single or comma/slash-separated multi-code entries on source or target).
       schema:
         type: string
         maxLength: 256

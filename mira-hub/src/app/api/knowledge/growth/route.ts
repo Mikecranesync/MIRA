@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -17,6 +18,9 @@ export async function GET() {
   if (ctx instanceof NextResponse) return ctx;
 
   try {
+    const revoked = await loadRevokedOemSources(pool);
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", 1);
+
     // Daily counts for the last 30 days. Cumulative = total prior to that day
     // (snapshots before the 30-day window) plus the running sum within the
     // window — keeps the chart truthful without scanning the entire table.
@@ -25,15 +29,21 @@ export async function GET() {
         `SELECT
            DATE(created_at AT TIME ZONE 'UTC') AS day,
            COUNT(*)::bigint AS count
-         FROM knowledge_entries
-         WHERE created_at > NOW() - INTERVAL '30 days'
+         FROM knowledge_entries ke
+         WHERE ke.is_private = false
+           AND created_at > NOW() - INTERVAL '30 days'
+           AND ${revokedFilter.clause}
          GROUP BY 1
          ORDER BY 1 ASC`,
+        revokedFilter.params,
       ),
       pool.query(
         `SELECT COUNT(*)::bigint AS prior_count
-           FROM knowledge_entries
-          WHERE created_at <= NOW() - INTERVAL '30 days'`,
+           FROM knowledge_entries ke
+          WHERE ke.is_private = false
+            AND created_at <= NOW() - INTERVAL '30 days'
+            AND ${revokedFilter.clause}`,
+        revokedFilter.params,
       ),
     ]);
 

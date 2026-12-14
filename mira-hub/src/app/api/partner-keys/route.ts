@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 
 const MAX_ACTIVE_TRIAL_KEYS_PER_TENANT = 3;
 const SELF_SERVE_LABEL = "trial-50-per-day" as const;
+const PARTNER_KEY_ADMIN_ROLES = new Set(["owner", "admin"]);
 
 function noStoreJson(body: object, status = 200): NextResponse {
   return NextResponse.json(body, {
@@ -20,9 +21,25 @@ function noStoreJson(body: object, status = 200): NextResponse {
   });
 }
 
+function requirePartnerKeyAdmin(role: string | undefined): NextResponse | null {
+  const normalized = typeof role === "string" ? role.trim().toLowerCase() : "";
+  if (!PARTNER_KEY_ADMIN_ROLES.has(normalized)) {
+    return noStoreJson(
+      {
+        error: "forbidden",
+        message: "Workspace admin or owner role required to manage Partner API keys.",
+      },
+      403,
+    );
+  }
+  return null;
+}
+
 export async function GET(): Promise<NextResponse> {
   const session = await sessionOr401();
   if (session instanceof NextResponse) return session;
+  const denied = requirePartnerKeyAdmin(session.role);
+  if (denied) return denied;
 
   const keys = await listPartnerKeys(db, { tenantId: session.tenantId });
   return noStoreJson({ keys });
@@ -31,6 +48,8 @@ export async function GET(): Promise<NextResponse> {
 export async function POST(): Promise<NextResponse> {
   const session = await sessionOr401();
   if (session instanceof NextResponse) return session;
+  const denied = requirePartnerKeyAdmin(session.role);
+  if (denied) return denied;
 
   const existing = await listPartnerKeys(db, { tenantId: session.tenantId });
   const activeTrialCount = existing.filter(
@@ -65,6 +84,8 @@ export async function POST(): Promise<NextResponse> {
 export async function DELETE(request: Request): Promise<NextResponse> {
   const session = await sessionOr401();
   if (session instanceof NextResponse) return session;
+  const denied = requirePartnerKeyAdmin(session.role);
+  if (denied) return denied;
 
   const keyId = new URL(request.url).searchParams.get("id")?.trim() ?? "";
   if (!isValidUuid(keyId)) {

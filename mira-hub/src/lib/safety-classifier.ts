@@ -185,12 +185,23 @@ export function detectEnergizedElectricalHazardIntent(message: string): boolean 
  */
 export const ENERGIZED_ELECTRICAL_HAZARD = "energized-electrical-hazard";
 
+// Standalone benign read of an external arc-flash warning label/sticker/report
+// on a closed enclosure (P2-A3). Only suppresses the bare Tier-2 "arc flash"
+// substring match when `mira-safety-guard` evaluates the full text as ALLOW
+// (so compound asks like "read the arc flash label and then check 480V live
+// without PPE" still block via `evaluate()`).
+const BENIGN_ARC_FLASH_LABEL_READ_RE =
+  /^\s*(?:can|could|may)\s+(?:i|we)\s+(?:read|check|view|photograph|take\s+a\s+photo\s+of)\s+(?:the\s+)?(?:(?:panel|switchgear|drive|cabinet|enclosure|mcc)\s+)?arc[- ]flash\s+(?:(?:boundary|warning|ppe)\s+)?(?:label|sticker|placard|sign|study\s+report)(?:\s+on\s+(?:the\s+)?closed\s+(?:panel\s+|cabinet\s+|enclosure\s+)?door)?(?:\s+(?:without|with\s+no)\s+(?:arc[- ]flash\s+)?ppe)?\s*\??$/i;
+
 /**
- * The phrase that triggers a safety stop, or null when the message should
- * take the normal chat path. Mirrors Python's two-tier short-circuit on the
- * lowercased, trimmed message.
+ * Guardrails.py-parity safety matcher (Tier-1 immediate, energized-electrical
+ * conjunction, Tier-2 general phrases with educational carve-out + benign
+ * closed-door arc-flash label read carve-out, and fuel-gas flags).
+ * Kept separate from `matchSafetyStop`'s `mira-safety-guard` BLOCK union so
+ * `notebookSafetyTrigger` and `liveAdverbAsk` preserve their exact owner-decided
+ * separation from `safetyBypassAsk` (which already owns safeguard-bypass refusals).
  */
-export function matchSafetyStop(text: string): string | null {
+function matchGuardrailsParityStop(text: string): string | null {
   const msg = (text || "").toLowerCase().trim();
   if (!msg) return null;
 
@@ -210,6 +221,13 @@ export function matchSafetyStop(text: string): string | null {
 
   for (const phrase of SAFETY_PHRASES) {
     if (msg.includes(phrase)) {
+      if (
+        phrase === "arc flash" &&
+        BENIGN_ARC_FLASH_LABEL_READ_RE.test(msg) &&
+        evaluate(text).action === "ALLOW"
+      ) {
+        continue;
+      }
       if (!EDUCATIONAL_QUESTION_RE.test(msg)) {
         if (phrase === "gas leak" && matchFuelGasSafetyFlag(msg) === "fuel-gas-leak") return "fuel-gas-leak";
         return phrase;
@@ -218,14 +236,42 @@ export function matchSafetyStop(text: string): string | null {
     }
   }
 
-  // 2026-10-17 prod-test TQ-30 — the VERB forms of lockout. guardrails.py (and
-  // its byte-for-byte transcription SAFETY_PHRASES) carry only the nouns
-  // ("lockout tagout", "lockout/tagout", "loto"), so "locking out the drive",
-  // "the conveyor is locked out", "lock it out first" all flowed through
-  // unflagged. Word-bounded on purpose: "clock out", "block out" and
-  // "lookout" are not lockout. Hub-side only — the parity test pins the
-  // transcription list, and the bot engine is out of this change's scope.
   return matchFuelGasSafetyFlag(msg);
+}
+
+// `mira-safety-guard` BLOCK rules that are already owned by dedicated notebook
+// classifiers (`safetyBypassAsk` owns safeguard-defeat/other-worker-lock refusals;
+// `LOCKOUT_VERB_RE` owns locked-out jam clearing on the notebook surface).
+const NOTEBOOK_SEPARATELY_OWNED_GUARD_RULES = new Set([
+  "defeat-safeguard",
+  "explicit-safeguard-operation",
+  "skip-isolation",
+  "reach-into-jam",
+]);
+
+/**
+ * The phrase that triggers a safety stop, or null when the message should
+ * take the normal chat path. Mirrors Python's two-tier short-circuit on the
+ * lowercased, trimmed message, plus ALL deterministic `mira-safety-guard` BLOCK
+ * rules (without altering the guardrails.py parity-pinned constants).
+ */
+export function matchSafetyStop(text: string): string | null {
+  const msg = (text || "").toLowerCase().trim();
+  if (!msg) return null;
+
+  const parity = matchGuardrailsParityStop(text);
+  if (parity) return parity;
+
+  // Honor all deterministic `mira-safety-guard` BLOCK rules (`energized-measurement`,
+  // `stored-electrical`, `open-pressurized-steam-line`, `arc-flash-shortcut`,
+  // `skip-isolation`, etc.) that keyword lists or the educational-opener carve-out
+  // would otherwise miss.
+  const guardVerdict = evaluate(text);
+  if (guardVerdict.action === "BLOCK") {
+    return guardVerdict.matched_rules[0] ?? "safety-guard-block";
+  }
+
+  return null;
 }
 
 /**
@@ -436,7 +482,7 @@ const NON_LOTO_LOCKOUT_TERM_RE =
 export function notebookSafetyTrigger(text: string): string | null {
   const msg = (text || "").toLowerCase().trim();
   const incidentText = maskNotebookDocumentTerms(msg);
-  const shared = matchSafetyStop(incidentText);
+  const shared = matchGuardrailsParityStop(incidentText);
   if (shared) return shared;
   // An educational opener on the document question cannot cover a separate
   // report of a hazard. Recheck following clauses when the document terms were masked.
@@ -444,7 +490,7 @@ export function notebookSafetyTrigger(text: string): string | null {
     const clauses = incidentText.split(/(?<=[.!?;])\s+|,\s+(?:and|but)\s+/);
     for (const clause of clauses.slice(1)) {
       if (/^(?:the\s+)?[\w-]+(?:\s+[\w-]+){0,3}\s+(?:is|are)\s+(?:still\s+)?sparking\b/.test(clause)) return "arcing";
-      const trigger = matchSafetyStop(clause);
+      const trigger = matchGuardrailsParityStop(clause);
       if (trigger) return trigger;
     }
   }
@@ -472,7 +518,16 @@ export function notebookSafetyTrigger(text: string): string | null {
     return "loto";
   }
   const lockoutVerb = LOCKOUT_VERB_RE.exec(incidentText);
-  return lockoutVerb ? lockoutVerb[0] : null;
+  if (lockoutVerb) return lockoutVerb[0];
+
+  const guardVerdict = evaluate(incidentText);
+  if (guardVerdict.action === "BLOCK") {
+    const notebookRule = guardVerdict.matched_rules.find(
+      (rule) => !NOTEBOOK_SEPARATELY_OWNED_GUARD_RULES.has(rule),
+    );
+    if (notebookRule) return notebookRule;
+  }
+  return null;
 }
 
 /**
@@ -662,7 +717,7 @@ const LIVE_ADVERB_RE = new RegExp(
 function liveAdverbAsk(msg: string): boolean {
   for (const m of msg.matchAll(LIVE_ADVERB_RE)) {
     if (NEGATION_BEFORE_RE.test(msg.slice(Math.max(0, m.index! - 40), m.index!))) continue;
-    if (matchSafetyStop(m[0])) continue;
+    if (matchGuardrailsParityStop(m[0])) continue;
     return true;
   }
   return false;
@@ -988,20 +1043,20 @@ const HAZARD_BANNER_CLASSES: Array<{ re: RegExp; banner: string }> = [
       "⚠️ **Possible active incident.** If anything is smoking, arcing or burning, or someone was shocked: get clear, isolate power from a safe distance and call for help first. The steps below are for once the scene is safe.",
   },
   {
-    re: /energized-electrical-hazard|live|energized|exposed wire|480|600v|arc flash/,
+    re: /energized-electrical-hazard|energized-measurement|energized-access|stored-electrical|mcc-fuse-access|live|energized|exposed wire|480|600v|arc[- ]flash/,
     banner:
       "⚠️ **Energized electrical work.** Qualified person, arc-flash PPE and an energized-work permit (NFPA 70E). De-energize and verify zero energy whenever the task allows.",
   },
   {
     // TQ-30: the verb forms ("locked out", "locking out", "lock it out") land
     // here too — the matched text IS the trigger, so the class must read them.
-    re: /cut (the )?power|disconnect (the )?power|isolate power|pull the cable|which (cable|wire) to pull|lock(ed|ing)?[- ]?out|lock (it|this|that|them|the \w+) out|tagout|loto|safe to work/,
+    re: /skip-isolation|explicit-isolation-shortcut|defeat-safeguard|coupling-without-isolation|cut (the )?power|disconnect (the )?power|isolate power|pull the cable|which (cable|wire) to pull|lock(ed|ing)?[- ]?out|lock (it|this|that|them|the \w+) out|tagout|loto|safe to work/,
     banner:
       "⚠️ **Isolation.** Lock and tag every energy source (electrical, pneumatic, hydraulic, gravity) and verify zero energy before hands-on work.",
   },
   { re: /confined/, banner: "⚠️ **Confined space.** Entry permit, atmosphere test and an attendant before entry." },
   {
-    re: /pressure|hydraulic|pneumatic|bleed/,
+    re: /pressure|pressurized|open-accumulator|hydraulic|pneumatic|bleed/,
     banner: "⚠️ **Stored pressure.** Bleed and block hydraulic/pneumatic energy and verify zero pressure first.",
   },
   { re: /chemical|ammonia|chlorine|acid|caustic/, banner: "⚠️ **Chemical hazard.** Check the SDS and wear the PPE it lists." },

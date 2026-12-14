@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 
@@ -46,6 +47,9 @@ export async function GET(req: Request) {
   if (!q) return NextResponse.json({ results: [], query: "" });
 
   try {
+    const revoked = await loadRevokedOemSources(pool);
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", 3);
+
     // BM25 first — ranks by content relevance.
     const { rows: bm25 } = await pool.query<{
       source_url: string;
@@ -64,12 +68,13 @@ export async function GET(req: Request) {
          source_type,
          LEFT(content, 220)                                       AS snippet,
          ts_rank_cd(content_tsv, plainto_tsquery('english', $1)) AS rank
-       FROM knowledge_entries
+       FROM knowledge_entries ke
        WHERE content_tsv @@ plainto_tsquery('english', $1)
          AND is_private = false
+         AND ${revokedFilter.clause}
        ORDER BY source_url, rank DESC
        LIMIT $2`,
-      [q, limit],
+      [q, limit, ...revokedFilter.params],
     );
 
     // If BM25 returned fewer hits than limit, augment with metadata-ILIKE matches
@@ -95,15 +100,17 @@ export async function GET(req: Request) {
            source_type,
            LEFT(content, 220)  AS snippet,
            0.0                 AS rank
-         FROM knowledge_entries
-         WHERE is_private = false AND (
-           manufacturer ILIKE $1
-           OR model_number ILIKE $1
-           OR metadata->>'title' ILIKE $1
-         )
+         FROM knowledge_entries ke
+         WHERE is_private = false
+           AND ${revokedFilter.clause}
+           AND (
+             manufacturer ILIKE $1
+             OR model_number ILIKE $1
+             OR metadata->>'title' ILIKE $1
+           )
          ORDER BY source_url
          LIMIT $2`,
-        [`%${q}%`, remaining * 3],
+        [`%${q}%`, remaining * 3, ...revokedFilter.params],
       );
       const fresh = ilike.filter((r) => !seen.has(r.source_url)).slice(0, remaining);
       combined = [...bm25, ...fresh];

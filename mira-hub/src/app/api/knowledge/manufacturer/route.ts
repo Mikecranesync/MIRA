@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
 import { inferEquipmentType } from "@/lib/equipment-type";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -41,7 +42,9 @@ export async function GET(req: NextRequest) {
       ? "(manufacturer IS NULL OR TRIM(manufacturer) = '')"
       : "LOWER(TRIM(COALESCE(manufacturer, ''))) = LOWER($1)";
 
-    const params: string[] = isUncategorized ? [] : [name];
+    const revoked = await loadRevokedOemSources(pool);
+    const params: unknown[] = isUncategorized ? [] : [name];
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", params.length + 1);
 
     const { rows } = await pool.query(
       `SELECT
@@ -52,13 +55,14 @@ export async function GET(req: NextRequest) {
          COUNT(*)::bigint AS chunk_count,
          MAX(created_at) AS last_indexed,
          MAX(metadata->>'title') AS title
-       FROM knowledge_entries
+       FROM knowledge_entries ke
        WHERE ${mfrFilter}
          AND is_private = false
+         AND ${revokedFilter.clause}
        GROUP BY source_url
        ORDER BY chunk_count DESC
        LIMIT 500`,
-      params,
+      [...params, ...revokedFilter.params],
     );
 
     type Doc = {

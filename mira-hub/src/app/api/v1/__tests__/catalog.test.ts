@@ -253,6 +253,28 @@ describe("partner catalog lookups", () => {
       kind: "faults", q: "OC", series: "CU240E_2", limit: 5,
     });
     expect(cuRes.items.map((item) => item.doc_id)).toEqual(["G120_CU240E"]);
+
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "SINAMICS_G120C", manufacturer: "Siemens", series: "SINAMICS-G120C" }),
+        catalogRow({ doc_id: "SINAMICS_G120_CU240", manufacturer: "Siemens", series: "SINAMICS-G120-CU240" }),
+      ],
+    });
+    const g120cRes = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "F30001", series: "SINAMICS G120C", limit: 5,
+    });
+    expect(g120cRes.items.map((item) => item.doc_id)).toEqual(["SINAMICS_G120C"]);
+
+    mocks.query.mockResolvedValueOnce({
+      rows: [
+        catalogRow({ doc_id: "SINAMICS_G120C", manufacturer: "Siemens", series: "SINAMICS-G120C" }),
+        catalogRow({ doc_id: "SINAMICS_G120_CU240", manufacturer: "Siemens", series: "SINAMICS-G120-CU240" }),
+      ],
+    });
+    const cu240Res = await lookupPartnerItems(TENANT, {
+      kind: "faults", q: "F30001", series: "SINAMICS G120 CU240", limit: 5,
+    });
+    expect(cu240Res.items.map((item) => item.doc_id)).toEqual(["SINAMICS_G120_CU240"]);
   });
 
   it("fails closed on empty or wildcard-only filters without querying Postgres", async () => {

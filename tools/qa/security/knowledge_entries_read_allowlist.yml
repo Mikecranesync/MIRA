@@ -35,45 +35,45 @@ compliant:
     status: compliant
     reason: OEM manufacturer rollup, is_private = false on both mfrFilter branches
 
-  "mira-hub/src/app/api/knowledge/growth/route.ts:28":
+  "mira-hub/src/app/api/knowledge/growth/route.ts:32":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: KB growth metrics (last 30 days), OEM corpus
+    reason: KB growth metrics (last 30 days), OEM corpus (is_private = false)
 
-  "mira-hub/src/app/api/knowledge/growth/route.ts:35":
+  "mira-hub/src/app/api/knowledge/growth/route.ts:42":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: KB age metrics, OEM corpus
+    reason: KB age metrics, OEM corpus (is_private = false)
 
-  "mira-hub/src/app/api/knowledge/stats/route.ts:41":
+  "mira-hub/src/app/api/knowledge/stats/route.ts:45":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: KB size stats, OEM corpus global count
+    reason: KB size stats, OEM corpus global count (is_private = false)
 
-  "mira-hub/src/app/api/knowledge/stats/route.ts:48":
+  "mira-hub/src/app/api/knowledge/stats/route.ts:55":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: KB chunk stats, OEM corpus global count
+    reason: KB chunk stats, OEM corpus global count (is_private = false)
 
-  "mira-hub/src/app/api/knowledge/stats/route.ts:52":
+  "mira-hub/src/app/api/knowledge/stats/route.ts:62":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: KB recent activity (7d), OEM corpus
+    reason: KB recent activity (7d), OEM corpus (is_private = false)
 
-  "mira-hub/src/app/api/knowledge/stats/route.ts:57":
+  "mira-hub/src/app/api/knowledge/stats/route.ts:70":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: KB hourly activity, OEM corpus
+    reason: KB hourly activity, OEM corpus (is_private = false)
 
-  "mira-hub/src/app/api/knowledge/stats/route.ts:75":
+  "mira-hub/src/app/api/knowledge/stats/route.ts:91":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: Top manufacturers by chunk count, OEM corpus
+    reason: Top manufacturers by chunk count, OEM corpus (is_private = false)
 
-  "mira-hub/src/app/api/quickstart/manufacturers/route.ts:40":
+  "mira-hub/src/app/api/quickstart/manufacturers/route.ts:44":
     classification: PUBLIC-ONLY
     status: compliant
-    reason: Quickstart manufacturer list from OEM corpus
+    reason: Quickstart manufacturer list from OEM corpus (is_private = false)
 
   "mira-hub/src/lib/manual-rag.ts:332":
     classification: HYBRID
@@ -241,33 +241,11 @@ approved:
       FROM work_orders
               WHERE telegram_username IS NOT NULL
                 AND created_at > date_trunc('month', NOW())
-  "mira-hub/src/app/api/quickstart/manufacturers/route.ts:40":
-    approved_classification: UNFILTERED
-    query_sha256: "60207d570ca64aaa4d6f076021963ce5470b7f6e32aa32e7a74b103e2c42fee8"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-                WHERE manufacturer IS NOT NULL AND manufacturer <> ''
-                GROUP BY manufacturer
-  # (knowledge/route.ts and knowledge/manufacturer/route.ts entries removed —
-  # the P0 leak-fix PR added `is_private = false`, so the checker now
-  # classifies those reads PUBLIC-ONLY / compliant with no entry needed.)
-  "mira-hub/src/app/api/knowledge/growth/route.ts:28":
-    approved_classification: UNFILTERED
-    query_sha256: "07e691a2b5fd81267f5098290982d7c6dfa2bb61ff0558b820e0b972a24b25e2"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-               WHERE created_at > NOW() - INTERVAL '30 days'
-               GROUP BY 1
-  "mira-hub/src/app/api/knowledge/growth/route.ts:35":
-    approved_classification: UNFILTERED
-    query_sha256: "7a54a4bffdbde1b86536265b4e210d02db0a3a8e00a3ddb64d31873f337b3673"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-                WHERE created_at <= NOW() - INTERVAL '30 days'`,
-            ),
+  # (quickstart/manufacturers/route.ts, knowledge/route.ts,
+  # knowledge/manufacturer/route.ts, knowledge/growth/route.ts, and
+  # knowledge/stats/route.ts SQL read entries removed — all now enforce
+  # `is_private = false`, so the checker classifies them PUBLIC-ONLY / compliant
+  # with no UNFILTERED allowlist debt needed.)
   "mira-hub/src/app/api/knowledge/stats/route.ts:14":
     approved_classification: UNFILTERED
     query_sha256: "aae001acae8974063684af4ab67a697768ef851371a445be7e23183c4250932f"
@@ -276,46 +254,6 @@ approved:
       // depth) and top-10 manufacturers. All counts come from knowledge_entries
       // directly. Queue depth comes from manual_cache.pdf_stored = false (the
       // crawler hydrates the queue from there; see kb_growth_cron.py).
-  "mira-hub/src/app/api/knowledge/stats/route.ts:41":
-    approved_classification: UNFILTERED
-    query_sha256: "477550e251bad3385d8ade61441168a1485e00988ab5e3530897dc199d1311c9"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries`,
-            ),
-            pool.query(
-  "mira-hub/src/app/api/knowledge/stats/route.ts:48":
-    approved_classification: UNFILTERED
-    query_sha256: "3f21eee2e93cee220a55eaf6dc91930a4efb9b30613728c885e86068067fafe6"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries`,
-            ),
-            pool.query(
-  "mira-hub/src/app/api/knowledge/stats/route.ts:52":
-    approved_classification: UNFILTERED
-    query_sha256: "1801091567cb189f162b209f3ce74d5353e31ffbe420c7145831b76257c0f837"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-                WHERE created_at > NOW() - INTERVAL '7 days'`,
-            ),
-  "mira-hub/src/app/api/knowledge/stats/route.ts:57":
-    approved_classification: UNFILTERED
-    query_sha256: "7bc037b8d02de73134522ad8c3a35b320238b9a8c4c2bba741ed27855b02a14a"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-                WHERE created_at > NOW() - INTERVAL '1 hour'`,
-            ),
-  "mira-hub/src/app/api/knowledge/stats/route.ts:75":
-    approved_classification: UNFILTERED
-    query_sha256: "e18fbdef561fb77f0ccb8302666019561f83019d590d995615d727773a03d32e"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-               GROUP BY 1
-               ORDER BY chunk_count DESC
   "mira-hub/src/app/api/readiness/route.ts:56":
     approved_classification: TENANT-ONLY
     query_sha256: "de3112a8b3bc4d1bee180499f7dcd68517426e3ef3310bb7d3cca5e35be71f3f"

@@ -412,7 +412,7 @@ const LEADING_BRAND_PATTERNS: readonly RegExp[] = [
   /^(?:schneider\s+electric|schneider)\s+/i,
   /^(?:automation\s*direct|durapulse)\s+/i,
   /^(?:magnetek|columbus\s+mckinnon)\s+/i,
-  /^(?:siemens|sinamics|simatic)\s+/i,
+  /^(?:siemens|sinamics|simatic)[\s-]+/i,
   /^(?:abb|baldor(?:[\s-]+reliance)?)\s+/i,
   /^(?:emerson|ge[\s-]+fanuc|pacsystems)\s+/i,
   /^(?:danfoss|vacon|vlt(?:\s+automationdrive|\s+micro\s+drive|\s+midi\s+drive)?)\s+/i,
@@ -542,8 +542,10 @@ export function normalizeSeriesText(raw: string): string {
     .replace(/\b(gs\d{1,2}[a-z]?)[ \t]*-[ \t]*(?=[a-z0-9]*\d)/gi, "$1-")
     .replace(/\b(fc)[ \t_-]+(\d{2,4}[a-z]?)(?=$|[^a-z0-9])/gi, "$1$2")
     .replace(/\b(acs)[ \t_-]+(\d{3,4}[a-z]?)(?=$|[^a-z0-9])/gi, "$1$2")
-    // Siemens G120 control unit variants (e.g. CU240E-2, CU240E_2, CU240E 2)
-    .replace(/\b(g120)[ \t]+control[ \t]+units?[ \t]+/gi, "$1 ")
+    // Siemens SINAMICS / SIMATIC hyphenated family & G120 control unit variants
+    // (e.g. SINAMICS-G120C, SINAMICS-G120-CU240, G120 Control Units CU240E-2, CU240E_2, CU240E 2)
+    .replace(/\b(siemens|sinamics|simatic)[ \t_-]+(?=[a-z0-9])/gi, "$1 ")
+    .replace(/\b(g120)[ \t_-]+(?:control[ \t_-]+units?[ \t_-]+)?(?=cu\d{2,4})/gi, "$1 ")
     .replace(/\b(cu\d{2,4}[a-z]?)[ \t_-]+(\d+[a-z]?)(?=$|[^a-z0-9])/gi, "$1-$2")
     // Normalize underscores to spaces outside explicit hyphenated model suffixes
     .replace(/_+/g, " ")
@@ -772,11 +774,12 @@ export function matchesSeriesModel(
     }
   }
 
-  // 4. Reverse control-unit allowance: when query specifies "G120 CU240E-2" and
-  // candidate stores only the exact control unit "CU240E-2", match ONLY if the
-  // candidate itself is a specific control-unit token (not bare "G120").
+  // 4. Reverse control-unit allowance: when query specifies "G120 CU240E-2" or
+  // "G120 CU240" and candidate stores only the exact control unit ("CU240E-2" /
+  // "CU240"), match ONLY if the candidate itself is a specific control-unit token
+  // (not bare "G120").
   for (const cv of candVariants) {
-    if (/^cu\d{2,4}[a-z]?-\d+[a-z]?$/i.test(cv)) {
+    if (/^cu\d{2,4}(?:[a-z]?-\d+[a-z]?)?$/i.test(cv)) {
       for (const qv of queryVariants) {
         if (isBoundedSubphrase(qv, cv)) return true;
       }
@@ -851,9 +854,9 @@ export function buildSeriesSqlFilter(
       spacedPatternSet.add(`%altivar%${escapeLike(atvMatch[1])}%`);
     }
 
-    // Reverse control-unit SQL recall (P2-3): "G120 CU240E-2" must recall
-    // bare "CU240E-2" and "G120 Control Units CU240B-2 / CU240E-2" rows.
-    const cuMatch = /\b(cu\d{2,4}[a-z]?-\d+[a-z]?)\b/i.exec(variant);
+    // Reverse control-unit SQL recall (P2-3): "G120 CU240E-2" / "G120 CU240" must
+    // recall bare "CU240E-2" / "CU240" and "G120 Control Units CU240B-2 / CU240E-2" rows.
+    const cuMatch = /\b(cu\d{2,4}(?:[a-z]?-\d+[a-z]?)?)\b/i.exec(variant);
     if (cuMatch) {
       addCompact(cuMatch[1]);
       addSpaced(cuMatch[1]);

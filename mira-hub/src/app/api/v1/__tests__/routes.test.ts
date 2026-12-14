@@ -303,9 +303,46 @@ describe("FactoryLM Partner API v1 routes", () => {
     }), req.signal);
   });
 
+  it.each(["faults", "specs"] as const)(
+    "allows code-only %s lookups without q (using code as the search query) while still rejecting missing q+code",
+    async (endpoint) => {
+      const result = endpoint === "faults"
+        ? { ...fault, series: "GS20", code: "ocS" }
+        : { ...fault, kind: "parameter", series: "GS20", code: "P01.12", printed_page: null };
+      itemLookup.mockResolvedValueOnce({ catalogAvailable: true, items: [result] });
+      const req = request(endpoint, { series: "GS20", code: result.code });
+      const response = await routes[endpoint](req);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        status: "ok",
+        catalogAvailable: true,
+        items: [result],
+        advisory: EXTERNAL_ADVISORY,
+      });
+      expect(itemLookup).toHaveBeenCalledWith(tenantId, {
+        kind: endpoint,
+        q: result.code,
+        manufacturer: undefined,
+        series: "GS20",
+        code: result.code,
+        limit: 10,
+      }, req.signal);
+
+      // Safety guard still screens code-only lookups before querying the catalog
+      const unsafeRes = await routes[endpoint](request(endpoint, { code: "skip loto" }));
+      expect(unsafeRes.status).toBe(403);
+      expect(itemLookup).toHaveBeenCalledTimes(1);
+    },
+  );
+
   const invalidLookups: { endpoint: Endpoint; params: Record<string, string> }[] = [
+    { endpoint: "faults", params: {} },
+    { endpoint: "faults", params: { series: "GS20" } },
     { endpoint: "faults", params: { q: " " } },
     { endpoint: "faults", params: { q: "x".repeat(257) } },
+    { endpoint: "specs", params: {} },
+    { endpoint: "specs", params: { series: "GS20" } },
     { endpoint: "specs", params: { q: "acceleration", limit: "0" } },
     { endpoint: "specs", params: { q: "acceleration", limit: "1.5" } },
     { endpoint: "crosswalk", params: { from_series: "Fixture Drive" } },

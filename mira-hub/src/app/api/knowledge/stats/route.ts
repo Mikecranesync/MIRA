@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { sessionOr401 } from "@/lib/session";
 import pool from "@/lib/db";
+import { buildRevokedOemFilter, loadRevokedOemSources } from "@/capabilities/revoked-oem-sources";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -22,6 +23,9 @@ export async function GET() {
   if (ctx instanceof NextResponse) return ctx;
 
   try {
+    const revoked = await loadRevokedOemSources(pool);
+    const revokedFilter = buildRevokedOemFilter(revoked, "ke", 1);
+
     const [
       { rows: totalsRows },
       { rows: bucketRows },
@@ -38,24 +42,36 @@ export async function GET() {
              FILTER (WHERE manufacturer IS NOT NULL AND TRIM(manufacturer) <> '')::bigint
              AS manufacturer_count,
            MAX(created_at) AS last_ingested
-         FROM knowledge_entries`,
+         FROM knowledge_entries ke
+         WHERE ke.is_private = false
+           AND ${revokedFilter.clause}`,
+        revokedFilter.params,
       ),
       pool.query(
         `SELECT
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '24 hours')::bigint AS today,
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '7 days')::bigint  AS week,
            COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '30 days')::bigint AS month
-         FROM knowledge_entries`,
+         FROM knowledge_entries ke
+         WHERE ke.is_private = false
+           AND ${revokedFilter.clause}`,
+        revokedFilter.params,
       ),
       pool.query(
         `SELECT COUNT(*)::bigint AS chunks_7d
-           FROM knowledge_entries
-          WHERE created_at > NOW() - INTERVAL '7 days'`,
+           FROM knowledge_entries ke
+          WHERE ke.is_private = false
+            AND created_at > NOW() - INTERVAL '7 days'
+            AND ${revokedFilter.clause}`,
+        revokedFilter.params,
       ),
       pool.query(
         `SELECT COUNT(*)::bigint AS chunks_1h
-           FROM knowledge_entries
-          WHERE created_at > NOW() - INTERVAL '1 hour'`,
+           FROM knowledge_entries ke
+          WHERE ke.is_private = false
+            AND created_at > NOW() - INTERVAL '1 hour'
+            AND ${revokedFilter.clause}`,
+        revokedFilter.params,
       ),
       // manual_cache.pdf_stored = false ⇒ queued / not yet ingested.
       // Wrapped in a CTE that swallows missing-table errors to keep the
@@ -72,10 +88,13 @@ export async function GET() {
              ELSE INITCAP(LOWER(TRIM(manufacturer)))
            END AS manufacturer,
            COUNT(*)::bigint AS chunk_count
-         FROM knowledge_entries
+         FROM knowledge_entries ke
+         WHERE ke.is_private = false
+           AND ${revokedFilter.clause}
          GROUP BY 1
          ORDER BY chunk_count DESC
          LIMIT 10`,
+        revokedFilter.params,
       ),
     ]);
 

@@ -191,7 +191,7 @@ export async function handlePartnerLookup(
   const hasRequiredLookupKey =
     kind === "crosswalk"
       ? Boolean(q || concept || code || (fromSeries && toSeries))
-      : Boolean(q);
+      : Boolean(q || code);
   if (
     !hasRequiredLookupKey ||
     (rawLimit !== null && !/^\d+$/.test(rawLimit)) ||
@@ -219,7 +219,7 @@ export async function handlePartnerLookup(
   try {
     const result = kind === "crosswalk"
       ? await lookupPartnerCrosswalk(tenantId, { concept, q: q || undefined, ...filters, limit }, request.signal)
-      : await lookupPartnerItems(tenantId, { kind, q, ...filters, limit }, request.signal);
+      : await lookupPartnerItems(tenantId, { kind, q: q || code || "", ...filters, limit }, request.signal);
     return json({
       status: result.items.length ? "ok" : "not_found",
       ...result,
