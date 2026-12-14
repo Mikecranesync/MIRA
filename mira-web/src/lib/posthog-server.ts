@@ -31,7 +31,9 @@ export type FunnelEvent =
   | "chat_sent"
   // Free 30-day pilot request (#4877) — properties are utm_* + company_domain
   // only; never the free-text/email fields. See capabilities/pilot-request.ts.
-  | "pilot_request";
+  | "pilot_request"
+  // Permission-based segmented Free Toolkit email opt-in (zero PII: segment/source_tool/utm_* only)
+  | "toolkit_email_subscribed";
 
 export interface CaptureInput {
   event: FunnelEvent;

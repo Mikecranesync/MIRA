@@ -31,6 +31,10 @@ import {
   renderSwapHubHtml,
   renderSwapPairHtml,
 } from "./swap-catalog.js";
+import { TOOLKIT_UPDATED } from "./toolkit-data.js";
+import { TOOLKIT_ROUTES, renderToolkitRoute } from "./toolkit-pages.js";
+
+const TOOLKIT_ROUTE_SET = new Set<string>(TOOLKIT_ROUTES);
 
 interface MarketingManifest {
   routes: Record<string, string>;
@@ -167,6 +171,7 @@ export async function marketingAliasRedirect(method: string, requestUrl: string,
   const dynamicCanonical =
     bare === "/equipment"
     || bare === "/parameters"
+    || TOOLKIT_ROUTE_SET.has(bare)
     || EQUIPMENT_GUIDE_BY_PATH.has(bare)
     || PARAMETER_GUIDE_BY_PATH.has(bare);
   const target = dynamicTarget
@@ -288,6 +293,7 @@ export function createFactorylmMarketingRouter() {
         "/equipment",
         "/parameters",
         "/swap",
+        ...TOOLKIT_ROUTES,
         ...PUBLISHED_EQUIPMENT_GUIDES.map((g) => g.path),
         ...PACK_PARAMETER_GUIDES.map((g) => g.path),
         ...SWAP_CATALOG.indexedPairs.map((p) => p.path),
@@ -302,6 +308,7 @@ export function createFactorylmMarketingRouter() {
         "/equipment": FAULT_GUIDES_UPDATED,
         "/parameters": PARAMETER_CATALOG_UPDATED,
         "/swap": SWAP_CATALOG.updated,
+        ...Object.fromEntries(TOOLKIT_ROUTES.map((r) => [r, TOOLKIT_UPDATED])),
         ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
         ...Object.fromEntries(PUBLISHED_EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
         ...Object.fromEntries(PACK_PARAMETER_GUIDES.map((g) => [g.path, g.updated])),
@@ -362,6 +369,10 @@ export function createFactorylmMarketingRouter() {
     if (swapPair) {
       return renderDynamicHtml(renderSwapPairHtml(swapPair));
     }
+    const toolkitHtml = renderToolkitRoute(url.pathname);
+    if (toolkitHtml) {
+      return renderDynamicHtml(toolkitHtml);
+    }
     const equipmentGuide = EQUIPMENT_GUIDE_BY_PATH.get(url.pathname);
     if (equipmentGuide) {
       return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide, { includePricing: isCheckoutEnabled() }));
@@ -389,16 +400,26 @@ export function createFactorylmMarketingRouter() {
       const swapLinks = SWAP_CATALOG.indexedPairs.map(
         (p) => `- [${p.sourceModel} to ${p.targetModel} Swap Guide](${SITE_ORIGIN}${p.path}): ${p.sharedCount} verified fault & parameter equivalents`,
       );
-      body = `${bytes.toString("utf8").trimEnd()}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n\n## OEM equipment fault & reference guides (${PACK_EQUIPMENT_GUIDES.length} models)\n\n${packLinks.join("\n")}\n\n## OEM Parameter Lookup (${PACK_PARAMETER_GUIDES.length} models)\n\n- [Universal Parameter Lookup Directory](${SITE_ORIGIN}/parameters)\n${paramLinks.join("\n")}\n\n## Rosetta Stone Cross-Vendor Drive Swaps (${SWAP_CATALOG.indexedPairs.length} canonical pairs)\n\n- [Rosetta Stone Universal Drive Swap Tool](${SITE_ORIGIN}/swap)\n${swapLinks.join("\n")}\n`;
+      const toolkitLinks = [
+        `- [Free Industrial Maintenance Toolkit Hub](${SITE_ORIGIN}/toolkit): 10 zero-login maintenance tools`,
+        `- [Universal Industrial Troubleshooting Flowchart](${SITE_ORIGIN}/toolkit/flowchart): 7-stage half-split LOTO-first decision workflow`,
+        `- [Universal Fault-Code Lookup](${SITE_ORIGIN}/toolkit/fault-lookup): instant search across verified OEM fault codes`,
+        `- [OEM Manual Finder](${SITE_ORIGIN}/toolkit/manuals): verified OEM publications & revisions`,
+        `- [Industrial Engineering Calculators](${SITE_ORIGIN}/toolkit/calculators): Ohm's Law, 3-Phase FLA, Sync Speed/Slip, 4-20mA, Hydraulics & Pneumatics`,
+        `- [Motor Nameplate Reader](${SITE_ORIGIN}/toolkit/nameplate-reader): NEMA/IEC motor nameplate decoder`,
+        `- [Machine Passport QR Generator](${SITE_ORIGIN}/toolkit/machine-passport): printable cabinet QR card builder`,
+      ];
+      body = `${bytes.toString("utf8").trimEnd()}\n\n## Free Industrial Maintenance Toolkit\n\n${toolkitLinks.join("\n")}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n\n## OEM equipment fault & reference guides (${PACK_EQUIPMENT_GUIDES.length} models)\n\n${packLinks.join("\n")}\n\n## OEM Parameter Lookup (${PACK_PARAMETER_GUIDES.length} models)\n\n- [Universal Parameter Lookup Directory](${SITE_ORIGIN}/parameters)\n${paramLinks.join("\n")}\n\n## Rosetta Stone Cross-Vendor Drive Swaps (${SWAP_CATALOG.indexedPairs.length} canonical pairs)\n\n- [Rosetta Stone Universal Drive Swap Tool](${SITE_ORIGIN}/swap)\n${swapLinks.join("\n")}\n`;
     } else if (file === "sitemap-site.xml") {
       const dynamicGuideRoutes = [...FAULT_GUIDES, ...PACK_EQUIPMENT_GUIDES];
       body = rewriteLegacySitemap(
         bytes.toString("utf8"),
-        ["/parameters", "/swap", ...dynamicGuideRoutes.map((g) => g.path), ...PACK_PARAMETER_GUIDES.map((g) => g.path), ...SWAP_CATALOG.indexedPairs.map((p) => p.path)],
+        ["/parameters", "/swap", ...TOOLKIT_ROUTES, ...dynamicGuideRoutes.map((g) => g.path), ...PACK_PARAMETER_GUIDES.map((g) => g.path), ...SWAP_CATALOG.indexedPairs.map((p) => p.path)],
         SITE_ORIGIN,
         {
           "/parameters": PARAMETER_CATALOG_UPDATED,
           "/swap": SWAP_CATALOG.updated,
+          ...Object.fromEntries(TOOLKIT_ROUTES.map((r) => [r, TOOLKIT_UPDATED])),
           ...Object.fromEntries(dynamicGuideRoutes.map((g) => [g.path, g.updated])),
           ...Object.fromEntries(PACK_PARAMETER_GUIDES.map((g) => [g.path, g.updated])),
           ...Object.fromEntries(SWAP_CATALOG.indexedPairs.map((p) => [p.path, p.updated])),

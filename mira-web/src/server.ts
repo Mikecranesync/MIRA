@@ -178,6 +178,13 @@ import { inbox } from "./routes/inbox.js";
 import { mfa } from "./routes/mfa.js";
 import { probeStateRoute } from "./routes/probe-state.js";
 import { trailingSlashRedirectTarget } from "./lib/trailing-slash.js";
+import { generatePng } from "./lib/qr-generate.js";
+import { getVerifiedFaultSearchIndex } from "./factorylm-ui/toolkit-data.js";
+import {
+  processToolkitUnsubscribe,
+  recordToolkitSubscription,
+  validateToolkitSubscription,
+} from "./capabilities/toolkit-subscribe.js";
 
 // Merged content: static seed + NeonDB live drafts
 let allFaultCodes = [...FAULT_CODES];
@@ -424,6 +431,75 @@ app.get("/api/health", (c) => c.json(deployIdentity()));
 
 // Service status (CRA-280) — reads /tmp/probe-state.jsonl written by external probe
 app.route("/api/probe-state", probeStateRoute);
+
+// Free Industrial Maintenance Toolkit APIs (zero registration barrier)
+app.get("/api/toolkit/fault-index", (c) => {
+  const items = getVerifiedFaultSearchIndex();
+  c.header("Cache-Control", "public, max-age=300");
+  return c.json({ count: items.length, items });
+});
+
+app.get("/api/toolkit/qr", async (c) => {
+  const raw = (c.req.query("text") ?? "").trim();
+  if (!raw || raw.length > 512 || !/^https?:\/\//i.test(raw)) {
+    return c.json({ error: "Provide a valid http(s) URL up to 512 characters." }, 400);
+  }
+  const png = await generatePng(raw, 288);
+  return new Response(png, {
+    status: 200,
+    headers: {
+      "Content-Type": "image/png",
+      "Content-Length": String(png.byteLength),
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+});
+
+const toolkitSubWindow = new Map<string, { count: number; resetAt: number }>();
+
+app.post("/api/toolkit/subscribe", async (c) => {
+  const ip = (c.req.header("x-forwarded-for")?.split(",")[0] ?? c.req.header("x-real-ip") ?? "local").trim();
+  const now = Date.now();
+  const bucket = toolkitSubWindow.get(ip);
+  if (bucket && bucket.resetAt > now) {
+    if (bucket.count >= 20) {
+      return c.json({ ok: false, errors: ["Too many requests. Please wait a minute and try again."] }, 429);
+    }
+    bucket.count += 1;
+  } else {
+    toolkitSubWindow.set(ip, { count: 1, resetAt: now + 60_000 });
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = validateToolkitSubscription(body);
+  if (!parsed.ok) {
+    return c.json({ ok: false, errors: parsed.errors }, 400);
+  }
+  try {
+    const result = await recordToolkitSubscription(parsed.value);
+    return c.json(result, 200);
+  } catch (err) {
+    console.error("[toolkit-subscribe] failed:", err);
+    return c.json({ ok: false, errors: ["Unable to save subscription right now."] }, 500);
+  }
+});
+
+app.get("/api/toolkit/unsubscribe", async (c) => {
+  const token = (c.req.query("token") ?? "").trim();
+  const result = await processToolkitUnsubscribe(token);
+  const safeMsg = result.message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return c.html(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Unsubscribe · FactoryLM</title></head><body style="font-family:system-ui,sans-serif;max-width:560px;margin:48px auto;padding:0 20px;line-height:1.6"><h1>FactoryLM Email Preferences</h1><p>${safeMsg}</p><p><a href="/toolkit">Return to the Free Industrial Maintenance Toolkit</a></p></body></html>`,
+    result.ok ? 200 : 400,
+  );
+});
+
+// RFC 8058 One-Click List-Unsubscribe-Post endpoint
+app.post("/api/toolkit/unsubscribe", async (c) => {
+  const token = (c.req.query("token") ?? "").trim();
+  const result = await processToolkitUnsubscribe(token);
+  return c.json(result, result.ok ? 200 : 400);
+});
 
 // PostHog analytics init (closes #618)
 // Public API key is safe in HTML, but we serve it from server env so

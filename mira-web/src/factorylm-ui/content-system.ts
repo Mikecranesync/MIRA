@@ -288,10 +288,10 @@ export function renderSharedHeader(): string {
   <div class="wrap nav-inner">
     <a class="logo" href="/" aria-label="FactoryLM home"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
     <nav class="nav-links" aria-label="Primary">
-      <a href="/mira">MIRA</a>
+      <a href="/toolkit">Free Toolkit</a>
       <a href="/equipment">Equipment Library</a>
-      <a href="/#how-it-works">How it works</a>
-      <a href="/#for-teams">For teams</a>
+      <a href="/swap">Drive Swap</a>
+      <a href="/mira">MIRA</a>
       <a href="/about">About</a>
     </nav>
     <div class="nav-cta">
@@ -301,10 +301,13 @@ export function renderSharedHeader(): string {
     </div>
   </div>
   <div class="drawer" id="drawer" hidden>
-    <a href="/mira">MIRA</a>
+    <a href="/toolkit">Free Toolkit</a>
     <a href="/equipment">Equipment Library</a>
-    <a href="/#how-it-works">How it works</a>
-    <a href="/#for-teams">For teams</a>
+    <a href="/toolkit/fault-lookup">Fault Lookup</a>
+    <a href="/toolkit/flowchart">Troubleshooting Flowchart</a>
+    <a href="/swap">Drive Swap</a>
+    <a href="/parameters">Parameter Catalog</a>
+    <a href="/mira">MIRA</a>
     <a href="/about">About</a>
     <a href="/blog">Blog</a>
     <a href="/security">Security</a>
@@ -323,12 +326,12 @@ export function renderSharedFooter(): string {
     <div class="foot-brand">
       <a class="logo" href="/"><svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
       <p>MIRA is a general industrial maintenance AI assistant that grows more equipment-specific as your verified manuals, equipment identity, and maintenance history accumulate.</p>
-      <p class="safety">Check answers against the cited document. Disconnect power per the equipment manual and lock out per site procedure.</p>
+      <p class="safety">Informational aid for qualified personnel only. Verify against the exact OEM manual, follow site OSHA 1910.147 LOTO &amp; NFPA 70E procedures, and verify zero energy (Live-Dead-Live, VFD DC-bus bleed, bled air/hydraulic pressure, blocked loads). FactoryLM is not affiliated with or endorsed by any OEM.</p>
     </div>
-    <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment guides</a><a href="/#how-it-works">How it works</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
-    <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="/status">Status</a></div>
+    <div><h4>Free Toolkit</h4><a href="/toolkit">All 10 Free Tools</a><a href="/toolkit/flowchart">Troubleshooting Flowchart</a><a href="/toolkit/fault-lookup">Fault-Code Lookup</a><a href="/toolkit/manuals">OEM Manual Finder</a><a href="/toolkit/calculators">Engineering Calculators</a><a href="/swap">Drive Swap Cross-Ref</a><a href="/toolkit/machine-passport">Machine Passport QR</a></div>
+    <div><h4>Platform</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment Library</a><a href="/parameters">Parameter Catalog</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/demo">Plant walkthrough</a><a href="/about">About</a><a href="/status">Status</a></div>
     <div><h4>Trust</h4><a href="/security">Security</a><a href="/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
-    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/free-technicians">Terms</a></div>
+    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/free-technicians">Free access policy</a></div>
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span><span>Free for technicians.</span></div>
 </footer>`;
@@ -358,7 +361,7 @@ export function renderHead(opts: {
 <meta name="theme-color" content="#0B1220">
 <link rel="stylesheet" href="/factorylm-next-assets/assets/mira-workspace-tokens.css">
 <link rel="stylesheet" href="/factorylm-next-assets/styles.css">
-<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=8d920f251c4a">
+<link rel="stylesheet" href="/factorylm-next-assets/next.css">
 <link rel="canonical" href="${urlEsc}">
 <meta property="og:type" content="${ogType}">
 <meta property="og:title" content="${titleEsc}">
@@ -597,7 +600,7 @@ ${pillarsHtml}
 <div class="guide-cta-strip">
   <div>
     <strong>Bring one machine and one real question</strong>
-    <p>Individual technicians get a free MIRA workspace with no credit card. Plant teams can book a 30-minute walkthrough with Mike Harper using your own manuals or electrical prints.</p>
+    <p>Individual technicians get a free MIRA workspace with no credit card. Plant teams can book a 30-minute technical walkthrough with the FactoryLM engineering team using your own manuals or electrical prints.</p>
   </div>
   <div class="cta-row"><a class="btn btn-primary" href="https://app.factorylm.com/signup/">Create free account</a><a class="btn btn-ghost" href="/demo">Book 30-min demo</a></div>
 </div>

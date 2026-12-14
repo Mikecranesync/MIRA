@@ -187,7 +187,7 @@
         if (visible) shown += 1;
       });
       if (countEl) {
-        var unit = scope.getAttribute('data-tool') === 'parameter-index' ? 'models' : 'parameters';
+        var unit = scope.getAttribute('data-unit') || (scope.getAttribute('data-tool') === 'parameter-index' ? 'models' : 'parameters');
         countEl.textContent = shown + ' of ' + items.length + ' ' + unit;
       }
       if (!tracked && (q.length >= 2 || activeMfg !== 'all')) {
@@ -205,7 +205,11 @@
     pills.forEach(function (pill) {
       pill.addEventListener('click', function () {
         activeMfg = (pill.getAttribute('data-mfg-filter') || 'all').toLowerCase();
-        pills.forEach(function (p) { p.setAttribute('aria-pressed', p === pill ? 'true' : 'false'); });
+        pills.forEach(function (p) {
+          var on = p === pill;
+          p.setAttribute('aria-pressed', on ? 'true' : 'false');
+          p.classList.toggle('is-active', on);
+        });
         applyFilter();
       });
     });

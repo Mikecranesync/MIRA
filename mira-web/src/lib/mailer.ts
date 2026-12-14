@@ -11,7 +11,7 @@ import { join } from "path";
 const RESEND_API_KEY = () => process.env.RESEND_API_KEY || "";
 const FROM_EMAIL = () =>
   process.env.RESEND_FROM_EMAIL || "noreply@factorylm.com";
-const FROM_NAME = "Mike at FactoryLM";
+const FROM_NAME = "FactoryLM Engineering";
 const PUBLIC_URL = () => process.env.PUBLIC_URL || "https://factorylm.com";
 
 // ---------------------------------------------------------------------------
@@ -364,53 +364,38 @@ export async function sendInboxReceiptEmail(
 }
 
 /**
- * Beta nurture drip schedule — Loom-heavy education → payment at Day 7.
+ * Authority-first technical education drip schedule.
+ *
+ * Replaces retired $97/mo and "CMMS that fills itself out" templates with
+ * pure maintenance methodology and OEM-citation guidance.
  *
  * Conditions:
- *   "always"   — send to all tenants at day N
+ *   "always"   — send to opted-in recipients at day N
  *   "not_paid" — only send if tenant tier is still 'pending'
  */
 export const DRIP_SCHEDULE = [
   {
     day: 1,
     templateName: "beta-loom-1",
-    subject: "Watch: How Mira diagnoses a VFD fault in 10 seconds",
-    condition: "always",
-  },
-  {
-    day: 2,
-    templateName: "beta-loom-2",
-    subject: "Watch: The CMMS that fills itself out",
+    subject: "Field Guide: Verify a VFD fault code to the exact OEM manual page",
     condition: "always",
   },
   {
     day: 3,
     templateName: "beta-loom-3",
-    subject: "Watch: Upload a manual, ask Mira anything from it",
-    condition: "always",
-  },
-  {
-    day: 5,
-    templateName: "beta-loom-4",
-    subject: "Watch: Slack + Telegram — Mira where your team already is",
+    subject: "Half-split troubleshooting: isolating control vs. power faults safely",
     condition: "always",
   },
   {
     day: 6,
     templateName: "beta-social-proof",
-    subject: '"We stopped guessing" — how one team uses FactoryLM',
+    subject: "How maintenance teams keep equipment manuals and shift passdowns together",
     condition: "always",
-  },
-  {
-    day: 7,
-    templateName: "beta-payment",
-    subject: "Your spot is ready — $97/mo to start",
-    condition: "not_paid",
   },
   {
     day: 10,
     templateName: "beta-reminder",
-    subject: "Still thinking about it?",
+    subject: "Which OEM manual or drive swap do you need indexed next?",
     condition: "not_paid",
   },
 ] as const;

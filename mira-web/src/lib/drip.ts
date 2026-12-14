@@ -1,12 +1,15 @@
 /**
- * Drip email scheduler — runs daily to send timed follow-up emails.
+ * Authority-first technical education drip scheduler.
  *
- * Beta nurture sequence: Loom videos (days 1-6) → payment ask (day 7) → reminder (day 10).
- * Uses @neondatabase/serverless tagged template syntax.
+ * Strictly gated behind TOOLKIT_EMAIL_SENDING_ENABLED === "true" (default OFF)
+ * so zero external marketing emails fire without explicit owner authorization.
+ * Uses real FactoryLM Free Toolkit URLs (no placeholder Loom links) and injects
+ * a signed one-click unsubscribe URL into every message.
  */
 
 import { neon } from "@neondatabase/serverless";
 import { sendEmail, DRIP_SCHEDULE } from "./mailer.js";
+import { createUnsubscribeToken } from "../capabilities/toolkit-subscribe.js";
 
 function sql() {
   const url = process.env.NEON_DATABASE_URL;
@@ -16,16 +19,20 @@ function sql() {
 
 const BASE_URL = () => process.env.PUBLIC_URL || "https://factorylm.com";
 
-function loomUrl(n: number): string {
-  return process.env[`LOOM_URL_${n}`] || "https://www.loom.com/share/placeholder";
+export function isToolkitEmailSendingEnabled(): boolean {
+  return process.env.TOOLKIT_EMAIL_SENDING_ENABLED === "true";
 }
 
 export async function processDripEmails(): Promise<void> {
+  if (!isToolkitEmailSendingEnabled()) {
+    console.log("[drip] TOOLKIT_EMAIL_SENDING_ENABLED is not 'true' — skipping external drip dispatch.");
+    return;
+  }
+
   const db = sql();
 
   for (const drip of DRIP_SCHEDULE) {
     try {
-      // Find tenants who signed up exactly N days ago and haven't received this email
       const tenants = await db`
         SELECT t.id, t.email, t.company, t.first_name, t.tier
         FROM plg_tenants t
@@ -36,34 +43,34 @@ export async function processDripEmails(): Promise<void> {
           )`;
 
       for (const tenant of tenants) {
-        // Skip payment/reminder emails for users who already paid
         if (drip.condition === "not_paid" && tenant.tier === "active") {
           continue;
         }
 
+        const email = String(tenant.email);
         const firstName = tenant.first_name
           ? String(tenant.first_name)
-          : String(tenant.email).split("@")[0];
+          : email.split("@")[0];
 
-        const checkoutUrl = `${BASE_URL()}/api/checkout?tid=${tenant.id}&email=${encodeURIComponent(String(tenant.email))}`;
-
-        // Personalize subject line
-        const subject = drip.subject
-          .replace("{{FIRST_NAME}}", firstName);
+        const base = BASE_URL();
+        const unsubToken = createUnsubscribeToken(email);
+        const unsubscribeUrl = `${base}/api/toolkit/unsubscribe?token=${encodeURIComponent(unsubToken)}`;
+        const subject = drip.subject.replace("{{FIRST_NAME}}", firstName);
 
         const sent = await sendEmail({
-          to: String(tenant.email),
+          to: email,
           subject,
           templateName: drip.templateName,
           vars: {
             FIRST_NAME: firstName,
-            COMPANY: String(tenant.company),
-            LOOM_URL_1: loomUrl(1),
-            LOOM_URL_2: loomUrl(2),
-            LOOM_URL_3: loomUrl(3),
-            LOOM_URL_4: loomUrl(4),
-            LOOM_URL_5: loomUrl(5),
-            CHECKOUT_URL: checkoutUrl,
+            COMPANY: String(tenant.company ?? ""),
+            TOOLKIT_URL: `${base}/toolkit`,
+            FLOWCHART_URL: `${base}/toolkit/flowchart`,
+            FAULT_LOOKUP_URL: `${base}/toolkit/fault-lookup`,
+            SWAP_URL: `${base}/swap`,
+            MIRA_SIGNUP_URL: "https://app.factorylm.com/signup/",
+            DEMO_URL: `${base}/demo`,
+            UNSUBSCRIBE_URL: unsubscribeUrl,
           },
         });
 
@@ -94,6 +101,11 @@ export async function ensureDripSchema(): Promise<void> {
 }
 
 export function startDripScheduler(): void {
+  if (!isToolkitEmailSendingEnabled()) {
+    console.log("[drip] Scheduler idle (TOOLKIT_EMAIL_SENDING_ENABLED != 'true').");
+    return;
+  }
+
   ensureDripSchema().catch((err) =>
     console.warn("[drip] Schema migration skipped:", err)
   );

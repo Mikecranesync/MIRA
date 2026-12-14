@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#0B1220">
 <link rel="stylesheet" href="/factorylm-next-assets/assets/mira-workspace-tokens.css">
 <link rel="stylesheet" href="/factorylm-next-assets/styles.css">
-<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=8d920f251c4a">
+<link rel="stylesheet" href="/factorylm-next-assets/next.css">
 <link rel="canonical" href="https://factorylm.com/about">
 <meta property="og:type" content="website">
 <meta property="og:title" content="About FactoryLM · Makers of the MIRA Maintenance AI">
@@ -25,7 +25,7 @@
 <meta name="twitter:title" content="About FactoryLM · Makers of the MIRA Maintenance AI">
 <meta name="twitter:description" content="FactoryLM builds MIRA, an AI assistant for maintenance questions grounded in your OEM manuals and readable electrical prints, with the source page cited.">
 <meta name="twitter:image" content="https://factorylm.com/factorylm-next-assets/assets/og-image.jpg">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://factorylm.com/#organization","name":"FactoryLM","legalName":"Michael J. Harper, doing business as FactoryLM","url":"https://factorylm.com/","logo":"https://factorylm.com/factorylm-next-assets/favicon.svg","email":"mike@factorylm.com","founder":{"@type":"Person","name":"Mike Harper","jobTitle":"Founder & CEO"},"sameAs":["https://www.linkedin.com/company/factorylm","https://github.com/Mikecranesync","https://www.youtube.com/@FactoryLM_AI"]},{"@type":"WebSite","@id":"https://factorylm.com/#website","name":"FactoryLM","url":"https://factorylm.com/","publisher":{"@id":"https://factorylm.com/#organization"}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://factorylm.com/#organization","name":"FactoryLM","legalName":"Michael J. Harper, doing business as FactoryLM","url":"https://factorylm.com/","logo":"https://factorylm.com/factorylm-next-assets/favicon.svg","email":"mike@factorylm.com","sameAs":["https://www.linkedin.com/company/factorylm","https://github.com/Mikecranesync","https://www.youtube.com/@FactoryLM_AI"]},{"@type":"WebSite","@id":"https://factorylm.com/#website","name":"FactoryLM","url":"https://factorylm.com/","publisher":{"@id":"https://factorylm.com/#organization"}}]}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -33,9 +33,10 @@
   <div class="wrap nav-inner">
     <a class="logo" href="/" aria-label="FactoryLM home"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
     <nav class="nav-links" aria-label="Primary">
+      <a href="/toolkit">Free Toolkit</a>
+      <a href="/equipment">Equipment Library</a>
+      <a href="/swap">Drive Swap</a>
       <a href="/mira">MIRA</a>
-      <a href="/#how-it-works">How it works</a>
-      <a href="/#for-teams">For teams</a>
       <a href="/about" aria-current="page">About</a>
     </nav>
     <div class="nav-cta">
@@ -45,15 +46,19 @@
     </div>
   </div>
   <div class="drawer" id="drawer" hidden>
+    <a href="/toolkit">Free Toolkit</a>
+    <a href="/equipment">Equipment Library</a>
+    <a href="/toolkit/fault-lookup">Fault-Code Lookup</a>
+    <a href="/toolkit/flowchart">Troubleshooting Flowchart</a>
+    <a href="/swap">Drive Swap</a>
+    <a href="/parameters">Parameter Catalog</a>
     <a href="/mira">MIRA</a>
-    <a href="/#how-it-works">How it works</a>
-    <a href="/#for-teams">For teams</a>
-    <a href="/about">About</a>
+    <a href="/about" aria-current="page">About</a>
     <a href="/blog">Blog</a>
     <a href="/security">Security</a>
     <div class="drawer-ctas">
       <a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start free</a>
-      <a class="btn btn-ghost" href="/demo">Request a demo</a>
+      <a class="btn btn-ghost" href="/demo">Plant walkthrough</a>
       <a class="btn btn-ghost" href="https://app.factorylm.com/login/">Sign in</a>
     </div>
   </div>
@@ -72,25 +77,27 @@
     <h2>Put the machine's manuals and electrical prints within reach.</h2>
     <div class="grid-3">
       <div class="card"><span class="step-n">01</span><h3>Grounded answers</h3><p>Ask about the manuals and electrical prints attached to that machine. Check the cited page against the original before acting.</p></div>
-      <div class="card"><span class="step-n">02</span><h3>Free for technicians</h3><p>We start with a free MIRA account and a manual or print set for one machine. Account creation happens in MIRA.</p></div>
+      <div class="card"><span class="step-n">02</span><h3>Zero-login Free Toolkit</h3><p>Start immediately with our 10 free shop-floor tools, OEM fault lookups, and calculators—then open a free MIRA workspace when you want to attach your own manuals.</p></div>
       <div class="card"><span class="step-n">03</span><h3>Enterprise when you're ready</h3><p>When a plant or a fleet of plants wants MIRA everywhere, we work with the team on rollout. MIRA stands alone; CMMS connections are optional.</p></div>
     </div>
   </div>
 </section>
-<section class="section light" id="founder">
+<section class="section light" id="methodology">
   <div class="wrap about-grid">
-    <div class="company-mark"><div><svg width="108" height="108" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><p>Made for maintenance.</p></div></div>
+    <div class="company-mark"><div><svg width="108" height="108" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><p>Verified industrial methodology.</p></div></div>
     <div>
-      <p class="eyebrow">Founder</p>
-      <h2>Mike Harper</h2>
-      <p class="lede" style="margin-top:8px">Founder &amp; CEO, FactoryLM</p>
-      <p class="lede">Mike works with plants onsite in Central Florida, or remotely. Bring an equipment manual or electrical print set and one real question to a demo.</p>
+      <p class="eyebrow">Authority Through Verification</p>
+      <h2>Built on OEM proof, not personal hype.</h2>
+      <p class="lede" style="margin-top:8px">FactoryLM Engineering Methodology</p>
+      <p class="lede">FactoryLM focuses on reproducible shop-floor troubleshooting: exact OEM manual publication and page citations, mandatory OSHA 1910.147 / NFPA 70E safety stop prompts (informational aid for qualified personnel only—software cannot verify physical zero-energy state), and free tools any technician can verify at the panel.</p>
       <ul class="checks">
-        <li>Works with plants onsite in Central Florida, or remotely anywhere</li>
-        <li>Reachable directly through a 30-minute demo</li>
+        <li>Every published OEM fault code and parameter cites primary manufacturer documentation</li>
+        <li>Free Industrial Maintenance Toolkit accessible without registration barriers</li>
+        <li>Read-only toward OT equipment by design — never writes to PLCs or drives</li>
       </ul>
       <div class="cta-row">
-        <a class="btn btn-primary" href="/demo">Request a demo with Mike</a>
+        <a class="btn btn-primary" href="/toolkit">Explore the Free Toolkit</a>
+        <a class="btn btn-ghost" href="/demo">Request a plant walkthrough</a>
       </div>
     </div>
   </div>
@@ -100,11 +107,11 @@
     <div>
       <p class="eyebrow">Company</p>
       <h2>FactoryLM</h2>
-      <p class="lede">Owned and run by Mike Harper in Central Florida, building tools for industrial maintenance teams.</p>
+      <p class="lede">An independent industrial maintenance knowledge and engineering tools company based in Florida, USA.</p>
     </div>
     <div class="panel">
       <dl>
-        <dt>Product</dt><dd>MIRA</dd>
+        <dt>Products</dt><dd>Free Maintenance Toolkit · MIRA by FactoryLM · OEM Fault &amp; Crosswalk API / MCP</dd>
         <dt>Entity</dt><dd>Michael J. Harper, doing business as FactoryLM · Florida, USA</dd>
         <dt>Security</dt><dd>security@factorylm.com</dd>
         <dt>Legal</dt><dd>legal@factorylm.com</dd>
@@ -119,16 +126,16 @@
   <div class="wrap foot-grid">
     <div class="foot-brand">
       <a class="logo" href="/"><svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
-      <p>Maintenance intelligence for your digital transformation. Start with your equipment manuals and electrical prints.</p>
-      <p class="safety">Check answers against the cited document. Disconnect power per the equipment manual and lock out per site procedure.</p>
+      <p>Industrial maintenance authority destination: verified OEM fault guides, free shop-floor tools, and MIRA by FactoryLM.</p>
+      <p class="safety">Informational aid for qualified personnel only. Always verify against the exact OEM manual, follow site OSHA 1910.147 LOTO &amp; NFPA 70E procedures, and verify zero energy (Live-Dead-Live, VFD DC-bus bleed, bled hydraulic/pneumatic pressure, blocked gravity loads). FactoryLM is not affiliated with or endorsed by any OEM.</p>
     </div>
-    <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/#how-it-works">How it works</a><a href="/#for-teams">For teams</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
-    <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="/status">Status</a></div>
+    <div><h4>Free Toolkit</h4><a href="/toolkit">All 10 Free Tools</a><a href="/toolkit/flowchart">Troubleshooting Flowchart</a><a href="/toolkit/fault-lookup">Fault-Code Lookup</a><a href="/toolkit/manuals">OEM Manual Finder</a><a href="/toolkit/calculators">Engineering Calculators</a><a href="/swap">Drive Swap Cross-Ref</a><a href="/toolkit/machine-passport">Machine Passport QR</a></div>
+    <div><h4>Platform</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment Library</a><a href="/parameters">Parameter Catalog</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/demo">Plant walkthrough</a><a href="/about">About</a><a href="/status">Status</a></div>
     <div><h4>Trust</h4><a href="/security">Security</a><a href="/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
-    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/free-technicians">Terms</a></div>
+    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/free-technicians">Free access policy</a></div>
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span><span>Free for technicians.</span></div>
 </footer>
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js" defer></script>
 </body>
 </html>

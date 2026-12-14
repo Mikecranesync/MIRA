@@ -131,7 +131,7 @@ describe("Rosetta Stone Cross-Vendor Swap catalog & SEO gates (PR 5B-2)", () => 
     expect(hubHtml).toContain("data-swap-to");
     const desktop = hubHtml.match(/<nav class="nav-links"[^>]*>(.*?)<\/nav>/s)?.[1] ?? "";
     expect([...desktop.matchAll(/<a href="[^"]+">([^<]+)<\/a>/g)].map((link) => link[1])).toEqual([
-      "MIRA", "Equipment Library", "How it works", "For teams", "About",
+      "Free Toolkit", "Equipment Library", "Drive Swap", "MIRA", "About",
     ]);
     const hubHead = await app.request("https://factorylm.com/swap", { method: "HEAD" });
     expect(hubHead.status).toBe(200);
