@@ -54,7 +54,8 @@ describe("route wiring", () => {
   const api = path.join(__dirname, "..", "..", "app", "api", "equipment-notebooks", "[id]", "nameplate");
   it("recognize returns the scrubbed candidate", () => {
     const src = readFileSync(path.join(api, "recognize", "route.ts"), "utf8");
-    expect(src).toMatch(/candidate: scrubReferenceDesignations\(candidate\)/);
+    expect(src).toMatch(/const identity = scrubReferenceDesignations\(/);
+    expect(src).toMatch(/candidate: identity,/);
   });
   it("confirm scrubs the submitted identity before using it", () => {
     const src = readFileSync(path.join(api, "confirm", "route.ts"), "utf8");

@@ -18,6 +18,7 @@ import { manualLookupPart, reviewedManualFor } from "@/capabilities/reviewed-man
 import { withTenantContext } from "@/lib/tenant-context";
 import {
   parkOrReuseFile,
+  findIndexedWorkspaceFile,
   linkFileToUpload,
   attachFileToTargets,
   type AttachTarget,
@@ -91,6 +92,8 @@ export interface ManualAcquisitionInput {
    * a document returned by unreviewed discovery.
    */
   basis?: "confirmed" | "candidate";
+  /** The exact reviewed publication selected on the OCR confirmation screen. */
+  reviewedManualSha256?: string;
   /**
    * R15: the chat turn that started this acquisition, passed EXPLICITLY (the
    * chat route never activates its `mira.turn`). The run root links to it and
@@ -351,6 +354,9 @@ async function acquireInner(
   // — set from the discovery result itself, never invented when mira-ask
   // didn't carry search_stats (an old version, or a malformed response).
   const reviewed = reviewedManualFor(identity);
+  if (input.reviewedManualSha256 !== undefined && input.reviewedManualSha256 !== reviewed?.sha256) {
+    return outcome("no_manual_found", { message: "The suggested manual no longer matches. Check the nameplate and try again." });
+  }
   if (!reviewed && identity.model && identity.catalogNumber) {
     const modelPublication = reviewedManualFor({ manufacturer: identity.manufacturer, model: identity.model });
     const orderPublication = reviewedManualFor({ manufacturer: identity.manufacturer, catalogNumber: identity.catalogNumber });
@@ -507,19 +513,24 @@ async function acquireInner(
   // only provenance that can authorize automatic use of that downloaded PDF.
   const requiresSourceReview = reviewed === null;
 
+  const workspaceCopy = input.reviewedManualSha256 && reviewed
+    ? await findIndexedWorkspaceFile(ctx.tenantId, reviewed.sha256)
+    : null;
   const downloadStartedAt = Date.now();
-  const download = await safeSpan("manual_acquisition.download", {}, async () => {
-    const d = await safeDownloadPdf(candidate.url, {
-      allowedHosts: allowedHostsForCandidate(identity, candidate),
-      maxBytes: MAX_MANUAL_BYTES,
-      timeoutMs: DOWNLOAD_TIMEOUT_MS,
-    });
-    setActiveSpanAttrs({
-      "mira.acquisition.download_bytes": d.ok ? d.buffer.length : null,
-      "mira.acquisition.download_ms": Date.now() - downloadStartedAt,
-    });
-    return d;
-  });
+  const download = workspaceCopy
+    ? { ok: true as const, buffer: null, finalUrl: candidate.url, workspaceCopy }
+    : await safeSpan("manual_acquisition.download", {}, async () => {
+        const d = await safeDownloadPdf(candidate.url, {
+          allowedHosts: allowedHostsForCandidate(identity, candidate),
+          maxBytes: MAX_MANUAL_BYTES,
+          timeoutMs: DOWNLOAD_TIMEOUT_MS,
+        });
+        setActiveSpanAttrs({
+          "mira.acquisition.download_bytes": d.ok ? d.buffer.length : null,
+          "mira.acquisition.download_ms": Date.now() - downloadStartedAt,
+        });
+        return d;
+      });
   if (!download.ok) {
     return outcome("download_rejected", {
       oemRequestUrl: discovery.oemRequestUrl,
@@ -531,7 +542,7 @@ async function acquireInner(
     });
   }
   if (
-    reviewed &&
+    reviewed && download.buffer &&
     (!isOemDocumentationHost(identity.manufacturer, new URL(download.finalUrl).hostname) ||
       createHash("sha256").update(download.buffer).digest("hex") !== reviewed.sha256)
   ) {
@@ -599,16 +610,19 @@ async function acquireInner(
       message:
         "This notebook's identity changed while MIRA was fetching the manual, so it was not added. Confirm the nameplate again if this is still the right machine.",
     });
-  const manualParked = await parkOrReuseFile({
-    tenantId: ctx.tenantId,
-    filename: manualFilename,
-    mimeType: "application/pdf",
-    sizeBytes: download.buffer.length,
-    buffer: download.buffer,
-    createdBy: ctx.userId ?? null,
-    nodeId: notebook.nodeId,
-    source: "manual_discovery",
-  });
+  const bytes = download.buffer;
+  const manualParked = "workspaceCopy" in download
+    ? download.workspaceCopy
+    : await parkOrReuseFile({
+        tenantId: ctx.tenantId,
+        filename: manualFilename,
+        mimeType: "application/pdf",
+        sizeBytes: download.buffer.length,
+        buffer: download.buffer,
+        createdBy: ctx.userId ?? null,
+        nodeId: notebook.nodeId,
+        source: "manual_discovery",
+      });
 
   // Exact-byte dedup: the tenant already has these bytes parsed. REUSE the
   // document — never re-parse, never re-chunk (materialized-evidence rule 1).
@@ -656,7 +670,7 @@ async function acquireInner(
     }
   }
 
-  if (!reused && manualDocId === null) {
+  if (!reused && manualDocId === null && bytes) {
     try {
       const ingestStartedAt = Date.now();
       const ing = await safeSpan("manual_acquisition.ingest", {}, async () => {
@@ -666,8 +680,8 @@ async function acquireInner(
           unsPath: null,
           filename: manualFilename,
           mimeType: "application/pdf",
-          sizeBytes: download.buffer.length,
-          buffer: download.buffer,
+          sizeBytes: bytes.length,
+          buffer: bytes,
         });
         setActiveSpanAttrs({
           // NodeIngestResult carries no page count — never invented (R15: "pages

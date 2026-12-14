@@ -43,6 +43,7 @@ OCR_VARIANT_ALIASES: dict[str, str] = {
     "rockwell automation": "Rockwell Automation",
     "rockwell": "Rockwell Automation",
     "automationdirect": "AutomationDirect",
+    "automationdirect.com": "AutomationDirect",
     "automation direct": "AutomationDirect",
     "siemens": "Siemens",
     "mitsubishi electric": "Mitsubishi Electric",
