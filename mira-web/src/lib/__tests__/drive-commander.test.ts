@@ -56,6 +56,11 @@ describe("retired /drive-commander/* routes — 301 redirects & zero verbatim pr
     ["/drive-commander/siemens-g120/parameters/p0210", "/parameters/siemens-sinamics-g120"],
     ["/drive-commander/unknown-drive", "/equipment"],
     ["/drive-commander/unknown-drive/faults/F999", "/equipment"],
+    ["/drive-commander/constructor", "/equipment"],
+    ["/drive-commander/constructor/faults/F001", "/equipment"],
+    ["/drive-commander/__proto__", "/equipment"],
+    ["/drive-commander/toString", "/equipment"],
+    ["/drive-commander/valueOf", "/equipment"],
   ];
 
   test("every redirect target resolves to a real canonical clean-room route", () => {

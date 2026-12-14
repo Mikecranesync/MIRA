@@ -108,6 +108,7 @@ def test_demag_other_is_quarantined_and_revoked_with_preserved_approval_lineage(
     approval = demag["approval"]
     assert approval["approved_by"] == "mike@factorylm.com"
     assert approval["approved_at"]
+    assert approval["revoked_at"].endswith("+00:00")
     assert approval["revoked_at"] > approval["approved_at"]
     assert approval["revoked_by"]
     assert "no specific model recorded" in approval["revocation_reason"]

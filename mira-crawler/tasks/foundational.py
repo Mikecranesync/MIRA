@@ -74,13 +74,8 @@ DIRECT_TARGETS = [
         "manufacturer": "ABB",
         "description": "How to Read a NEMA Motor Nameplate",
     },
-    {
-        "name": "skf_vibration_guide",
-        "url": "https://forums.ni.com/attachments/ni/170/107329/1/CM5003%20Vibration%20Guide1.pdf",
-        "source_type": "reference",
-        "manufacturer": "SKF",
-        "description": "SKF CM5003 Vibration Diagnostic Guide",
-    },
+    # NOTE: skf_vibration_guide (forums.ni.com third-party re-host) removed
+    # 2026-12-13 — quarantined per docs/zta/2026-12-13-oem-clean-room-redistribution-policy.md.
     {
         "name": "abb_softstarter_handbook",
         "url": "https://library.e.abb.com/public/6b4e1a3530814df0c12579bb0030e58b/1SFC132060M0201.pdf",

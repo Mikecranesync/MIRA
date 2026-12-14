@@ -302,7 +302,7 @@
       "approval": {
         "approved_by": "mike@factorylm.com",
         "approved_at": "2026-12-12T22:18:00+00:00",
-        "revoked_at": "2026-12-13T19:30:00Z",
+        "revoked_at": "2026-12-13T19:30:00+00:00",
         "revoked_by": "mike@factorylm.com",
         "revocation_reason": "Unknown crane/hoist model ('no specific model recorded') quarantined pending verified OEM manual and PE safety sign-off",
         "note": "QUARANTINED & REVOKED (2026-12-13): Original approval superseded pending verified Demag model identity and PE safety sign-off."

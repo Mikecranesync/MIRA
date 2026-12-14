@@ -246,10 +246,11 @@ export function driveCommanderRedirectTarget(pathname: string): string {
   if (segments[0] !== "drive-commander" || segments.length < 2) {
     return "/equipment";
   }
-  const target = RETIRED_DRIVE_COMMANDER_TARGETS[segments[1]];
-  if (!target) {
+  const modelSlug = segments[1];
+  if (!Object.hasOwn(RETIRED_DRIVE_COMMANDER_TARGETS, modelSlug)) {
     return "/equipment";
   }
+  const target = RETIRED_DRIVE_COMMANDER_TARGETS[modelSlug];
   if (segments[2] === "parameters") {
     return target.parameters;
   }

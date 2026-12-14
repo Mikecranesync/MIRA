@@ -56,6 +56,19 @@ class TestRobotsChecker:
         assert checker.is_allowed("https://example.com/anything") is False
 
     @patch("crawler.robots_checker.httpx.get")
+    def test_200_respects_query_string_disallow_per_rfc_9309(self, mock_get, tmp_path):
+        """RFC 9309 §2.2.2: Disallow rules with query strings apply to the full path?query."""
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "User-agent: *\nDisallow: /files?secret=1"
+        mock_get.return_value = mock_resp
+
+        checker = _make_checker(tmp_path)
+        assert checker.is_allowed("https://example.com/files?secret=1") is False
+        assert checker.is_allowed("https://example.com/files?public=1") is True
+        assert checker.is_allowed("https://example.com/files") is True
+
+    @patch("crawler.robots_checker.httpx.get")
     def test_404_allows_per_rfc_9309(self, mock_get, tmp_path):
         """Verified HTTP 404 (no robots.txt) → allow per RFC 9309."""
         mock_resp = MagicMock()

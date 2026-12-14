@@ -169,7 +169,8 @@ class RobotsChecker:
                 logger.info("BLOCKED (fail-closed robots.txt unavailable): %s", url)
                 return False
             path = parsed.path or "/"
-            allowed = parser.can_fetch(self.user_agent, path)
+            target = f"{path}?{parsed.query}" if parsed.query else path
+            allowed = parser.can_fetch(self.user_agent, target)
             if not allowed:
                 logger.info("BLOCKED by robots.txt: %s", url)
             return allowed
