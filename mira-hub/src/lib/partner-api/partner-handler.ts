@@ -2,15 +2,22 @@ import {
   lookupPartnerCrosswalk,
   lookupPartnerItems,
 } from "@/lib/partner-api/catalog";
+import {
+  consumePartnerQuota,
+  PARTNER_DAILY_WINDOW_MS,
+  PARTNER_MINUTE_LIMIT,
+  PARTNER_MINUTE_WINDOW_MS,
+  PARTNER_PAID_DAILY_LIMIT,
+  PARTNER_TRIAL_DAILY_LIMIT,
+} from "@/lib/partner-api/metering";
 import { hashKey, parseBearer, resolveI3xKey } from "@/lib/i3x/auth";
-import { consumeRateLimit } from "@/lib/ip-rate-limit";
 import { evaluate, type Verdict } from "../../../../packages/mira-safety-guard/ts/index";
 
-export const REQUEST_LIMIT = 60;
-export const WINDOW_MS = 60_000;
-export const TRIAL_DAILY_LIMIT = 50;
-export const PAID_DAILY_LIMIT = 1_000;
-export const DAILY_WINDOW_MS = 24 * 60 * 60 * 1_000;
+export const REQUEST_LIMIT = PARTNER_MINUTE_LIMIT;
+export const WINDOW_MS = PARTNER_MINUTE_WINDOW_MS;
+export const TRIAL_DAILY_LIMIT = PARTNER_TRIAL_DAILY_LIMIT;
+export const PAID_DAILY_LIMIT = PARTNER_PAID_DAILY_LIMIT;
+export const DAILY_WINDOW_MS = PARTNER_DAILY_WINDOW_MS;
 export const DEFAULT_RESULT_LIMIT = 10;
 export const MAX_RESULT_LIMIT = 25;
 export const MAX_TERM_LENGTH = 256;
@@ -71,33 +78,36 @@ export async function authenticateAndMeterPartnerRequest(
   }
   const { tenantId, label } = identity;
 
-  const bucketKey = `${tenantId}:${hashKey(token)}`;
+  const keyHash = hashKey(token);
   const dailyLimit = dailyLimitForLabel(label);
-  const dailyQuota = consumeRateLimit(
-    "factorylm-partner-v1-daily",
-    bucketKey,
+  const metering = await consumePartnerQuota({
+    tenantId,
+    keyHash,
+    minuteLimit: REQUEST_LIMIT,
     dailyLimit,
-    DAILY_WINDOW_MS,
-  );
-  headers.set("X-RateLimit-Daily-Limit", String(dailyLimit));
-  headers.set("X-RateLimit-Daily-Remaining", String(dailyQuota.remaining));
+  });
 
-  const quota = consumeRateLimit(
-    "factorylm-partner-v1",
-    bucketKey,
-    REQUEST_LIMIT,
-    WINDOW_MS,
-  );
-  headers.set("X-RateLimit-Limit", String(REQUEST_LIMIT));
-  headers.set("X-RateLimit-Remaining", String(quota.remaining));
+  headers.set("X-RateLimit-Daily-Limit", String(metering.dailyLimit));
+  headers.set("X-RateLimit-Daily-Remaining", String(metering.dailyRemaining));
+  headers.set("X-RateLimit-Limit", String(metering.minuteLimit));
+  headers.set("X-RateLimit-Remaining", String(metering.minuteRemaining));
 
-  if (dailyQuota.retryAfterSeconds !== null) {
-    headers.set("Retry-After", String(dailyQuota.retryAfterSeconds));
-    return { ok: false, response: json({ error: "daily_quota_exceeded" }, 429) };
-  }
-  if (quota.retryAfterSeconds !== null) {
-    headers.set("Retry-After", String(quota.retryAfterSeconds));
-    return { ok: false, response: json({ error: "rate_limited" }, 429) };
+  if (!metering.allowed) {
+    if (metering.retryAfterSeconds !== null) {
+      headers.set("Retry-After", String(metering.retryAfterSeconds));
+    }
+    return {
+      ok: false,
+      response: json(
+        {
+          error:
+            metering.reason === "daily_quota_exceeded"
+              ? "daily_quota_exceeded"
+              : "rate_limited",
+        },
+        429,
+      ),
+    };
   }
 
   return { ok: true, tenantId, label, headers };
