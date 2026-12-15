@@ -495,7 +495,7 @@ function regions(answer: string): [number, number][] {
   for (const match of answer.matchAll(/([^\r\n]*)(?:\r\n|\r|\n|$)/g)) {
     const line = match[1];
     const ls = match.index ?? 0;
-    if (/^\s*\|?\s*:?-{3,}/.test(line)) continue; // table alignment row
+    if (/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line)) continue;
     if (/^\s*\|.*\|\s*$/.test(line)) {
       out.push([ls, ls + line.length]); // the complete row is one region
       continue;
@@ -753,6 +753,72 @@ export function citationSupportGaps(
     }
   }
   return gaps;
+}
+
+function citationStatement(text: string): string {
+  return text.replace(/^\s*[-*•]\s+/, "")
+    .replace(/\s+/g, " ").trim().replace(/[.!]$/, "").trim();
+}
+
+/** Match complete prose from each exact cited page and return the supporting
+ * excerpts. The table path needs column and row context and cannot use a row
+ * fragment as proof. */
+export function citedStatementQuotes(
+  answer: string,
+  chunks: readonly PageChunk[],
+  citations: readonly (QuotableCitation & { page: number | null })[],
+): Map<string, string> | null {
+  const byPage = pagesByCitation(chunks);
+  const statementsById = new Map<string, Map<string, string>>();
+  const excerptsById = new Map<string, Set<string>>();
+  // A marker following a terminal period belongs with the preceding sentence.
+  const clauses = answer.replace(/([.!?])\s*((?:\[\d+\]\s*)+)(?=\p{Lu})/gu, "$1 $2\n");
+  for (const [start, end] of regions(clauses)) {
+    const clause = clauses.slice(start, end).trim();
+    if (!clause) continue;
+    const marked = /^(.*?)[ \t]*((?:\[\d+\][ \t]*)+)([.!]?)$/u.exec(clause);
+    if (!marked || /[\[\]|]/.test(marked[1])) return null;
+    const statement = citationStatement(marked[1] + marked[3]);
+    if (!statement) return null;
+
+    for (const [, id] of marked[2].matchAll(MARKER_RE)) {
+      let statements = statementsById.get(id);
+      if (!statements) {
+        const citation = citations.find((c) => c.citationId === id);
+        if (!citation?.page || !Number.isInteger(citation.page) || citation.page < 1) return null;
+        statements = new Map();
+        for (const chunk of byPage[Number(id) - 1] ?? []) {
+          const visible = chunk.slice(0, MODEL_VISIBLE_CHARS).trim();
+          if (visible.includes("|") || /^(?:\p{Ll}|[^\p{L}\d])/u.test(visible)) continue;
+          // Keep headings, conditions and following qualifications within the
+          // paragraph. A single punctuation-delimited sentence is usable only
+          // when it has no additional line/paragraph context in that excerpt.
+          const hasLines = /\r?\n/.test(visible);
+          const scoped = /\b(?:only|unless|except|following|before|after|while|when|if)\b|^(?:Always|Never)\b/i;
+          const blocks = visible.split(/\s+•\s+/);
+          const intro = blocks[0].trim();
+          const complete = blocks.length > 1 && /[.!]$/.test(intro) && !scoped.test(intro)
+            ? [intro, ...blocks.slice(1)]
+            : hasLines || scoped.test(visible)
+              ? [visible]
+              : regions(visible).map(([from, to]) => visible.slice(from, to));
+          for (const passage of complete) {
+            if (/^\p{Lu}|^\d/u.test(passage) && /[.!]$/.test(passage)) {
+              statements.set(citationStatement(passage), passage);
+            }
+          }
+        }
+        statementsById.set(id, statements);
+      }
+      const excerpt = statements.get(statement);
+      if (excerpt === undefined) return null;
+      let excerpts = excerptsById.get(id);
+      if (!excerpts) excerptsById.set(id, excerpts = new Set());
+      excerpts.add(excerpt);
+    }
+  }
+  if (excerptsById.size === 0) return null;
+  return new Map([...excerptsById].map(([id, excerpts]) => [id, [...excerpts].join("\n\n")]));
 }
 
 /**

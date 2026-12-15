@@ -161,6 +161,50 @@ afterEach(() => {
 });
 
 describe("POST /api/equipment-notebooks/[id]/chat — document-metadata citation support", () => {
+  it.each([
+    { draft: "F012 indicates a disconnected encoder [1].", accepted: true, gate: "1" },
+    { draft: "F012 indicates a disconnected encoder [2].", accepted: false, gate: "1" },
+    { draft: "F012 indicates a dirty indicator [1].", accepted: false, gate: "1" },
+    { draft: "The blue indicator blinks in normal operation [1].", accepted: false, gate: "0" },
+    { draft: "F012 indicates a disconnected encoder [1]. The display can be ignored.", accepted: false, gate: "1" },
+    { draft: "F012 indicates a disconnected encoder [99].", accepted: false, gate: "0" },
+    { draft: "F012 indicates a disconnected encoder.", accepted: false, gate: "0" },
+  ])("only releases and saves the supported manual statement ($draft, gate $gate)", async ({ draft, accepted, gate }) => {
+    process.env.NOTEBOOK_ANSWER_GATE = gate;
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      { ...MICRO810_CHUNKS[0], sourcePage: 14, pageLabel: "14", content:
+        "F012 indicates a disconnected encoder. F013 indicates a dirty indicator. The blue indicator never blinks in normal operation." },
+      { ...MICRO810_CHUNKS[1], sourcePage: 32, pageLabel: "32", content:
+        "F013 indicates a dirty indicator. The green indicator blinks in normal operation." },
+    ]);
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(draft)));
+    const req = new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "What does the controller's display indicate?", sourceDocIds: [DOC_A], requestId: "req-page-proof" }),
+    });
+    const res = await POST(req, { params: Promise.resolve({ id: NB }) });
+    const frames = parseFrames(await res.text());
+    const answer = frames.filter((frame) => frame.kind === "content").map((frame) => String(frame.content)).join("").trim();
+    const sources = frames.find((frame) => frame.kind === "sources");
+    if (accepted) {
+      expect(answer).toBe(draft);
+      expect(sources?.citations).toEqual([expect.objectContaining({
+        page: 14, quote: "F012 indicates a disconnected encoder.",
+      })]);
+      expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({
+        answerText: expect.stringContaining(draft), answerStatus: "answered", basis: "oem_documentation",
+      }));
+    } else {
+      expect(answer).toContain("couldn't verify the proposed answer");
+      expect(answer).not.toContain(draft.replace(/\s*\[\d+\]/g, ""));
+      expect(sources?.citations).toEqual([]);
+      expect(domainMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({
+        answerText: expect.stringContaining("couldn't verify the proposed answer"), answerStatus: "insufficient_evidence",
+      }));
+    }
+  });
+
   it("rejects an LLM answer citing p.38 without the title and ships p.1 (title) + p.2 (publication number)", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue(MICRO810_CHUNKS);
     // Simulate the exact live production failure: model emits only 2080-UM001G-EN-E citing [3] (p.38).

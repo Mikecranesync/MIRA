@@ -2,7 +2,42 @@
 // (Rockwell 520-PC001 p.1: 142ed933 holds the torque table, ae744613 the Fuses/Wiring text).
 import { describe, expect, it } from "vitest";
 import { relevantQuoteWindow } from "../lib/quote-window";
-import { assignValues, findValues, MODEL_VISIBLE_CHARS, supportingQuote, withSupportingQuotes } from "./supporting-quote";
+import { assignValues, citedStatementQuotes, findValues, MODEL_VISIBLE_CHARS, supportingQuote, withSupportingQuotes } from "./supporting-quote";
+
+describe("cited statement proof", () => {
+  const source = (content: string, sourcePage = 14) => ({ content, sourcePage, sourceUrl: "https://example.test/guides/demo.pdf" });
+  const page = { citationId: "1", page: 14, quote: null };
+
+  it("returns the originating prose when each sentence has a source", () => {
+    const content = "The amber indicator pulses. The blue indicator stays dark.";
+    const proof = citedStatementQuotes("The amber indicator pulses. [1] The blue indicator stays dark [1].", [source(content)], [page]);
+    expect(proof?.get("1")).toBe("The amber indicator pulses.\n\nThe blue indicator stays dark.");
+  });
+
+  it.each([
+    ["The amber indicator pulses [1].", "For offline units only:\n\nThe amber indicator pulses."],
+    ["The amber indicator pulses [1].", "Only when the screen is off. The amber indicator pulses."],
+    ["The amber indicator pulses [1].", "the equipment is offline. The amber indicator pulses."],
+    ["The amber indicator pulses [1].\n--- The blue indicator can be ignored.", "The amber indicator pulses."],
+    ["The amber indicator pulses [1].", "| Offline State | Running State |\n| --- | --- |\n| The amber indicator pulses. | Off |"],
+  ])("declines a fragment or a claim separated from its context", (answer, content) => {
+    expect(citedStatementQuotes(answer, [source(content)], [page])).toBeNull();
+  });
+
+  it("declines a citation without a physical page", () => {
+    expect(citedStatementQuotes("The amber indicator pulses [1].", [source("The amber indicator pulses.")], [
+      { ...page, page: null },
+    ])).toBeNull();
+  });
+
+  it("keeps the condition printed on physical page 139 of the GS10 manual", () => {
+    const note = "The acceleration and deceleration time are invalid when using P01.44 Auto-acceleration and Auto-deceleration Setting.";
+    const page139 = { ...page, page: 139 };
+    const chunk = source(`Chapter 4. The drive lists these notes.\n• ${note}\n• Select the time with the multi-function input terminal settings.`, 139);
+    expect(citedStatementQuotes(note.replace(/\.$/, " [1]."), [chunk], [page139])?.get("1")).toBe(note);
+    expect(citedStatementQuotes("The acceleration and deceleration time are invalid [1].", [chunk], [page139])).toBeNull();
+  });
+});
 
 const VALUE_CHUNK = "R+, BR- Dynamic Brake Resistor Connection\nSafety Ground – PE\nIMPORTANT Terminal screws may become loose during shipment. Verify that all\nterminal screws are tightened to the recommended torque before\nyou apply power to the drive.\nFrame Maximum Wire Size(1)\n(1) Maximum/minimum sizes that the terminal block accepts. These are not recommendations.\nMinimum Wire Size(1) Torque\nA 5.3 mm2 (10 AWG) 0.8 mm2 (18 AWG) 1.76…2.16 N•m (15.6…19.1 lb•in)\nB 8.4 mm2 (8 AWG) 2.1 mm2 (14 AWG) 1.76…2.16 N•m (15.6…19.1 lb•in)\nC 8.4 mm2 (8 AWG) 2.1 mm2 (14 AWG) 1.76…2.16 N•m (15.6…19.1 lb•in)\nD 13.3 mm2 (6 AWG) 5.3 mm2 (10 AWG) 1.76…2.16 N•m (15.6…19.1 lb•in)\nE 26.7 mm2 (3 AWG) 8.4 mm2 (8 AWG) 3.09…3.77 N•m (27.3…33.4 lb•in)\nFuses and Circuit Breakers – UL 61800-5-1 Applications (Continued)\nCatalog No.(1) Output Ratings Input Ratings Branch Circuit Protection\nIP20/Open Type\nWatts LossNormal\nDuty\nHeavy\nDuty\nAmps\nVoltage\nRange\nkVA\nMax Amps(2)\nFuse Ratings\nMin/Max\n140M/MT\nMotor\nProtectors\n(3) (4) (5)\nContactors";
 const FUSES_CHUNK = "owerFlex® 520-series Adjustable Frequency AC Drive User Manual for instructions on how\nto comply with the EMC Directive. Dimensions are in mm and (in.).\nFuses and Circuit Breakers\nSee the PowerFlex 520-series Adjustable Frequency AC Drive User Manual for fuses and circuit\nbreakers for non-UL applications.\nWiring\nSee the PowerFlex 520-series Adjustable Frequency AC Drive User Manual for instructions on how\nto wire the power terminals and control terminals.\nPower Wiring\nRecommended Shielded Wire\nPower Terminal Block\nPower Terminal Block Specifications\nATTENTION:\nBefore installing, configuring, operating, or maintaining this product,\nread this document and the documents that are listed in the Additional\nResources section for installing, configuring, or operating equipment.\nUsers should familiarize themselves with installation and wiring\ninstructions in addition to requirements of all applicable codes, laws,\nand standards.\nInstallation, adjustments, putting into service, use, assembly, dis";

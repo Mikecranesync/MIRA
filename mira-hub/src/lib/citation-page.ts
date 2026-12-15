@@ -19,6 +19,12 @@ const PAGE_LABEL_RE = /^\s*[0-9A-Za-z]+[-–][0-9]+[A-Za-z]?\s*$/;
 
 const HAZARD_CHUNK_RE = /\b(WARNING|CAUTION|DANGER)\b/i;
 
+/** Legacy imports sometimes used the chunk ordinal as the source page. */
+export function physicalCitationPage(chunk: { sourcePage: number | null; chunkIndex?: number | null }): number | null {
+  const page = chunk.sourcePage;
+  return typeof page === "number" && Number.isInteger(page) && page > 0 && page !== chunk.chunkIndex ? page : null;
+}
+
 export function isChapterSectionLabel(page: unknown): boolean {
   if (typeof page !== "string") return false;
   const trimmed = page.trim();

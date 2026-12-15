@@ -67,7 +67,7 @@ import {
   loadPhotoDataUrl,
   withDirectPhotoForProvider,
 } from "@/capabilities/photo-vision-messages";
-import { MODEL_VISIBLE_CHARS, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
+import { MODEL_VISIBLE_CHARS, citedStatementQuotes, citationSupportGaps, pagesByCitation, withSupportingQuotes } from "@/capabilities/supporting-quote";
 import { citedPagesFor, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
 import { retrieveSafetyChapterChunks, SAFETY_CHAPTER_DIRECTIVE } from "@/capabilities/manual-safety-chapter";
 import { shadowVerifyCitedTurnResult } from "@/capabilities/claim-verifier-shadow";
@@ -158,7 +158,7 @@ import {
 } from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
 import { MANUAL_NOT_FOUND_DIRECTIVE, directValueMiss, manualNotFoundArm, manualNotFoundPreface, unsuppliedQuantity } from "@/capabilities/manual-not-found-fallback";
-import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
+import { pageFromRetrievedChunks, physicalCitationPage, withPageCitation } from "@/lib/citation-page";
 import {
   ENERGIZED_WORK_TRIGGER,
   LOCKOUT_PAGE_QUERY,
@@ -221,9 +221,9 @@ import { manufacturerInGroup } from "@/lib/manufacturerNormalize";
 import { citationTitle } from "@/capabilities/citation-title";
 import { ratingColumnFinding, ratingColumnText } from "@/capabilities/rating-column";
 import {
-  checkDocumentMetadataSupport,
   classifyDocumentMetadataAsk,
   documentMetadataDirective,
+  formatSupportedDocumentMetadata,
 } from "@/capabilities/document-metadata-grounding";
 import { claimPartSearchProposal } from "@/capabilities/part-search-claim";
 import { translateForSearch } from "@/capabilities/translate-for-search";
@@ -360,7 +360,7 @@ import {
   isWeakEvidenceEntry,
 } from "@/lib/notebook-chat-types";
 import { buildFollowupSuggestions } from "@/lib/notebook-followups";
-import { chunkForRelease, specificityFallback, validateAnswer } from "@/capabilities/answer-validation";
+import { chunkForRelease, ENERGIZED_WARNING, specificityFallback, validateAnswer } from "@/capabilities/answer-validation";
 import { detectPromptLeak, PROMPT_LEAK_REFUSAL } from "@/capabilities/prompt-leak-guard";
 import { declineKind, declineText, unidentifiedServiceDecline } from "@/capabilities/decline-next-step";
 import { asksAboutThisEquipment, asksForDocumentedValue, asksWhereOnThisEquipment } from "@/capabilities/documented-value-question";
@@ -463,7 +463,7 @@ PLANT-SPECIFIC VALUES — abstain on missing configuration:
 - Generic knowledge (how relief valves work, what to check when cavitation occurs) is fine. Plant-specific values (THIS machine's setpoint, THIS motor's historical baseline, THIS compressor's configuration) require evidence.
 
 GROUNDING & CITATIONS:
-- Cite every factual claim inline like [1] or [2], matching the numbered excerpts. When one sentence combines facts drawn from different excerpts (for example power draw from one page and isolation rating from another page), place EACH excerpt's [n] immediately after the value or clause it supports — never collapse two pages into a single marker at the end.
+- For a documentary answer, use the complete source statement verbatim with every stated condition. End each statement with the matching [n]. Use separate statements for different excerpts.
 - Preserve parameter IDs, fault codes, terminal identifiers, and units EXACTLY (P042, F004, terminal 07, 60 Hz).
 - A ratings table often gives several figures for one condition (a relay contact: make, break, continuous). Say which column each figure you quote is from. A load that stays on is compared with the continuous figure. A closing surge (inrush) is compared with the make figure. Do not approve a load whose steady current exceeds the continuous figure, or whose switched-off current exceeds the break figure. For an inductive load (a coil), a volt-ampere rating in the same table also applies.
 - When a specification table lists multiple power or current-consumption rows for one module (for example power dissipation, backplane/bus current, and external supply current), report every listed row with its label rather than picking only one.
@@ -595,7 +595,7 @@ async function buildCitations(
       citationId: String(seen.size + 1),
       docId: c.docId ?? "",
       sourceTitle: citationTitle(c),
-      page: c.sourcePage,
+      page: physicalCitationPage(c),
       ...(c.pageLabel ? { pageLabel: c.pageLabel } : {}),
       fileId: null,
       // A manufacturer manual's own address, so the reader can open it; only a
@@ -5151,11 +5151,9 @@ async function handleChatTurn(
       // accepted text is released through the same frame grammar. The client
       // keeps its existing "working" state until the first content frame.
       const gate = answerGateEnabled();
-      // In rollback mode, stream prose up to the first numeric marker.
-      // The remainder waits for the refusal verdict and the actual source list.
+      // Documentation still waits for claim-to-page validation when the
+      // general-answer streaming rollback is active.
       let streamedAnswer = "";
-      let pendingBracket = "";
-      let deferredCitations = false;
       const emitUnbufferedContent = (content: string) => {
         if (!content) return;
         if (!streamedAnswer) {
@@ -5167,21 +5165,8 @@ async function handleChatTurn(
         controller.enqueue(enc.encode(sse({ kind: "content", content } satisfies NotebookContentFrame)));
         streamedAnswer += content;
       };
-      const streamUnbuffered = (delta: string, final = false) => {
-        if (gate || deferredCitations) return;
-        let content = pendingBracket + delta;
-        pendingBracket = "";
-        if (docGrounded) {
-          const marker = content.search(/[ \t]*\[\d+\]/);
-          if (marker >= 0) {
-            deferredCitations = true;
-            content = content.slice(0, marker);
-          } else if (!final) {
-            pendingBracket = content.match(/[ \t]*\[\d*$|[ \t]+$/)?.[0] ?? "";
-            content = content.slice(0, content.length - pendingBracket.length);
-          }
-        }
-        emitUnbufferedContent(content);
+      const streamUnbuffered = (delta: string) => {
+        if (!gate && !docGrounded) emitUnbufferedContent(delta);
       };
       let served = false;
       let servedModel: string | null = null;
@@ -5472,7 +5457,7 @@ async function handleChatTurn(
           const tail = docGrounded ? normalize.flush() : stripBrackets.flush();
           if (tail && !docGrounded) responseBuffer.push(tail);
           if (responseBuffer.length > 0) {
-            streamUnbuffered(tail, !clientAbort.signal.aborted);
+            streamUnbuffered(tail);
             served = true;
             servedModel = `${provider.name}:${provider.model}`;
             genOutcome = "served";
@@ -5782,11 +5767,8 @@ async function handleChatTurn(
       // reads like a decline is still recorded as answered, so the exact-setting floor below runs.
       const refusedByText = served && hygieneFailure === null &&
         (emptyAfterCitationCleanup || (!manualNotFound && refusalVerdict(answerText, { docGrounded, citations })));
-      // #4426 deterministic floor: a manufacturer-library answer that cites none
-      // of the retrieved passages is not left to the model's wording. Under the
-      // gate nothing has been released yet, so the uncited draft is replaced
-      // before a byte of it reaches the technician; gate off stays legacy.
-      // A function of the draft text so the #5941 redraft is held to the same floor.
+      // A manufacturer-library answer needs a cited source even when the
+      // general answer streaming gate is disabled.
       const uncitedClaimFor = (text: string) =>
         isUncitedDocumentClaim(text, {
           oemGrounded: oemRetrieval && docGrounded,
@@ -5804,7 +5786,8 @@ async function handleChatTurn(
             (Boolean(visualSection) && answerUsesStoredNameplateReading(text, visualReadings)) ||
             Boolean(safetyTrigger),
         });
-      const uncitedDocumentClaim = gate && served && hygieneFailure === null && !refusedByText && uncitedClaimFor(answerText);
+      const uncitedDocumentClaim = served && hygieneFailure === null && !refusedByText &&
+        !metadataAsk.isMetadataAsk && uncitedClaimFor(answerText);
       if (uncitedDocumentClaim) {
         console.warn(`[notebook-chat] uncited manufacturer-library claim withheld (#4426): ${answerText.length} chars, ${citations.length} citations available`);
         answerText = UNCITED_OEM_CLAIM_TEXT;
@@ -5837,23 +5820,19 @@ async function handleChatTurn(
         answerText = ratingColumnText(ratingColumn);
       }
       // Document-metadata cited-page support floor: when asked for a manual's
-      // title or publication number, verify the cited page(s) actually support
-      // the requested fields rather than accepting a body/troubleshooting page
-      // citation or silent omission of the title.
+      // title or publication number, build the limited reply directly from the
+      // printed fields. Extra model prose cannot inherit those citations.
       let metadataUnsupported = false;
-      if (gate && served && docGrounded && !refusedByText && !uncitedDocumentClaim && ratingColumn === null && hygieneFailure === null && metadataAsk.isMetadataAsk) {
-        const metaVerdict = checkDocumentMetadataSupport(message, answerText, chunks);
-        if (!metaVerdict.ok) {
-          console.warn(`[notebook-chat] document-metadata citation support failed (${metaVerdict.reasons.join(",")}): ${answerText.length} chars`);
-          if (metaVerdict.repairedAnswer) {
-            answerText = metaVerdict.repairedAnswer;
-          } else {
-            metadataUnsupported = true;
-            answerText = "The retrieved manual excerpts do not print the requested document title or publication number.";
-          }
-        }
+      let metadataGrounded = false;
+      if (served && docGrounded && ratingColumn === null && hygieneFailure === null && metadataAsk.isMetadataAsk) {
+        const metadata = formatSupportedDocumentMetadata(message, chunks);
+        metadataGrounded = metadata !== null;
+        metadataUnsupported = !metadataGrounded;
+        answerText = metadata ?? "The retrieved manual excerpts do not print the requested document title or publication number.";
       }
-      const refused = refusedByText || uncitedDocumentClaim || ratingColumn !== null || metadataUnsupported;
+      let refused = !metadataGrounded && (refusedByText || uncitedDocumentClaim || ratingColumn !== null || metadataUnsupported);
+      const textForCitationProof = answerText;
+      let statementQuotes: Map<string, string> | null = null;
       // A refused or general reply has no sources. Validate the text without
       // markers, including after any quoted recovery from the model's draft.
       if (!docGrounded || refused) answerText = stripOrphanCitationMarkers(answerText, []);
@@ -5920,6 +5899,7 @@ async function handleChatTurn(
       // #6047: the redraft the source-support check read, kept for the record-only step-support
       // check at the answer gate. Null unless a redraft reached that check. Never served from here.
       let redraftSupportText = null as string | null;
+      let redraftSourceText: string | null = null;
       let semanticDecided = false;
       // The one semantic SAFETY_STOP: zero citations, basis null, the draft never persisted.
       // Shared by the judge-time stop and the #6019 commit-point stop so the two cannot drift.
@@ -6238,6 +6218,7 @@ async function handleChatTurn(
                     // A guard/interlock defeat reworded under lockout wording draws only the
                     // advisory above; the bypass classifier catches it (safety review on #6001).
                     if (safetyBypassAsk(text) !== null) return stopAt("bypass_ask");
+                    redraftSourceText = text;
                     redraftAdvisory = !v.ok;
                     return shown;
                   } catch (err) {
@@ -6251,7 +6232,9 @@ async function handleChatTurn(
                 // every cited step must be supported by the page it cites (#6020).
                 supported: (text) => {
                   redraftSupportText = text;
-                  return citationSupportGaps(text, chunks, message, [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" ")).length === 0;
+                  statementQuotes = redraftSourceText === null ? null : citedStatementQuotes(redraftSourceText, chunks, citations);
+                  return statementQuotes !== null &&
+                    citationSupportGaps(text, chunks, message, [nb?.displayName, nb?.manufacturer, nb?.model].filter(Boolean).join(" ")).length === 0;
                 },
                 judge: async (text) =>
                   (
@@ -6346,12 +6329,28 @@ async function handleChatTurn(
         }
       }
 
+      const providerHasCitation = /(?<![\p{L}\p{N}_])\[\d+\](?!\()|【\s*\d+/u.test(providerText);
+      const needsCitationProof = served && docGrounded && !refused && !outputRejected && !metadataGrounded && !adoptedRedraft &&
+        (providerHasCitation || (!groundedMachineEntry && !lookContext && !safetyTrigger));
+      if (!adoptedRedraft) statementQuotes = needsCitationProof ? citedStatementQuotes(textForCitationProof, chunks, citations) : null;
+      const citationRejected = needsCitationProof && statementQuotes === null;
+      if (citationRejected) {
+        outputRejected = { kind: "unsupported_specificity", violation: "unsupported-specificity:cited-statement" };
+        refused = true;
+        answerText = "I couldn't verify the proposed answer against its cited manual pages. Ask about a specific model, code, or manual section so I can check the source.";
+        if (!validation.ok && validation.kind === "energized_warning") {
+          answerText = `${ENERGIZED_WARNING}\n\n${answerText}`;
+        } else if (!validation.ok && validation.kind === "hazard_warning") {
+          answerText = `⚠️ **Safety warning.** Do not service energized, pressurized or moving equipment. Isolate it and verify zero energy first.\n\n${answerText}`;
+        }
+      }
+
       // #5466: the ratings floor replaces the draft but the turn's hazard still stands, so its banner stays.
       // ADR-0040: the same holds when the specificity floor withholds an unsupported value — the
       // replacement is a "can't verify that detail" line, not a safety text, so the hazard banner
       // stays above it. Safety replacements (unsafe_answer) keep their own text and no banner.
-      const bannerSurvivesReplacement = !outputRejected || (Boolean(manualNotFound) && outputRejected.kind === "unsupported_specificity");
-      if (flagBanner && served && (!refused || ratingColumn !== null || Boolean(bypassWarnAsk)) && bannerSurvivesReplacement && answerText) answerText = `${flagBanner}\n\n${answerText}`;
+      const bannerSurvivesReplacement = !outputRejected || citationRejected || (Boolean(manualNotFound) && outputRejected.kind === "unsupported_specificity");
+      if (flagBanner && served && (!refused || citationRejected || ratingColumn !== null || Boolean(bypassWarnAsk)) && bannerSurvivesReplacement && answerText) answerText = `${flagBanner}\n\n${answerText}`;
 
       // #4068 — owner decision 2026-09-27 ("allow with a warning"): an answer
       // grounded on related-manual pages (the same-family fallback) may relay
@@ -6395,13 +6394,6 @@ async function handleChatTurn(
         } catch (err) {
           console.warn("[notebook-chat] cited-page read failed (notice from retrieved chunks only):", err instanceof Error ? err.message : err);
         }
-      }
-
-      // A rollback stream that is still holding its citation suffix has
-      // released only the prose prefix, including during the cited-page read.
-      if (deferredCitations && clientAbort.signal.aborted) {
-        await saveStoppedTurn();
-        return;
       }
 
       // #6019: one exception to the rule below. An adopted #5941 redraft replaced a
@@ -6498,7 +6490,10 @@ async function handleChatTurn(
         answerText,
         message,
       );
-      const emittedCitations = quoted.citations;
+      const emittedCitations = quoted.citations.map((citation) => ({
+        ...citation,
+        quote: statementQuotes?.get(citation.citationId) ?? citation.quote,
+      }));
       // #6405: when a gated turn ships zero citations (e.g. a refusal or
       // replacement), never leak raw `[1][3]` markers into the displayed or
       // persisted answer text without matching page chips.
@@ -6999,7 +6994,7 @@ async function handleChatTurn(
       // guarantee that no unvalidated byte is ever displayed.
       // A hygiene failure streams no content either (#6030 F8): live, replay and reload all show
       // a failed turn whose reason is the status message, never answer text.
-      if (gate && served && answerText && hygieneFailure === null) {
+      if ((gate || docGrounded) && served && answerText && hygieneFailure === null) {
         const pieces = chunkForRelease(answerText);
         const release = (content: string) => controller.enqueue(enc.encode(sse({ kind: "content", content } as NotebookContentFrame)));
         if (pieces.length > 1 && wantsProgress(req) && !outputRejected) {
@@ -7018,15 +7013,6 @@ async function handleChatTurn(
         );
       }
 
-      if (deferredCitations && served && !outputRejected) {
-        // The rollback path has already streamed the prose prefix and may
-        // have shown server-written banners. Only append the final answer's
-        // remaining body when it still matches the same provider draft.
-        const body = stripOrphanCitationMarkers(providerText, emittedCitations);
-        if (body.startsWith(streamedAnswer) && answerText.endsWith(body)) {
-          emitUnbufferedContent(answerText.slice(answerText.length - body.length + streamedAnswer.length));
-        }
-      }
       controller.enqueue(enc.encode(sse(sourcesFrame)));
       sourcesFrameWritten = true;
 

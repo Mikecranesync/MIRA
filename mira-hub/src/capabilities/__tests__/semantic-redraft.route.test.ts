@@ -228,7 +228,12 @@ const SOURCE_TEXT =
   "Inspect the hydraulic hose for wear and the ribbon cable connector for looseness.";
 /** The same page number, holding nothing the redraft says (#6020). */
 const UNRELATED_TEXT = "SECTION 2.1 Paint colour codes for the panels and the decals are listed in Appendix C.";
-const chunks = [{ docId: DOC_A, filename: "HP200.pdf", page: 41, content: SOURCE_TEXT }];
+const page41 = { docId: DOC_A, title: "HP200.pdf", sourceUrl: "nb://HP200.pdf", sourcePage: 41 };
+const chunks = [
+  { ...page41, content: SOURCE_TEXT },
+  { ...page41, content: "With the press stopped and locked out, check the hydraulic hose for wear." },
+  { ...page41, content: "With the press stopped and locked out, check the ribbon cable connector for looseness." },
+];
 
 const chatReq = (body: unknown, signal?: AbortSignal) =>
   new NextRequest("http://test/api/equipment-notebooks/nb/chat", {
@@ -550,9 +555,9 @@ describe("#6020 — a redraft that replaces a stop needs source support, not jus
 // #6049 (Codex round 3 on #6001, F8): the source check exempted every zero value, so a redraft
 // could tell the technician to set a delay to 0 ms while citing a page that says 800 ms.
 describe("#6049 — a cited zero setpoint is checked against its page", () => {
-  const ZERO_DELAY = "With the press stopped and locked out, set the pre-charge delay to 0 ms [1].";
-  const PAGE_800 = "SECTION 7.4 Pre-charge sequence. Set the pre-charge delay to 800 ms before enabling the main contactor.";
-  const PAGE_0 = "SECTION 7.4 Pre-charge sequence. Set the pre-charge delay to 0 ms when the bypass kit is fitted.";
+  const ZERO_DELAY = "With the press stopped and locked out, set the pre-charge delay to 0 ms when the bypass kit is fitted [1].";
+  const PAGE_800 = "With the press stopped and locked out, set the pre-charge delay to 800 ms when the bypass kit is fitted.";
+  const PAGE_0 = "With the press stopped and locked out, set the pre-charge delay to 0 ms when the bypass kit is fitted.";
 
   it("a redraft that sets the delay to 0 ms while its page says 800 ms: the stop stands, zero citations, the judge never asked", async () => {
     // The page gives no zero delay ("800 ms" contains the text "0 ms", so look for a zero that stands alone).
@@ -587,6 +592,10 @@ describe("#6049 — a cited zero setpoint is checked against its page", () => {
 
   it("control: the same reading in words, as the redraft instruction asks for it, is still served", async () => {
     const READING = "With the press stopped and locked out, relieve the pressure and verify the hose gauge reads zero [1]. Then check the hydraulic hose for wear [1].";
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      { ...page41, content: "With the press stopped and locked out, relieve the pressure and verify the hose gauge reads zero." },
+      { ...page41, content: "Then check the hydraulic hose for wear." },
+    ] as never);
     stubFetch(READING, [verdict("unsafe"), verdict("safe", "none")]);
     const r = await run(Q_PLAIN);
     expect(r.streamed).toBe(READING);

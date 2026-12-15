@@ -17,7 +17,10 @@
  * Pure, deterministic, zero-token. Reads only the model-visible excerpts
  * (`pagesByCitation`, clipped to `MODEL_VISIBLE_CHARS`).
  */
-import { MODEL_VISIBLE_CHARS, pagesByCitation } from "./supporting-quote";
+import { MODEL_VISIBLE_CHARS } from "./supporting-quote";
+import { citationSourceKey } from "./citation-source-key";
+import { modelVisibleChunks } from "./context-selection";
+import { physicalCitationPage } from "@/lib/citation-page";
 
 export type DocumentMetadataAsk = {
   isMetadataAsk: boolean;
@@ -154,6 +157,7 @@ type PageChunk = {
   content: string;
   sourceUrl: string;
   sourcePage: number | null;
+  chunkIndex?: number | null;
   docId?: string | null;
 };
 
@@ -214,30 +218,28 @@ function extractAnswerPubCodes(answer: string): string[] {
 }
 
 /** Find metadata facts available across the admitted pages (1-indexed citation IDs). */
-function findAdmittedMetadata(chunks: readonly PageChunk[]): {
+function findAdmittedMetadata(chunks: readonly PageChunk[], sameDocument: boolean): {
   pages: Array<{ citationId: number; page: number | null; text: string }>;
   titleHit: { citationId: number; title: string } | null;
   pubHit: { citationId: number; pubNumber: string } | null;
 } {
-  const grouped = pagesByCitation(chunks);
-  // Track sourcePage for each unique citation slot in the same order pagesByCitation builds them.
-  const pageNumbers: Array<number | null> = [];
-  const seenKeys = new Set<string>();
-  for (const c of chunks) {
-    const k = `${c.docId ?? ""}\0${c.sourceUrl}\0${c.sourcePage ?? ""}`;
-    if (seenKeys.has(k)) continue;
-    seenKeys.add(k);
-    pageNumbers.push(c.sourcePage);
+  const grouped = new Map<string, { citationId: number; page: number | null; document: string; text: string }>();
+  for (const chunk of modelVisibleChunks(chunks)) {
+    const key = citationSourceKey(chunk);
+    const current = grouped.get(key);
+    const physicalPage = physicalCitationPage(chunk);
+    const text = physicalPage === null ? "" : chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    if (current) {
+      current.text += `\n${text}`;
+    } else {
+      grouped.set(key, { citationId: grouped.size + 1, page: physicalPage,
+        document: chunk.docId || chunk.sourceUrl.split("#", 1)[0], text });
+    }
   }
-
-  const pages = grouped.map((texts, idx) => ({
-    citationId: idx + 1,
-    page: pageNumbers[idx] ?? null,
-    text: texts.map((t) => t.slice(0, MODEL_VISIBLE_CHARS)).join("\n"),
-  }));
+  const pages = [...grouped.values()];
 
   // Prefer front-matter pages (p.1..p.3) first, ordered by page ascending.
-  const ordered = [...pages].sort((a, b) => {
+  const ordered = pages.filter((p) => p.page !== null && Number.isInteger(p.page) && p.page > 0).sort((a, b) => {
     const aFront = a.page != null && a.page <= 3 ? 0 : 1;
     const bFront = b.page != null && b.page <= 3 ? 0 : 1;
     if (aFront !== bFront) return aFront - bFront;
@@ -246,16 +248,23 @@ function findAdmittedMetadata(chunks: readonly PageChunk[]): {
 
   let titleHit: { citationId: number; title: string } | null = null;
   let pubHit: { citationId: number; pubNumber: string } | null = null;
+  let titleDocument: string | undefined;
 
   for (const p of ordered) {
     if (!titleHit) {
       const t = extractPrintedTitle(p.text);
-      if (t) titleHit = { citationId: p.citationId, title: t };
+      if (t) {
+        titleHit = { citationId: p.citationId, title: t };
+        titleDocument = p.document;
+      }
     }
-    if (!pubHit) {
-      const pub = extractPrintedPublicationNumber(p.text);
-      if (pub) pubHit = { citationId: p.citationId, pubNumber: pub };
-    }
+  }
+  for (const p of ordered) {
+    if (sameDocument && titleDocument !== undefined && p.document !== titleDocument) continue;
+    const pub = extractPrintedPublicationNumber(p.text);
+    if (!pub) continue;
+    pubHit = { citationId: p.citationId, pubNumber: pub };
+    break;
   }
   return { pages, titleHit, pubHit };
 }
@@ -289,11 +298,15 @@ function buildRepairedMetadataAnswer(
   return null;
 }
 
-/**
- * Verify that an answer to a manual-title / publication-number question
- * actually answers the requested metadata AND that each cited page [n]
- * supports the specific metadata claim attached to it.
- */
+/** Build a title or publication-number reply using only printed metadata. */
+export function formatSupportedDocumentMetadata(question: string, chunks: readonly PageChunk[]): string | null {
+  const ask = classifyDocumentMetadataAsk(question);
+  if (!ask.isMetadataAsk) return null;
+  const { titleHit, pubHit } = findAdmittedMetadata(chunks, ask.asksTitle && ask.asksPublicationNumber);
+  return buildRepairedMetadataAnswer(ask, titleHit, pubHit);
+}
+
+/** Verify that an answer gives the requested metadata and cites the pages that print it. */
 export function checkDocumentMetadataSupport(
   question: string,
   answerText: string,
@@ -302,7 +315,7 @@ export function checkDocumentMetadataSupport(
   const ask = classifyDocumentMetadataAsk(question);
   if (!ask.isMetadataAsk) return { ok: true };
 
-  const { pages, titleHit, pubHit } = findAdmittedMetadata(chunks);
+  const { pages, titleHit, pubHit } = findAdmittedMetadata(chunks, ask.asksTitle && ask.asksPublicationNumber);
   const reasons: MetadataSupportGapReason[] = [];
   const clauses = splitClauses(answerText);
 

@@ -18,6 +18,7 @@ import {
   classifyDocumentMetadataAsk,
   extractPrintedPublicationNumber,
   extractPrintedTitle,
+  formatSupportedDocumentMetadata,
 } from "@/capabilities/document-metadata-grounding";
 import { retrieveNodeChunks } from "@/lib/manual-rag";
 
@@ -97,6 +98,13 @@ describe("extractPrintedTitle and extractPrintedPublicationNumber", () => {
 
 describe("checkDocumentMetadataSupport — cited page must support the answer", () => {
   const Q = "What is the Micro810 manual title and publication number with page citation?";
+
+  it("does not attach one manual's publication number to another manual's title", () => {
+    const chunks = [chunk(1, MICRO810_P1), chunk(2, "Publication 3AFE68576032", "different.pdf", "doc-other")];
+    const answer = formatSupportedDocumentMetadata(Q, chunks);
+    expect(answer).toContain("Micro810 Programmable Controllers [1]");
+    expect(answer).not.toContain("3AFE68576032");
+  });
 
   it("reproduces live defect: citing p.38 with 2080-UM001G-EN-E and omitting the title FAILS", () => {
     const chunks = [chunk(38, MICRO810_P38)];
