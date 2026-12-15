@@ -79,6 +79,8 @@ const TOOLKIT_EXTRA_CSS = `${GUIDE_EXTRA_CSS}
 .tk-result{margin-top:16px;padding:16px 18px;border-radius:12px;border:1px solid rgba(255,107,26,.4);background:rgba(11,18,32,.85)}
 .tk-result--warn{border-color:#f59e0b;background:rgba(245,158,11,.12)}
 .tk-result--danger{border-color:#ef4444;background:rgba(239,68,68,.14)}
+.tk-result--stale{border-style:dashed;border-color:#f59e0b;background:rgba(245,158,11,.10);color:#fde68a}
+.tk-result--stale strong{color:#fef3c7}
 .tk-result-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-top:8px}
 .tk-metric{padding:10px 12px;border-radius:8px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)}
 .tk-metric span{display:block;font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#94A3B8}
@@ -109,16 +111,33 @@ const TOOLKIT_EXTRA_CSS = `${GUIDE_EXTRA_CSS}
 .tk-table-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:14px 0}
 .is-hidden,.is-filtered-out{display:none !important}
 @media print{
+  @page{size:letter portrait;margin:0.3in}
   header.nav,footer.footer,.tk-no-print,.tk-subscribe,.guide-cta-strip,.tk-subnav,.tk-actions{display:none !important}
   [data-tab-panel]{display:block !important}
-  body,main,.section,.doc,.page-hero{background:#ffffff !important;color:#0f172a !important;padding:0 !important;margin:0 !important}
+  body,main,.section,.doc,.page-hero{background:#ffffff !important;color:#0f172a !important;padding:0 !important;margin:0 !important;border:0 !important}
+  body *,.doc p,.doc li,.doc strong,.doc h1,.doc h2,.doc h3,.safety-card,.safety-card p,.safety-card strong,td strong,th strong{color:#0f172a !important}
+  .wrap{max-width:none !important;padding:0 !important;margin:0 !important}
   .tk-card,.tk-step-panel,.oem-source-card,.safety-card{background:#ffffff !important;color:#0f172a !important;border:1px solid #334155 !important;break-inside:avoid}
   .tk-flow-svg{background:#ffffff !important;border:1px solid #0f172a !important}
   .tk-flow-svg text{fill:#0f172a !important}
   .tk-flow-svg rect{fill:#f8fafc !important;stroke:#0f172a !important}
-  table{color:#0f172a !important;border-collapse:collapse;width:100%}
-  th,td{border:1px solid #475569 !important;color:#0f172a !important;padding:6px !important;font-size:11px !important}
+  table{color:#0f172a !important;border-collapse:collapse;width:100%;min-width:0 !important}
+  th,td{border:1px solid #475569 !important;color:#0f172a !important;padding:5px !important;font-size:10px !important}
   a{color:#0f172a !important;text-decoration:none !important}
+  body.tk-page-flowchart .page-hero{margin-bottom:4px !important}
+  body.tk-page-flowchart .page-hero .eyebrow,body.tk-page-flowchart .page-hero .lede,body.tk-page-flowchart .tk-print-section-heading{display:none !important}
+  body.tk-page-flowchart .page-hero h1{font-size:15pt !important;line-height:1.15 !important;margin:0 0 4px !important;max-width:none !important}
+  body.tk-page-flowchart .safety-card{padding:5px 8px !important;margin:0 0 6px !important;border-radius:4px !important;border-left:3px solid #0f172a !important;background:#f8fafc !important}
+  body.tk-page-flowchart .safety-card p{font-size:7.6pt !important;line-height:1.25 !important;margin:0 !important}
+  body.tk-page-flowchart .tk-flow-svg{max-height:3.5in !important;width:auto !important;max-width:100% !important;margin:0 auto 6px !important;padding:4px !important;border-radius:4px !important}
+  body.tk-page-flowchart .tk-table-wrap{margin:0 !important;overflow:visible !important}
+  body.tk-page-flowchart table{font-size:7.5pt !important;line-height:1.25 !important;table-layout:fixed}
+  body.tk-page-flowchart th{padding:3.5px 5px !important;font-size:7.6pt !important;background:#e2e8f0 !important}
+  body.tk-page-flowchart td{padding:3.5px 5px !important;font-size:7.4pt !important;line-height:1.24 !important;word-wrap:break-word}
+  body.tk-page-flowchart tr{break-inside:avoid !important;page-break-inside:avoid !important}
+  body.tk-page-flowchart .tk-col-stage{width:6%}
+  body.tk-page-flowchart .tk-col-obj{width:24%}
+  body.tk-page-flowchart .tk-col-checks{width:70%}
 }
 `;
 
@@ -257,6 +276,7 @@ function renderToolkitPageShell(opts: {
   readonly sourceTool: string;
   readonly bodyHtml: string;
   readonly faqs: readonly GuideFaq[];
+  readonly bodyClass?: string;
 }): string {
   const jsonLd = buildToolkitJsonLd({
     path: opts.path,
@@ -273,7 +293,7 @@ function renderToolkitPageShell(opts: {
     jsonLd,
     extraStyles: TOOLKIT_EXTRA_CSS,
   })}
-<body>
+<body${opts.bodyClass ? ` class="${escapeHtml(opts.bodyClass)}"` : ""}>
 ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero">
@@ -523,17 +543,19 @@ export function renderFlowchartPageHtml(): string {
   <a class="btn btn-ghost" href="/toolkit/fault-lookup">Look Up an OEM Fault Code</a>
   <a class="btn btn-ghost" href="/toolkit/references">4-Discipline Checklists</a>
 </div>
-<h2 style="margin-top:26px">Interactive Step-by-Step Guided Walkthrough</h2>
-<div data-flowchart-root>
-  <div class="tk-step-progress tk-no-print">${stepButtons}</div>
-  ${stepPanels}
-  ${terminalPanels}
+<div class="tk-no-print">
+  <h2 style="margin-top:26px">Interactive Step-by-Step Guided Walkthrough</h2>
+  <div data-flowchart-root>
+    <div class="tk-step-progress tk-no-print">${stepButtons}</div>
+    ${stepPanels}
+    ${terminalPanels}
+  </div>
 </div>
-<h2 style="margin-top:34px">1-Page Visual Flowchart (Print-Ready)</h2>
+<h2 class="tk-print-section-heading" style="margin-top:34px">1-Page Visual Flowchart (Print-Ready)</h2>
 ${svgDiagram}
 <div class="tk-table-wrap">
   <table>
-    <thead><tr><th>Stage</th><th>Objective</th><th>Key Verification Checks</th></tr></thead>
+    <thead><tr><th class="tk-col-stage">Stage</th><th class="tk-col-obj">Objective</th><th class="tk-col-checks">Key Verification Checks</th></tr></thead>
     <tbody>
       ${UNIVERSAL_FLOWCHART_STEPS.map(
         (s) =>
@@ -553,6 +575,7 @@ ${svgDiagram}
     lede: "A disciplined, safety-first half-split decision framework for restoring faulted industrial equipment without guessing or skipping zero-energy checks.",
     breadcrumbName: "Universal Troubleshooting Flowchart",
     sourceTool: "toolkit-flowchart",
+    bodyClass: "tk-page-flowchart",
     bodyHtml,
     faqs,
   });
@@ -614,13 +637,13 @@ export function renderPocketReferenceHtml(): string {
       <table>
         <thead><tr><th>% Span</th><th>Loop mA</th><th>Across 250 Ω</th><th>Diagnostic State</th></tr></thead>
         <tbody>
-          <tr><td>NAMUR Low Fault</td><td>&le; 3.6 mA</td><td>&le; 0.90 V</td><td>Wire break / open loop / lost 24 VDC</td></tr>
+          <tr><td>NAMUR Low Fault</td><td>&le; 3.6 mA</td><td>&le; 0.90 V</td><td>Low-side failure indication (verify device docs; e.g., downscale fault, open loop, or power loss)</td></tr>
           <tr><td>0% (Live Zero)</td><td>4.0 mA</td><td>1.00 V</td><td>LRV (3.8 mA = lower measuring limit)</td></tr>
           <tr><td>25%</td><td>8.0 mA</td><td>2.00 V</td><td>Normal</td></tr>
           <tr><td>50%</td><td>12.0 mA</td><td>3.00 V</td><td>Normal</td></tr>
           <tr><td>75%</td><td>16.0 mA</td><td>4.00 V</td><td>Normal</td></tr>
           <tr><td>100%</td><td>20.0 mA</td><td>5.00 V</td><td>URV (20.5 mA = upper measuring limit)</td></tr>
-          <tr><td>NAMUR High Fault</td><td>&ge; 21.0 mA</td><td>&ge; 5.25 V</td><td>Saturated sensor fault / short</td></tr>
+          <tr><td>NAMUR High Fault</td><td>&ge; 21.0 mA</td><td>&ge; 5.25 V</td><td>High-side failure indication (verify device docs; e.g., upscale fault, loop short, or over-range fault)</td></tr>
         </tbody>
       </table>
     </div>

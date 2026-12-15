@@ -132,13 +132,13 @@ describe("source-grounded content publishing system", () => {
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
     expect(PACK_EQUIPMENT_GUIDES).toHaveLength(30);
-    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(15 + PACK_EQUIPMENT_GUIDES.length);
+    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(16 + PACK_EQUIPMENT_GUIDES.length);
     expect(KNOWLEDGE_PILLARS.length).toBe(7);
 
     expect(new Set(EQUIPMENT_CATALOG_CARDS.map(({ path }) => path)).size).toBe(
       EQUIPMENT_CATALOG_CARDS.length,
     );
-    expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(14 + PACK_EQUIPMENT_GUIDES.length); // PowerFlex 525 overview is a static route.
+    expect(PUBLISHED_EQUIPMENT_GUIDES).toHaveLength(15 + PACK_EQUIPMENT_GUIDES.length); // PowerFlex 525 overview is a static route.
     expect(new Set(PUBLISHED_EQUIPMENT_GUIDES.map(({ path }) => path)).size).toBe(PUBLISHED_EQUIPMENT_GUIDES.length);
     for (const guide of PUBLISHED_EQUIPMENT_GUIDES) {
       expect(validateEquipmentGuide(guide)).toEqual([]);
@@ -255,6 +255,7 @@ const faultRoutes = [
   ["/abb-acs580-2310", ["2310"], "3AXD50000016097", "library.e.abb.com", 552],
   ["/abb-acs580-3210", ["3210"], "3AXD50000016097", "library.e.abb.com", 554],
   ["/durapulse-gs10-oca-ovd", ["ocA", "ovd"], "GS10_UMW", "cdn.automationdirect.com", 339],
+  ["/bulletin-193-e3-plus-f004", ["F004"], "193-UM002I-EN-P", "literature.rockwellautomation.com", 186],
 ] as const;
 
 describe("focused fault troubleshooting guides", () => {

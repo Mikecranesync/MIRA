@@ -310,6 +310,51 @@ describe("Permission-based email subscription, HMAC unsubscribe, and drip hygien
     expect(flowHtml).toContain("5B: Downstream");
     expect(flowHtml).toContain("branch-discipline-help");
     expect(flowHtml).toContain(".is-filtered-out{display:none !important}");
+    // Preview feedback (1): Stage 4 never implies a clear motion zone is sufficient despite bypassed interlocks
+    expect(flowHtml).not.toContain("never actuate unless machine motion zone is verified clear");
+    expect(flowHtml).toContain("A clear motion zone is NOT sufficient protection");
+    // Preview feedback (2): Interactive wizard is hidden in print and flowchart has dedicated 1-page print class
+    expect(flowHtml).toContain('<body class="tk-page-flowchart">');
+    expect(flowHtml).toContain('<div class="tk-no-print">\n  <h2 style="margin-top:26px">Interactive Step-by-Step Guided Walkthrough</h2>');
+    // Preview feedback (5): Stage 5A and Pocket Reference treat NAMUR NE43 bands as fault indications, not definitive single causes
+    expect(flowHtml).not.toContain("≤ 3.6 mA wire break / ≥ 21.0 mA sensor fault");
+    expect(flowHtml).toContain("low-side fault indication");
+    expect(flowHtml).toContain("applicable device documentation");
+    const pocketHtml = await (await server.request("/toolkit/pocket-reference")).text();
+    expect(pocketHtml).toContain("Low-side failure indication");
+    expect(pocketHtml).toContain("High-side failure indication");
+  });
+
+  test("Bulletin 193 E3/E3 Plus F004 deep-links to verified focused guide (193-UM002I-EN-P p. 186) and pack faults carry row anchors", async () => {
+    const faults = getVerifiedFaultSearchIndex();
+    const b193F004 = faults.filter((f) => f.code === "F004" && /193/.test(f.exactModel));
+    expect(b193F004.length).toBe(1);
+    expect(b193F004[0].guidePath).toBe("/bulletin-193-e3-plus-f004");
+    expect(b193F004[0].pubNumber).toBe("193-UM002I-EN-P");
+    expect(b193F004[0].pageRef).toBe("p. 186");
+    // Multi-fault pack entries deep-link to specific fault row anchors
+    const packRow = faults.find((f) => f.guidePath.includes("#fault-"));
+    expect(packRow).toBeDefined();
+
+    const server = createApp();
+    const b193Res = await server.request("/bulletin-193-e3-plus-f004");
+    expect(b193Res.status).toBe(200);
+    const b193Html = await b193Res.text();
+    expect(b193Html).toContain("https://literature.rockwellautomation.com/idc/groups/literature/documents/um/193-um002_-en-p.pdf#page=186");
+    expect(b193Html).toContain('id="fault-f004"');
+    expect(b193Html).toContain("193-UM015F-EN-P");
+
+    const packGuideRes = await server.request("/allen-bradley-e300-193-overload-fault-codes");
+    expect(packGuideRes.status).toBe(200);
+    const packHtml = await packGuideRes.text();
+    expect(packHtml).toContain('id="fault-f001"');
+
+    // Preview feedback (3) & (6): toolkit.js marks stale calculator outputs and deduplicates fault-index fetch
+    const jsRes = await server.request("/factorylm-next-assets/toolkit.js");
+    const js = await jsRes.text();
+    expect(js).toContain("data-calc-stale");
+    expect(js).toContain("Inputs changed — previous result cleared.");
+    expect(js).toContain("var loadPromise = null;");
   });
 });
 

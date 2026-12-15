@@ -13,6 +13,7 @@ import {
   PACK_EQUIPMENT_GUIDES,
   PUBLISHED_EQUIPMENT_GUIDES,
 } from "./equipment-guides-data.js";
+import { faultAnchorId } from "./content-system.js";
 import { PACK_PARAMETER_GUIDES } from "./parameter-catalog.js";
 import { SWAP_CATALOG } from "./swap-catalog.js";
 
@@ -212,7 +213,7 @@ export const UNIVERSAL_FLOWCHART_STEPS: readonly FlowchartStep[] = [
     question: "Is the controller (PLC / VFD / Relay) actually outputting the run/actuate command to the field device?",
     checks: [
       "Inspect PLC output LED / HMI status / VFD Run command & speed reference (Hz or 4–20 mA).",
-      "For pneumatic/hydraulic valves: check solenoid coil indicator LED first; WARNING: manual valve overrides bypass PLC logic and safety interlocks — never actuate unless machine motion zone is verified clear.",
+      "For pneumatic/hydraulic valves: check solenoid coil indicator LED only. DANGER — Do NOT operate manual valve overrides: manual overrides bypass PLC logic and safety interlocks and can cause unexpected high-force motion or crushing. A clear motion zone is NOT sufficient protection; any manual actuation requires formal site-authorized written procedures, physical guarding/blocking, and qualified safety authorization.",
       "If NO command is issued → fault is UPSTREAM (inputs, sensors, interlocks, logic, comms).",
       "If command IS issued but machine fails to move/trips → fault is DOWNSTREAM (wiring, drive/starter, actuator, mechanical load).",
     ],
@@ -231,7 +232,7 @@ export const UNIVERSAL_FLOWCHART_STEPS: readonly FlowchartStep[] = [
     question: "Have you traced which missing input, faulted sensor, open interlock, or fieldbus/network drop is blocking the permissive?",
     checks: [
       "Check sensor power (24 VDC), target alignment, dirty photoeye lenses, or damaged cable glands.",
-      "Verify 4–20 mA analog signals with a clamp-on mA meter first (NAMUR NE43 failure bands: ≤ 3.6 mA wire break / ≥ 21.0 mA sensor fault).",
+      "Verify 4–20 mA analog signals with a clamp-on mA meter first (NAMUR NE43 failure indication bands: ≤ 3.6 mA low-side fault indication / ≥ 21.0 mA high-side fault indication — verify actual cause and upscale/downscale burnout behavior against the applicable device documentation).",
       "Inspect Ethernet/IP, PROFINET, or Modbus link LEDs and compare against the electrical schematic sheet.",
     ],
     yesLabel: "Upstream root cause identified → verify & repair under LOTO",
@@ -534,19 +535,31 @@ export function getVerifiedFaultSearchIndex(): readonly FaultSearchEntry[] {
   const rows: FaultSearchEntry[] = [];
   const seen = new Set<string>();
 
-  // Index full model guides first, then focused fault guides (which include
-  // PowerFlex 525 flagship codes F004/F005/F007/F012 not in PACK_EQUIPMENT_GUIDES).
+  // Index focused fault guides FIRST so verified, single-fault pages with
+  // direct OEM PDF page links take priority over generic multi-fault tables.
   const ordered = [
-    ...PUBLISHED_EQUIPMENT_GUIDES.filter((g) => g.kind !== "fault"),
     ...PUBLISHED_EQUIPMENT_GUIDES.filter((g) => g.kind === "fault"),
+    ...PUBLISHED_EQUIPMENT_GUIDES.filter((g) => g.kind !== "fault"),
   ];
 
   for (const guide of ordered) {
     const mfg = normalizeManufacturer(guide.manufacturer);
     for (const f of guide.faults) {
+      // Suppress the legacy pack-generated Bulletin 193 F004 row (mis-cited to
+      // 193-UM015 p. 186) in favor of the verified focused Bulletin 193 E3/E3 Plus
+      // F004 guide citing 193-UM002I-EN-P Table 8 p. 186.
+      if (
+        guide.kind !== "fault" &&
+        guide.slug === "allen-bradley-e300-193-overload" &&
+        f.code.toUpperCase() === "F004"
+      ) {
+        continue;
+      }
       const key = `${mfg}|${guide.exactModel}|${f.code}`.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
+      const deepLinkPath =
+        guide.kind === "fault" ? guide.path : `${guide.path}#${faultAnchorId(f.code)}`;
       rows.push({
         code: f.code,
         name: f.name,
@@ -555,7 +568,7 @@ export function getVerifiedFaultSearchIndex(): readonly FaultSearchEntry[] {
         faultType: f.faultType,
         pageRef: f.pageRef,
         pubNumber: guide.source.publicationNumber,
-        guidePath: guide.path,
+        guidePath: deepLinkPath,
         summary: f.summary.length > 180 ? f.summary.slice(0, 177) + "..." : f.summary,
       });
     }
@@ -605,6 +618,29 @@ export function getVerifiedManualFinderCatalog(): readonly ManualFinderEntry[] {
   });
   seen.add("520-um001o-en-e|powerflex 525");
 
+  // Verified Bulletin 193 E3 & E3 Plus official Rockwell manual (193-UM002I-EN-P)
+  entries.push({
+    manufacturer: pf525Mfg,
+    exactModel: "Bulletin 193 E3 / E3 Plus",
+    series: "Bulletin 193/592 E3 & E3 Plus",
+    category: "Solid-State Overload Relay",
+    documentTitle: "E3 & E3 Plus Solid-State Overload Relay User Manual",
+    publicationNumber: "193-UM002I-EN-P",
+    revision: "December 2011",
+    pages: "p. 186 (Table 8)",
+    officialUrl: "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/193-um002_-en-p.pdf",
+    faultGuidePath: "/bulletin-193-e3-plus-f004",
+    parameterGuidePath: null,
+    swapModelSlug: null,
+    faultCount: 1,
+    paramCount: 0,
+  });
+  seen.add("193-um002i-en-p|bulletin 193 e3 / e3 plus");
+
+  const VERIFIED_MANUAL_URL_BY_PUB: Record<string, string> = {
+    "193-um015": "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/193-um015_-en-p.pdf",
+  };
+
   for (const guide of PUBLISHED_EQUIPMENT_GUIDES) {
     if (guide.kind === "fault") continue;
     const key = `${guide.source.publicationNumber}|${guide.exactModel}`.toLowerCase();
@@ -613,6 +649,10 @@ export function getVerifiedManualFinderCatalog(): readonly ManualFinderEntry[] {
     const mfg = normalizeManufacturer(guide.manufacturer);
     const modelKey = `${mfg}|${guide.exactModel}`.toLowerCase();
     const pg = paramByModel.get(modelKey);
+    const resolvedUrl =
+      (guide.source.officialUrl?.startsWith("https://") ? guide.source.officialUrl : null) ??
+      VERIFIED_MANUAL_URL_BY_PUB[guide.source.publicationNumber.toLowerCase()] ??
+      null;
     entries.push({
       manufacturer: mfg,
       exactModel: guide.exactModel,
@@ -622,7 +662,7 @@ export function getVerifiedManualFinderCatalog(): readonly ManualFinderEntry[] {
       publicationNumber: guide.source.publicationNumber,
       revision: guide.source.revision,
       pages: guide.source.pages,
-      officialUrl: guide.source.officialUrl?.startsWith("https://") ? guide.source.officialUrl : null,
+      officialUrl: resolvedUrl,
       faultGuidePath: guide.path,
       parameterGuidePath: pg?.path ?? null,
       swapModelSlug: swapByModel.get(modelKey) ?? null,

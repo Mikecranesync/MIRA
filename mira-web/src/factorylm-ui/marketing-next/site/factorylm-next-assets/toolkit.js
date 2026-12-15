@@ -174,6 +174,7 @@
     var fPills = Array.prototype.slice.call(faultRoot.querySelectorAll('[data-fault-mfg]'));
     var activeMfg = 'all';
     var allItems = null;
+    var loadPromise = null;
 
     function renderFaultRows() {
       if (!allItems || !fBody) return;
@@ -202,12 +203,20 @@
 
     function ensureLoaded() {
       if (allItems) { renderFaultRows(); return; }
-      fetch('/api/toolkit/fault-index')
-        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-        .then(function (d) {
-          allItems = d.items || [];
-          renderFaultRows();
-        })
+      if (!loadPromise) {
+        loadPromise = fetch('/api/toolkit/fault-index')
+          .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+          .then(function (d) {
+            allItems = d.items || [];
+            return allItems;
+          })
+          .catch(function (err) {
+            loadPromise = null;
+            throw err;
+          });
+      }
+      loadPromise
+        .then(function () { renderFaultRows(); })
         .catch(function () {
           if (fStatus) fStatus.textContent = 'Could not load the live fault index (check network connection). The 25 preloaded codes above and /equipment pages remain available.';
         });
@@ -257,9 +266,18 @@
     var runBtn = card.querySelector('[data-calc-run]');
     var clearBtn = card.querySelector('[data-calc-clear]');
 
+    function markStale() {
+      if (!out || out.getAttribute('data-calc-computed') !== 'true') return;
+      out.className = 'tk-result tk-result--stale';
+      out.setAttribute('data-calc-stale', 'true');
+      out.innerHTML = '<strong>Inputs changed — previous result cleared.</strong> Press <strong>Calculate</strong> to compute the updated value.';
+    }
+
     function compute() {
       if (!out) return;
       out.className = 'tk-result';
+      out.setAttribute('data-calc-computed', 'true');
+      out.removeAttribute('data-calc-stale');
       if (kind === 'ohms') {
         var V = num(card, 'voltage'), I = num(card, 'current'), R = num(card, 'resistance'), P = num(card, 'power');
         var pos = function (x) { return x !== null && x > 0; };
@@ -301,10 +319,10 @@
         if (mode === 'ma_to_eng') { ma = val; pct = ((ma - 4) / 16) * 100; eng = lrv + (pct / 100) * (urv - lrv); }
         else { eng = val; pct = ((eng - lrv) / (urv - lrv)) * 100; ma = 4 + (pct / 100) * 16; }
         var msg = '4.0–20.0 mA — Normal live-zero operating span.';
-        if (ma <= 3.6) { out.classList.add('tk-result--danger'); msg = 'FAULT LOW (≤ 3.6 mA): NAMUR NE43 low-failure band — open loop, wire break, or lost 24 VDC supply.'; }
-        else if (ma < 4.0) { out.classList.add('tk-result--warn'); msg = 'Under-range (3.6–4.0 mA): below live zero (3.8 mA is NAMUR NE43 lower measuring limit).'; }
-        else if (ma >= 21.0) { out.classList.add('tk-result--danger'); msg = 'FAULT HIGH (≥ 21.0 mA): NAMUR NE43 high-failure band — saturated sensor fault or shorted loop.'; }
-        else if (ma > 20.0) { out.classList.add('tk-result--warn'); msg = 'Over-range (20.0–21.0 mA): above full scale (20.5 mA is NAMUR NE43 upper measuring limit).'; }
+        if (ma <= 3.6) { out.classList.add('tk-result--danger'); msg = 'FAULT LOW (≤ 3.6 mA): NAMUR NE43 low-side failure indication (not a single definitive cause; may indicate downscale transmitter fault, open loop, or lost loop supply — verify against applicable device documentation).'; }
+        else if (ma < 4.0) { out.classList.add('tk-result--warn'); msg = 'Under-range (3.6–4.0 mA): below live zero (3.8 mA is NAMUR NE43 lower measuring limit; verify against device documentation).'; }
+        else if (ma >= 21.0) { out.classList.add('tk-result--danger'); msg = 'FAULT HIGH (≥ 21.0 mA): NAMUR NE43 high-side failure indication (not a single definitive cause; may indicate upscale transmitter fault, shorted loop, or over-range fault — verify against applicable device documentation).'; }
+        else if (ma > 20.0) { out.classList.add('tk-result--warn'); msg = 'Over-range (20.0–21.0 mA): above full scale (20.5 mA is NAMUR NE43 upper measuring limit; verify against device documentation).'; }
         out.innerHTML = metricsHtml([['Loop Current', round(ma, 3) + ' mA'], ['% of Span', round(pct, 2) + '%'], ['Eng. Value', round(eng, 3)]], '% = ((mA − 4) / 16) × 100', msg);
       } else if (kind === 'hydraulic') {
         var b = num(card, 'bore'), r = num(card, 'rod'), psi = num(card, 'psi'), gpm = num(card, 'gpm');
@@ -332,10 +350,19 @@
       track('toolkit_calculator_used', { calculator: kind });
     }
 
+    card.querySelectorAll('input, select').forEach(function (el) {
+      el.addEventListener('input', markStale);
+      el.addEventListener('change', markStale);
+    });
     if (runBtn) runBtn.addEventListener('click', compute);
     if (clearBtn) clearBtn.addEventListener('click', function () {
       card.querySelectorAll('input').forEach(function (inp) { inp.value = ''; });
-      if (out) { out.className = 'tk-result'; out.textContent = 'Cleared. Enter any two positive values.'; }
+      if (out) {
+        out.className = 'tk-result';
+        out.removeAttribute('data-calc-computed');
+        out.removeAttribute('data-calc-stale');
+        out.textContent = 'Cleared. Enter any two positive values.';
+      }
     });
   });
 
@@ -377,7 +404,16 @@
       D: 'NEMA Design D — very high starting torque, high slip (5–13%) for hoists and presses.',
     };
 
+    function markNpStale() {
+      if (!npOut || npOut.getAttribute('data-calc-computed') !== 'true') return;
+      npOut.className = 'tk-result tk-result--stale';
+      npOut.setAttribute('data-calc-stale', 'true');
+      npOut.innerHTML = '<strong>Nameplate inputs changed — previous decode cleared.</strong> Press <strong>Decode Nameplate</strong> to update.';
+    }
+
     function runNameplate() {
+      npOut.setAttribute('data-calc-computed', 'true');
+      npOut.removeAttribute('data-calc-stale');
       var v = num(npCard, 'voltage'), hp = num(npCard, 'hp'), fla = num(npCard, 'fla'), rpm = num(npCard, 'rpm'), hz = num(npCard, 'hz'), sf = num(npCard, 'sf');
       var ins = npCard.querySelector('[name="ins"]').value;
       var enc = npCard.querySelector('[name="enc"]').value;
@@ -426,6 +462,10 @@
         '<li><strong>Insulation / VFD:</strong> ' + esc(insNote) + ' ' + esc(coolNote) + '</li></ul>';
       track('toolkit_nameplate_decoded', { enclosure: enc, insulation: ins });
     }
+    npCard.querySelectorAll('input, select').forEach(function (el) {
+      el.addEventListener('input', markNpStale);
+      el.addEventListener('change', markNpStale);
+    });
     if (npBtn) npBtn.addEventListener('click', runNameplate);
   }
 

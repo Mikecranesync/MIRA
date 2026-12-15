@@ -234,19 +234,19 @@ export function calcLoop4to20mA(input: Loop4to20Input): Loop4to20Result | CalcEr
   let statusMessage: string;
   if (milliamps <= 3.6) {
     status = "WIRE_BREAK";
-    statusMessage = "≤ 3.6 mA — NAMUR NE43 low-failure band (open loop, wire break, or lost 24 VDC supply).";
+    statusMessage = "≤ 3.6 mA — NAMUR NE43 low-side failure indication (not a single definitive cause; may indicate downscale transmitter fault, open loop, or lost loop supply — verify against applicable device documentation).";
   } else if (milliamps < 4.0) {
     status = "UNDER_RANGE";
-    statusMessage = "3.6–4.0 mA — Below nominal live zero (3.8 mA is the NAMUR NE43 lower measuring limit; check transmitter zero).";
+    statusMessage = "3.6–4.0 mA — Below nominal live zero (3.8 mA is the NAMUR NE43 lower measuring limit; check process/transmitter zero against device documentation).";
   } else if (milliamps <= 20.0) {
     status = "NORMAL";
     statusMessage = "4.0–20.0 mA — Within normal live-zero operating span.";
   } else if (milliamps < 21.0) {
     status = "OVER_RANGE";
-    statusMessage = "20.0–21.0 mA — Above full scale (20.5 mA is the NAMUR NE43 upper measuring limit; check process over-range).";
+    statusMessage = "20.0–21.0 mA — Above full scale (20.5 mA is the NAMUR NE43 upper measuring limit; check process over-range against device documentation).";
   } else {
     status = "SATURATED_FAULT";
-    statusMessage = "≥ 21.0 mA — NAMUR NE43 high-failure band (saturated sensor fault or shorted loop).";
+    statusMessage = "≥ 21.0 mA — NAMUR NE43 high-side failure indication (not a single definitive cause; may indicate upscale transmitter fault, shorted loop, or over-range fault — verify against applicable device documentation).";
   }
 
   return {

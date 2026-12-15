@@ -6,7 +6,9 @@ interface FaultGuideFamily {
   readonly slug: string;
   readonly manufacturer: string;
   readonly model: string;
+  readonly equipmentCategory?: string;
   readonly overviewPath?: string;
+  readonly overviewSubtitle?: string;
   readonly manual: Omit<OemSourceCitation, "pages" | "verifiedDate" | "officialUrl"> & { readonly officialUrl: string };
 }
 
@@ -84,6 +86,24 @@ const durapulseGs10: FaultGuideFamily = {
   },
 };
 
+const bulletin193E3Plus: FaultGuideFamily = {
+  slug: "bulletin-193-e3-plus",
+  manufacturer: "Rockwell Automation",
+  model: "Bulletin 193 E3 / E3 Plus",
+  equipmentCategory: "Solid-State Overload Relay",
+  overviewPath: "/allen-bradley-e300-193-overload-fault-codes",
+  overviewSubtitle: "Bulletin 193 overload fault-code index",
+  manual: {
+    title: "E3 & E3 Plus Solid-State Overload Relay User Manual",
+    publicationNumber: "193-UM002I-EN-P",
+    revision: "Revision I",
+    publishedDate: "December 2011",
+    section: "Chapter 9, Trip History and Snapshot (Table 8)",
+    officialUrl: "https://literature.rockwellautomation.com/idc/groups/literature/documents/um/193-um002_-en-p.pdf",
+    scopeNote: "Applies to Bulletin 193/592 E3 & E3 Plus solid-state overload relays (Cat. Nos. 193/592-EC1, -EC2, -EC3, -EC5), where Trip History Fault Code 4 is Ground Fault (p. 186). On the newer Bulletin 193 E300 (193-UM015F-EN-P, Table 35, printed p. 162 / PDF p. 164), Ground Fault is Code 3—confirm the exact catalog number on the relay nameplate.",
+  },
+};
+
 const isolatedWork = "Leave covers closed. Before qualified personnel inspect wiring or internal components, follow site lockout/tagout, isolate all energy sources, allow stored energy to discharge, and verify zero energy using the applicable hardware manual.";
 
 function faultGuides(family: FaultGuideFamily, topics: readonly FaultGuideTopic[]): EquipmentGuide[] {
@@ -94,7 +114,7 @@ function faultGuides(family: FaultGuideFamily, topics: readonly FaultGuideTopic[
     const heading = `${displayModel} ${codes.join(" and ")}`;
     const relatedLinks = [{ href: "/equipment", title: "Equipment guides", subtitle: "OEM manuals and fault-code references" }];
     if (family.overviewPath) {
-      relatedLinks.unshift({ href: family.overviewPath, title: `${family.model} fault codes`, subtitle: "Drive fault-code reference" });
+      relatedLinks.unshift({ href: family.overviewPath, title: `${family.model} fault codes`, subtitle: family.overviewSubtitle ?? "Drive fault-code reference" });
     }
     return {
       kind: "fault",
@@ -104,7 +124,7 @@ function faultGuides(family: FaultGuideFamily, topics: readonly FaultGuideTopic[
       manufacturer: family.manufacturer,
       exactModel: family.model,
       series: family.model,
-      equipmentCategory: "Variable frequency drive",
+      equipmentCategory: family.equipmentCategory ?? "Variable frequency drive",
       title: codes.length === 1
         ? `${heading} ${topic.name} | FactoryLM`
         : `${heading} Faults | FactoryLM`,
@@ -464,6 +484,41 @@ export const FAULT_GUIDES: readonly EquipmentGuide[] = [
           answer: "The fault table lists ID 1 for ocA and ID 8 for ovd. Use the ID to confirm the exact entry if the keypad lettering is hard to read."
         },
       ]
+    },
+  ]),
+  ...faultGuides(bulletin193E3Plus, [
+    {
+      name: "Ground Fault",
+      faults: [
+        {
+          code: "F004",
+          pdfPage: 186,
+          name: "Ground Fault",
+          faultType: "Trip History Code 4",
+          pageRef: "p. 186",
+          summary: "Trip History Fault Code 4 indicates a ground fault trip: the relay detected ground-fault current from a power conductor or motor winding shorting to ground (Table 8, 193-UM002I-EN-P).",
+          oemChecks: [
+            "Record the exact relay catalog number (e.g., 193-EC2/-EC3/-EC5 vs. E300), active Trip/Warn LED flash count, and Trip History / Snapshot data before clearing.",
+            "Under site OSHA 1910.147 LOTO and verified zero energy, inspect motor power cables and terminations for insulation damage or shorts to ground.",
+            "Disconnect motor leads from the solid-state overload/starter before using a megohmmeter so test voltage cannot damage relay electronics; verify motor winding insulation resistance to ground.",
+            "If using internal zero-sequence or an external core-balance CT (193-CBCT), verify all three phase conductors pass together through the sensor window and the equipment ground conductor does NOT pass through the window, then check ground-fault trip level/delay settings in 193-UM002.",
+          ],
+        },
+      ],
+      pages: "p. 186",
+      pdfPage: 186,
+      lede: "On Allen-Bradley Bulletin 193 E3 / E3 Plus solid-state overload relays, Fault Code 4 (F004) is a Ground Fault trip indicating a power conductor or motor winding shorting to ground (193-UM002I-EN-P, Table 8, p. 186).",
+      beforeReset: "Confirm whether the relay is an E3 / E3 Plus (193-UM002, Code 4 = Ground Fault) or an E300 (193-UM015, where Ground Fault is Code 3), record whether the trip occurred at start-up or while running, and do not repeatedly reset onto an unverified ground fault.",
+      faqs: [
+        {
+          question: "Which Rockwell manual documents Bulletin 193 F004 (Ground Fault) on page 186?",
+          answer: "Rockwell Automation Publication 193-UM002I-EN-P (E3 & E3 Plus Solid-State Overload Relay User Manual, December 2011), Chapter 9, Table 8 (Trip & Warning History Fault Codes) on page 186 lists Fault Code 4 as Ground Fault. On the newer Bulletin 193 E300 (193-UM015F-EN-P), Ground Fault is Code 3 in Table 35.",
+        },
+        {
+          question: "Does E3 Plus ground fault protection replace a personnel GFCI?",
+          answer: "No. Per Rockwell 193-UM002, E3 Plus ground fault protection is UL 1053 Class I equipment protection only and is not a Ground Fault Circuit Interrupter (GFCI) for personnel protection under NEC Article 100.",
+        },
+      ],
     },
   ]),
 ];

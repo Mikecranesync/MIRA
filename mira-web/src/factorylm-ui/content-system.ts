@@ -161,6 +161,15 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", "&#x27;");
 }
 
+export function faultAnchorId(code: string): string {
+  const slug = code
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `fault-${slug || "code"}`;
+}
+
 /** Escape `<` inside inline JSON-LD `<script>` tags so `</script>` can never break out. */
 export function serializeJsonLd(payload: unknown): string {
   return JSON.stringify(payload).replaceAll("<", "\\u003c");
@@ -395,6 +404,8 @@ export const GUIDE_EXTRA_CSS = `
 .pillar-badge--scoped{background:rgba(240,160,0,.15);color:#fcd34d}
 .pillar-links{display:flex;flex-wrap:wrap;gap:10px;margin-top:auto;padding-top:6px}
 .pillar-links a{font-size:14px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
+tr[id^="fault-"]{scroll-margin-top:96px}
+tr[id^="fault-"]:target{background:rgba(255,107,26,.16);outline:2px solid var(--accent,#FF6B1A);outline-offset:-2px}
 `;
 
 export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly includePricing?: boolean } = {}): string {
@@ -411,7 +422,8 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
       const page = f.manualUrl?.startsWith("https://")
         ? `<a href="${escapeHtml(f.manualUrl)}">${escapeHtml(f.pageRef)}</a>`
         : escapeHtml(f.pageRef);
-      return `<tr><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${page}</td></tr>`;
+      const rowId = faultAnchorId(f.code);
+      return `<tr id="${escapeHtml(rowId)}"><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${page}</td></tr>`;
     })
     .join("\n");
 
@@ -419,7 +431,7 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     ? `<p style="margin-top:10px;font-size:14px"><strong>Cross-referenced OEM source:</strong> ${escapeHtml(guide.secondarySource.title)}, publication ${escapeHtml(guide.secondarySource.publicationNumber)} (${escapeHtml(guide.secondarySource.revision)}, ${escapeHtml(guide.secondarySource.publishedDate)}), ${escapeHtml(guide.secondarySource.pages)}. ${escapeHtml(guide.secondarySource.scopeNote)}</p>`
     : "";
 
-  const sourceLink = isFaultGuide && guide.source.officialUrl?.startsWith("https://")
+  const sourceLink = guide.source.officialUrl?.startsWith("https://")
     ? `<p><a href="${escapeHtml(guide.source.officialUrl)}">Open OEM manual</a></p>`
     : "";
   const guideCtas = isFaultGuide
