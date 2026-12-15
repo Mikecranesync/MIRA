@@ -1086,3 +1086,663 @@ def test_stdio_dispatcher_registers_calculator_when_enabled_and_preserves_arm_d_
     )
     assert rpc_unsafe is not None
     assert rpc_unsafe["result"]["structuredContent"]["status"] == "safety_stop"
+
+
+# ---------------------------------------------------------------------------
+# 5. Phase 10 Canonical Sync: Fail-Closed Out-of-Library, PDF RAG Recall/Diversity, Crosswalk Facts
+# ---------------------------------------------------------------------------
+
+
+def test_out_of_library_manufacturer_and_model_fail_closed_and_descriptive_models_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    pack_db = tmp_path / "packs_oob.db"
+    rag_db = tmp_path / "rag_oob.db"
+
+    conn = sqlite3.connect(str(pack_db))
+    conn.executescript(
+        """
+        CREATE TABLE pack_manifests (
+            doc_id TEXT PRIMARY KEY,
+            manufacturer TEXT,
+            series TEXT,
+            pdf_sha256 TEXT,
+            trust_tier TEXT,
+            source_file TEXT
+        );
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            manufacturer TEXT,
+            series TEXT,
+            kind TEXT NOT NULL,
+            code TEXT,
+            title TEXT,
+            body TEXT,
+            pdf_page TEXT,
+            printed_page TEXT,
+            excerpt TEXT,
+            provenance_tier TEXT,
+            concepts TEXT DEFAULT '',
+            structured_facts TEXT DEFAULT '{}'
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+            doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts,
+            content='pack_items',
+            content_rowid='id'
+        );
+        CREATE TRIGGER pack_items_ai AFTER INSERT ON pack_items BEGIN
+            INSERT INTO pack_items_fts(
+                rowid, doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts
+            ) VALUES (
+                new.id, new.doc_id, new.manufacturer, new.series, new.code, new.title,
+                new.body, new.excerpt, new.concepts, new.structured_facts
+            );
+        END;
+        """
+    )
+    conn.executemany(
+        "INSERT INTO pack_manifests VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                "MITSUBISHI_FR_D700",
+                "Mitsubishi Electric",
+                "FR-D700",
+                "m1",
+                "manual_cited",
+                "d700.json",
+            ),
+            ("DANFOSS_FC302_360KW", "Danfoss", "FC 302 360kW", "d1", "manual_cited", "fc302.json"),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "GS20",
+                "g1",
+                "manual_cited",
+                "gs20.json",
+            ),
+            ("SKF_SPECTRUM_ANALYSIS", "SKF", "Spectrum Analysis", "s1", "manual_cited", "skf.json"),
+            (
+                "EMERSON_VERSAMAX_MICRO_DATASHEET",
+                "Emerson",
+                "VersaMax Micro",
+                "e1",
+                "manual_cited",
+                "vm.json",
+            ),
+        ],
+    )
+    conn.executemany(
+        """
+        INSERT INTO pack_items (
+            doc_id, manufacturer, series, kind, code, title, body,
+            pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                "MITSUBISHI_FR_D700",
+                "Mitsubishi Electric",
+                "FR-D700",
+                "fault",
+                "E.OC1",
+                "FR-D700 Overcurrent shutoff during acceleration",
+                "FR-D700 E.OC1 fault check acceleration time.",
+                "44",
+                "44",
+                "FR-D700 E.OC1",
+                "manual_cited",
+                "",
+                json.dumps({"code": "E.OC1"}),
+            ),
+            (
+                "DANFOSS_FC302_360KW",
+                "Danfoss",
+                "FC 302 360kW",
+                "fault",
+                "Alarm 14",
+                "Earth fault on FC 302 360 kW unit",
+                "FC 302 Alarm 14 earth fault.",
+                "88",
+                "88",
+                "FC 302 Alarm 14",
+                "manual_cited",
+                "",
+                json.dumps({"code": "Alarm 14"}),
+            ),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "GS20",
+                "fault",
+                "dEb",
+                "GS20 Momentary Power Loss",
+                "GS20 dEb fault ride-through.",
+                "312",
+                "6-14",
+                "GS20 dEb",
+                "manual_cited",
+                "",
+                json.dumps({"code": "dEb"}),
+            ),
+            (
+                "SKF_SPECTRUM_ANALYSIS",
+                "SKF",
+                "Spectrum Analysis",
+                "spec",
+                "BPFO",
+                "Bearing defect frequency spectrum analysis",
+                "Bearing defect frequency spectrum formulas.",
+                "12",
+                "12",
+                "Bearing defect frequency spectrum",
+                "manual_cited",
+                "",
+                json.dumps({"code": "BPFO"}),
+            ),
+            (
+                "EMERSON_VERSAMAX_MICRO_DATASHEET",
+                "Emerson",
+                "VersaMax Micro",
+                "spec",
+                "IO-14-64",
+                "VersaMax Micro power supply inputs outputs",
+                "Power supply 24VDC inputs outputs 14/23/28/20/40/64 points.",
+                "3",
+                "3",
+                "VersaMax Micro power supply inputs outputs",
+                "manual_cited",
+                "",
+                json.dumps({"code": "IO-14-64"}),
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    rconn = sqlite3.connect(str(rag_db))
+    rconn.executescript(
+        """
+        CREATE TABLE rag_documents (
+            doc_id TEXT PRIMARY KEY,
+            filename TEXT,
+            manufacturer TEXT,
+            series TEXT,
+            pdf_sha256 TEXT
+        );
+        CREATE TABLE rag_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            filename TEXT,
+            pdf_page INTEGER,
+            chunk_idx INTEGER,
+            text TEXT
+        );
+        CREATE VIRTUAL TABLE rag_chunks_fts USING fts5(
+            doc_id, text,
+            content='rag_chunks',
+            content_rowid='id'
+        );
+        CREATE TRIGGER rag_chunks_ai AFTER INSERT ON rag_chunks BEGIN
+            INSERT INTO rag_chunks_fts(rowid, doc_id, text) VALUES (new.id, new.doc_id, new.text);
+        END;
+        """
+    )
+    rconn.executemany(
+        "INSERT INTO rag_documents VALUES (?, ?, ?, ?, ?)",
+        [
+            ("MITSUBISHI_FR_D700", "fr_d700.pdf", "Mitsubishi Electric", "FR-D700", "m1"),
+            ("DANFOSS_FC302_360KW", "fc302_360kw.pdf", "Danfoss", "FC 302 360kW", "d1"),
+            ("AUTOMATIONDIRECT_GS20", "gs20.pdf", "AutomationDirect", "GS20", "g1"),
+            ("SKF_SPECTRUM_ANALYSIS", "skf.pdf", "SKF", "Spectrum Analysis", "s1"),
+            (
+                "EMERSON_VERSAMAX_MICRO_DATASHEET",
+                "vm_micro.pdf",
+                "Emerson",
+                "VersaMax Micro",
+                "e1",
+            ),
+        ],
+    )
+    rconn.executemany(
+        "INSERT INTO rag_chunks (doc_id, filename, pdf_page, chunk_idx, text) VALUES (?, ?, ?, ?, ?)",
+        [
+            (
+                "MITSUBISHI_FR_D700",
+                "fr_d700.pdf",
+                44,
+                0,
+                "FR-D700 fault E.OC1 overcurrent during accel",
+            ),
+            ("DANFOSS_FC302_360KW", "fc302_360kw.pdf", 88, 0, "FC 302 360 kW Alarm 14 earth fault"),
+            ("AUTOMATIONDIRECT_GS20", "gs20.pdf", 312, 0, "GS20 dEb momentary power loss"),
+            ("SKF_SPECTRUM_ANALYSIS", "skf.pdf", 12, 0, "SKF bearing defect frequency spectrum"),
+            (
+                "EMERSON_VERSAMAX_MICRO_DATASHEET",
+                "vm_micro.pdf",
+                3,
+                0,
+                "Emerson VersaMax Micro power supply inputs outputs",
+            ),
+        ],
+    )
+    rconn.commit()
+    rconn.close()
+
+    for mode in ("parallel", "sequential_fallback"):
+        # Mitsubishi Electric FR-A800 MUST NOT substitute FR-D700
+        r_mits = store.lookup_oem_fault(
+            "What does fault E.OC1 mean?",
+            manufacturer="Mitsubishi Electric",
+            model="FR-A800",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_mits["status"] == "not_found"
+        assert r_mits["hits"] == []
+        assert r_mits["identity_status"] == "model_not_in_library"
+        assert "FR-A800" in r_mits["not_found_reason"]
+
+        # Danfoss FC 360 MUST NOT substitute FC 302 (even when '360' appears in FC 302 360kW)
+        r_dan = store.lookup_oem_fault(
+            "Alarm 14 earth fault",
+            manufacturer="Danfoss",
+            model="FC 360",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_dan["status"] == "not_found"
+        assert r_dan["hits"] == []
+        assert r_dan["identity_status"] == "model_not_in_library"
+        assert "FC 360" in r_dan["not_found_reason"]
+
+        # Unrecognized manufacturer + model MUST NOT fall back to unscoped global results
+        r_omni = store.lookup_oem_fault(
+            "Fault E-47 communications timeout",
+            manufacturer="OmniLogic",
+            model="Bridge-X4",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_omni["status"] == "not_found"
+        assert r_omni["hits"] == []
+        assert r_omni["identity_status"] == "manufacturer_not_in_library"
+        assert "OmniLogic" in r_omni["not_found_reason"]
+
+        # Unrecognized standalone model code P-08 fails closed
+        r_p08 = store.lookup_oem_spec(
+            "parameter P-08 setting",
+            model="P-08",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_p08["status"] == "not_found"
+        assert r_p08["hits"] == []
+        assert r_p08["identity_status"] == "model_not_in_library"
+
+        # Known manufacturer mismatched with another OEM's series fails closed in RAG too
+        r_mismatch = store.lookup_oem_fault(
+            "dEb fault",
+            manufacturer="Danfoss",
+            model="GS20",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_mismatch["status"] == "not_found"
+        assert r_mismatch["hits"] == []
+
+    # Descriptive multi-token model names that ARE indexed still resolve cleanly
+    r_skf = store.lookup_oem_spec(
+        "bearing defect frequency spectrum",
+        manufacturer="SKF",
+        model="Spectrum Analysis",
+        db_path=pack_db,
+        rag_db_path=rag_db,
+        retrieval_mode="parallel",
+        kg_db_path=None,
+    )
+    assert r_skf["status"] == "ok"
+    assert any(h["doc_id"] == "SKF_SPECTRUM_ANALYSIS" for h in r_skf["hits"])
+
+    r_vm = store.lookup_oem_spec(
+        "power supply inputs outputs",
+        manufacturer="Emerson",
+        model="VersaMax Micro 14/23/28/20/40/64",
+        db_path=pack_db,
+        rag_db_path=rag_db,
+        retrieval_mode="parallel",
+        kg_db_path=None,
+    )
+    assert r_vm["status"] == "ok"
+    assert any(h["doc_id"] == "EMERSON_VERSAMAX_MICRO_DATASHEET" for h in r_vm["hits"])
+
+    # Generic filler model string does NOT trigger model_not_in_library
+    r_filler = store.lookup_oem_fault(
+        "GS20 dEb fault",
+        manufacturer="AutomationDirect",
+        model="VFD",
+        db_path=pack_db,
+        rag_db_path=rag_db,
+        retrieval_mode="parallel",
+        kg_db_path=None,
+    )
+    assert r_filler["status"] == "ok"
+    assert any(h["doc_id"] == "AUTOMATIONDIRECT_GS20" for h in r_filler["hits"])
+
+
+def test_multipart_pdf_16_token_recall_1200_char_excerpt_and_parallel_diversity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. 15-token query with incidental Error Code 9 (code="") recovers PDF chunk via [:16] OR fallback
+    rag_wago = tmp_path / "rag_wago.db"
+    rconn = sqlite3.connect(str(rag_wago))
+    rconn.executescript(
+        """
+        CREATE TABLE rag_documents (
+            doc_id TEXT PRIMARY KEY,
+            filename TEXT,
+            manufacturer TEXT,
+            series TEXT,
+            pdf_sha256 TEXT
+        );
+        CREATE TABLE rag_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            filename TEXT,
+            pdf_page INTEGER,
+            chunk_idx INTEGER,
+            text TEXT
+        );
+        CREATE VIRTUAL TABLE rag_chunks_fts USING fts5(
+            doc_id, text,
+            content='rag_chunks',
+            content_rowid='id'
+        );
+        CREATE TRIGGER rag_chunks_ai AFTER INSERT ON rag_chunks BEGIN
+            INSERT INTO rag_chunks_fts(rowid, doc_id, text) VALUES (new.id, new.doc_id, new.text);
+        END;
+        """
+    )
+    rconn.execute(
+        "INSERT INTO rag_documents VALUES ('WAGO_750_8202', 'wago.pdf', 'WAGO', '750-8202', 'w1')"
+    )
+    rconn.execute(
+        "INSERT INTO rag_chunks (doc_id, filename, pdf_page, chunk_idx, text) VALUES (?, ?, ?, ?, ?)",
+        (
+            "WAGO_750_8202",
+            "wago.pdf",
+            258,
+            0,
+            "PFC200 LED blink sequence code 4 argument 16 indicates kbus watchdog recovery.",
+        ),
+    )
+    rconn.commit()
+    rconn.close()
+
+    pack_wago = tmp_path / "pack_wago.db"
+    pconn = sqlite3.connect(str(pack_wago))
+    pconn.executescript(
+        """
+        CREATE TABLE pack_manifests (
+            doc_id TEXT PRIMARY KEY, manufacturer TEXT, series TEXT, pdf_sha256 TEXT, trust_tier TEXT, source_file TEXT
+        );
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL, manufacturer TEXT, series TEXT,
+            kind TEXT NOT NULL, code TEXT, title TEXT, body TEXT, pdf_page TEXT, printed_page TEXT,
+            excerpt TEXT, provenance_tier TEXT, concepts TEXT DEFAULT '', structured_facts TEXT DEFAULT '{}'
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+            doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts,
+            content='pack_items', content_rowid='id'
+        );
+        """
+    )
+    pconn.execute(
+        "INSERT INTO pack_manifests VALUES ('WAGO_750_8202', 'WAGO', '750-8202', 'w1', 'manual_cited', 'w.json')"
+    )
+    pconn.commit()
+    pconn.close()
+
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    long_q = (
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu "
+        "Error Code 9 blink sequence kbus watchdog"
+    )
+    res_16 = store.lookup_oem_fault(
+        long_q,
+        manufacturer="WAGO",
+        model="750-8202",
+        db_path=pack_wago,
+        rag_db_path=rag_wago,
+        retrieval_mode="sequential_fallback",
+        kg_db_path=None,
+    )
+    assert res_16["status"] == "ok"
+    assert res_16["hits"][0]["pdf_page"] == "258"
+
+    # 2. Merged PDF excerpt length (1200 chars in internal mode) + parallel PDF diversity (>=2 PDF-backed hits)
+    pack_atv = tmp_path / "pack_atv.db"
+    rag_atv = tmp_path / "rag_atv.db"
+    pconn2 = sqlite3.connect(str(pack_atv))
+    pconn2.executescript(
+        """
+        CREATE TABLE pack_manifests (
+            doc_id TEXT PRIMARY KEY, manufacturer TEXT, series TEXT, pdf_sha256 TEXT, trust_tier TEXT, source_file TEXT
+        );
+        CREATE TABLE pack_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL, manufacturer TEXT, series TEXT,
+            kind TEXT NOT NULL, code TEXT, title TEXT, body TEXT, pdf_page TEXT, printed_page TEXT,
+            excerpt TEXT, provenance_tier TEXT, concepts TEXT DEFAULT '', structured_facts TEXT DEFAULT '{}'
+        );
+        CREATE VIRTUAL TABLE pack_items_fts USING fts5(
+            doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts,
+            content='pack_items', content_rowid='id'
+        );
+        CREATE TRIGGER pack_items_ai AFTER INSERT ON pack_items BEGIN
+            INSERT INTO pack_items_fts(
+                rowid, doc_id, manufacturer, series, code, title, body, excerpt, concepts, structured_facts
+            ) VALUES (
+                new.id, new.doc_id, new.manufacturer, new.series, new.code, new.title,
+                new.body, new.excerpt, new.concepts, new.structured_facts
+            );
+        END;
+        """
+    )
+    pconn2.execute(
+        "INSERT INTO pack_manifests VALUES ('SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING', 'Schneider Electric', 'ATV320', 'atv_sha', 'manual_cited', 'atv.json')"
+    )
+    struct_rows = [
+        (
+            "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+            "Schneider Electric",
+            "ATV320",
+            "parameter",
+            "BFR",
+            "[Motor Standard] BFR preset frequency",
+            "BFR preset frequency",
+            "98",
+            "98",
+            "BFR preset",
+            "manual_cited",
+            "",
+            json.dumps({"code": "BFR"}),
+        )
+    ] + [
+        (
+            "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+            "Schneider Electric",
+            "ATV320",
+            "parameter",
+            f"P{idx}",
+            f"BFR preset auxiliary setting {idx}",
+            f"BFR preset auxiliary setting {idx}",
+            str(10 + idx),
+            str(10 + idx),
+            f"BFR preset {idx}",
+            "manual_cited",
+            "",
+            json.dumps({"code": f"P{idx}"}),
+        )
+        for idx in range(4)
+    ]
+    pconn2.executemany(
+        """
+        INSERT INTO pack_items (
+            doc_id, manufacturer, series, kind, code, title, body,
+            pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        struct_rows,
+    )
+    pconn2.commit()
+    pconn2.close()
+
+    bfr_table = (
+        "[Motor Standard] BFR — Factory setting: [50 Hz] [IEC] 50. "
+        "Preset table modifications: " + ("UNS=230V/400V, FRS=50Hz/60Hz, HSP=50Hz/60Hz; " * 25)
+    )
+    assert len(bfr_table) > 1100
+
+    rconn2 = sqlite3.connect(str(rag_atv))
+    rconn2.executescript(
+        """
+        CREATE TABLE rag_documents (
+            doc_id TEXT PRIMARY KEY, filename TEXT, manufacturer TEXT, series TEXT, pdf_sha256 TEXT
+        );
+        CREATE TABLE rag_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL, filename TEXT, pdf_page INTEGER, chunk_idx INTEGER, text TEXT
+        );
+        CREATE VIRTUAL TABLE rag_chunks_fts USING fts5(
+            doc_id, text, content='rag_chunks', content_rowid='id'
+        );
+        CREATE TRIGGER rag_chunks_ai AFTER INSERT ON rag_chunks BEGIN
+            INSERT INTO rag_chunks_fts(rowid, doc_id, text) VALUES (new.id, new.doc_id, new.text);
+        END;
+        """
+    )
+    rconn2.execute(
+        "INSERT INTO rag_documents VALUES ('SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING', 'atv320.pdf', 'Schneider Electric', 'ATV320', 'atv_sha')"
+    )
+    rconn2.executemany(
+        "INSERT INTO rag_chunks (doc_id, filename, pdf_page, chunk_idx, text) VALUES (?, ?, ?, ?, ?)",
+        [
+            ("SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING", "atv320.pdf", 98, 0, bfr_table),
+            (
+                "SCHNEIDER_ALTIVAR_ATV320_PROGRAMMING",
+                "atv320.pdf",
+                99,
+                0,
+                "Additional BFR preset details on page 99.",
+            ),
+        ],
+    )
+    rconn2.commit()
+    rconn2.close()
+
+    # Test internal mode: merged PDF excerpt > 600 chars (up to 1200) and >=2 PDF-backed hits
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "internal")
+    par_internal = store.lookup_oem_spec(
+        "BFR preset",
+        manufacturer="Schneider Electric",
+        model="ATV320",
+        limit=3,
+        db_path=pack_atv,
+        rag_db_path=rag_atv,
+        retrieval_mode="parallel",
+        kg_db_path=None,
+    )
+    assert par_internal["status"] == "ok"
+    assert len(par_internal["hits"]) == 3
+    hit_98 = next(h for h in par_internal["hits"] if h["pdf_page"] == "98")
+    assert len(hit_98["verbatim_excerpt"]) > 600
+    assert "pdf_fts5" in hit_98["provenance_backends"]
+    assert sum(1 for h in par_internal["hits"] if "pdf_fts5" in h["provenance_backends"]) >= 2
+
+    # Test external_readonly mode: diversity still >=2 PDF-backed hits, zero raw prose leaked
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    par_ext = store.lookup_oem_spec(
+        "BFR preset",
+        manufacturer="Schneider Electric",
+        model="ATV320",
+        limit=3,
+        db_path=pack_atv,
+        rag_db_path=rag_atv,
+        retrieval_mode="parallel",
+        kg_db_path=None,
+    )
+    assert par_ext["status"] == "ok"
+    assert len(par_ext["hits"]) == 3
+    assert sum(1 for h in par_ext["hits"] if "pdf_fts5" in h["provenance_backends"]) >= 2
+    assert all("body" not in h and "verbatim_excerpt" not in h for h in par_ext["hits"])
+
+
+def test_crosswalk_v3_structured_facts_keys_and_scaling_units_caveats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Direct classify_crosswalk_pair check with source_structured_facts / target_structured_facts
+    # including scaling_units, default_value, setting_range (and non-regex units like ticks vs pulses)
+    pair = iso.classify_crosswalk_pair(
+        {
+            "concept_id": "param:accel_time_1",
+            "kind": "parameter",
+            "source_series": "GS20",
+            "source_code": "P01.12",
+            "source_title": "Accel Time 1",
+            "source_structured_facts": {
+                "default_value": "10.00 s",
+                "setting_range": "0.00 to 600.00 s",
+                "scaling_units": "s",
+            },
+            "target_series": "G120C",
+            "target_code": "p1120",
+            "target_title": "Ramp-up time",
+            "target_structured_facts": {
+                "default_value": "100 ms",
+                "setting_range": "0 to 650000 ms",
+                "scaling_units": "ms",
+            },
+        }
+    )
+    caveats_blob = " ".join(pair["scaling_caveats"])
+    assert "Factory default differs" in caveats_blob
+    assert "Setting range differs" in caveats_blob
+    assert "Unit/scaling difference" in caveats_blob
+
+    pair_raw_units = iso.classify_crosswalk_pair(
+        {
+            "concept_id": "param:encoder_scale",
+            "kind": "parameter",
+            "source_title": "Encoder Scale",
+            "source_structured_facts": {"scaling_units": "ticks"},
+            "target_title": "Encoder Resolution",
+            "target_structured_facts": {"scaling_units": "pulses"},
+        }
+    )
+    assert any("ticks" in c and "pulses" in c for c in pair_raw_units["scaling_caveats"])
+
+    # End-to-end swap_equipment_crosswalk includes both source_facts/target_facts and
+    # source_structured_facts/target_structured_facts while sanitizing forbidden prose keys
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    pack_db = _build_pack_db(tmp_path / "packs_cw.db")
+    cw = store.swap_equipment_crosswalk("GS10", "PowerFlex 525", db_path=pack_db, kg_db_path=None)
+    assert cw["status"] == "ok"
+    param_pair = next(p for p in cw["pairs"] if p["concept_id"] == "param:accel_time_1")
+    assert param_pair["source_structured_facts"]["default_value"] == "10.00 s"
+    assert param_pair["target_structured_facts"]["default_value"] == "5.0 min"
+    assert param_pair["source_facts"] == param_pair["source_structured_facts"]
+    assert param_pair["target_facts"] == param_pair["target_structured_facts"]
+    cw_blob = " ".join(param_pair["scaling_caveats"])
+    assert "Factory default differs" in cw_blob
+    assert "Setting range differs" in cw_blob
+    assert "Unit/scaling difference" in cw_blob

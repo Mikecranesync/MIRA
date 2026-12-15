@@ -139,6 +139,32 @@ _COMMON_WORDS = frozenset(
 )
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+
+_GENERIC_MODEL_FILLERS: frozenset[str] = frozenset(
+    {
+        "drive",
+        "vfd",
+        "plc",
+        "motor",
+        "inverter",
+        "controller",
+        "panel",
+        "pump",
+        "bearing",
+        "sensor",
+        "relay",
+        "unknown",
+        "none",
+        "n/a",
+    }
+)
+
+_RE_EXPLICIT_MODEL_CODE = re.compile(
+    r"[A-Za-z]{1,6}[-_][A-Za-z0-9]{1,8}"
+    r"|[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*\d[A-Za-z0-9]*"
+    r"|[A-Za-z0-9]*\d[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*"
+    r"|\b[A-Za-z]{1,4}\s+\d{2,5}[A-Za-z]?\b"
+)
 # Explicit OEM code patterns used to prevent Pass 5 OR-fallback from fabricating hits
 # when the caller asks for a specific nonexistent fault or parameter code.
 _RE_DOTTED_PARAM_CODE = re.compile(r"^[A-Za-z]{1,2}\d{1,3}\.\d{1,3}$")
@@ -267,6 +293,20 @@ _RE_PARAM_REFS = re.compile(r"\b([PpRrBbLlAaFf]\d{2,5}(?:\.\d{1,2})?|[A-Z]{2,4}\
 _RE_SUBCODE = re.compile(r"\b(?:r0949|fault\s+value|arg(?:ument)?)\s*[:=]?\s*(\d{1,5})\b", re.I)
 
 
+def _is_known_manufacturer(manufacturer: str) -> bool:
+    """Return True if ``manufacturer`` matches any canonical OEM alias group."""
+    norm = " ".join(_TOKEN_RE.findall((manufacturer or "").lower()))
+    if not norm:
+        return False
+    for grp in _MANUFACTURER_ALIAS_GROUPS:
+        norm_grp = [" ".join(_TOKEN_RE.findall(a.lower())) for a in grp]
+        if norm in norm_grp or (
+            len(norm) >= 3 and any(norm in g or g in norm for g in norm_grp if len(g) >= 3)
+        ):
+            return True
+    return False
+
+
 def _manufacturer_aliases(manufacturer: str) -> list[str]:
     norm = " ".join(_TOKEN_RE.findall((manufacturer or "").lower()))
     if not norm:
@@ -278,6 +318,64 @@ def _manufacturer_aliases(manufacturer: str) -> list[str]:
         ):
             return list(dict.fromkeys(norm_grp))
     return [norm]
+
+
+def _explicit_mfg_matches_blob(explicit_mfg: str, blob: str) -> bool:
+    """Case-insensitive boundary/substring match for unrecognized manufacturer strings."""
+    raw = (explicit_mfg or "").strip()
+    if not raw or not blob:
+        return False
+    if tokens_match_exact_boundary(blob, raw):
+        return True
+    return len(raw) >= 4 and raw.lower() in blob.lower()
+
+
+def _meaningful_model_tokens(model_text: str, manufacturer: str = "") -> list[str]:
+    mfg_toks = {t.lower() for t in _TOKEN_RE.findall(manufacturer or "")}
+    out: list[str] = []
+    for tok in _TOKEN_RE.findall((model_text or "").lower()):
+        if len(tok) < 2 and not tok.isdigit():
+            continue
+        if tok in _GENERIC_MODEL_FILLERS or tok in _COMMON_WORDS or tok in mfg_toks:
+            continue
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def _explicit_model_matches_blob(explicit_model: str, blob: str, *, manufacturer: str = "") -> bool:
+    """Strict match for caller-supplied model strings not in canonical series patterns.
+
+    - Any distinct alphanumeric model code (e.g. ``FR-A800``, ``FC 360``, ``Bridge-X4``,
+      ``P-08``, ``i550``, ``VF-AS3``, or commercial alias ``Altivar 312`` -> ``atv312``)
+      MUST match on exact token boundaries.
+    - Multi-word descriptive model names (e.g. ``Spectrum Analysis``,
+      ``VersaMax Micro 14/23/28/20/40/64``) match when all (<=2) or at least 2 (>=3)
+      meaningful tokens match the document metadata.
+    """
+    raw = _normalize_model_aliases((explicit_model or "").strip())
+    norm_blob = _normalize_model_aliases(blob or "")
+    if not raw or not norm_blob:
+        return False
+    code_tokens = _RE_EXPLICIT_MODEL_CODE.findall(raw)
+    if code_tokens:
+        return all(tokens_match_exact_boundary(norm_blob, c) for c in code_tokens)
+
+    # Check standalone numeric tokens not part of a slash-separated variant list
+    stripped_slashes = re.sub(r"\b\d+(?:/\d+)+\b", " ", raw)
+    standalone_nums = re.findall(r"\b\d{2,5}\b", stripped_slashes)
+    if standalone_nums and not all(
+        tokens_match_exact_boundary(norm_blob, n) for n in standalone_nums
+    ):
+        return False
+
+    meaningful = _meaningful_model_tokens(raw, manufacturer=manufacturer)
+    if not meaningful:
+        return tokens_match_exact_boundary(norm_blob, raw)
+    hits = sum(1 for t in meaningful if tokens_match_exact_boundary(norm_blob, t))
+    if len(meaningful) >= 3:
+        return hits >= 2
+    return hits == len(meaningful)
 
 
 def _series_match_tokens(model_text: str) -> list[str]:
@@ -879,7 +977,42 @@ def _is_solely_explicit_code(query_text: str) -> bool:
     return rem == ""
 
 
-def _tokenize(text: str) -> list[str]:
+def _code_zero_pad_variants(code: str) -> list[str]:
+    """Return canonical zero-padding variants for OEM codes like F004 <-> F4."""
+    raw = (code or "").strip()
+    if not raw:
+        return []
+    out = [raw]
+    m = re.match(r"^([A-Za-z]{1,3})0+(\d{1,4})$", raw)
+    if m:
+        stripped = f"{m.group(1)}{m.group(2)}"
+        if stripped.lower() != raw.lower():
+            out.append(stripped)
+    else:
+        m2 = re.match(r"^([A-Za-z])(\d{1,2})$", raw)
+        if m2 and m2.group(1).upper() in {"F", "A", "P", "E", "C", "U", "D"}:
+            padded = f"{m2.group(1)}{int(m2.group(2)):03d}"
+            if padded.lower() != raw.lower():
+                out.append(padded)
+    return out
+
+
+def _build_code_fts_expr(codes: Sequence[str]) -> str:
+    groups: list[str] = []
+    for c in codes:
+        variants: list[str] = []
+        for v in _code_zero_pad_variants(c):
+            cleaned = v.replace('"', "").strip()
+            if cleaned:
+                variants.append(f'"{cleaned}"')
+        if len(variants) == 1:
+            groups.append(variants[0])
+        elif len(variants) > 1:
+            groups.append("(" + " OR ".join(variants) + ")")
+    return " AND ".join(groups)
+
+
+def _tokenize(text: str, *, max_tokens: int | None = 12) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
     for tok in _TOKEN_RE.findall(_normalize_model_aliases((text or "").lower())):
@@ -887,7 +1020,7 @@ def _tokenize(text: str) -> list[str]:
             continue
         seen.add(tok)
         out.append(tok)
-        if len(out) >= 12:
+        if max_tokens is not None and len(out) >= max_tokens:
             break
     return out
 
@@ -981,10 +1114,12 @@ def _format_pair(row: sqlite3.Row, *, external: bool = False) -> dict[str, Any]:
         clean_src = _sanitize_structured_facts(src_sf)
         if clean_src:
             pair["source_facts"] = clean_src
+            pair["source_structured_facts"] = clean_src
     if tgt_sf:
         clean_tgt = _sanitize_structured_facts(tgt_sf)
         if clean_tgt:
             pair["target_facts"] = clean_tgt
+            pair["target_structured_facts"] = clean_tgt
     if external:
         pair.pop("source_excerpt", None)
         pair.pop("target_excerpt", None)
@@ -1002,6 +1137,9 @@ def _matching_rag_doc_ids(
     identity: EquipmentIdentity,
     manufacturer: str,
     model: str,
+    *,
+    explicit_raw_mfg: str = "",
+    explicit_raw_model: str = "",
 ) -> tuple[list[str], dict[str, dict[str, Any]], bool]:
     """Resolve non-quarantined ``rag_documents`` matching the requested equipment identity."""
     doc_cols = _table_columns(conn, "rag_documents")
@@ -1017,33 +1155,114 @@ def _matching_rag_doc_ids(
 
     effective_series = identity.series or (model.strip() if model.strip() else "")
     effective_mfg = identity.manufacturer or manufacturer.strip()
-    if not effective_series and not effective_mfg and not identity.exact_catalog_model:
+    if (
+        not effective_series
+        and not effective_mfg
+        and not identity.exact_catalog_model
+        and not explicit_raw_mfg
+        and not explicit_raw_model
+    ):
         return sorted(all_clean.keys()), all_clean, False
 
     matched: list[str] = []
-    if identity.series and identity.series in _SERIES_TO_RAG_DOC_HINTS:
+    mfg_aliases = (
+        _manufacturer_aliases(effective_mfg)
+        if (effective_mfg and _is_known_manufacturer(effective_mfg))
+        else []
+    )
+    if identity.series and identity.series in _SERIES_TO_RAG_DOC_HINTS and not explicit_raw_mfg:
         for hint in _SERIES_TO_RAG_DOC_HINTS[identity.series]:
             for did in all_clean:
                 if did.lower() == hint.lower() and did not in matched:
+                    if mfg_aliases and manufacturer.strip():
+                        meta = all_clean[did]
+                        known_mfg, _ = _RAG_DOC_META.get(did, ("", ""))
+                        doc_mfg = str(meta.get("manufacturer") or known_mfg or "").strip()
+                        if doc_mfg:
+                            doc_mfg_norm = " ".join(_TOKEN_RE.findall(doc_mfg.lower()))
+                            if not any(
+                                tokens_match_exact_boundary(doc_mfg_norm, alias)
+                                for alias in mfg_aliases
+                            ):
+                                continue
                     matched.append(did)
 
     if not matched:
-        ser_tokens = _series_match_tokens(effective_series) if effective_series else []
-        mfg_aliases = _manufacturer_aliases(effective_mfg) if effective_mfg else []
+        ser_tokens = _series_match_tokens(identity.series) if identity.series else []
         for did, meta in all_clean.items():
             known_mfg, known_ser = _RAG_DOC_META.get(did, ("", ""))
-            blob = f"{did} {meta.get('filename', '')} {meta.get('manufacturer', '')} {meta.get('series', '')} {known_mfg} {known_ser}"
-            if effective_series:
+            did_spaced = did.replace("_", " ").replace("-", " ")
+            blob = " ".join(
+                str(x)
+                for x in (
+                    did,
+                    did_spaced,
+                    meta.get("filename", ""),
+                    meta.get("manufacturer", ""),
+                    meta.get("series", ""),
+                    meta.get("model_scope", ""),
+                    meta.get("equipment_family", ""),
+                    meta.get("title", ""),
+                    known_mfg,
+                    known_ser,
+                )
+                if x
+            )
+            if explicit_raw_mfg:
+                mfg_blob = " ".join(
+                    str(x)
+                    for x in (
+                        did,
+                        did_spaced,
+                        meta.get("filename", ""),
+                        meta.get("manufacturer", ""),
+                        known_mfg,
+                    )
+                    if x
+                )
+                if not _explicit_mfg_matches_blob(explicit_raw_mfg, mfg_blob):
+                    continue
+                if not explicit_raw_model and not identity.series:
+                    matched.append(did)
+                    continue
+            elif mfg_aliases:
+                low_mfg_blob = " ".join(
+                    _TOKEN_RE.findall(
+                        " ".join(
+                            str(x)
+                            for x in (
+                                did,
+                                did_spaced,
+                                meta.get("filename", ""),
+                                meta.get("manufacturer", ""),
+                                meta.get("series", ""),
+                                known_mfg,
+                            )
+                            if x
+                        ).lower()
+                    )
+                )
+                if not any(
+                    tokens_match_exact_boundary(low_mfg_blob, alias) for alias in mfg_aliases
+                ):
+                    continue
+
+            if identity.series:
                 if ser_tokens and all(tokens_match_exact_boundary(blob, t) for t in ser_tokens):
                     if identity.series == "G120" and tokens_match_exact_boundary(blob, "G120C"):
                         continue
                     if identity.series == "GS2" and tokens_match_exact_boundary(blob, "GS20"):
                         continue
                     matched.append(did)
-            elif mfg_aliases:
-                low_blob = " ".join(_TOKEN_RE.findall(blob.lower()))
-                if any(alias in low_blob for alias in mfg_aliases):
+            elif explicit_raw_model:
+                if _explicit_model_matches_blob(
+                    explicit_raw_model,
+                    blob,
+                    manufacturer=effective_mfg or explicit_raw_mfg,
+                ):
                     matched.append(did)
+            elif mfg_aliases:
+                matched.append(did)
 
     return sorted(matched), all_clean, True
 
@@ -1066,6 +1285,8 @@ def _search_pdf_rag(
     code: str,
     limit: int,
     external: bool,
+    explicit_raw_mfg: str = "",
+    explicit_raw_model: str = "",
 ) -> list[dict[str, Any]]:
     """Query clean full-PDF FTS5 SQLite strictly read-only with Tier-4 quarantine & SKU isolation."""
     try:
@@ -1079,7 +1300,12 @@ def _search_pdf_rag(
         if not chunk_cols:
             return []
         allowed_docs, doc_meta_map, is_scoped = _matching_rag_doc_ids(
-            conn, identity, manufacturer, model
+            conn,
+            identity,
+            manufacturer,
+            model,
+            explicit_raw_mfg=explicit_raw_mfg,
+            explicit_raw_model=explicit_raw_model,
         )
         if not allowed_docs:
             return []
@@ -1089,11 +1315,14 @@ def _search_pdf_rag(
         doc_ph = ",".join("?" for _ in allowed_docs)
         explicit_codes = _extract_explicit_codes(f"{code} {query}")
         equip_words = set(
-            _tokenize(f"{identity.manufacturer} {identity.equipment_family} {identity.series}")
+            _tokenize(
+                f"{identity.manufacturer} {identity.equipment_family} {identity.series}",
+                max_tokens=None,
+            )
         )
         core_tokens = [
             t
-            for t in _tokenize(f"{code} {query}")
+            for t in _tokenize(f"{code} {query}", max_tokens=None)
             if t not in equip_words and t not in _SERIES_FILLER_TOKENS and t not in _MFG_NAME_TOKENS
         ]
         fetch_limit = max(limit * 4, 24)
@@ -1105,8 +1334,15 @@ def _search_pdf_rag(
         def _run_rag(fts_expr: str) -> list[sqlite3.Row]:
             if not fts_expr:
                 return []
+            extra_chunk_cols = ""
+            if "printed_page" in chunk_cols:
+                extra_chunk_cols += ", c.printed_page"
+            if "table_ref" in chunk_cols:
+                extra_chunk_cols += ", c.table_ref"
+            if "revision" in chunk_cols:
+                extra_chunk_cols += ", c.revision"
             sql = f"""
-                SELECT c.id, c.doc_id, c.filename, c.pdf_page, c.chunk_idx, c.text,
+                SELECT c.id, c.doc_id, c.filename, c.pdf_page, c.chunk_idx, c.text{extra_chunk_cols},
                        bm25(rag_chunks_fts) AS bm25_rank
                 FROM rag_chunks_fts
                 JOIN rag_chunks AS c ON c.id = rag_chunks_fts.rowid
@@ -1121,36 +1357,48 @@ def _search_pdf_rag(
             ).fetchall()
 
         rows: list[sqlite3.Row] = []
+        has_explicit_code_arg = bool((code or "").strip())
+
+        # Pass 1: Exact catalog number phrase match (e.g. "GS11N-20P2")
         if identity.exact_catalog_model:
             cat_phrase = _fts_quote(identity.exact_catalog_model)
-            rating_toks = [
-                t for t in core_tokens if t.lower() not in identity.exact_catalog_model.lower()
-            ][:3]
-            if rating_toks:
-                rows = _run_rag(
-                    " AND ".join(
-                        [cat_phrase, *(_fts_quote(t) for t in rating_toks if _fts_quote(t))]
+            if has_explicit_code_arg and explicit_codes:
+                code_expr_p1 = _build_code_fts_expr(explicit_codes[:2])
+                if code_expr_p1:
+                    rows = _run_rag(f"{cat_phrase} AND {code_expr_p1}")
+            else:
+                rating_toks = [
+                    t for t in core_tokens if t.lower() not in identity.exact_catalog_model.lower()
+                ][:3]
+                if rating_toks:
+                    rows = _run_rag(
+                        " AND ".join(
+                            [cat_phrase, *(_fts_quote(t) for t in rating_toks if _fts_quote(t))]
+                        )
                     )
-                )
-            if not rows:
-                rows = _run_rag(cat_phrase)
+                if not rows:
+                    rows = _run_rag(cat_phrase)
 
+        # Pass 2: Explicit OEM code(s) (incl. zero-pad variants F004<->F4) + core tokens
         if not rows and explicit_codes:
-            code_expr = " AND ".join(_fts_quote(c) for c in explicit_codes[:2] if _fts_quote(c))
+            code_expr = _build_code_fts_expr(explicit_codes[:2])
             extra = [
                 t for t in core_tokens if t.lower() not in {c.lower() for c in explicit_codes}
             ][:2]
             if extra and code_expr:
                 extra_expr = " AND ".join(_fts_quote(t) for t in extra if _fts_quote(t))
-                rows = _run_rag(f"{code_expr} AND {extra_expr}")
+                if extra_expr:
+                    rows = _run_rag(f"{code_expr} AND {extra_expr}")
             if not rows and code_expr:
                 rows = _run_rag(code_expr)
 
-        if not rows and core_tokens:
+        # Pass 3: Core tokens AND (skip only when caller supplied an explicit code that missed Pass 2)
+        if not rows and core_tokens and not (has_explicit_code_arg and explicit_codes):
             rows = _run_rag(" AND ".join(_fts_quote(t) for t in core_tokens[:6] if _fts_quote(t)))
 
-        if not rows and core_tokens and not explicit_codes:
-            rows = _run_rag(" OR ".join(_fts_quote(t) for t in core_tokens[:8] if _fts_quote(t)))
+        # Pass 4: Ranked OR fallback (strictly within matching docs, failing closed only on explicit code arg)
+        if not rows and core_tokens and (not explicit_codes or not has_explicit_code_arg):
+            rows = _run_rag(" OR ".join(_fts_quote(t) for t in core_tokens[:16] if _fts_quote(t)))
 
         raw_candidates: list[dict[str, Any]] = []
         for rank_idx, r in enumerate(rows):
@@ -1162,8 +1410,12 @@ def _search_pdf_rag(
             known_mfg, known_ser = _RAG_DOC_META.get(did, ("", ""))
             mfg = str(meta.get("manufacturer") or known_mfg or identity.manufacturer or "")
             ser = str(meta.get("series") or known_ser or identity.series or "")
+            row_keys = set(r.keys())
             pdf_page_int = parse_positive_pdf_page(r["pdf_page"])
             pdf_page_str = str(pdf_page_int) if pdf_page_int is not None else None
+            printed_page_val = (
+                str((r["printed_page"] if "printed_page" in row_keys else "") or "").strip() or None
+            )
             code_hit = next(
                 (c for c in explicit_codes if tokens_match_exact_boundary(text, c)),
                 "",
@@ -1195,7 +1447,7 @@ def _search_pdf_rag(
                     "code": code_hit,
                     "title": title,
                     "pdf_page": pdf_page_str,
-                    "printed_page": None,
+                    "printed_page": printed_page_val,
                     "provenance_tier": "pdf_fts5_rag",
                     "trust_tier": "pdf_fts5_rag",
                     "structured_facts": facts,
@@ -1224,7 +1476,7 @@ def _search_pdf_rag(
             rec["_overlap"] = overlap
             if not external:
                 rec["body"] = raw_text
-                rec["verbatim_excerpt"] = raw_text[:600]
+                rec["verbatim_excerpt"] = raw_text[:1200]
             hits.append(rec)
 
         hits.sort(
@@ -1249,6 +1501,7 @@ def _fuse_hybrid_hits(
     identity: EquipmentIdentity,
     *,
     limit: int,
+    external: bool = False,
 ) -> list[dict[str, Any]]:
     """Deduplicate by ``(normalized doc_id, pdf_page)`` and fuse with RRF + structured priority."""
     rrf_k = 30.0
@@ -1298,10 +1551,40 @@ def _fuse_hybrid_hits(
                 backends.append("pdf_fts5")
             existing["provenance_backends"] = backends
             existing["source_backend"] = "hybrid_merged"
+            if not existing.get("printed_page") and h.get("printed_page"):
+                existing["printed_page"] = h["printed_page"]
+            pdf_facts = h.get("structured_facts")
+            if isinstance(pdf_facts, Mapping):
+                ex_facts = existing.get("structured_facts")
+                if not isinstance(ex_facts, dict):
+                    ex_facts = {}
+                    existing["structured_facts"] = ex_facts
+                for fk, fv in pdf_facts.items():
+                    if fk not in ex_facts or ex_facts[fk] in (None, "", [], {}):
+                        ex_facts[fk] = fv
+            if not external:
+                pdf_body = str(h.get("body") or "").strip()
+                if pdf_body and pdf_body not in str(existing.get("body") or ""):
+                    prev_body = str(existing.get("body") or "").strip()
+                    pdf_snippet = f"[PDF p.{h.get('pdf_page')}] {pdf_body[:1200]}"
+                    existing["body"] = f"{prev_body}\n{pdf_snippet}".strip()
+                pdf_excerpt = str(h.get("verbatim_excerpt") or pdf_body).strip()
+                if pdf_excerpt and pdf_excerpt not in str(existing.get("verbatim_excerpt") or ""):
+                    prev_ex = str(existing.get("verbatim_excerpt") or "").strip()
+                    ex_snippet = f"[PDF p.{h.get('pdf_page')}] {pdf_excerpt[:1200]}"
+                    existing["verbatim_excerpt"] = (
+                        f"{prev_ex}\n{ex_snippet}".strip() if prev_ex else pdf_excerpt[:1200]
+                    )
             if h.get("exact_model_matched"):
                 existing["exact_model_matched"] = True
             if h.get("contains_sibling_models"):
                 existing["contains_sibling_models"] = True
+            existing["_overlap"] = max(
+                float(existing.get("_overlap", 0.0)), float(h.get("_overlap", 0.0))
+            )
+            existing["_rank_score"] = max(
+                float(existing.get("_rank_score", 0.0)), float(h.get("_rank_score", 0.0))
+            )
 
     max_rrf = max(scores.values()) if scores else 1.0
     scored_items: list[tuple[float, dict[str, Any]]] = []
@@ -1334,7 +1617,35 @@ def _fuse_hybrid_hits(
             parse_positive_pdf_page(pair[1].get("pdf_page")) or 0,
         )
     )
-    return [item for _, item in scored_items[:limit]]
+    ranked_items = [item for _, item in scored_items]
+    selected = ranked_items[:limit]
+    if structured_hits and pdf_hits and limit >= 3:
+        target_pdf = min(2, len(pdf_hits))
+        cur_pdf = sum(
+            1 for item in selected if "pdf_fts5" in (item.get("provenance_backends") or [])
+        )
+        if cur_pdf < target_pdf:
+            need = target_pdf - cur_pdf
+            extra_pdf = [
+                item
+                for item in ranked_items[limit:]
+                if "pdf_fts5" in (item.get("provenance_backends") or [])
+            ][:need]
+            if extra_pdf:
+                kept_pdf = [
+                    item
+                    for item in selected
+                    if "pdf_fts5" in (item.get("provenance_backends") or [])
+                ]
+                non_pdf_budget = max(0, limit - len(kept_pdf) - len(extra_pdf))
+                kept_non_pdf = [
+                    item
+                    for item in selected
+                    if "pdf_fts5" not in (item.get("provenance_backends") or [])
+                ][:non_pdf_budget]
+                keep_ids = {id(x) for x in kept_pdf} | {id(x) for x in kept_non_pdf}
+                selected = [x for x in selected if id(x) in keep_ids] + extra_pdf
+    return selected
 
 
 def _attach_evidence_ids(hits: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1457,21 +1768,40 @@ def _search_kinds(
             resp_unavail["safety_notice_v2"] = safety_notice_v2
         return resp_unavail
 
-    identity = parse_equipment_identity(query, manufacturer=manufacturer, model=model)
+    raw_mfg = (manufacturer or "").strip()
+    raw_model = (model or "").strip()
+    if raw_model.lower() in _GENERIC_MODEL_FILLERS:
+        raw_model = ""
+
+    identity = parse_equipment_identity(query, manufacturer=raw_mfg, model=raw_model)
+    is_known_mfg = _is_known_manufacturer(raw_mfg) if raw_mfg else False
+    explicit_raw_mfg = raw_mfg if (raw_mfg and not is_known_mfg) else ""
+    explicit_raw_model = (
+        raw_model
+        if (raw_model and not identity.series and not identity.exact_catalog_model)
+        else ""
+    )
     sql_model = (
         identity.series
         if (
-            model.strip()
+            raw_model
             and identity.exact_catalog_model
             and identity.series
-            and tokens_match_exact_boundary(model, identity.exact_catalog_model)
+            and tokens_match_exact_boundary(raw_model, identity.exact_catalog_model)
         )
-        else model
+        else raw_model
     )
 
-    model_norm_tokens = _series_match_tokens(sql_model) if sql_model.strip() else []
-    fts_model = " ".join(model_norm_tokens) if model_norm_tokens else sql_model
-    fts_combined = " ".join(part for part in (manufacturer, fts_model, code, query) if part).strip()
+    if explicit_raw_model and not _RE_EXPLICIT_MODEL_CODE.findall(
+        _normalize_model_aliases(explicit_raw_model)
+    ):
+        cleaned_for_fts = re.sub(r"\b\d+(?:/\d+)+\b", " ", explicit_raw_model)
+        fts_model_toks = _meaningful_model_tokens(cleaned_for_fts, manufacturer=raw_mfg)
+        fts_model = " ".join(fts_model_toks)
+    else:
+        model_norm_tokens = _series_match_tokens(sql_model) if sql_model.strip() else []
+        fts_model = " ".join(model_norm_tokens) if model_norm_tokens else sql_model
+    fts_combined = " ".join(part for part in (raw_mfg, fts_model, code, query) if part).strip()
     tokens = _tokenize(fts_combined)
     if not tokens:
         resp_empty: dict[str, Any] = {
@@ -1508,8 +1838,24 @@ def _search_kinds(
             [c.lower() for c in explicit_query_codes] + ([code_norm] if code_norm else [])
         )
     )
-    mfg_sql, mfg_params = _build_mfg_sql_clause(manufacturer)
-    model_sql, model_params = _build_series_sql_clause("i.series || ' ' || i.doc_id", sql_model)
+    mfg_sql, mfg_params = _build_mfg_sql_clause(raw_mfg)
+    if explicit_raw_model and not _RE_EXPLICIT_MODEL_CODE.findall(
+        _normalize_model_aliases(explicit_raw_model)
+    ):
+        m_toks = _meaningful_model_tokens(explicit_raw_model, manufacturer=raw_mfg)
+        if len(m_toks) >= 3:
+            norm_expr = (
+                "(' ' || replace(replace(replace(lower(i.series || ' ' || i.doc_id || ' ' || coalesce(i.title, '')), "
+                "'-', ' '), '_', ' '), '/', ' ') || ' ')"
+            )
+            model_sql = "(" + " OR ".join(f"{norm_expr} LIKE ? ESCAPE '\\'" for _ in m_toks) + ")"
+            model_params = [f"% {_escape_like(t)} %" for t in m_toks]
+        else:
+            model_sql, model_params = _build_series_sql_clause(
+                "i.series || ' ' || i.doc_id", sql_model
+            )
+    else:
+        model_sql, model_params = _build_series_sql_clause("i.series || ' ' || i.doc_id", sql_model)
     manifest_model_sql, manifest_model_params = (
         _build_series_sql_clause("m.series", sql_model) if sql_model.strip() else ("0 = 1", [])
     )
@@ -1531,7 +1877,10 @@ def _search_kinds(
             cols = _fts_columns(conn)
             item_cols = _table_columns(conn, "pack_items")
             has_sf = "structured_facts" in item_cols
+            has_model_scope = "model_scope" in item_cols
             sf_select = ", i.structured_facts" if has_sf else ""
+            if has_model_scope:
+                sf_select += ", i.model_scope"
             bm25_sql = _bm25_expr(cols)
             kind_placeholders = ", ".join("?" for _ in kinds)
             exact_code_boost_sql = ""
@@ -1683,7 +2032,7 @@ def _search_kinds(
                     if not rows:
                         rows = _run_fts(include_body=True, fts_tokens=core_tokens)
             # Pass 5: Ranked OR-fallback strictly constrained by manufacturer and/or model/series
-            if not rows and (manufacturer.strip() or sql_model.strip()):
+            if not rows and (raw_mfg or sql_model.strip()):
                 explicit_codes = explicit_query_codes
                 skip_or_for_missing_code = _is_solely_explicit_code(query)
                 if not skip_or_for_missing_code and explicit_codes:
@@ -1724,7 +2073,7 @@ def _search_kinds(
                             skip_or_for_missing_code = True
                             break
                 if not skip_or_for_missing_code:
-                    equip_tokens = set(_tokenize(f"{manufacturer} {sql_model}"))
+                    equip_tokens = set(_tokenize(f"{raw_mfg} {sql_model}"))
                     query_tokens = _tokenize(f"{code} {query}")
                     or_tokens = [
                         t
@@ -1759,8 +2108,26 @@ def _search_kinds(
         ]
         candidates: list[dict[str, Any]] = []
         for idx, r in enumerate(raw_rows):
-            if is_quarantined_doc(str(r["doc_id"] or "")):
+            doc_id_str = str(r["doc_id"] or "")
+            if is_quarantined_doc(doc_id_str):
                 continue
+            if explicit_raw_mfg:
+                mfg_blob = f"{r['manufacturer'] or ''} {r['series'] or ''} {doc_id_str}"
+                if not _explicit_mfg_matches_blob(explicit_raw_mfg, mfg_blob):
+                    continue
+            if explicit_raw_model:
+                row_keys = set(r.keys())
+                mod_blob = (
+                    f"{doc_id_str} {doc_id_str.replace('_', ' ').replace('-', ' ')} "
+                    f"{r['series'] or ''} {r['model_scope'] if 'model_scope' in row_keys else ''} "
+                    f"{r['title'] or ''}"
+                )
+                if not _explicit_model_matches_blob(
+                    explicit_raw_model,
+                    mod_blob,
+                    manufacturer=identity.manufacturer or raw_mfg,
+                ):
+                    continue
             hit = _format_hit(r, external=external)
             rank_decay = 1.0 / (1.0 + 0.12 * idx)
             row_blob = (
@@ -1804,11 +2171,13 @@ def _search_kinds(
                 rag_path=resolved_rag,
                 query=query,
                 identity=identity,
-                manufacturer=manufacturer,
-                model=model,
+                manufacturer=raw_mfg,
+                model=raw_model,
                 code=code,
                 limit=bounded_limit,
                 external=external,
+                explicit_raw_mfg=explicit_raw_mfg,
+                explicit_raw_model=explicit_raw_model,
             )
             rows, err_msg = fut_struct.result()
             pdf_hits = fut_pdf.result()
@@ -1824,7 +2193,9 @@ def _search_kinds(
                 resp_err["safety_notice_v2"] = safety_notice_v2
             return resp_err
         structured_hits = _rows_to_isolated_hits(rows)
-        final_hits = _fuse_hybrid_hits(structured_hits, pdf_hits, identity, limit=bounded_limit)
+        final_hits = _fuse_hybrid_hits(
+            structured_hits, pdf_hits, identity, limit=bounded_limit, external=external
+        )
     else:
         rows, err_msg = _run_structured_query()
         if rows is None:
@@ -1870,14 +2241,16 @@ def _search_kinds(
                     rag_path=resolved_rag,
                     query=query,
                     identity=identity,
-                    manufacturer=manufacturer,
-                    model=model,
+                    manufacturer=raw_mfg,
+                    model=raw_model,
                     code=code,
                     limit=bounded_limit,
                     external=external,
+                    explicit_raw_mfg=explicit_raw_mfg,
+                    explicit_raw_model=explicit_raw_model,
                 )
                 final_hits = _fuse_hybrid_hits(
-                    structured_hits, pdf_hits, identity, limit=bounded_limit
+                    structured_hits, pdf_hits, identity, limit=bounded_limit, external=external
                 )
             else:
                 final_hits = structured_hits
@@ -1894,6 +2267,19 @@ def _search_kinds(
         "hits": hits,
         "advisory": advisory,
     }
+    if not hits:
+        if explicit_raw_mfg:
+            payload["identity_status"] = "manufacturer_not_in_library"
+            payload["not_found_reason"] = (
+                f"Manufacturer {explicit_raw_mfg!r} is not indexed in the OEM library. "
+                "Do NOT substitute or cite another manufacturer."
+            )
+        elif explicit_raw_model:
+            payload["identity_status"] = "model_not_in_library"
+            payload["not_found_reason"] = (
+                f"Requested model/series {explicit_raw_model!r} is not indexed in the OEM library. "
+                "Do NOT substitute or cite pages from a different model series."
+            )
     if safety_notice_v2 is not None:
         payload["safety_notice_v2"] = safety_notice_v2
     if resolved_rag is not None:
@@ -1910,7 +2296,7 @@ def _search_kinds(
     return _attach_server_side_kg_context(
         payload,
         kg_path=resolved_kg,
-        series=identity.series or model,
+        series=identity.series or raw_model,
     )
 
 
@@ -2130,11 +2516,39 @@ def swap_equipment_crosswalk(
     finally:
         conn.close()
 
+    src_ident = parse_equipment_identity(src, model=src)
+    tgt_ident = parse_equipment_identity(tgt, model=tgt)
     pairs: list[dict[str, Any]] = []
     eid_counter = 1
     for r in rows:
-        if is_quarantined_doc(str(r["source_doc_id"] or "")) or is_quarantined_doc(
-            str(r["target_doc_id"] or "")
+        src_doc = str(r["source_doc_id"] or "")
+        tgt_doc = str(r["target_doc_id"] or "")
+        if is_quarantined_doc(src_doc) or is_quarantined_doc(tgt_doc):
+            continue
+        src_blob = (
+            f"{r['source_series'] or ''} {src_doc} {src_doc.replace('_', ' ').replace('-', ' ')}"
+        )
+        tgt_blob = (
+            f"{r['target_series'] or ''} {tgt_doc} {tgt_doc.replace('_', ' ').replace('-', ' ')}"
+        )
+        if src_ident.series == "G120" and tokens_match_exact_boundary(src_blob, "G120C"):
+            continue
+        if tgt_ident.series == "G120" and tokens_match_exact_boundary(tgt_blob, "G120C"):
+            continue
+        if src_ident.series == "GS2" and tokens_match_exact_boundary(src_blob, "GS20"):
+            continue
+        if tgt_ident.series == "GS2" and tokens_match_exact_boundary(tgt_blob, "GS20"):
+            continue
+        if (
+            not src_ident.series
+            and not src_ident.exact_catalog_model
+            and not _explicit_model_matches_blob(src, src_blob)
+        ):
+            continue
+        if (
+            not tgt_ident.series
+            and not tgt_ident.exact_catalog_model
+            and not _explicit_model_matches_blob(tgt, tgt_blob)
         ):
             continue
         pair = _format_pair(r, external=external)
