@@ -19,6 +19,7 @@ type Query = { query: string; params: string[] };
 type AssetFilter = { field: string; operation: string; value: number; values?: number[] };
 const printWrites: Query[][] = [];
 const assetSearches: AssetFilter[][] = [];
+const billingTransactions: Query[][] = [];
 const previousNeonFetch = neonConfig.fetchFunction;
 const previousFetch = globalThis.fetch;
 const fixtureEnv = {
@@ -30,6 +31,7 @@ const fixtureEnv = {
 const previousEnv = Object.keys(fixtureEnv).map((key) => [key, process.env[key]] as const);
 let entitled = true;
 let assetSearchAvailable = true;
+let revokeDuringLookup = false;
 
 beforeAll(() => {
   Object.assign(process.env, fixtureEnv);
@@ -38,12 +40,25 @@ beforeAll(() => {
     const body = JSON.parse(String(init?.body)) as Query | { queries: Query[] };
     const empty = { fields: [], rows: [], rowCount: 0 };
     if ("queries" in body) {
-      for (const query of body.queries) {
+      const locks = body.queries.filter((query) => query.query.includes("pg_advisory_xact_lock"));
+      const writes = body.queries.filter((query) => !locks.includes(query));
+      expect(new Headers(init?.headers).get("Neon-Batch-Isolation-Level")).toBe("ReadCommitted");
+      expect(locks.length).toBe(2);
+      expect(body.queries.slice(0, locks.length)).toEqual(locks);
+      expect(locks.map((lock) => lock.params)).toEqual([[email], ["sub_qr_fixture"]]);
+      for (const query of writes) {
         expect(query.query).toContain("INSERT INTO asset_qr_tags");
-        expect(query.params[0]).toBe(tenantId);
+        expect(query.query).toContain("WITH entitled AS MATERIALIZED");
+        expect(query.query).toContain("FROM entitled");
+        expect(query.params.at(-3)).toBe(tenantId);
       }
-      printWrites.push(body.queries);
-      return Response.json({ results: body.queries.map(() => empty) });
+      billingTransactions.push(body.queries);
+      if (entitled) printWrites.push(writes);
+      const fields = [{ name: "asset_tag", dataTypeID: 25 }];
+      const results = body.queries.map((query) => entitled && writes.includes(query)
+        ? { fields, rows: [[query.params.at(-2)]], rowCount: 1 }
+        : empty);
+      return Response.json({ results });
     }
     if (body.query.includes("FROM plg_tenants t")) {
       expect(body.params[0]).toBe(tenantId);
@@ -52,10 +67,12 @@ beforeAll(() => {
         { name: "email", dataTypeID: 25 },
         { name: "atlas_company_id", dataTypeID: 23 },
         { name: "atlas_user_id", dataTypeID: 23 },
+        { name: "stripe_customer_id", dataTypeID: 25 },
+        { name: "stripe_subscription_id", dataTypeID: 25 },
       ];
       return Response.json({
         fields,
-        rows: entitled ? [[tenantId, email, String(companyId), String(atlasUserId)]] : [],
+        rows: entitled ? [[tenantId, email, String(companyId), String(atlasUserId), "cus_qr_fixture", "sub_qr_fixture"]] : [],
         rowCount: entitled ? 1 : 0,
       });
     }
@@ -87,6 +104,7 @@ beforeAll(() => {
     assetSearches.push(search.filterFields);
     if (!assetSearchAvailable) return new Response(null, { status: 503 });
     const ids = search.filterFields.find((filter) => filter.field === "id")?.values;
+    if (revokeDuringLookup) entitled = false;
     return Response.json({ content: (ids ? assets.filter((asset) => ids.includes(asset.id)) : assets).slice(0, search.pageSize) });
   }) as typeof fetch;
 });
@@ -94,8 +112,10 @@ beforeAll(() => {
 beforeEach(() => {
   printWrites.length = 0;
   assetSearches.length = 0;
+  billingTransactions.length = 0;
   entitled = true;
   assetSearchAvailable = true;
+  revokeDuringLookup = false;
 });
 
 afterAll(() => {
@@ -143,6 +163,7 @@ describe("GET /admin/qr-print", () => {
     expect(body).toContain("FIXTURE-42");
     expect(assetSearches).toEqual([[{ field: "company.id", operation: "eq", value: companyId }]]);
     expect(printWrites).toHaveLength(0);
+    expect(billingTransactions).toHaveLength(0);
   });
 });
 
@@ -178,6 +199,13 @@ describe("POST /api/admin/qr-print-batch", () => {
     expect(printWrites).toHaveLength(0);
   });
 
+  test("rechecks entitlement at write time when access changes during the Atlas search", async () => {
+    revokeDuringLookup = true;
+    expect((await print([42])).status).toBe(403);
+    expect(billingTransactions).toHaveLength(1);
+    expect(printWrites).toHaveLength(0);
+  });
+
   test.each([[undefined, 2], ["5163", 2], ["5160", 1]] as const)(
     "returns the active tenant's labels in %s Avery format",
     async (format, pages) => {
@@ -188,7 +216,7 @@ describe("POST /api/admin/qr-print-batch", () => {
       expect(res.headers.get("content-disposition")).toMatch(/mira-stickers-.*\.pdf/);
       expect((await PDFDocument.load(await res.arrayBuffer())).getPageCount()).toBe(pages);
       expect(printWrites).toHaveLength(1);
-      expect(printWrites[0].map((query) => query.params)).toEqual(ids.map((id) => [tenantId, `FIXTURE-${id}`, String(id)]));
+      expect(printWrites[0].map((query) => query.params.slice(-3))).toEqual(ids.map((id) => [tenantId, `FIXTURE-${id}`, String(id)]));
     },
   );
 });

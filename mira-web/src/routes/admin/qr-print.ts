@@ -6,27 +6,33 @@ import { listTenantAssets, signinTenantAtlas } from "../../lib/atlas.js";
 import { buildStickerSheetPdf, type LabelFormat } from "../../lib/qr-pdf.js";
 import { scanUrlFor } from "../../lib/qr-generate.js";
 import { ASSET_TAG_RE } from "../../lib/qr-tracker.js";
-import { readAtlasEntitledTenant } from "../../capabilities/stripe-events.js";
+import {
+  atlasEntitlementForWrite,
+  lockAtlasEntitlement,
+  readAtlasEntitlementBinding,
+} from "../../capabilities/stripe-events.js";
 
 type AdminContext = { Variables: { user: MiraTokenPayload } };
 export const adminPages = new Hono<AdminContext>();
 export const adminApi = new Hono<AdminContext>();
 
 async function findPrintableAssets(tenantId: string, limit: number, ids?: readonly number[]) {
-  const tenant = await readAtlasEntitledTenant(tenantId);
-  if (!tenant) return null;
-  return listTenantAssets(await signinTenantAtlas(tenant), limit, ids);
+  const binding = await readAtlasEntitlementBinding(tenantId);
+  if (!binding) return null;
+  const assets = await listTenantAssets(await signinTenantAtlas(binding), limit, ids);
+  return { binding, assets };
 }
 
 adminPages.get("/qr-print", requireAdmin, async (c) => {
   const user = c.get("user");
-  let assets;
+  let selection;
   try {
-    assets = await findPrintableAssets(user.sub, 200);
+    selection = await findPrintableAssets(user.sub, 200);
   } catch {
     return c.json({ error: "Unable to load this workspace's Atlas assets" }, 503);
   }
-  if (!assets) return c.json({ error: "Current Atlas entitlement required" }, 403);
+  if (!selection) return c.json({ error: "Current Atlas entitlement required" }, 403);
+  const { assets } = selection;
 
   // Fetch existing tags for this tenant so admin can see what's already tagged
   const db = neon(process.env.NEON_DATABASE_URL!);
@@ -119,13 +125,14 @@ adminApi.post("/api/admin/qr-print-batch", requireAdmin, async (c) => {
   }
 
   const ids = [...new Set(tags.map((tag) => tag.atlas_asset_id))];
-  let assets;
+  let selection;
   try {
-    assets = await findPrintableAssets(user.sub, ids.length, ids);
+    selection = await findPrintableAssets(user.sub, ids.length, ids);
   } catch {
     return c.json({ error: "Unable to verify this workspace's Atlas assets" }, 503);
   }
-  if (!assets) return c.json({ error: "Current Atlas entitlement required" }, 403);
+  if (!selection) return c.json({ error: "Current Atlas entitlement required" }, 403);
+  const { binding, assets } = selection;
   const ownedIds = new Set(assets.map((asset) => asset.id));
   if (!ids.every((id) => ownedIds.has(id))) {
     return c.json({ error: "One or more selected assets are unavailable in this workspace" }, 404);
@@ -138,16 +145,24 @@ adminApi.post("/api/admin/qr-print-batch", requireAdmin, async (c) => {
   const tenantName = process.env.MIRA_TENANT_NAME ?? "FactoryLM";
   const pdfBytes = await buildStickerSheetPdf(pdfInput, format, tenantName);
 
-  // The whole batch has been verified and rendered. Record its prints together.
+  // The Atlas search and rendering run outside the billing locks. Each
+  // assignment still requires that same Atlas binding at the time of writing.
   const db = neon(process.env.NEON_DATABASE_URL!);
-  await db.transaction(tags.map((tag) => db`
+  const locks = lockAtlasEntitlement(db, binding);
+  const results = await db.transaction([...locks, ...tags.map((tag) => db`
+    WITH entitled AS MATERIALIZED (${atlasEntitlementForWrite(db, binding)})
     INSERT INTO asset_qr_tags (tenant_id, asset_tag, atlas_asset_id, printed_at, print_count)
-    VALUES (${user.sub}::uuid, ${tag.asset_tag}, ${tag.atlas_asset_id}, NOW(), 1)
+    SELECT ${user.sub}::uuid, ${tag.asset_tag}::text, ${tag.atlas_asset_id}::integer, NOW(), 1
+      FROM entitled
     ON CONFLICT (tenant_id, asset_tag) DO UPDATE SET
       printed_at = NOW(),
       print_count = asset_qr_tags.print_count + 1,
       atlas_asset_id = EXCLUDED.atlas_asset_id
-  `));
+    RETURNING asset_tag
+  `)], { isolationLevel: "ReadCommitted" });
+  if (results.slice(locks.length).some((rows) => rows.length === 0)) {
+    return c.json({ error: "Current Atlas entitlement required" }, 403);
+  }
 
   return new Response(new Uint8Array(pdfBytes), {
     status: 200,
