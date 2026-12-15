@@ -361,17 +361,22 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
 
 describe("paidHubPlan binds the recurring price to the latest paid invoice", () => {
   const env = { STRIPE_PRICE_SOLO_MONTHLY: "price_solo", STRIPE_PRICE_PLANT_MONTHLY: "price_plant" };
-  const line = (price: string, amount: number) => ({
+  const line = (price: string, amount: number, start = 1000, end = 2000, proration = false, itemId = "si_1") => ({
     amount,
-    parent: { subscription_item_details: { subscription: "sub_1" } },
+    parent: { type: "subscription_item_details",
+      subscription_item_details: { subscription: "sub_1", subscription_item: itemId, proration } },
+    period: { start, end },
     pricing: { type: "price_details", price_details: { price } },
   });
   const snapshot = (requested: string, ...rows: ReturnType<typeof line>[]) => ({
     id: "sub_1", status: "active", livemode: false, customer: "cus_1",
-    items: { has_more: false, data: [{ price: { id: requested } }] },
+    items: { has_more: false, data: [{
+      id: "si_1", current_period_start: 1000, current_period_end: 2000, price: { id: requested },
+    }] },
     latest_invoice: {
       id: "in_1", status: "paid", livemode: false, customer: "cus_1",
       parent: { subscription_details: { subscription: "sub_1" } },
+      status_transitions: { paid_at: 1250 },
       lines: { has_more: false, data: rows },
     },
   });
@@ -391,10 +396,25 @@ describe("paidHubPlan binds the recurring price to the latest paid invoice", () 
 
   test("accepts a positive paid proration and allows a downgrade without a new charge", async () => {
     const { paidHubPlan } = await import("../hub-user-activation");
-    const rows = [line("price_solo", -2900), line("price_plant", 49900)];
+    const rows = [line("price_solo", -2900), line("price_plant", 40000, 1200, 2000, true)];
     expect(paidHubPlan(snapshot("price_plant", ...rows) as never, env)).toBe("plant_team");
-    expect(paidHubPlan(snapshot("price_solo", ...rows) as never, env)).toBe("solo_tech");
+    expect(paidHubPlan(snapshot("price_solo", ...rows) as never, env)).toBeNull();
+    expect(paidHubPlan(snapshot("price_solo", line("price_plant", 49900)) as never, env)).toBe("solo_tech");
     expect(paidHubPlan(snapshot("price_solo", line("price_solo", 2900)) as never, env)).toBe("solo_tech");
+  });
+
+  test("requires the current subscription item and applicable billing period", async () => {
+    const { paidHubPlan } = await import("../hub-user-activation");
+    for (const invalid of [
+      line("price_plant", 49900, 1000, 2000, false, "si_other"),
+      line("price_plant", 49900, 100, 1000),
+      line("price_plant", 49900, 1000, 1700),
+      line("price_plant", 49900, 1200, 2000),
+      line("price_plant", 49900, 1300, 2000, true),
+      line("price_plant", 49900, 2000, 3000, true),
+    ]) {
+      expect(paidHubPlan(snapshot("price_plant", invalid) as never, env)).toBeNull();
+    }
   });
 
   test("rejects incomplete payment evidence or a different customer, subscription or mode", async () => {

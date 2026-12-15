@@ -1025,6 +1025,43 @@ jobs:
           src/capabilities/billing-status.test.ts
           src/routes/__tests__/register-security.test.ts
 
+      - name: Install Hub PostgreSQL test dependency
+        if: steps.web.outputs.web == 'true'
+        working-directory: mira-hub
+        run: bun install --frozen-lockfile
+
+      - name: Verify billing receipt ordering against disposable PostgreSQL
+        if: steps.web.outputs.web == 'true'
+        working-directory: mira-web
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_bin=/usr/lib/postgresql/16/bin
+          if [ ! -x "$pg_bin/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-16
+          fi
+          socket="$(mktemp -d /tmp/mira-billing-order.XXXXXX)"
+          port=55432
+          trap '"$pg_bin/pg_ctl" -D "$socket/db" -m fast stop || true' EXIT
+          "$pg_bin/initdb" -D "$socket/db" -A trust -U "$(id -un)" --no-locale --encoding=UTF8
+          "$pg_bin/pg_ctl" -D "$socket/db" -l "$socket/postgres.log" \
+            -o "-k $socket -p $port -c listen_addresses=''" -w start
+          MIRA_BILLING_ORDER_TEST_SOCKET="$socket" MIRA_BILLING_ORDER_TEST_PORT="$port" \
+            bun test --isolate --reporter=junit --reporter-outfile="$RUNNER_TEMP/billing-order.xml" \
+              src/capabilities/stripe-billing-order.integration.test.ts
+          python3 - "$RUNNER_TEMP/billing-order.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          suites = ElementTree.parse(sys.argv[1]).getroot()
+          cases = list(suites.iter("testcase"))
+          if len(cases) < 12 or int(suites.attrib.get("skipped", "0")) or any(
+              case.find("skipped") is not None for case in cases
+          ):
+              raise SystemExit("Expected at least 12 billing ordering cases with zero skips")
+          PY
+
   architecture-check:
     name: Architecture Check
     runs-on: ubuntu-latest

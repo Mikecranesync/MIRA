@@ -108,23 +108,36 @@ export function paidHubPlan(
   env: Record<string, string | undefined> = process.env,
 ): HubPlan | null {
   const requested = hubPlanFromStripeSubscription(sub, env);
+  const item = sub.items?.data?.[0];
   const invoice = sub.latest_invoice;
   const customer = stripeRef(sub.customer);
-  if (!requested || sub.status !== "active" || !sub.id || !customer ||
+  if (!requested || !item?.id || !Number.isSafeInteger(item.current_period_start) ||
+      !Number.isSafeInteger(item.current_period_end) || item.current_period_start <= 0 ||
+      item.current_period_end <= item.current_period_start ||
+      sub.status !== "active" || !sub.id || !customer ||
       !invoice || typeof invoice === "string" || invoice.status !== "paid" ||
       invoice.livemode !== sub.livemode || stripeRef(invoice.customer) !== customer ||
       stripeRef(invoice.parent?.subscription_details?.subscription) !== sub.id ||
       invoice.lines?.has_more !== false || !Array.isArray(invoice.lines.data)) return null;
 
   for (const line of invoice.lines.data) {
+    const details = line.parent?.subscription_item_details;
     if (line.amount <= 0 || !Number.isSafeInteger(line.amount) ||
+        line.parent?.type !== "subscription_item_details" ||
+        details?.subscription !== sub.id || details.subscription_item !== item.id ||
         line.pricing?.type !== "price_details") continue;
-    const owner = line.parent?.subscription_item_details?.subscription ??
-      line.parent?.invoice_item_details?.subscription ?? stripeRef(line.subscription);
-    if (owner !== sub.id) continue;
+    const start = line.period?.start;
+    const end = line.period?.end;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start <= 0 || end < item.current_period_end || start >= item.current_period_end) continue;
+    const coversWholePeriod = start <= item.current_period_start;
+    const paidProration = details.proration === true && end === item.current_period_end &&
+      Number.isSafeInteger(invoice.status_transitions?.paid_at) &&
+      start <= (invoice.status_transitions?.paid_at ?? 0);
     const price = stripeRef(line.pricing.price_details?.price);
     const funded = hubPlanFromStripeCheckout([price ?? ""], env);
-    if (funded === requested || (funded === "plant_team" && requested === "solo_tech")) return requested;
+    if (funded === requested && (coversWholePeriod || paidProration)) return requested;
+    if (funded === "plant_team" && requested === "solo_tech" && coversWholePeriod) return requested;
   }
   return null;
 }

@@ -471,16 +471,20 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     `, [fixtureTenantId])).rows[0];
 
     async function subscriptionUpdate(id: string, created: number, status: string, price = "price_fixture_plant", recoveredInvoice = false) {
+      const itemId = "si_fixture";
       const invoice = {
         id: `in_${id}`, customer: customerId, status: "paid", livemode: false,
         parent: { subscription_details: { subscription: fixtureSub } },
-        lines: { has_more: false, data: [{ amount: 500, subscription: fixtureSub,
+        lines: { has_more: false, data: [{ amount: 500, period: { start: 1000, end: 2000 },
+          parent: { type: "subscription_item_details",
+            subscription_item_details: { subscription: fixtureSub, subscription_item: itemId, proration: false } },
           pricing: { type: "price_details", price_details: { price } },
         }] },
       };
       const snapshot = {
         id: fixtureSub, customer: customerId, status, metadata: { product: "drive-commander-pro" },
-        items: { data: [{ price: { id: price } }] }, latest_invoice: invoice, livemode: false,
+        items: { data: [{ id: itemId, current_period_start: 1000, current_period_end: 2000, price: { id: price } }] },
+        latest_invoice: invoice, livemode: false,
       } as unknown as Stripe.Subscription;
       const ev = { id, created, type: recoveredInvoice ? "invoice.paid" : "customer.subscription.updated",
         data: { object: recoveredInvoice ? invoice : snapshot },
