@@ -5,7 +5,7 @@
  *   GET /toolkit                  (10-tool hub, zero registration wall)
  *   GET /toolkit/flowchart        (1. Universal Industrial Troubleshooting Flowchart — interactive + SVG + printable)
  *   GET /toolkit/pocket-reference (2. Industrial Maintenance Pocket Reference Guide — 1-page printable + mobile)
- *   GET /toolkit/fault-lookup     (3. Universal Fault-Code Lookup across 1,598+ verified OEM codes)
+ *   GET /toolkit/fault-lookup     (3. Universal Fault-Code Lookup across verified OEM fault codes)
  *   GET /toolkit/manuals          (4. OEM Manual Finder — verified publication numbers & official links)
  *   GET /toolkit/calculators      (5. Industrial Engineering Calculator Library — 6 verified calculators)
  *   GET /toolkit/references       (6. Electrical, Mechanical, Hydraulic & Pneumatic References)
@@ -122,22 +122,35 @@ const TOOLKIT_EXTRA_CSS = `${GUIDE_EXTRA_CSS}
   .tk-flow-svg text{fill:#0f172a !important}
   .tk-flow-svg rect{fill:#f8fafc !important;stroke:#0f172a !important}
   table{color:#0f172a !important;border-collapse:collapse;width:100%;min-width:0 !important}
+  th{background:#e2e8f0 !important;color:#0f172a !important}
   th,td{border:1px solid #475569 !important;color:#0f172a !important;padding:5px !important;font-size:10px !important}
   a{color:#0f172a !important;text-decoration:none !important}
   body.tk-page-flowchart .page-hero{margin-bottom:4px !important}
   body.tk-page-flowchart .page-hero .eyebrow,body.tk-page-flowchart .page-hero .lede,body.tk-page-flowchart .tk-print-section-heading{display:none !important}
-  body.tk-page-flowchart .page-hero h1{font-size:15pt !important;line-height:1.15 !important;margin:0 0 4px !important;max-width:none !important}
-  body.tk-page-flowchart .safety-card{padding:5px 8px !important;margin:0 0 6px !important;border-radius:4px !important;border-left:3px solid #0f172a !important;background:#f8fafc !important}
-  body.tk-page-flowchart .safety-card p{font-size:7.6pt !important;line-height:1.25 !important;margin:0 !important}
-  body.tk-page-flowchart .tk-flow-svg{max-height:3.5in !important;width:auto !important;max-width:100% !important;margin:0 auto 6px !important;padding:4px !important;border-radius:4px !important}
+  body.tk-page-flowchart .page-hero h1{font-size:13.5pt !important;line-height:1.15 !important;margin:0 0 3px !important;max-width:none !important}
+  body.tk-page-flowchart .safety-card{padding:4px 7px !important;margin:0 0 4px !important;border-radius:4px !important;border-left:3px solid #0f172a !important;background:#f8fafc !important}
+  body.tk-page-flowchart .safety-card p{font-size:7pt !important;line-height:1.2 !important;margin:0 !important}
+  body.tk-page-flowchart .tk-flow-svg{max-height:2.85in !important;width:auto !important;max-width:100% !important;margin:0 auto 4px !important;padding:3px !important;border-radius:4px !important}
   body.tk-page-flowchart .tk-table-wrap{margin:0 !important;overflow:visible !important}
-  body.tk-page-flowchart table{font-size:7.5pt !important;line-height:1.25 !important;table-layout:fixed}
-  body.tk-page-flowchart th{padding:3.5px 5px !important;font-size:7.6pt !important;background:#e2e8f0 !important}
-  body.tk-page-flowchart td{padding:3.5px 5px !important;font-size:7.4pt !important;line-height:1.24 !important;word-wrap:break-word}
+  body.tk-page-flowchart table{font-size:6.8pt !important;line-height:1.18 !important;table-layout:fixed}
+  body.tk-page-flowchart th{padding:2.5px 4px !important;font-size:7pt !important;background:#e2e8f0 !important}
+  body.tk-page-flowchart td{padding:2.5px 4px !important;font-size:6.7pt !important;line-height:1.17 !important;word-wrap:break-word}
   body.tk-page-flowchart tr{break-inside:avoid !important;page-break-inside:avoid !important}
-  body.tk-page-flowchart .tk-col-stage{width:6%}
-  body.tk-page-flowchart .tk-col-obj{width:24%}
-  body.tk-page-flowchart .tk-col-checks{width:70%}
+  body.tk-page-flowchart .tk-col-stage{width:5.5%}
+  body.tk-page-flowchart .tk-col-obj{width:21.5%}
+  body.tk-page-flowchart .tk-col-checks{width:73%}
+  body.tk-page-pocket-reference .page-hero .eyebrow,body.tk-page-pocket-reference .page-hero .lede{display:none !important}
+  body.tk-page-pocket-reference .page-hero h1{font-size:14pt !important;margin:0 0 4px !important}
+  body.tk-page-pocket-reference .safety-card{padding:4px 8px !important;margin:0 0 6px !important;background:#f8fafc !important}
+  body.tk-page-pocket-reference .safety-card p{font-size:7.3pt !important;line-height:1.22 !important;margin:0 !important}
+  body.tk-page-pocket-reference .tk-grid{display:grid !important;grid-template-columns:1fr 1fr !important;gap:6px !important;margin:6px 0 0 !important}
+  body.tk-page-pocket-reference .tk-card{padding:7px 9px !important;gap:4px !important;border-radius:4px !important}
+  body.tk-page-pocket-reference .tk-card h3{font-size:9.2pt !important;margin:0 0 2px !important}
+  body.tk-page-pocket-reference .tk-card li,body.tk-page-pocket-reference .tk-card p{font-size:7.4pt !important;line-height:1.24 !important;margin:1px 0 !important}
+  body.tk-page-pocket-reference .tk-table-wrap{margin:2px 0 0 !important;overflow:visible !important}
+  body.tk-page-pocket-reference th,body.tk-page-pocket-reference td{padding:2.5px 4px !important;font-size:7.1pt !important;line-height:1.2 !important}
+  body.tk-page-machine-passport .page-hero,body.tk-page-machine-passport .safety-card{display:none !important}
+  body.tk-page-machine-passport .tk-passport-card{margin:0.25in auto !important;max-width:6.8in !important;border:2px solid #0f172a !important;box-shadow:none !important}
 }
 `;
 
@@ -379,7 +392,7 @@ export function renderToolkitHubHtml(): string {
     path: "/toolkit",
     title: "Free Industrial Maintenance Toolkit · FactoryLM",
     description:
-      "10 free, zero-login maintenance tools: universal troubleshooting flowchart, 1,598+ OEM fault codes, calculators, nameplate decoder, templates & QR passport.",
+      "10 free, zero-login maintenance tools: universal troubleshooting flowchart, 700+ verified OEM fault codes, calculators, nameplate decoder & QR passport.",
     eyebrow: `FactoryLM Free Industrial Maintenance Toolkit · Updated ${TOOLKIT_UPDATED}`,
     h1: "Free Industrial Maintenance Toolkit",
     lede: "Ten practical, mobile-friendly and printable maintenance resources built for technicians on the floor—zero registration walls, verified formulas, and OEM-cited lookups.",
@@ -426,7 +439,7 @@ export function renderFlowchartPageHtml(): string {
 <div class="tk-step-panel is-hidden" data-flow-step="link-fault-lookup">
   <p class="eyebrow">OEM CITATION CHECK</p>
   <h2>Look Up the Exact OEM Fault Code First</h2>
-  <p>Record the exact model and fault code before clearing memory. Search 1,598+ verified OEM codes across 11 manufacturers with zero login.</p>
+  <p>Record the exact model and fault code before clearing memory. Search 700+ verified OEM fault codes across 11 manufacturers with zero login.</p>
   <div class="tk-actions tk-no-print">
     <a class="btn btn-primary" href="/toolkit/fault-lookup">Open Universal Fault-Code Lookup</a>
     <button type="button" class="btn btn-ghost" data-flow-jump="stage-3-utilities">Continue to Stage 3 (Utilities)</button>
@@ -559,7 +572,7 @@ ${svgDiagram}
     <tbody>
       ${UNIVERSAL_FLOWCHART_STEPS.map(
         (s) =>
-          `<tr><td><strong>${escapeHtml(s.stageCode)}</strong></td><td>${escapeHtml(s.title)}</td><td>${escapeHtml(s.checks.join(" · "))}</td></tr>`,
+          `<tr><td><strong>${escapeHtml(s.stageCode)}</strong></td><td>${escapeHtml(s.title)}</td><td><strong>Safety gate:</strong> ${escapeHtml(s.safetyGate)}<br>${escapeHtml(s.checks.join(" · "))}</td></tr>`,
       ).join("\n")}
     </tbody>
   </table>
@@ -613,8 +626,9 @@ export function renderPocketReferenceHtml(): string {
       <li><strong>Ohm&rsquo;s Law (DC / Resistive):</strong> V = I × R &nbsp;|&nbsp; I = V / R &nbsp;|&nbsp; R = V / I</li>
       <li><strong>DC Power:</strong> P (W) = V × I &nbsp;|&nbsp; <strong>1-Phase AC:</strong> P (W) = V × I × PF</li>
       <li><strong>3-Phase AC Power:</strong> P (W) = √3 × V<sub>LL</sub> × I<sub>L</sub> × PF &nbsp;(√3 ≈ 1.732)</li>
-      <li><strong>3-Phase Motor FLA Est.:</strong> I = (HP × 746) / (1.732 × V<sub>LL</sub> × η × PF)</li>
+      <li><strong>3-Phase Motor FLA Est.:</strong> I = (HP × 746) / (1.732 × V<sub>LL</sub> × η × PF) &nbsp;(η as decimal, e.g. 0.91)</li>
       <li><strong>1 HP = 746 W = 0.746 kW</strong> (mechanical shaft output)</li>
+      <li><strong>NEC Sizing Rule:</strong> Size conductors &amp; branch protection from NEC Table 430.250 FLC; size overloads from motor nameplate FLA per NEC 430.32.</li>
     </ul>
   </article>
   <article class="tk-card">
@@ -696,6 +710,7 @@ export function renderPocketReferenceHtml(): string {
     lede: "Essential shop-floor formulas, 4–20 mA tables, motor speed charts, insulation ratings, and OSHA 1910.147 LOTO steps formatted for phones and 1-page printouts.",
     breadcrumbName: "Pocket Reference Guide",
     sourceTool: "toolkit-pocket-reference",
+    bodyClass: "tk-page-pocket-reference",
     bodyHtml,
     faqs,
   });
@@ -724,18 +739,24 @@ export function renderFaultLookupPageHtml(): string {
     },
   ];
 
+  const stats = getToolkitCatalogStats();
+  const tierPills = `<button type="button" class="tk-pill is-active" data-fault-tier="all" aria-pressed="true">All Verified (${allFaults.length})</button><button type="button" class="tk-pill" data-fault-tier="primary_pdf" aria-pressed="false">Primary OEM PDF Only (${stats.primaryPdfFaultCount})</button>`;
   const mfgPills = `<button type="button" class="tk-pill is-active" data-fault-mfg="all" aria-pressed="true">All (${manufacturers.length} OEMs)</button>${manufacturers
     .map((m) => `<button type="button" class="tk-pill" data-fault-mfg="${escapeHtml(m.toLowerCase())}" aria-pressed="false">${escapeHtml(m)}</button>`)
     .join("")}`;
 
   const initialRows = sampleRows
-    .map(
-      (f) =>
-        `<tr><td><code><strong>${escapeHtml(f.code)}</strong></code></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.manufacturer)} ${escapeHtml(f.exactModel)}</td><td>${escapeHtml(f.pubNumber)} · ${escapeHtml(f.pageRef)}</td><td><a href="${escapeHtml(f.guidePath)}">Open guide</a></td></tr>`,
-    )
+    .map((f) => {
+      const badge =
+        f.verificationTier === "primary_pdf"
+          ? '<span class="tk-badge tk-badge--ok">Primary PDF</span>'
+          : '<span class="tk-badge tk-badge--muted">OEM Pack</span>';
+      return `<tr><td><code><strong>${escapeHtml(f.code)}</strong></code></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.manufacturer)} ${escapeHtml(f.exactModel)}</td><td>${escapeHtml(f.pubNumber)} · ${escapeHtml(f.pageRef)}<br>${badge}</td><td><a href="${escapeHtml(f.guidePath)}">Open guide</a></td></tr>`;
+    })
     .join("\n");
 
   const bodyHtml = `${renderSafetyBanner()}
+<p class="fine" style="margin:12px 0 6px"><strong>Verification transparency:</strong> Only verified OEM fault codes appear here (${stats.primaryPdfFaultCount} Primary OEM PDF + ${allFaults.length - stats.primaryPdfFaultCount} SHA-256 OEM PDF pack faults). Drive parameters live in the <a href="/parameters">Parameter Catalog</a>, and ${stats.quarantinedFaultCount} unverified/mismatched legacy rows are quarantined until clean-room verification.</p>
 <div data-fault-lookup-root data-total-count="${allFaults.length}">
   <div class="tk-form-grid">
     <div>
@@ -746,10 +767,11 @@ export function renderFaultLookupPageHtml(): string {
       <p class="fine" data-fault-status>Showing top 25 of ${allFaults.length.toLocaleString("en-US")} verified OEM fault codes — type to search all codes instantly.</p>
     </div>
   </div>
+  <div class="tk-subnav" style="margin-bottom:8px">${tierPills}</div>
   <div class="tk-subnav" style="margin-bottom:14px">${mfgPills}</div>
   <div class="tk-table-wrap">
     <table>
-      <thead><tr><th>Code</th><th>Fault Name</th><th>Equipment</th><th>OEM Source &amp; Page</th><th>Guide</th></tr></thead>
+      <thead><tr><th>Code</th><th>Fault Name</th><th>Equipment</th><th>OEM Source &amp; Tier</th><th>Guide</th></tr></thead>
       <tbody data-fault-tbody>${initialRows}</tbody>
     </table>
   </div>
@@ -757,7 +779,7 @@ export function renderFaultLookupPageHtml(): string {
 <div class="guide-cta-strip">
   <div>
     <strong>Code not listed or need model-specific reset &amp; schematic checks?</strong>
-    <p>Upload your equipment's exact OEM PDF manual into a free MIRA Equipment Notebook and verify every answer against the cited page.</p>
+    <p>Upload your equipment's exact OEM PDF manual into a free MIRA Equipment Notebook and inspect the cited pages in your workspace (see <a href="/limitations">limitations</a> for current scope).</p>
   </div>
   <div class="cta-row">
     <a class="btn btn-primary" href="https://app.factorylm.com/signup/">Open free MIRA Notebook</a>
@@ -769,8 +791,8 @@ export function renderFaultLookupPageHtml(): string {
     path: "/toolkit/fault-lookup",
     title: "Universal Industrial Fault-Code Lookup · FactoryLM",
     description:
-      "Search 1,598+ verified OEM VFD and PLC fault codes across 11 manufacturers with exact manual publication numbers and page references. Zero login required.",
-    eyebrow: `FactoryLM Free Toolkit · Asset #3 · ${allFaults.length.toLocaleString("en-US")} Verified OEM Codes`,
+      "Search 700+ verified OEM VFD and PLC fault codes across 11 manufacturers with exact manual publication numbers and page references. Zero login required.",
+    eyebrow: `FactoryLM Free Toolkit · Asset #3 · ${allFaults.length.toLocaleString("en-US")} Verified OEM Fault Codes`,
     h1: "Universal Fault-Code Lookup",
     lede: "Type any fault code, drive model, or symptom to find the verified OEM fault definition, publication revision, and manual page citation—no account required.",
     breadcrumbName: "Universal Fault-Code Lookup",
@@ -867,8 +889,8 @@ export function renderCalculatorsPageHtml(): string {
       answer: "No. The 3-Phase Motor FLA calculator provides a theoretical engineering estimate. Per NEC 430.6(A)(1), size conductors and branch-circuit protection from NEC Table 430.250 FLC, and size motor overload protection from the exact motor nameplate FLA per NEC 430.32.",
     },
     {
-      question: "How does the 4–20 mA Loop Scaler detect wiring faults?",
-      answer: "Following NAMUR NE43 industrial instrumentation standards, readings at or below 3.6 mA flag a low-failure / open-loop / lost-supply condition, readings at or above 21.0 mA flag a high-failure / saturated sensor fault, and 3.8–20.5 mA marks the normal measuring limits.",
+      question: "How does the 4–20 mA Loop Scaler flag NAMUR NE43 fault bands?",
+      answer: "Following NAMUR NE43 industrial instrumentation standards, readings at or below 3.6 mA flag a low-side failure indication and readings at or above 21.0 mA flag a high-side failure indication (3.8–20.5 mA marks the measuring limits). Because transmitters can be configured for upscale or downscale burnout, always verify the actual fault cause against the applicable device documentation.",
     },
     {
       question: "Do these calculators work on a phone with poor plant Wi-Fi?",
@@ -945,7 +967,7 @@ export function renderCalculatorsPageHtml(): string {
 
   <article class="tk-card" data-calc="pneumatic">
     <span class="tk-badge">Calculator 6 · Pneumatics</span>
-    <h3>Pneumatic Cylinder Force &amp; SCFM</h3>
+    <h3>Pneumatic Cylinder Force &amp; SCFM (Double-Acting, Sea-Level 14.7 psia)</h3>
     <div class="tk-form-grid">
       <div><label class="tk-label" for="c-p-bore">Bore Dia. (in)</label><input class="tk-input" id="c-p-bore" name="bore" type="number" step="any" value="2.5"></div>
       <div><label class="tk-label" for="c-p-rod">Rod Dia. (in)</label><input class="tk-input" id="c-p-rod" name="rod" type="number" step="any" value="0.625"></div>
@@ -1047,8 +1069,8 @@ export function renderDisciplineReferencesHtml(): string {
 export function renderNameplateReaderHtml(): string {
   const faqs: GuideFaq[] = [
     {
-      question: "Can MIRA read a motor or VFD nameplate directly from a phone photo?",
-      answer: "Yes. This free web tool decodes nameplate fields manually with zero login; inside a free MIRA workspace (app.factorylm.com), you can snap a nameplate photo to propose equipment identity for your Equipment Notebook.",
+      question: "How does the free Nameplate Reader connect to MIRA?",
+      answer: "This free web tool decodes stamped nameplate fields manually with zero login. Inside a free MIRA workspace (app.factorylm.com), you can record equipment identity and attach your OEM motor/drive manual PDFs to check cited pages in your notebook (see /limitations for current scope).",
     },
     {
       question: "Why does the decoder warn about Explosion Proof (XP) enclosures on VFDs?",
@@ -1077,7 +1099,7 @@ export function renderNameplateReaderHtml(): string {
   </div>
   <div class="tk-actions">
     <button type="button" class="btn btn-primary" data-np-run>Decode Nameplate</button>
-    <a class="btn btn-ghost" href="https://app.factorylm.com/signup/">Scan nameplate photo in MIRA (Free)</a>
+    <a class="btn btn-ghost" href="https://app.factorylm.com/signup/">Save motor specs in MIRA (Free)</a>
   </div>
   <div class="tk-result" data-np-out>Click Decode Nameplate to inspect poles, slip %, service-factor amps, thermal class, and VFD checks.</div>
 </article>`;
@@ -1262,7 +1284,7 @@ export function renderMachinePassportHtml(): string {
     },
     {
       question: "How do I upgrade from a static QR card to a live Equipment Notebook?",
-      answer: "Inside MIRA by FactoryLM (free for individual technicians), you can attach your exact OEM PDFs, electrical prints, and shift history so scanning the cabinet QR opens the live machine context.",
+      answer: "Inside MIRA by FactoryLM (free for individual technicians), you can keep your OEM PDFs, readable electrical print sets, and shift passdown notes organized inside an Equipment Notebook.",
     },
   ];
 
@@ -1286,6 +1308,7 @@ export function renderMachinePassportHtml(): string {
       <button type="button" class="btn btn-ghost" data-print-page data-cta="passport_print">Print / Save Laminated Card</button>
       <a class="btn btn-ghost" href="https://app.factorylm.com/signup/">Save as live MIRA Notebook</a>
     </div>
+    <div class="tk-result tk-result--stale is-hidden" data-mp-stale role="status" aria-live="polite" style="margin-top:12px"><strong>Passport fields edited — preview card &amp; QR are out of date.</strong> Click <strong>Update Passport &amp; QR</strong> before printing.</div>
   </article>
 
   <section class="tk-passport-card" aria-label="Printable Machine Passport preview">
@@ -1326,6 +1349,7 @@ export function renderMachinePassportHtml(): string {
     lede: "Create a clean, print-ready equipment passport card with a live scannable QR code for any control cabinet door—zero account required.",
     breadcrumbName: "Machine Passport",
     sourceTool: "toolkit-machine-passport",
+    bodyClass: "tk-page-machine-passport",
     bodyHtml,
     faqs,
   });

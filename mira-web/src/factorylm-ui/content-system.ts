@@ -13,6 +13,8 @@
  *    separately-scoped capabilities.
  */
 
+import { classifyFaultEntry, getGuideQuarantineInfo, isGuideQuarantined } from "./fault-verification.js";
+
 export const SITE_ORIGIN = "https://factorylm.com";
 export const OG_IMAGE_URL = `${SITE_ORIGIN}/factorylm-next-assets/assets/og-image.jpg`;
 export const OG_IMAGE_ALT =
@@ -242,6 +244,22 @@ export function validateEquipmentGuide(guide: EquipmentGuide): string[] {
 
 export function buildEquipmentGuideJsonLd(guide: EquipmentGuide): Record<string, unknown> {
   const url = `${SITE_ORIGIN}${guide.path}`;
+  if (isGuideQuarantined(guide.slug)) {
+    return {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebPage",
+          "@id": `${url}#webpage`,
+          name: guide.title,
+          url,
+          publisher: { "@id": `${SITE_ORIGIN}/#organization` },
+        },
+        ORGANIZATION_SCHEMA,
+        WEBSITE_SCHEMA,
+      ],
+    };
+  }
   const citation = `${guide.source.title}, ${guide.manufacturer} publication ${guide.source.publicationNumber} (${guide.source.revision}, ${guide.source.publishedDate}), ${guide.source.pages}`;
   return {
     "@context": "https://schema.org",
@@ -353,17 +371,19 @@ export function renderHead(opts: {
   readonly jsonLd: Record<string, unknown>;
   readonly ogType?: "website" | "article";
   readonly extraStyles?: string;
+  readonly noindex?: boolean;
 }): string {
   const urlEsc = escapeHtml(`${SITE_ORIGIN}${opts.canonicalPath}`);
   const titleEsc = escapeHtml(opts.title);
   const descEsc = escapeHtml(opts.description);
   const ogType = opts.ogType ?? "article";
+  const robots = opts.noindex ? "noindex, follow" : "index, follow";
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="index, follow">
+<meta name="robots" content="${robots}">
 <title>${titleEsc}</title>
 <meta name="description" content="${descEsc}">
 <link rel="icon" href="/factorylm-next-assets/favicon.svg" type="image/svg+xml">
@@ -416,7 +436,12 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     ? `${escapeHtml(guide.clearing.heading)} (${escapeHtml(clearingRef)})`
     : escapeHtml(guide.clearing.heading);
   const jsonLd = buildEquipmentGuideJsonLd(guide);
-  const rows = guide.faults
+  const quarantine = getGuideQuarantineInfo(guide.slug);
+  const displayFaults = quarantine
+    ? guide.faults
+    : guide.faults.filter((f) => Boolean(classifyFaultEntry(guide, f).verificationTier));
+  const excludedCount = quarantine ? 0 : guide.faults.length - displayFaults.length;
+  const rows = displayFaults
     .map((f) => {
       const checks = f.oemChecks.map((c) => `<li>${escapeHtml(c)}</li>`).join("");
       const page = f.manualUrl?.startsWith("https://")
@@ -445,20 +470,38 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     .map((r) => `<a href="${escapeHtml(r.href)}"><b>${escapeHtml(r.title)}</b><span>${escapeHtml(r.subtitle)}</span></a>`)
     .join("");
 
+  const quarantineBanner = quarantine
+    ? `<div class="safety-card" data-quarantine-banner style="border-left-color:#ef4444;background:rgba(239,68,68,.12);margin-bottom:20px"><p><strong>VERIFICATION HOLD (Quarantined Legacy Index):</strong> ${escapeHtml(quarantine.summary)}${
+        quarantine.replacementPath
+          ? ` <a href="${escapeHtml(quarantine.replacementPath)}">${escapeHtml(quarantine.replacementLabel ?? "Open verified guide")}</a>.`
+          : ""
+      }</p></div>`
+    : "";
+  const sourceCardHeading = quarantine ? "Quarantined legacy source metadata (unverified)" : "Verified OEM source reference";
+  const faultListHeading = quarantine ? "Quarantined legacy entries (held for verification)" : "Verified fault codes";
+  const filteredNote =
+    excludedCount > 0
+      ? `<p class="fine" style="margin:6px 0 10px">Showing ${displayFaults.length} verified fault codes only (${excludedCount} non-fault parameter/spec or incomplete extractor rows excluded; browse parameters in the <a href="/parameters">Parameter Catalog</a>).</p>`
+      : "";
+  const footerSummaryText = quarantine
+    ? "This legacy page is held under verification quarantine and is NOT a verified OEM fault reference. Verify all fault codes directly in the manufacturer's official manual for your exact catalog number."
+    : "This reference summarizes verified OEM fault entries and cites the manual pages where they appear. It is not a site repair procedure. Always verify against the exact revision of your equipment's manual and follow site lockout/tagout and arc flash procedures.";
+
   return `${renderHead({
     title: guide.title,
     description: guide.metaDescription,
     canonicalPath: guide.path,
     jsonLd,
     extraStyles: GUIDE_EXTRA_CSS,
+    noindex: Boolean(quarantine),
   })}
 <body>
 ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero"><div class="wrap"><p class="eyebrow">${escapeHtml(guide.eyebrow)}</p><h1>${escapeHtml(guide.h1)}</h1><p class="lede">${escapeHtml(guide.lede)}</p></div></section>
 <section class="doc"><div class="wrap doc-grid"><nav class="toc" aria-label="On this page"><a href="#source">OEM source</a><a href="#list">Fault code list</a><a href="#clear">${clearLabel}</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav><div>
-<div class="oem-source-card" id="source">
-  <strong>Verified OEM source reference</strong>
+${quarantineBanner}<div class="oem-source-card" id="source">
+  <strong>${sourceCardHeading}</strong>
   <dl>
     <div><dt>Equipment model</dt><dd>${escapeHtml(guide.manufacturer)} ${escapeHtml(guide.exactModel)}</dd></div>
     <div><dt>Document</dt><dd>${escapeHtml(guide.source.title)}</dd></div>
@@ -468,8 +511,8 @@ ${renderSharedHeader()}
   <p style="margin-top:10px;font-size:14px">${escapeHtml(guide.source.scopeNote)}</p>${sourceLink}${secondarySourceHtml}
 </div>
 ${isFaultGuide ? `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>` : ""}
-<h2 id="list">Verified fault codes</h2>
-<div class="table-wrap"><table>
+<h2 id="list">${faultListHeading}</h2>
+${filteredNote}<div class="table-wrap"><table>
 <thead><tr><th>Code</th><th>Fault</th><th>Type / Class</th><th>OEM description &amp; checks</th><th>Manual page</th></tr></thead>
 <tbody>
 ${rows}
@@ -491,12 +534,13 @@ ${clearingItems}
 ${faqItems}
 <h2 id="safety">Safety</h2>
 <div class="safety-card"><p>Disconnect power per the equipment manual and lock out per site procedure. Verify zero energy before opening covers or touching power wiring.</p></div>
-<p style="margin-top:16px">This reference summarizes verified OEM fault entries and cites the manual pages where they appear. It is not a site repair procedure. Always verify against the exact revision of your equipment's manual and follow site lockout/tagout and arc flash procedures.</p>
+<p style="margin-top:16px">${footerSummaryText}</p>
 <div class="related">${relatedItems}</div>
 </div></div></section>
 </main>
 ${renderSharedFooter()}
 <script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/toolkit.js" defer></script>
 </body>
 </html>`;
 }

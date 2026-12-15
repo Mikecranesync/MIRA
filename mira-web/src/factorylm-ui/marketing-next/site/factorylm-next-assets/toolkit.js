@@ -2,13 +2,40 @@
 (function () {
   'use strict';
 
+  /* ---- Privacy-safe repeat-visit & attribution context (localStorage only, no cookies) ---- */
+  var visitMeta = { visit_count: 1, returning_tech: false, first_utm_source: null };
+  try {
+    var today = new Date().toISOString().slice(0, 10);
+    var prevCount = parseInt(localStorage.getItem('flm_visit_count') || '0', 10) || 0;
+    var lastDay = localStorage.getItem('flm_last_visit_day') || '';
+    var nextCount = lastDay === today && prevCount > 0 ? prevCount : prevCount + 1;
+    localStorage.setItem('flm_visit_count', String(nextCount));
+    localStorage.setItem('flm_last_visit_day', today);
+    var paramsInit = new URLSearchParams(window.location.search || '');
+    var urlSource = (paramsInit.get('utm_source') || '').trim();
+    var savedSource = localStorage.getItem('flm_first_utm_source') || '';
+    if (urlSource && !savedSource) {
+      localStorage.setItem('flm_first_utm_source', urlSource.slice(0, 64));
+      savedSource = urlSource.slice(0, 64);
+    }
+    visitMeta = { visit_count: nextCount, returning_tech: nextCount > 1, first_utm_source: savedSource || null };
+  } catch (e) {}
+
   function track(eventName, props) {
     try {
       if (window.posthog && typeof window.posthog.capture === 'function') {
-        window.posthog.capture(eventName, props || {});
+        var payload = Object.assign({
+          page: window.location.pathname,
+          returning_tech: visitMeta.returning_tech,
+          visit_count: visitMeta.visit_count,
+          first_utm_source: visitMeta.first_utm_source,
+        }, props || {});
+        window.posthog.capture(eventName, payload);
       }
     } catch (e) {}
   }
+
+  track('toolkit_page_viewed', { referrer_host: document.referrer ? (new URL(document.referrer).hostname || null) : null });
 
   function esc(str) {
     return String(str == null ? '' : str)
@@ -23,10 +50,15 @@
     return Math.round(n * f) / f;
   }
 
-  /* ---- Print buttons ---- */
+  /* ---- Print buttons (auto-sync Machine Passport before printing so stale data can never print) ---- */
   document.querySelectorAll('[data-print-page]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       track('toolkit_print_clicked', { page: window.location.pathname });
+      var mpContainer = btn.closest('[data-machine-passport]');
+      if (mpContainer && typeof mpContainer._syncPassportBeforePrint === 'function') {
+        mpContainer._syncPassportBeforePrint(function () { window.print(); });
+        return;
+      }
       window.print();
     });
   });
@@ -172,7 +204,9 @@
     var fStatus = faultRoot.querySelector('[data-fault-status]');
     var fBody = faultRoot.querySelector('[data-fault-tbody]');
     var fPills = Array.prototype.slice.call(faultRoot.querySelectorAll('[data-fault-mfg]'));
+    var fTierPills = Array.prototype.slice.call(faultRoot.querySelectorAll('[data-fault-tier]'));
     var activeMfg = 'all';
+    var activeTier = 'all';
     var allItems = null;
     var loadPromise = null;
 
@@ -181,6 +215,7 @@
       var q = (fInput ? fInput.value : '').trim().toLowerCase();
       var tokens = q ? q.split(/\s+/) : [];
       var filtered = allItems.filter(function (it) {
+        if (activeTier !== 'all' && it.verificationTier !== activeTier) return false;
         if (activeMfg !== 'all' && it.manufacturer.toLowerCase() !== activeMfg) return false;
         if (!tokens.length) return true;
         var hay = (it.code + ' ' + it.name + ' ' + it.manufacturer + ' ' + it.exactModel + ' ' + it.pubNumber + ' ' + it.summary).toLowerCase();
@@ -189,10 +224,13 @@
       var shown = filtered.slice(0, 60);
       fBody.innerHTML = shown.length
         ? shown.map(function (f) {
+            var badge = f.verificationTier === 'primary_pdf'
+              ? '<span class="tk-badge tk-badge--ok">Primary PDF</span>'
+              : '<span class="tk-badge tk-badge--muted">OEM Pack</span>';
             return '<tr><td><code><strong>' + esc(f.code) + '</strong></code></td>' +
               '<td>' + esc(f.name) + '</td>' +
               '<td>' + esc(f.manufacturer) + ' ' + esc(f.exactModel) + '</td>' +
-              '<td>' + esc(f.pubNumber) + ' · ' + esc(f.pageRef) + '</td>' +
+              '<td>' + esc(f.pubNumber) + ' · ' + esc(f.pageRef) + '<br>' + badge + '</td>' +
               '<td><a href="' + esc(f.guidePath) + '">Open guide</a></td></tr>';
           }).join('')
         : '<tr><td colspan="5">No verified fault code matched that filter. Try a shorter code or attach your OEM manual in a free MIRA workspace.</td></tr>';
@@ -234,6 +272,17 @@
       pill.addEventListener('click', function () {
         activeMfg = pill.getAttribute('data-fault-mfg') || 'all';
         fPills.forEach(function (p) {
+          var on = p === pill;
+          p.classList.toggle('is-active', on);
+          p.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        ensureLoaded();
+      });
+    });
+    fTierPills.forEach(function (pill) {
+      pill.addEventListener('click', function () {
+        activeTier = pill.getAttribute('data-fault-tier') || 'all';
+        fTierPills.forEach(function (p) {
           var on = p === pill;
           p.classList.toggle('is-active', on);
           p.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -293,7 +342,7 @@
         out.innerHTML = metricsHtml([['Voltage', round(V, 3) + ' V'], ['Current', round(I, 3) + ' A'], ['Resistance', round(R, 3) + ' Ω'], ['Power', round(P, 3) + ' W']], formula);
       } else if (kind === 'motor3ph') {
         var hp = num(card, 'hp'), v = num(card, 'voltage'), eff = num(card, 'eff'), pf = num(card, 'pf');
-        if (!(hp > 0 && v > 0 && eff > 0 && eff <= 100 && pf > 0 && pf <= 1)) {
+        if (!(hp > 0 && v > 0 && eff >= 1 && eff <= 100 && pf >= 0.01 && pf <= 1)) {
           out.classList.add('tk-result--warn'); out.textContent = 'Check inputs: HP & V > 0, Efficiency 1–100%, PF 0.01–1.00.'; return;
         }
         var shaftW = hp * 746, inW = shaftW / (eff / 100);
@@ -456,7 +505,7 @@
         ['Max Winding Temp', INS_T[ins] + ' °C (Class ' + ins + ')'],
       ], 'Ns = (120 × f) / P, SF Amps = FLA × SF') +
         '<ul class="oem-checks" style="margin-top:10px">' +
-        '<li><strong>Overload Setting Rule:</strong> Set VFD / adjustable overload relay FLA to <strong>100% nameplate FLA (' + fla + ' A)</strong> — never dial the 125% max trip number into an adjustable relay.</li>' +
+        '<li><strong>Overload Setting Rule:</strong> Set VFD / adjustable overload relay FLA to <strong>100% nameplate FLA (' + fla + ' A)</strong> — never dial the ' + olPct + '% max trip number into an adjustable relay.</li>' +
         '<li><strong>Enclosure:</strong> ' + esc(ENC_M[enc]) + '</li>' +
         '<li><strong>Torque Design:</strong> ' + esc(DES_M[des]) + '</li>' +
         '<li><strong>Insulation / VFD:</strong> ' + esc(insNote) + ' ' + esc(coolNote) + '</li></ul>';
@@ -505,21 +554,48 @@
   if (mpRoot) {
     var mpBtn = mpRoot.querySelector('[data-mp-update]');
     var qrImg = mpRoot.querySelector('[data-mp-qr-img]');
-    function updatePassport() {
+    var mpStale = mpRoot.querySelector('[data-mp-stale]');
+    function updatePassport(onReady) {
       ['tag', 'name', 'location', 'model', 'electrical', 'manual', 'spares'].forEach(function (field) {
         var inp = mpRoot.querySelector('[name="' + field + '"]');
         var out = mpRoot.querySelector('[data-mp-out="' + field + '"]');
         if (inp && out) out.textContent = inp.value.trim() || '—';
       });
       var urlInp = mpRoot.querySelector('[name="qrUrl"]');
+      var nextSrc = null;
       if (urlInp && qrImg) {
         var raw = (urlInp.value || '').trim();
         var safeUrl = /^https?:\/\//i.test(raw) ? raw : 'https://factorylm.com/toolkit/fault-lookup';
-        qrImg.src = '/api/toolkit/qr?text=' + encodeURIComponent(safeUrl);
+        nextSrc = '/api/toolkit/qr?text=' + encodeURIComponent(safeUrl);
       }
+      if (mpStale) mpStale.classList.add('is-hidden');
       track('toolkit_machine_passport_updated', {});
+      if (nextSrc && qrImg && qrImg.getAttribute('src') !== nextSrc) {
+        if (typeof onReady === 'function') {
+          var done = false;
+          var finish = function () { if (!done) { done = true; onReady(); } };
+          qrImg.addEventListener('load', finish, { once: true });
+          qrImg.addEventListener('error', finish, { once: true });
+          setTimeout(finish, 900);
+        }
+        qrImg.src = nextSrc;
+      } else if (typeof onReady === 'function') {
+        onReady();
+      }
     }
-    if (mpBtn) mpBtn.addEventListener('click', updatePassport);
+    mpRoot._syncPassportBeforePrint = function (cb) {
+      if (mpStale && !mpStale.classList.contains('is-hidden')) {
+        updatePassport(cb);
+      } else {
+        cb();
+      }
+    };
+    mpRoot.querySelectorAll('input').forEach(function (inp) {
+      inp.addEventListener('input', function () {
+        if (mpStale) mpStale.classList.remove('is-hidden');
+      });
+    });
+    if (mpBtn) mpBtn.addEventListener('click', function () { updatePassport(); });
   }
 
   /* ---- Permission-Based Segmented Email Subscription ---- */
@@ -531,14 +607,18 @@
       var segEl = form.querySelector('[name="segment"]');
       var conEl = form.querySelector('[name="consent"]');
       var params = new URLSearchParams(window.location.search);
+      var cachedUtms = {};
+      try { cachedUtms = JSON.parse(sessionStorage.getItem('flm-utms-v1') || '{}') || {}; } catch (err) {}
       var payload = {
         email: emailEl ? emailEl.value.trim() : '',
         segment: segEl ? segEl.value : '',
         consent: Boolean(conEl && conEl.checked),
         source_tool: form.getAttribute('data-source-tool') || 'toolkit',
-        utm_source: params.get('utm_source'),
-        utm_medium: params.get('utm_medium'),
-        utm_campaign: params.get('utm_campaign'),
+        utm_source: params.get('utm_source') || cachedUtms.utm_source || visitMeta.first_utm_source || null,
+        utm_medium: params.get('utm_medium') || cachedUtms.utm_medium || null,
+        utm_campaign: params.get('utm_campaign') || cachedUtms.utm_campaign || null,
+        utm_content: params.get('utm_content') || cachedUtms.utm_content || null,
+        utm_term: params.get('utm_term') || cachedUtms.utm_term || null,
       };
       if (statusEl) statusEl.textContent = 'Saving preference…';
       fetch('/api/toolkit/subscribe', {

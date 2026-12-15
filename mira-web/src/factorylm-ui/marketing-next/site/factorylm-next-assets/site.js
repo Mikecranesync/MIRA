@@ -129,7 +129,7 @@
     if (HUB_HOSTS[host] && (path.indexOf('/signup') === 0 || path.indexOf('/login') === 0)) {
       return true;
     }
-    if (targetUrl.origin === window.location.origin && (path === '/demo' || path === '/demo/')) {
+    if (targetUrl.origin === window.location.origin && (path === '/demo' || path === '/demo/' || path === '/pricing' || path === '/pricing/')) {
       return true;
     }
     return false;

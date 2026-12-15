@@ -91,8 +91,8 @@ const bulletin193E3Plus: FaultGuideFamily = {
   manufacturer: "Rockwell Automation",
   model: "Bulletin 193 E3 / E3 Plus",
   equipmentCategory: "Solid-State Overload Relay",
-  overviewPath: "/allen-bradley-e300-193-overload-fault-codes",
-  overviewSubtitle: "Bulletin 193 overload fault-code index",
+  overviewPath: "/toolkit/fault-lookup?q=Bulletin+193",
+  overviewSubtitle: "Search verified Bulletin 193 fault entries",
   manual: {
     title: "E3 & E3 Plus Solid-State Overload Relay User Manual",
     publicationNumber: "193-UM002I-EN-P",

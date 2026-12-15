@@ -33,6 +33,7 @@ import {
 } from "./swap-catalog.js";
 import { TOOLKIT_UPDATED } from "./toolkit-data.js";
 import { TOOLKIT_ROUTES, renderToolkitRoute } from "./toolkit-pages.js";
+import { isGuideQuarantined } from "./fault-verification.js";
 
 const TOOLKIT_ROUTE_SET = new Set<string>(TOOLKIT_ROUTES);
 
@@ -73,17 +74,23 @@ function withProofVideoSlots(html: string): string {
   const slots = `
 <section class="section tight" aria-label="Field demonstrations" data-proof-videos>
   <div class="wrap" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:var(--fl-workspace-space-4)">
-    <figure class="card" data-proof-video="bare-hand-belt" style="margin:0">
-      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+    <figure class="card" data-proof-video="bare-hand-belt" style="margin:0;padding:18px;border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);background:var(--fl-workspace-bg)">
+      <p class="eyebrow" style="margin-bottom:6px">Field workflow 01 · Fault to cited page</p>
+      <p class="fine" style="margin:0 0 10px">Verify an active VFD fault code against the exact OEM manual page and follow the safety-first half-split flowchart before resetting.</p>
       <figcaption>Bare-Hand Belt Test</figcaption>
+      <p style="margin:8px 0 0"><a class="text-link" href="/toolkit/flowchart">Open Universal Flowchart</a></p>
     </figure>
-    <figure class="card" data-proof-video="airplane-mode" style="margin:0">
-      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+    <figure class="card" data-proof-video="airplane-mode" style="margin:0;padding:18px;border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);background:var(--fl-workspace-bg)">
+      <p class="eyebrow" style="margin-bottom:6px">Field workflow 02 · Browser-local math</p>
+      <p class="fine" style="margin:0 0 10px">Run 3-phase motor FLA, Ohm&rsquo;s Law, and NAMUR NE43 4–20 mA scaling directly in your browser once loaded—no login required.</p>
       <figcaption>Airplane Mode Test</figcaption>
+      <p style="margin:8px 0 0"><a class="text-link" href="/toolkit/calculators">Open Engineering Calculators</a></p>
     </figure>
-    <figure class="card" data-proof-video="shift-passdown" style="margin:0">
-      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
+    <figure class="card" data-proof-video="shift-passdown" style="margin:0;padding:18px;border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);background:var(--fl-workspace-bg)">
+      <p class="eyebrow" style="margin-bottom:6px">Field workflow 03 · Cross-shift continuity</p>
+      <p class="fine" style="margin:0 0 10px">Capture asset tag, fault code, measurements, and LOTO state on a structured 2 AM Shift Passdown sheet or inside MIRA.</p>
       <figcaption>2 AM Shift Passdown</figcaption>
+      <p style="margin:8px 0 0"><a class="text-link" href="/toolkit/templates#shift-passdown">Open Shift Passdown Sheet</a></p>
     </figure>
   </div>
 </section>`;
@@ -289,12 +296,13 @@ export function createFactorylmMarketingRouter() {
       const legacy = c.res;
       if (legacy.status !== 200 || !(legacy.headers.get("content-type") ?? "").includes("xml")) return;
       const includePricing = isCheckoutEnabled();
+      const indexableGuides = PUBLISHED_EQUIPMENT_GUIDES.filter((g) => !isGuideQuarantined(g.slug));
       const dynamicRoutes = [
         "/equipment",
         "/parameters",
         "/swap",
         ...TOOLKIT_ROUTES,
-        ...PUBLISHED_EQUIPMENT_GUIDES.map((g) => g.path),
+        ...indexableGuides.map((g) => g.path),
         ...PACK_PARAMETER_GUIDES.map((g) => g.path),
         ...SWAP_CATALOG.indexedPairs.map((p) => p.path),
         ...(includePricing ? ["/pricing"] : []),
@@ -310,7 +318,7 @@ export function createFactorylmMarketingRouter() {
         "/swap": SWAP_CATALOG.updated,
         ...Object.fromEntries(TOOLKIT_ROUTES.map((r) => [r, TOOLKIT_UPDATED])),
         ...(includePricing ? { "/pricing": CONTENT_LAST_UPDATED } : {}),
-        ...Object.fromEntries(PUBLISHED_EQUIPMENT_GUIDES.map((g) => [g.path, g.updated])),
+        ...Object.fromEntries(indexableGuides.map((g) => [g.path, g.updated])),
         ...Object.fromEntries(PACK_PARAMETER_GUIDES.map((g) => [g.path, g.updated])),
         ...Object.fromEntries(SWAP_CATALOG.indexedPairs.map((p) => [p.path, p.updated])),
       };
@@ -325,7 +333,7 @@ export function createFactorylmMarketingRouter() {
       });
       return;
     }
-    const renderDynamicHtml = (rawHtml: string): Response => {
+    const renderDynamicHtml = (rawHtml: string, opts: { readonly noindex?: boolean } = {}): Response => {
       const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
       const body = instrumentMarketingHtml(rawHtml)
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
@@ -337,6 +345,7 @@ export function createFactorylmMarketingRouter() {
         "X-FactoryLM-Site": "next-" + identity,
       };
       if (staging) headers["X-Robots-Tag"] = "noindex, nofollow";
+      else if (opts.noindex) headers["X-Robots-Tag"] = "noindex, follow";
       return new Response(c.req.method === "HEAD" ? null : body, { status: 200, headers });
     };
     if (url.pathname === "/pricing" && isCheckoutEnabled()) {
@@ -375,7 +384,10 @@ export function createFactorylmMarketingRouter() {
     }
     const equipmentGuide = EQUIPMENT_GUIDE_BY_PATH.get(url.pathname);
     if (equipmentGuide) {
-      return renderDynamicHtml(renderEquipmentGuideHtml(equipmentGuide, { includePricing: isCheckoutEnabled() }));
+      return renderDynamicHtml(
+        renderEquipmentGuideHtml(equipmentGuide, { includePricing: isCheckoutEnabled() }),
+        { noindex: isGuideQuarantined(equipmentGuide.slug) },
+      );
     }
     let file = map.routes[url.pathname];
     if (url.pathname.startsWith("/factorylm-next-assets/")) {
@@ -393,7 +405,8 @@ export function createFactorylmMarketingRouter() {
     let body: string | typeof bytes = bytes;
     if (file === "llms.txt" || file === "llms-full.txt") {
       const topics = FAULT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
-      const packLinks = PACK_EQUIPMENT_GUIDES.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
+      const verifiedPackGuides = PACK_EQUIPMENT_GUIDES.filter((g) => !isGuideQuarantined(g.slug));
+      const packLinks = verifiedPackGuides.map((guide) => `- [${guide.h1}](${SITE_ORIGIN}${guide.path}): ${guide.lede}`);
       const paramLinks = PACK_PARAMETER_GUIDES.map(
         (g) => `- [${g.manufacturer} ${g.exactModel} Parameters](${SITE_ORIGIN}${g.path}): ${g.parameters.length} cited parameters (${g.pubNumber}, ${g.pages})`,
       );
@@ -409,9 +422,9 @@ export function createFactorylmMarketingRouter() {
         `- [Motor Nameplate Reader](${SITE_ORIGIN}/toolkit/nameplate-reader): NEMA/IEC motor nameplate decoder`,
         `- [Machine Passport QR Generator](${SITE_ORIGIN}/toolkit/machine-passport): printable cabinet QR card builder`,
       ];
-      body = `${bytes.toString("utf8").trimEnd()}\n\n## Free Industrial Maintenance Toolkit\n\n${toolkitLinks.join("\n")}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n\n## OEM equipment fault & reference guides (${PACK_EQUIPMENT_GUIDES.length} models)\n\n${packLinks.join("\n")}\n\n## OEM Parameter Lookup (${PACK_PARAMETER_GUIDES.length} models)\n\n- [Universal Parameter Lookup Directory](${SITE_ORIGIN}/parameters)\n${paramLinks.join("\n")}\n\n## Rosetta Stone Cross-Vendor Drive Swaps (${SWAP_CATALOG.indexedPairs.length} canonical pairs)\n\n- [Rosetta Stone Universal Drive Swap Tool](${SITE_ORIGIN}/swap)\n${swapLinks.join("\n")}\n`;
+      body = `${bytes.toString("utf8").trimEnd()}\n\n## Free Industrial Maintenance Toolkit\n\n${toolkitLinks.join("\n")}\n\n## Fault troubleshooting by code\n\n${topics.join("\n")}\n\n## OEM equipment fault & reference guides (${verifiedPackGuides.length} verified models)\n\n${packLinks.join("\n")}\n\n## OEM Parameter Lookup (${PACK_PARAMETER_GUIDES.length} models)\n\n- [Universal Parameter Lookup Directory](${SITE_ORIGIN}/parameters)\n${paramLinks.join("\n")}\n\n## Rosetta Stone Cross-Vendor Drive Swaps (${SWAP_CATALOG.indexedPairs.length} canonical pairs)\n\n- [Rosetta Stone Universal Drive Swap Tool](${SITE_ORIGIN}/swap)\n${swapLinks.join("\n")}\n`;
     } else if (file === "sitemap-site.xml") {
-      const dynamicGuideRoutes = [...FAULT_GUIDES, ...PACK_EQUIPMENT_GUIDES];
+      const dynamicGuideRoutes = [...FAULT_GUIDES, ...PACK_EQUIPMENT_GUIDES.filter((g) => !isGuideQuarantined(g.slug))];
       body = rewriteLegacySitemap(
         bytes.toString("utf8"),
         ["/parameters", "/swap", ...TOOLKIT_ROUTES, ...dynamicGuideRoutes.map((g) => g.path), ...PACK_PARAMETER_GUIDES.map((g) => g.path), ...SWAP_CATALOG.indexedPairs.map((p) => p.path)],

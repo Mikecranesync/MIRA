@@ -460,6 +460,12 @@ const toolkitSubWindow = new Map<string, { count: number; resetAt: number }>();
 app.post("/api/toolkit/subscribe", async (c) => {
   const ip = (c.req.header("x-forwarded-for")?.split(",")[0] ?? c.req.header("x-real-ip") ?? "local").trim();
   const now = Date.now();
+  if (toolkitSubWindow.size > 2000) {
+    for (const [key, entry] of toolkitSubWindow) {
+      if (entry.resetAt <= now) toolkitSubWindow.delete(key);
+    }
+    if (toolkitSubWindow.size > 4000) toolkitSubWindow.clear();
+  }
   const bucket = toolkitSubWindow.get(ip);
   if (bucket && bucket.resetAt > now) {
     if (bucket.count >= 20) {

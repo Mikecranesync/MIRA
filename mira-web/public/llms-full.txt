@@ -10,7 +10,7 @@ MIRA is not just a PDF chatbot. A technician can ask general industrial maintena
 
 ## Demonstrated capabilities today
 
-- General industrial maintenance guidance with deterministic LOTO and energized-work safety guardrails.
+- General industrial maintenance guidance with OSHA 1910.147 LOTO and NFPA 70E safety stop prompts (informational aid for qualified personnel only — software cannot verify physical zero-energy state).
 - Machine-scoped equipment notebooks where technicians attach OEM manuals or readable PDF electrical print sets and ask about fault codes, parameters, specifications, component references, or drawing notes.
 - Source-page citations on document-grounded answers (on desktop, clicking a citation opens the document at that page).
 - Strict model-applicability checks so sibling manuals are not silently substituted, and honest refusal instead of inventing model-specific values when a manual lacks coverage.

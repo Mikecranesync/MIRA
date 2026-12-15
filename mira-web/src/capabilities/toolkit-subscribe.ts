@@ -36,6 +36,8 @@ export interface ValidToolkitSubscription {
   readonly utmSource: string | null;
   readonly utmMedium: string | null;
   readonly utmCampaign: string | null;
+  readonly utmContent: string | null;
+  readonly utmTerm: string | null;
 }
 
 export type ToolkitSubscriptionValidation =
@@ -82,6 +84,8 @@ export function validateToolkitSubscription(input: unknown): ToolkitSubscription
       utmSource: cleanOpt(body.utm_source),
       utmMedium: cleanOpt(body.utm_medium),
       utmCampaign: cleanOpt(body.utm_campaign),
+      utmContent: cleanOpt(body.utm_content),
+      utmTerm: cleanOpt(body.utm_term),
     },
   };
 }
@@ -124,7 +128,7 @@ export interface ToolkitSubscribeResult {
   readonly stored: boolean;
   readonly mode: "database" | "local_preview";
   readonly segment: ToolkitSegmentId;
-  readonly unsubscribePath: string;
+  readonly unsubscribePath?: string;
   readonly message: string;
 }
 
@@ -142,6 +146,8 @@ export async function ensureToolkitSubscriberSchema(): Promise<void> {
       utm_source        TEXT,
       utm_medium        TEXT,
       utm_campaign      TEXT,
+      utm_content       TEXT,
+      utm_term          TEXT,
       unsubscribed_at   TIMESTAMPTZ,
       updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`;
@@ -153,6 +159,7 @@ export async function recordToolkitSubscription(
   const token = createUnsubscribeToken(sub.email);
   const unsubscribePath = `/api/toolkit/unsubscribe?token=${encodeURIComponent(token)}`;
   const url = process.env.NEON_DATABASE_URL;
+  const isProd = process.env.NODE_ENV === "production";
 
   // Content-free PostHog event (zero PII)
   void captureServerEvent({
@@ -164,6 +171,8 @@ export async function recordToolkitSubscription(
       utm_source: sub.utmSource,
       utm_medium: sub.utmMedium,
       utm_campaign: sub.utmCampaign,
+      utm_content: sub.utmContent,
+      utm_term: sub.utmTerm,
     },
   });
 
@@ -173,7 +182,7 @@ export async function recordToolkitSubscription(
       stored: false,
       mode: "local_preview",
       segment: sub.segment,
-      unsubscribePath,
+      ...(isProd ? {} : { unsubscribePath }),
       message: "Preference saved in local preview mode (no external emails are sent until live email delivery is enabled).",
     };
   }
@@ -183,16 +192,21 @@ export async function recordToolkitSubscription(
   await db`
     INSERT INTO toolkit_subscribers (
       email, segment, source_tool, consent_version, consented_at,
-      utm_source, utm_medium, utm_campaign, unsubscribed_at, updated_at
+      utm_source, utm_medium, utm_campaign, utm_content, utm_term, unsubscribed_at, updated_at
     ) VALUES (
       ${sub.email}, ${sub.segment}, ${sub.sourceTool}, ${TOOLKIT_CONSENT_VERSION}, NOW(),
-      ${sub.utmSource}, ${sub.utmMedium}, ${sub.utmCampaign}, NULL, NOW()
+      ${sub.utmSource}, ${sub.utmMedium}, ${sub.utmCampaign}, ${sub.utmContent}, ${sub.utmTerm}, NULL, NOW()
     )
     ON CONFLICT (email) DO UPDATE SET
       segment = EXCLUDED.segment,
       source_tool = EXCLUDED.source_tool,
       consent_version = EXCLUDED.consent_version,
       consented_at = NOW(),
+      utm_source = COALESCE(toolkit_subscribers.utm_source, EXCLUDED.utm_source),
+      utm_medium = COALESCE(toolkit_subscribers.utm_medium, EXCLUDED.utm_medium),
+      utm_campaign = COALESCE(toolkit_subscribers.utm_campaign, EXCLUDED.utm_campaign),
+      utm_content = COALESCE(toolkit_subscribers.utm_content, EXCLUDED.utm_content),
+      utm_term = COALESCE(toolkit_subscribers.utm_term, EXCLUDED.utm_term),
       unsubscribed_at = NULL,
       updated_at = NOW()`;
 
@@ -201,7 +215,7 @@ export async function recordToolkitSubscription(
     stored: true,
     mode: "database",
     segment: sub.segment,
-    unsubscribePath,
+    ...(isProd ? {} : { unsubscribePath }),
     message: "Subscribed. Every technical brief includes a one-click unsubscribe link.",
   };
 }

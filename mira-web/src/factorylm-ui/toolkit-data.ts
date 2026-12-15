@@ -14,6 +14,12 @@ import {
   PUBLISHED_EQUIPMENT_GUIDES,
 } from "./equipment-guides-data.js";
 import { faultAnchorId } from "./content-system.js";
+import {
+  auditPublishedFaultCatalog,
+  classifyFaultEntry,
+  isGuideQuarantined,
+  type FaultVerificationTier,
+} from "./fault-verification.js";
 import { PACK_PARAMETER_GUIDES } from "./parameter-catalog.js";
 import { SWAP_CATALOG } from "./swap-catalog.js";
 
@@ -58,7 +64,7 @@ export const TOOLKIT_ITEMS: readonly ToolkitCatalogItem[] = [
     title: "Universal Fault-Code Lookup",
     category: "OEM Reference",
     badges: ["Interactive Search", "OEM-Cited"],
-    summary: "Instant search across 1,598+ verified OEM fault codes from 11 manufacturers (Allen-Bradley, Siemens, ABB, Yaskawa, Danfoss, Schneider, AutomationDirect, Omron, SEW, Magnetek, WAGO).",
+    summary: "Instant search across 700+ verified OEM fault codes (parameters & unverified legacy imports excluded) across 11 manufacturers with manual publication numbers and page citations.",
     keywords: "fault code lookup vfd powerflex sinamics g120 acs580 ga500 gs10 f004 f30001",
   },
   {
@@ -318,7 +324,7 @@ export const DISCIPLINE_REFERENCES: readonly DisciplineReference[] = [
       },
       {
         symptom: "4–20 mA analog reading stuck at zero or faulted",
-        probableCauses: "Open wire (NAMUR NE43 ≤ 3.6 mA), blown loop fuse, unpowered 2-wire transmitter, reversed polarity, or sensor failure (≥ 21.0 mA).",
+        probableCauses: "NAMUR NE43 low-side failure indication (≤ 3.6 mA — e.g., open loop, lost 24 VDC supply, or downscale-configured transmitter fault), blown loop fuse, reversed polarity, or NAMUR NE43 high-side failure indication (≥ 21.0 mA — verify actual cause and burnout direction against device documentation).",
         safeCheck: "Prefer a clamp-on mA process meter without breaking the loop; if measuring in series or across a 250 Ω shunt (1–5 V), coordinate with operations first because opening the loop drops signal to 0 mA.",
         safetyNote: "Opening an active 4–20 mA loop drops the process signal to 0 mA and can trip interlocks or valves — coordinate with operations first.",
       },
@@ -389,7 +395,7 @@ export const DISCIPLINE_REFERENCES: readonly DisciplineReference[] = [
         symptom: "Solenoid valve will not shift",
         probableCauses: "No coil voltage (24 VDC / 120 VAC), burned-out coil, pilot air pressure below minimum valve spec, gummy condensate/debris in spool.",
         safeCheck: "Check coil indicator LED and rated voltage while energized (qualified personnel); ONLY AFTER full LOTO and verifying 0 V, disconnect coil leads to measure coil resistance (Ω); verify minimum pilot pressure and drain FRL bowl.",
-        safetyNote: "NEVER measure resistance (Ω) on an energized solenoid coil. Manual valve overrides bypass PLC logic and safety interlocks — keep clear of all pinch points.",
+        safetyNote: "NEVER measure resistance (Ω) on an energized solenoid coil. DANGER — Do NOT operate manual valve overrides: they bypass PLC logic and safety interlocks; standing clear of pinch points is NOT sufficient protection without formal site-authorized written procedures, physical guarding/blocking, and qualified authorization.",
       },
       {
         symptom: "Water or oil contamination in air lines",
@@ -496,6 +502,7 @@ export interface FaultSearchEntry {
   readonly pageRef: string;
   readonly pubNumber: string;
   readonly guidePath: string;
+  readonly verificationTier: FaultVerificationTier;
   readonly summary: string;
 }
 
@@ -545,16 +552,8 @@ export function getVerifiedFaultSearchIndex(): readonly FaultSearchEntry[] {
   for (const guide of ordered) {
     const mfg = normalizeManufacturer(guide.manufacturer);
     for (const f of guide.faults) {
-      // Suppress the legacy pack-generated Bulletin 193 F004 row (mis-cited to
-      // 193-UM015 p. 186) in favor of the verified focused Bulletin 193 E3/E3 Plus
-      // F004 guide citing 193-UM002I-EN-P Table 8 p. 186.
-      if (
-        guide.kind !== "fault" &&
-        guide.slug === "allen-bradley-e300-193-overload" &&
-        f.code.toUpperCase() === "F004"
-      ) {
-        continue;
-      }
+      const cls = classifyFaultEntry(guide, f);
+      if (!cls.verificationTier) continue;
       const key = `${mfg}|${guide.exactModel}|${f.code}`.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -569,6 +568,7 @@ export function getVerifiedFaultSearchIndex(): readonly FaultSearchEntry[] {
         pageRef: f.pageRef,
         pubNumber: guide.source.publicationNumber,
         guidePath: deepLinkPath,
+        verificationTier: cls.verificationTier,
         summary: f.summary.length > 180 ? f.summary.slice(0, 177) + "..." : f.summary,
       });
     }
@@ -643,12 +643,14 @@ export function getVerifiedManualFinderCatalog(): readonly ManualFinderEntry[] {
 
   for (const guide of PUBLISHED_EQUIPMENT_GUIDES) {
     if (guide.kind === "fault") continue;
+    if (isGuideQuarantined(guide.slug)) continue;
     const key = `${guide.source.publicationNumber}|${guide.exactModel}`.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     const mfg = normalizeManufacturer(guide.manufacturer);
     const modelKey = `${mfg}|${guide.exactModel}`.toLowerCase();
     const pg = paramByModel.get(modelKey);
+    const verifiedFaultCount = guide.faults.filter((f) => Boolean(classifyFaultEntry(guide, f).verificationTier)).length;
     const resolvedUrl =
       (guide.source.officialUrl?.startsWith("https://") ? guide.source.officialUrl : null) ??
       VERIFIED_MANUAL_URL_BY_PUB[guide.source.publicationNumber.toLowerCase()] ??
@@ -666,7 +668,7 @@ export function getVerifiedManualFinderCatalog(): readonly ManualFinderEntry[] {
       faultGuidePath: guide.path,
       parameterGuidePath: pg?.path ?? null,
       swapModelSlug: swapByModel.get(modelKey) ?? null,
-      faultCount: guide.faults.length,
+      faultCount: verifiedFaultCount,
       paramCount: pg?.parameters.length ?? 0,
     });
   }
@@ -700,10 +702,15 @@ export function getVerifiedManualFinderCatalog(): readonly ManualFinderEntry[] {
 }
 
 export function getToolkitCatalogStats() {
+  const audit = auditPublishedFaultCatalog(PUBLISHED_EQUIPMENT_GUIDES);
+  const verifiedFaults = getVerifiedFaultSearchIndex();
   return {
     equipmentGuideCount: EQUIPMENT_CATALOG_CARDS.length,
-    packGuideCount: PACK_EQUIPMENT_GUIDES.length,
-    faultCodeCount: getVerifiedFaultSearchIndex().length,
+    packGuideCount: PACK_EQUIPMENT_GUIDES.filter((g) => !isGuideQuarantined(g.slug)).length,
+    faultCodeCount: verifiedFaults.length,
+    primaryPdfFaultCount: verifiedFaults.filter((f) => f.verificationTier === "primary_pdf").length,
+    quarantinedFaultCount: audit.quarantinedGuideRows + audit.quarantinedRowDefects,
+    excludedNonFaultCount: audit.excludedNonFault,
     parameterGuideCount: PACK_PARAMETER_GUIDES.length,
     parameterCount: PACK_PARAMETER_GUIDES.reduce((acc, g) => acc + g.parameters.length, 0),
     swapPairCount: SWAP_CATALOG.indexedPairs.length,

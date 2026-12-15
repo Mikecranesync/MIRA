@@ -132,7 +132,7 @@ describe("source-grounded content publishing system", () => {
   test("validates every published OEM equipment guide with zero schema or citation errors", () => {
     expect(EQUIPMENT_GUIDES.length).toBe(4);
     expect(PACK_EQUIPMENT_GUIDES).toHaveLength(30);
-    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(16 + PACK_EQUIPMENT_GUIDES.length);
+    expect(EQUIPMENT_CATALOG_CARDS.length).toBe(16 + PACK_EQUIPMENT_GUIDES.length - 5); // 5 quarantined pack guides excluded from /equipment
     expect(KNOWLEDGE_PILLARS.length).toBe(7);
 
     expect(new Set(EQUIPMENT_CATALOG_CARDS.map(({ path }) => path)).size).toBe(

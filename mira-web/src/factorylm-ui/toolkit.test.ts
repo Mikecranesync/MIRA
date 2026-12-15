@@ -166,8 +166,9 @@ describe("FactoryLM Free Toolkit pages, SEO metadata, and Authority Homepage", (
     const faults = getVerifiedFaultSearchIndex();
     const manuals = getVerifiedManualFinderCatalog();
     const stats = getToolkitCatalogStats();
-    expect(faults.length).toBeGreaterThan(1650);
-    expect(manuals.length).toBeGreaterThan(25);
+    expect(faults.length).toBeGreaterThan(700);
+    expect(faults.length).toBeLessThan(900);
+    expect(manuals.length).toBeGreaterThan(22);
     expect(stats.swapPairCount).toBeGreaterThanOrEqual(40);
     expect(faults.some((f) => f.exactModel === "PowerFlex 525" && f.code === "F004")).toBe(true);
     const mfgs = new Set(faults.map((f) => f.manufacturer));
@@ -367,7 +368,7 @@ describe("Full server /api/toolkit/* endpoints (zero external send, PNG QR, veri
       const idxRes = await app.request("/api/toolkit/fault-index");
       expect(idxRes.status).toBe(200);
       const idx = (await idxRes.json()) as { count: number; items: Array<{ code: string }> };
-      expect(idx.count).toBeGreaterThan(1500);
+      expect(idx.count).toBeGreaterThan(700);
       expect(idx.items.length).toBe(idx.count);
 
       const qrBad = await app.request("/api/toolkit/qr?text=javascript:alert(1)");

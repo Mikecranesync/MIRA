@@ -137,11 +137,19 @@ export async function sendEmail(opts: SendEmailOpts): Promise<boolean> {
   }
 
   try {
+    const unsubUrl = opts.vars?.UNSUBSCRIBE_URL?.trim();
+    const headers = unsubUrl
+      ? {
+          "List-Unsubscribe": `<${unsubUrl}>`,
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        }
+      : undefined;
     const resp = await resendFetch({
       from: `${FROM_NAME} <${FROM_EMAIL()}>`,
       to: [opts.to],
       subject: opts.subject,
       html,
+      ...(headers ? { headers } : {}),
     });
 
     if (!resp.ok) {

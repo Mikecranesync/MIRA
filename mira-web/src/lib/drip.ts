@@ -9,7 +9,7 @@
 
 import { neon } from "@neondatabase/serverless";
 import { sendEmail, DRIP_SCHEDULE } from "./mailer.js";
-import { createUnsubscribeToken } from "../capabilities/toolkit-subscribe.js";
+import { createUnsubscribeToken, ensureToolkitSubscriberSchema } from "../capabilities/toolkit-subscribe.js";
 
 function sql() {
   const url = process.env.NEON_DATABASE_URL;
@@ -30,6 +30,7 @@ export async function processDripEmails(): Promise<void> {
   }
 
   const db = sql();
+  await ensureToolkitSubscriberSchema();
 
   for (const drip of DRIP_SCHEDULE) {
     try {
@@ -40,6 +41,10 @@ export async function processDripEmails(): Promise<void> {
           AND NOT EXISTS (
             SELECT 1 FROM plg_drip_log d
             WHERE d.tenant_id = t.id AND d.template_name = ${drip.templateName}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM toolkit_subscribers ts
+            WHERE lower(ts.email) = lower(t.email) AND ts.unsubscribed_at IS NOT NULL
           )`;
 
       for (const tenant of tenants) {
