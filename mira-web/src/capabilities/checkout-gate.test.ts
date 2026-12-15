@@ -2,6 +2,7 @@ import { describe, test, expect } from "bun:test";
 import {
   isCheckoutEnabled,
   isCheckoutConfigured,
+  checkoutHubMatchesBillingEnvironment,
   isMiraCheckoutPlan,
   miraCheckoutPriceId,
   checkoutCompletePath,
@@ -122,6 +123,19 @@ describe("checkout readiness", () => {
 });
 
 describe("paid-before-signup checkout completion routing", () => {
+  test("a return target requires the matching Web origin even without a Stripe key", () => {
+    expect(checkoutHubMatchesBillingEnvironment({
+      PUBLIC_URL: "https://staging.factorylm.com", MIRA_BILLING_ENV: "production",
+    })).toBe(false);
+    expect(checkoutHubMatchesBillingEnvironment({
+      PUBLIC_URL: "https://factorylm.com", MIRA_BILLING_ENV: "staging",
+      PLG_HUB_URL: "https://app-staging.factorylm.com",
+    })).toBe(false);
+    expect(checkoutHubMatchesBillingEnvironment({
+      PUBLIC_URL: "https://staging.factorylm.com", MIRA_BILLING_ENV: "staging",
+      PLG_HUB_URL: "https://app-staging.factorylm.com",
+    })).toBe(true);
+  });
   test("checkoutSuccessUrl targets /api/checkout/complete on the environment Hub origin", () => {
     expect(checkoutCompletePath("solo-tech")).toBe("/api/checkout/complete?plan=solo-tech");
     expect(checkoutCompletePath()).toBe("/api/checkout/complete");

@@ -29,8 +29,10 @@ describe("Stripe mode attestation & environment isolation", () => {
   });
 
   it("accepts test key on staging and live key on production", () => {
-    expect(stripeModeAttestation("sk_test_fake_key", "https://staging.factorylm.com").consistent).toBe(true);
-    expect(stripeModeAttestation("sk_live_fake_key", "https://factorylm.com").consistent).toBe(true);
+    expect(stripeModeAttestation("sk_test_fake_key", "https://staging.factorylm.com", "staging").consistent).toBe(true);
+    expect(stripeModeAttestation("sk_live_fake_key", "https://factorylm.com", "production").consistent).toBe(true);
+    expect(stripeModeAttestation("sk_test_fake_key", "https://staging.factorylm.com", "").consistent).toBe(false);
+    expect(stripeModeAttestation("sk_live_fake_key", "https://factorylm.com", "").consistent).toBe(false);
   });
 
   it("fails closed when unconfigured or unrecognized prefix", () => {

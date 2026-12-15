@@ -16,7 +16,7 @@
  * unit-testable without importing server.ts.
  */
 import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "./hub-origin.js";
-import { stripeModeAttestation } from "../lib/stripe-mode.js";
+import { stripeModeAttestation, stripeWebEnvironment } from "../lib/stripe-mode.js";
 
 export function isCheckoutEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.PLG_CHECKOUT_ENABLED;
@@ -24,14 +24,16 @@ export function isCheckoutEnabled(env: NodeJS.ProcessEnv = process.env): boolean
 }
 
 export function checkoutHubMatchesBillingEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
-  const expected = env.MIRA_BILLING_ENV === "staging" ? "https://app-staging.factorylm.com" : PRODUCTION_HUB_ORIGIN;
+  const scope = env.MIRA_BILLING_ENV || "local";
+  if (stripeWebEnvironment(env.PUBLIC_URL) !== scope) return false;
+  const expected = scope === "staging" ? "https://app-staging.factorylm.com" : PRODUCTION_HUB_ORIGIN;
   const configured = hubOrigin(env);
-  if (env.MIRA_BILLING_ENV === "production" || env.MIRA_BILLING_ENV === "staging") {
+  if (scope === "production" || scope === "staging") {
     return configured === expected;
   }
   try {
     const url = new URL(configured);
-    return (!env.MIRA_BILLING_ENV || env.MIRA_BILLING_ENV === "local") && configured === url.origin &&
+    return scope === "local" && configured === url.origin &&
       ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) && ["http:", "https:"].includes(url.protocol);
   } catch {
     return false;

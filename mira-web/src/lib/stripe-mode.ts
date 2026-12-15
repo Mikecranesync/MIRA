@@ -5,24 +5,28 @@ export interface StripeModeAttestation {
   reason?: string;
 }
 
+export function stripeWebEnvironment(origin: string | undefined): StripeModeAttestation["environment"] {
+  try {
+    const url = new URL(origin ?? "");
+    if (!url.username && !url.password) {
+      if (url.origin === "https://factorylm.com") return "production";
+      if (url.origin === "https://staging.factorylm.com") return "staging";
+      if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+          ["http:", "https:"].includes(url.protocol)) return "local";
+    }
+  } catch {
+    // Never infer production from a missing or malformed origin.
+  }
+  return "unknown";
+}
+
 /** Billing must have a known origin, the right key, and the pinned deployment scope. */
 export function stripeModeAttestation(
   key = process.env.STRIPE_SECRET_KEY,
   origin = process.env.PUBLIC_URL,
   scope = process.env.MIRA_BILLING_ENV,
 ): StripeModeAttestation {
-  let environment: StripeModeAttestation["environment"] = "unknown";
-  try {
-    const url = new URL(origin ?? "");
-    if (!url.username && !url.password) {
-      if (url.origin === "https://factorylm.com") environment = "production";
-      else if (url.origin === "https://staging.factorylm.com") environment = "staging";
-      else if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
-               ["http:", "https:"].includes(url.protocol)) environment = "local";
-    }
-  } catch {
-    // Never infer production from a missing or malformed origin.
-  }
+  const environment = stripeWebEnvironment(origin);
   const trimmed = (key ?? "").trim();
   const mode: StripeModeAttestation["mode"] = !trimmed ? "unconfigured"
     : /^(sk|rk)_test_.+/.test(trimmed) ? "test"
