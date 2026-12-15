@@ -734,7 +734,16 @@ def _extract_units_from_facts(facts: Mapping[str, Any], text: str = "") -> list[
     seen: set[str] = set()
     blobs = [
         str(facts.get(k) or "")
-        for k in ("unit", "units", "default", "default_value", "range", "setting_range", "scaling")
+        for k in (
+            "unit",
+            "units",
+            "scaling_units",
+            "default",
+            "default_value",
+            "range",
+            "setting_range",
+            "scaling",
+        )
     ]
     if text:
         blobs.append(text)
@@ -795,11 +804,36 @@ def classify_crosswalk_pair(
     if is_param:
         src_units = _extract_units_from_facts(src_facts, src_title)
         tgt_units = _extract_units_from_facts(tgt_facts, tgt_title)
+        unit_diff_flagged = False
         if src_units and tgt_units and set(src_units) != set(tgt_units):
             caveats.append(
                 f"Unit/scaling difference detected: source uses {src_units} vs target uses {tgt_units}; "
                 "convert values explicitly before commissioning."
             )
+            unit_diff_flagged = True
+        else:
+            src_unit_raw = str(
+                src_facts.get("scaling_units")
+                or src_facts.get("units")
+                or src_facts.get("unit")
+                or ""
+            ).strip()
+            tgt_unit_raw = str(
+                tgt_facts.get("scaling_units")
+                or tgt_facts.get("units")
+                or tgt_facts.get("unit")
+                or ""
+            ).strip()
+            if (
+                src_unit_raw
+                and tgt_unit_raw
+                and src_unit_raw.lower() != tgt_unit_raw.lower()
+                and not unit_diff_flagged
+            ):
+                caveats.append(
+                    f"Unit/scaling difference detected: source uses {src_unit_raw!r} vs target uses {tgt_unit_raw!r}; "
+                    "convert values explicitly before commissioning."
+                )
         src_def = str(src_facts.get("default_value") or src_facts.get("default") or "").strip()
         tgt_def = str(tgt_facts.get("default_value") or tgt_facts.get("default") or "").strip()
         if src_def and tgt_def and src_def.lower() != tgt_def.lower():

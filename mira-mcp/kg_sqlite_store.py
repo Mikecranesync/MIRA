@@ -1521,6 +1521,7 @@ def query_server_side_kg_context(
                         str(src_props.get("title") or r["src_name"] or "")
                     )[:180],
                     "source_facts": src_props,
+                    "source_structured_facts": src_props,
                     "target_entity_id": tgt_eid,
                     "target_series": _strip_host_paths(str(r["tgt_series"] or "")),
                     "target_code": str(r_props.get("target_code") or tgt_props.get("code") or ""),
@@ -1528,6 +1529,7 @@ def query_server_side_kg_context(
                         str(tgt_props.get("title") or r["tgt_name"] or "")
                     )[:180],
                     "target_facts": tgt_props,
+                    "target_structured_facts": tgt_props,
                     "confidence": round(float(r["confidence"] or 0.0), 4),
                     "source_doc_id": _strip_host_paths(str(r["source_doc_id"] or "")),
                     "source_page": _strip_host_paths(str(r["source_page"] or "")),
