@@ -212,22 +212,34 @@ export async function getAsset(atlasAssetId: number): Promise<Record<string, unk
   }
 }
 
-export async function listAssets(limit: number = 100): Promise<Array<{ id: number; name: string }>> {
-  try {
-    const res = await fetch(`${ATLAS_URL}/assets/search`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${await adminToken()}`,
-      },
-      body: JSON.stringify({ pageSize: limit, pageNum: 0 }),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as { content?: Array<{ id: number; name: string }> };
-    return data.content ?? [];
-  } catch {
-    return [];
+/** List assets in the company verified by signinTenantAtlas. */
+export async function listTenantAssets(
+  session: AtlasAuth,
+  limit: number,
+  assetIds: readonly number[] = [],
+): Promise<Array<{ id: number; name: string }>> {
+  if (!session.accessToken.trim() || !Number.isSafeInteger(session.companyId) || session.companyId < 1) {
+    throw new Error("Tenant Atlas authorization is required");
   }
+  const filterFields: Array<{ field: string; operation: string; value: number; values?: readonly number[] }> = [
+    { field: "company.id", operation: "eq", value: session.companyId },
+  ];
+  if (assetIds.length) {
+    // The Atlas criteria parser requires a value even for an "in" filter.
+    filterFields.push({ field: "id", operation: "in", value: assetIds[0], values: assetIds });
+  }
+  const res = await fetch(`${ATLAS_URL}/assets/search`, {
+    method: "POST",
+    headers: headers(session.accessToken),
+    body: JSON.stringify({ pageSize: limit, pageNum: 0, filterFields }),
+    redirect: "error",
+  });
+  if (!res.ok) throw new Error(`Atlas asset lookup failed (${res.status})`);
+  const data = (await res.json()) as { content?: unknown };
+  if (!Array.isArray(data.content)) throw new Error("Atlas asset lookup returned an invalid page");
+  return data.content.filter((asset): asset is { id: number; name: string } =>
+    Number.isSafeInteger(asset?.id) && asset.id > 0 && typeof asset.name === "string",
+  );
 }
 
 /**

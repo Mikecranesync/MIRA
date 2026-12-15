@@ -1,32 +1,38 @@
 // mira-web/src/routes/admin/qr-print.ts
 import { Hono } from "hono";
-import { requireAdmin } from "../../lib/auth.js";
-import { listAssets } from "../../lib/atlas.js";
+import { neon } from "@neondatabase/serverless";
+import { requireAdmin, type MiraTokenPayload } from "../../lib/auth.js";
+import { listTenantAssets, signinTenantAtlas } from "../../lib/atlas.js";
 import { buildStickerSheetPdf, type LabelFormat } from "../../lib/qr-pdf.js";
 import { scanUrlFor } from "../../lib/qr-generate.js";
 import { ASSET_TAG_RE } from "../../lib/qr-tracker.js";
-import { Client } from "@neondatabase/serverless";
+import { readAtlasEntitledTenant } from "../../capabilities/stripe-events.js";
 
-export const adminPages = new Hono();
-export const adminApi = new Hono();
+type AdminContext = { Variables: { user: MiraTokenPayload } };
+export const adminPages = new Hono<AdminContext>();
+export const adminApi = new Hono<AdminContext>();
+
+async function findPrintableAssets(tenantId: string, limit: number, ids?: readonly number[]) {
+  const tenant = await readAtlasEntitledTenant(tenantId);
+  if (!tenant) return null;
+  return listTenantAssets(await signinTenantAtlas(tenant), limit, ids);
+}
 
 adminPages.get("/qr-print", requireAdmin, async (c) => {
-  const assets = await listAssets(200);
-  const user = c.get("user") as import("../../lib/auth.js").MiraTokenPayload;
+  const user = c.get("user");
+  let assets;
+  try {
+    assets = await findPrintableAssets(user.sub, 200);
+  } catch {
+    return c.json({ error: "Unable to load this workspace's Atlas assets" }, 503);
+  }
+  if (!assets) return c.json({ error: "Current Atlas entitlement required" }, 403);
 
   // Fetch existing tags for this tenant so admin can see what's already tagged
-  const pg = new Client(process.env.NEON_DATABASE_URL!);
-  await pg.connect();
-  let existingTags: Array<{ atlas_asset_id: number; asset_tag: string }> = [];
-  try {
-    const r = await pg.query(
-      "SELECT atlas_asset_id, asset_tag FROM asset_qr_tags WHERE tenant_id = $1",
-      [user.sub],
-    );
-    existingTags = r.rows;
-  } finally {
-    await pg.end();
-  }
+  const db = neon(process.env.NEON_DATABASE_URL!);
+  const existingTags = await db`
+    SELECT atlas_asset_id, asset_tag FROM asset_qr_tags WHERE tenant_id = ${user.sub}::uuid
+  ` as Array<{ atlas_asset_id: number; asset_tag: string }>;
   const tagged = new Map(existingTags.map((r) => [r.atlas_asset_id, r.asset_tag]));
 
   const rows = assets
@@ -97,53 +103,53 @@ adminPages.get("/qr-print", requireAdmin, async (c) => {
 });
 
 adminApi.post("/api/admin/qr-print-batch", requireAdmin, async (c) => {
-  const user = c.get("user") as import("../../lib/auth.js").MiraTokenPayload;
-  const body = (await c.req.json()) as { tags?: Array<{ asset_tag: string; atlas_asset_id: number }>; format?: string };
-  const tags = body.tags ?? [];
-  const format: LabelFormat = body.format === "5160" ? "5160" : "5163";
+  const user = c.get("user");
+  const body = await c.req.json<{ tags?: Array<{ asset_tag: string; atlas_asset_id: number }>; format?: string }>().catch(() => null);
+  const tags = body?.tags;
+  const format: LabelFormat = body?.format === "5160" ? "5160" : "5163";
 
-  if (!tags.length) return c.json({ error: "tags must be non-empty" }, 400);
+  if (!Array.isArray(tags) || !tags.length) return c.json({ error: "tags must be non-empty" }, 400);
   for (const t of tags) {
-    if (!ASSET_TAG_RE.test(t.asset_tag)) {
-      return c.json({ error: `Invalid asset_tag: ${t.asset_tag}` }, 400);
+    if (typeof t?.asset_tag !== "string" || !ASSET_TAG_RE.test(t.asset_tag)) {
+      return c.json({ error: "Invalid asset_tag" }, 400);
     }
-    if (!Number.isInteger(t.atlas_asset_id)) {
-      return c.json({ error: "atlas_asset_id must be integer" }, 400);
+    if (!Number.isSafeInteger(t.atlas_asset_id) || t.atlas_asset_id <= 0) {
+      return c.json({ error: "atlas_asset_id must be a positive integer" }, 400);
     }
   }
 
-  // UPSERT tag rows + bump print_count in one transaction
-  const pg = new Client(process.env.NEON_DATABASE_URL!);
-  await pg.connect();
+  const ids = [...new Set(tags.map((tag) => tag.atlas_asset_id))];
+  let assets;
   try {
-    await pg.query("BEGIN");
-    for (const t of tags) {
-      await pg.query(
-        `INSERT INTO asset_qr_tags (tenant_id, asset_tag, atlas_asset_id, printed_at, print_count)
-         VALUES ($1, $2, $3, NOW(), 1)
-         ON CONFLICT (tenant_id, asset_tag) DO UPDATE SET
-           printed_at = NOW(),
-           print_count = asset_qr_tags.print_count + 1,
-           atlas_asset_id = EXCLUDED.atlas_asset_id`,
-        [user.sub, t.asset_tag, t.atlas_asset_id],
-      );
-    }
-    await pg.query("COMMIT");
-  } catch (e) {
-    await pg.query("ROLLBACK");
-    throw e;
-  } finally {
-    await pg.end();
+    assets = await findPrintableAssets(user.sub, ids.length, ids);
+  } catch {
+    return c.json({ error: "Unable to verify this workspace's Atlas assets" }, 503);
+  }
+  if (!assets) return c.json({ error: "Current Atlas entitlement required" }, 403);
+  const ownedIds = new Set(assets.map((asset) => asset.id));
+  if (!ids.every((id) => ownedIds.has(id))) {
+    return c.json({ error: "One or more selected assets are unavailable in this workspace" }, 404);
   }
 
   const pdfInput = tags.map((t) => ({
     asset_tag: t.asset_tag,
     scan_url: scanUrlFor(t.asset_tag),
   }));
-  const tenantName = process.env.MIRA_TENANT_NAME ?? process.env.PLG_ATLAS_ADMIN_USER ?? "FactoryLM";
+  const tenantName = process.env.MIRA_TENANT_NAME ?? "FactoryLM";
   const pdfBytes = await buildStickerSheetPdf(pdfInput, format, tenantName);
 
-  return new Response(pdfBytes, {
+  // The whole batch has been verified and rendered. Record its prints together.
+  const db = neon(process.env.NEON_DATABASE_URL!);
+  await db.transaction(tags.map((tag) => db`
+    INSERT INTO asset_qr_tags (tenant_id, asset_tag, atlas_asset_id, printed_at, print_count)
+    VALUES (${user.sub}::uuid, ${tag.asset_tag}, ${tag.atlas_asset_id}, NOW(), 1)
+    ON CONFLICT (tenant_id, asset_tag) DO UPDATE SET
+      printed_at = NOW(),
+      print_count = asset_qr_tags.print_count + 1,
+      atlas_asset_id = EXCLUDED.atlas_asset_id
+  `));
+
+  return new Response(new Uint8Array(pdfBytes), {
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
