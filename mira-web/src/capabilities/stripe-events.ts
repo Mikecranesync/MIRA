@@ -190,7 +190,18 @@ export async function claimStripeEvent(
     INSERT INTO plg_stripe_events
       (event_id, event_type, billing_subscription_id, billing_event_created, billing_action)
     VALUES (${eventId}, ${eventType}, ${order.subscriptionId}, ${order.created}, ${order.revoke ? "revoke" : null})
-    ON CONFLICT (event_id) DO NOTHING
+    ON CONFLICT (event_id) DO UPDATE
+      SET received_at = NOW(),
+          billing_subscription_id = COALESCE(plg_stripe_events.billing_subscription_id, EXCLUDED.billing_subscription_id),
+          billing_event_created = COALESCE(plg_stripe_events.billing_event_created, EXCLUDED.billing_event_created),
+          billing_action = COALESCE(plg_stripe_events.billing_action, EXCLUDED.billing_action)
+    WHERE plg_stripe_events.status = 'processing'
+      AND plg_stripe_events.received_at < NOW() - make_interval(mins => ${STALE_AFTER_MINUTES})
+      AND plg_stripe_events.event_type = EXCLUDED.event_type
+      AND (plg_stripe_events.billing_subscription_id IS NULL OR
+           plg_stripe_events.billing_subscription_id = EXCLUDED.billing_subscription_id)
+      AND (plg_stripe_events.billing_event_created IS NULL OR
+           plg_stripe_events.billing_event_created = EXCLUDED.billing_event_created)
     RETURNING event_id
   `], { isolationLevel: "ReadCommitted" }))[1] : (await db`
     INSERT INTO plg_stripe_events (event_id, event_type)
@@ -204,6 +215,7 @@ export async function claimStripeEvent(
     SELECT status FROM plg_stripe_events WHERE event_id = ${eventId}
   `) as Array<{ status: string }>;
   if (existing[0]?.status === "done") return "duplicate";
+  if (order) return "in_progress";
 
   // Still "processing": take it over only if the earlier attempt looks dead.
   const reclaimed = (await db`

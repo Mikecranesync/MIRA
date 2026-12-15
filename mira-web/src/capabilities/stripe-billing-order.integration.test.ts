@@ -131,6 +131,35 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     expect((await localQuery("SELECT tier, stripe_subscription_id FROM plg_tenants")).rows).toEqual([["pending", null]]);
   });
 
+  test("verified retry hydrates stale legacy claims without reopening completed receipts", async () => {
+    const fixtureEmail = "legacy-processing@example.invalid";
+    const fixtureTenantId = "plg-legacy-processing";
+    const paid = event("evt_legacy_processing", 120, "sub_legacy_processing", false);
+    const cancelled = event("evt_legacy_terminal", 121, "sub_legacy_terminal", true);
+    const complete = event("evt_legacy_done", 122, "sub_legacy_done", false);
+    await expect(claimStripeEvent("evt_legacy_setup", "customer.subscription.updated")).resolves.toBe("claimed");
+    await localQuery(`
+      INSERT INTO plg_stripe_events (event_id, event_type, status, received_at)
+      VALUES ($1, 'customer.subscription.updated', 'processing', NOW() - INTERVAL '10 minutes'),
+             ($2, 'customer.subscription.deleted', 'processing', NOW() - INTERVAL '10 minutes'),
+             ($3, 'customer.subscription.updated', 'done', NOW() - INTERVAL '10 minutes')
+    `, [paid.receipt.eventId, cancelled.receipt.eventId, complete.receipt.eventId]);
+    await localQuery("INSERT INTO plg_tenants (id, email, tier) VALUES ($1, $2, 'pending')", [fixtureTenantId, fixtureEmail]);
+    await expect(paid.claim()).resolves.toBe("claimed");
+    await expect(cancelled.claim()).resolves.toBe("claimed");
+    await expect(complete.claim()).resolves.toBe("duplicate");
+    await recordHubBillingGrant(paid.receipt, "solo_tech");
+    expect((await localQuery(`
+      SELECT event_id, billing_subscription_id, billing_event_created::int, billing_action, billing_plan
+        FROM plg_stripe_events WHERE event_id IN ($1, $2, $3) ORDER BY event_id
+    `, [paid.receipt.eventId, cancelled.receipt.eventId, complete.receipt.eventId])).rows).toEqual([
+      [complete.receipt.eventId, null, null, null, null],
+      [paid.receipt.eventId, paid.receipt.subscriptionId, 120, "grant", "solo_tech"],
+      [cancelled.receipt.eventId, cancelled.receipt.subscriptionId, 121, "revoke", null],
+    ]);
+    await expect(bindPaidHubCheckout(fixtureTenantId, fixtureEmail, "cus_fixture", paid.receipt, "solo_tech")).resolves.toBe(true);
+  });
+
   test("delayed writes and queued grants cannot re-enable paid access after cancellation", async () => {
     const paid = event("evt_paid", 200, sub, false);
     expect(await paid.claim()).toBe("claimed");
