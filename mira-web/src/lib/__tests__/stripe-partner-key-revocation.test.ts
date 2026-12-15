@@ -305,7 +305,12 @@ function authenticateBearerAgainstDb(plaintextKey: string): {
 }
 
 function makeRevocationDeps() {
-  return defaultPartnerKeyRevocationDeps({ db: fakeDb, recordAuditEvent: fakeAudit });
+  const deps = defaultPartnerKeyRevocationDeps({ db: fakeDb, recordAuditEvent: fakeAudit });
+  return {
+    ...deps,
+    revokeActiveHubKeysForTenant: (tenantId: string, scope: { subscriptionId: string }) =>
+      deps.revokeActiveKeysForTenant(tenantId, scope.subscriptionId),
+  };
 }
 
 function makeCheckoutDeps(opts: {

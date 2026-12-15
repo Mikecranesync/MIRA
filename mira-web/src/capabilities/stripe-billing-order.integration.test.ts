@@ -19,7 +19,13 @@ import { expireHubUserByEmail, paidHubPlan, syncHubUserPlanByEmail } from "../li
 import { reconcilePendingHubProvisioning, recordPendingHubProvisioning } from "../lib/hub-provisioning-queue.js";
 import { signToken } from "../lib/auth.js";
 import { applyBillingSignal, billingSignalFromEvent, defaultBillingDeps } from "./billing-status.js";
-import { handleSubscriptionUpdatedWebhook, type PartnerKeyRevocationDeps } from "./partner-key-revocation.js";
+import {
+  defaultPartnerKeyRevocationDeps,
+  handleSubscriptionUpdatedWebhook,
+  revokePartnerKeysForSubscription,
+  shouldRevokePartnerKeysForEvent,
+  type PartnerKeyRevocationDeps,
+} from "./partner-key-revocation.js";
 import { findTenantByStripeCustomerId } from "../lib/quota.js";
 
 const socket = process.env.MIRA_BILLING_ORDER_TEST_SOCKET;
@@ -118,6 +124,7 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
           created_at timestamptz DEFAULT NOW()
         );
         CREATE TABLE hub_tenants (id text PRIMARY KEY, owner_user_id text, signup_offer text);
+        CREATE TABLE i3x_api_keys (id uuid PRIMARY KEY, tenant_id uuid NOT NULL, label text, enabled bool DEFAULT TRUE);
         CREATE TABLE plg_query_log (tenant_id text, query text, created_at timestamptz);
         CREATE TABLE fault_codes (
           tenant_id text, code text, description text, cause text, action text, severity text,
@@ -334,6 +341,65 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     expect((await expireHubUserByEmail(fixtureEmail, { ...staleCancellation.receipt, tenantId: fixtureTenantId })).matched).toBe(0);
     expect((await localQuery("SELECT tier, stripe_subscription_id FROM plg_tenants WHERE id = $1", [fixtureTenantId])).rows).toEqual([["active", replacement]]);
     expect((await localQuery("SELECT status, plan FROM hub_users WHERE id = 'replacement-owner'")).rows).toEqual([["approved", "solo_tech"]]);
+  });
+
+  test("Hub key writes require the latest terminal receipt and the current billing binding", async () => {
+    const billingTenantId = "10000000-0000-4000-8000-000000000001";
+    const workspaceId = "20000000-0000-4000-8000-000000000002";
+    const fixtureEmail = "hub-key-owner@example.invalid";
+    const subscriptionId = "sub_hub_key_fixture";
+    const customerId = "cus_hub_key_fixture";
+    const standaloneKeyId = "30000000-0000-4000-8000-000000000003";
+    const deps = defaultPartnerKeyRevocationDeps({ recordAuditEvent: async () => {} });
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier, stripe_customer_id, stripe_subscription_id)
+      VALUES ($1, $2, 'active', $3, $4)
+    `, [billingTenantId, fixtureEmail, customerId, subscriptionId]);
+    await localQuery(`INSERT INTO hub_users (id, tenant_id, email) VALUES ('key-owner', $1, $2)`, [workspaceId, fixtureEmail]);
+    await localQuery(`
+      INSERT INTO i3x_api_keys (id, tenant_id, label)
+      VALUES ('10000000-0000-4000-8000-000000000010', $1, 'legacy-billing-key'),
+             ('20000000-0000-4000-8000-000000000020', $2, 'hub-workspace-key'),
+             ($3, $2, 'standalone-key')
+    `, [billingTenantId, workspaceId, standaloneKeyId]);
+    await deps.findPartnerSubscriptionsBySubId(subscriptionId);
+    await localQuery(`
+      INSERT INTO partner_api_subscriptions (stripe_subscription_id, checkout_session_id, tenant_id, key_label, api_key_id)
+      VALUES ('sub_standalone_key_fixture', 'cs_standalone_key_fixture', $1, 'standalone-key', $2)
+    `, [workspaceId, standaloneKeyId]);
+
+    async function terminal(id: string, created: number) {
+      const ev = { id, created, type: "customer.subscription.updated", data: { object: {
+        id: subscriptionId, customer: customerId, status: "unpaid",
+      } } } as Stripe.Event;
+      const receipt = stripeBillingOrder(ev);
+      const trigger = shouldRevokePartnerKeysForEvent(ev, "hub");
+      if (!receipt || !trigger) throw new Error("Fixture requires an ordered terminal event");
+      expect(await claimStripeEvent(id, ev.type, receipt)).toBe("claimed");
+      return { receipt, trigger };
+    }
+
+    const stale = await terminal("evt_terminal_before_key_recovery", 330);
+    const paid = event("evt_paid_before_key_revocation", 331, subscriptionId, false);
+    expect(await paid.claim()).toBe("claimed");
+    await recordHubBillingGrant(paid.receipt, "plant_team");
+    expect((await revokePartnerKeysForSubscription(stale.trigger, deps)).revokedCount).toBe(0);
+    expect((await localQuery("SELECT label, enabled FROM i3x_api_keys ORDER BY label")).rows).toEqual([
+      ["hub-workspace-key", true], ["legacy-billing-key", true], ["standalone-key", true],
+    ]);
+
+    const current = await terminal("evt_current_terminal_for_keys", 332);
+    expect((await revokePartnerKeysForSubscription(current.trigger, deps)).revokedCount).toBe(2);
+    expect((await revokePartnerKeysForSubscription(current.trigger, deps)).revokedCount).toBe(0);
+    expect((await localQuery("SELECT label, enabled FROM i3x_api_keys ORDER BY label")).rows).toEqual([
+      ["hub-workspace-key", false], ["legacy-billing-key", false], ["standalone-key", true],
+    ]);
+
+    await localQuery("UPDATE plg_tenants SET stripe_subscription_id = 'sub_keys_replacement' WHERE id = $1", [billingTenantId]);
+    await localQuery("UPDATE i3x_api_keys SET enabled = TRUE WHERE label = 'hub-workspace-key'");
+    await expect(deps.revokeActiveHubKeysForTenant(workspaceId, { ...current.receipt, billingTenantId, email: fixtureEmail, customerId }))
+      .resolves.toEqual([]);
+    expect((await localQuery("SELECT enabled FROM i3x_api_keys WHERE label = 'hub-workspace-key'")).rows).toEqual([[true]]);
   });
 
   test("payment status follows the signed current-subscription order without changing access", async () => {

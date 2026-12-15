@@ -35,6 +35,7 @@ import {
   hubPlanFromStripeSubscription,
   type HubPlan,
 } from "../lib/hub-user-activation.js";
+import { isCurrentBillingReceipt, lockBillingEmail, lockBillingSubscription, type BillingReceipt } from "./stripe-events.js";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,6 +52,7 @@ export const NON_HUB_SUBSCRIPTION_PRODUCTS = new Set<string>([
 ]);
 
 export interface PartnerKeyRevocationTrigger {
+  eventId: string;
   eventType: "customer.subscription.deleted" | "customer.subscription.updated";
   subscriptionId: string;
   customerId: string;
@@ -90,6 +92,8 @@ export interface PartnerSubscriptionLookupRow {
   apiKeyId: string | null;
 }
 
+type HubKeyRevocationScope = BillingReceipt & { billingTenantId: string; email: string; customerId: string };
+
 export interface PartnerKeyRevocationDeps {
   findPartnerSubscriptionsBySubId: (
     subscriptionId: string,
@@ -109,6 +113,7 @@ export interface PartnerKeyRevocationDeps {
     tenantId: string,
     excludeSubscriptionId?: string,
   ) => Promise<RevokedKeyRow[]>;
+  revokeActiveHubKeysForTenant: (tenantId: string, scope: HubKeyRevocationScope) => Promise<RevokedKeyRow[]>;
   markPartnerSubscriptionRevoked: (params: {
     subscriptionId: string;
     status: string;
@@ -129,10 +134,10 @@ export type SqlTag = (
   ...values: unknown[]
 ) => Promise<unknown[]>;
 
-function sql(): SqlTag {
+function sql() {
   const url = process.env.NEON_DATABASE_URL;
   if (!url) throw new Error("NEON_DATABASE_URL not set");
-  return neon(url) as unknown as SqlTag;
+  return neon(url);
 }
 
 export function isValidUuid(value: string | null | undefined): value is string {
@@ -165,7 +170,7 @@ export function isNonHubSubscriptionProduct(
  * non-terminal statuses and `drive-commander-pro` subscriptions).
  */
 export function shouldRevokePartnerKeysForEvent(
-  event: Pick<Stripe.Event, "type" | "data">,
+  event: Pick<Stripe.Event, "id" | "type" | "data">,
   boundProduct?: "hub" | "partner-api" | "drive-commander-pro",
 ): PartnerKeyRevocationTrigger | null {
   if (
@@ -211,6 +216,7 @@ export function shouldRevokePartnerKeysForEvent(
       : `customer.subscription.updated:${effectiveStatus}`;
 
   return {
+    eventId: event.id,
     eventType: event.type,
     subscriptionId,
     customerId,
@@ -472,6 +478,39 @@ export function defaultPartnerKeyRevocationDeps(opts?: {
       return rows;
     },
 
+    revokeActiveHubKeysForTenant: async (tenantId, scope) => {
+      if (!isValidUuid(tenantId) || !scope.eventId || !scope.email || !scope.customerId) return [];
+      await ensurePartnerSubscriptionSchema(opts?.db);
+      const runner = getDb();
+      if (!("transaction" in runner) || typeof runner.transaction !== "function") {
+        throw new Error("Hub key revocation requires a transactional SQL runner");
+      }
+      const db = runner as ReturnType<typeof sql>;
+      // Separate lock statements let READ COMMITTED see a paid receipt that won the lock first.
+      const [, , rows] = await db.transaction([lockBillingEmail(db, scope.email), lockBillingSubscription(db, scope.subscriptionId), db`
+        UPDATE i3x_api_keys k
+           SET enabled = false
+         WHERE k.tenant_id = ${tenantId}::uuid AND k.enabled = true
+           AND (${isCurrentBillingReceipt(db, scope, "revoke")})
+           AND EXISTS (
+             SELECT 1 FROM plg_tenants t
+              WHERE t.id = ${scope.billingTenantId} AND LOWER(t.email) = LOWER(${scope.email})
+                AND t.stripe_customer_id = ${scope.customerId} AND t.stripe_subscription_id = ${scope.subscriptionId}
+                AND t.tier IN ('active', 'churned')
+                AND (t.id::text = k.tenant_id::text OR EXISTS (
+                  SELECT 1 FROM hub_users u WHERE u.email_lower = LOWER(t.email) AND u.tenant_id::text = k.tenant_id::text
+                ))
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM partner_api_subscriptions pas
+              WHERE pas.stripe_subscription_id = ${scope.subscriptionId}
+                 OR (pas.api_key_id = k.id AND pas.status = 'active')
+           )
+         RETURNING k.id::text AS id, k.tenant_id::text AS tenant_id, k.label
+      `], { isolationLevel: "ReadCommitted" });
+      return rows as RevokedKeyRow[];
+    },
+
     markPartnerSubscriptionRevoked: async ({ subscriptionId, status, reason }) => {
       if (!subscriptionId) return;
       await ensurePartnerSubscriptionSchema(opts?.db);
@@ -580,6 +619,7 @@ export async function revokePartnerKeysForSubscription(
     trigger.product === "partner-api" || trigger.miraPlan === "partner-api";
 
   const targetTenantIds = new Set<string>();
+  let hubScope: HubKeyRevocationScope | undefined;
   if (isStandalonePartnerApi && trigger.metadataTenantId && isValidUuid(trigger.metadataTenantId)) {
     targetTenantIds.add(trigger.metadataTenantId);
   }
@@ -598,6 +638,13 @@ export async function revokePartnerKeysForSubscription(
         targetTenantIds.add(plgTenant.tenantId);
       }
       if (plgTenant.email) {
+        hubScope = {
+          eventId: trigger.eventId,
+          subscriptionId: trigger.subscriptionId,
+          billingTenantId: plgTenant.tenantId,
+          customerId: trigger.customerId,
+          email: plgTenant.email,
+        };
         const hubTenantId = await deps.findHubTenantIdByEmail(plgTenant.email);
         if (hubTenantId && isValidUuid(hubTenantId)) {
           targetTenantIds.add(hubTenantId);
@@ -607,7 +654,7 @@ export async function revokePartnerKeysForSubscription(
   }
 
   const tenantIds = [...targetTenantIds];
-  if (tenantIds.length === 0) {
+  if (tenantIds.length === 0 || (!isStandalonePartnerApi && !hubScope)) {
     return {
       revoked: false,
       alreadyRevoked: false,
@@ -626,14 +673,13 @@ export async function revokePartnerKeysForSubscription(
       );
       if (hasOtherActive) continue;
     }
-    const revokedRows = await deps.revokeActiveKeysForTenant(
-      tenantId,
-      trigger.subscriptionId,
-    );
+    const revokedRows = hubScope
+      ? await deps.revokeActiveHubKeysForTenant(tenantId, hubScope)
+      : await deps.revokeActiveKeysForTenant(tenantId, trigger.subscriptionId);
     await auditRevocation(tenantId, revokedRows);
   }
 
-  if (trigger.subscriptionId) {
+  if (isStandalonePartnerApi && trigger.subscriptionId) {
     await deps.markPartnerSubscriptionRevoked({
       subscriptionId: trigger.subscriptionId,
       status: trigger.status,
