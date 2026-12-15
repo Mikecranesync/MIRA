@@ -177,8 +177,11 @@ export async function redeemMagicToken(
     cache.set(key, work);
   }
   work.then(
-    () => {
+    (resolved) => {
       if (inflightByKey.get(key) === work) inflightByKey.delete(key);
+      if (resolved === null && doc && settledByDoc.get(doc)?.get(key) === work) {
+        settledByDoc.get(doc)?.delete(key);
+      }
     },
     () => {
       if (inflightByKey.get(key) === work) inflightByKey.delete(key);

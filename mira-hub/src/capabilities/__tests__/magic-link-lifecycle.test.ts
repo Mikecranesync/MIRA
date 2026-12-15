@@ -184,6 +184,42 @@ describe("magic-link redemption — single-flight, prerender/prefetch and scanne
     const signIn = vi.fn(async () => ({ ok: true, error: "CredentialsSignin" }));
     expect(await redeemMagicToken(signIn, "err-tok", null)).toBeNull();
   });
+
+  it("allows a legitimate retry on the same document after a transient failure without caching null", async () => {
+    const doc = {
+      prerendering: false,
+      visibilityState: "visible",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const signIn = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: "FetchError" })
+      .mockResolvedValueOnce({ ok: true, error: null });
+
+    expect(await redeemMagicToken(signIn, "retry-tok", null, { document: doc, userAgent: "Chrome/131" })).toBeNull();
+    expect(await redeemMagicToken(signIn, "retry-tok", null, { document: doc, userAgent: "Chrome/131" })).toBe("/feed");
+    // Once succeeded, a subsequent replay on the same document stays idempotent.
+    expect(await redeemMagicToken(signIn, "retry-tok", null, { document: doc, userAgent: "Chrome/131" })).toBe("/feed");
+    expect(signIn).toHaveBeenCalledTimes(2);
+  });
+
+  it("evicts cached fragment token after the 5-second remount TTL so later SPA navigation cannot replay it", () => {
+    const loc = { pathname: "/magic/", search: "", hash: "#token=short-lived-tok" };
+    const hist = {
+      replaceState: (_d: unknown, _u: string, url: string) => {
+        const idx = url.indexOf("#");
+        loc.hash = idx === -1 ? "" : url.slice(idx);
+      },
+    };
+    const t0 = 1_700_000_000_000;
+    expect(capturePrivateLinkToken(loc, hist, null, t0)).toBe("short-lived-tok");
+    expect(loc.hash).toBe("");
+    // Within remount window (e.g., StrictMode 50ms later): recovered.
+    expect(capturePrivateLinkToken(loc, hist, null, t0 + 50)).toBe("short-lived-tok");
+    // Past remount window (e.g., Back-button 6s later): evicted from memory.
+    expect(capturePrivateLinkToken(loc, hist, null, t0 + 6_000)).toBeNull();
+  });
 });
 
 describe("magic-link token store — creation, valid unused redemption, expiry, single-use and provenance", () => {

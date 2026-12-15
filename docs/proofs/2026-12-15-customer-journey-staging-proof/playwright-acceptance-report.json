@@ -1,0 +1,922 @@
+{
+  "config": {
+    "configFile": "/home/antigravity/Mikecranesync/MIRA/mira-hub/playwright.customer-journey.config.ts",
+    "rootDir": "/home/antigravity/Mikecranesync/MIRA/mira-hub",
+    "forbidOnly": false,
+    "fullyParallel": false,
+    "globalSetup": null,
+    "globalTeardown": null,
+    "globalTimeout": 0,
+    "grep": {},
+    "grepInvert": null,
+    "maxFailures": 0,
+    "metadata": {
+      "actualWorkers": 1
+    },
+    "preserveOutput": "always",
+    "projects": [
+      {
+        "outputDir": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "desktop-web",
+        "name": "desktop-web",
+        "testDir": "/home/antigravity/Mikecranesync/MIRA/mira-hub",
+        "testIgnore": [],
+        "testMatch": [
+          "**/customer-journey-acceptance.spec.ts"
+        ],
+        "timeout": 60000
+      },
+      {
+        "outputDir": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results",
+        "repeatEach": 1,
+        "retries": 0,
+        "metadata": {
+          "actualWorkers": 1
+        },
+        "id": "mobile-phone",
+        "name": "mobile-phone",
+        "testDir": "/home/antigravity/Mikecranesync/MIRA/mira-hub",
+        "testIgnore": [],
+        "testMatch": [
+          "**/customer-journey-acceptance.spec.ts"
+        ],
+        "timeout": 60000
+      }
+    ],
+    "quiet": false,
+    "reporter": [
+      [
+        "list",
+        null
+      ],
+      [
+        "json",
+        {
+          "outputFile": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/b3ba7c74-c924-445a-9f84-2c174f9c139a/scratch/customer-journey-playwright.json"
+        }
+      ]
+    ],
+    "reportSlowTests": {
+      "max": 5,
+      "threshold": 300000
+    },
+    "shard": null,
+    "tags": [],
+    "updateSnapshots": "missing",
+    "updateSourceMethod": "patch",
+    "version": "1.59.1",
+    "workers": 1,
+    "webServer": null
+  },
+  "suites": [
+    {
+      "title": "tests/e2e/customer-journey-acceptance.spec.ts",
+      "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+      "column": 0,
+      "line": 0,
+      "specs": [],
+      "suites": [
+        {
+          "title": "Stage 1 — Public Discovery, Routing, Checkout & Auth Acceptance (zero-cost)",
+          "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+          "line": 56,
+          "column": 6,
+          "specs": [
+            {
+              "title": "deployed revision identity is pinned and healthy",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 983,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:29.352Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 4,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 853,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:04.288Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-4ec2d47473b8bf0d2ed3",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 57,
+              "column": 7
+            },
+            {
+              "title": "staging marketing aliases never redirect to production",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 0,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 111,
+                      "error": {
+                        "message": "Error: /api/health/ redirected off-origin to https://factorylm.com/api/health\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mstaging.\u001b[27mfactorylm.com\"\u001b[39m\nReceived: \u001b[31m\"factorylm.com\"\u001b[39m",
+                        "stack": "Error: /api/health/ redirected off-origin to https://factorylm.com/api/health\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mstaging.\u001b[27mfactorylm.com\"\u001b[39m\nReceived: \u001b[31m\"factorylm.com\"\u001b[39m\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:81:84",
+                        "location": {
+                          "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                          "column": 84,
+                          "line": 81
+                        },
+                        "snippet": "  79 |       if (location) {\n  80 |         const resolved = new URL(location, WEB);\n> 81 |         expect(resolved.host, `${aliasPath} redirected off-origin to ${location}`).toBe(webHost);\n     |                                                                                    ^\n  82 |       }\n  83 |       expect([200, 301, 302, 307, 308]).toContain(res.status());\n  84 |     }"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "column": 84,
+                            "line": 81
+                          },
+                          "message": "Error: /api/health/ redirected off-origin to https://factorylm.com/api/health\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mstaging.\u001b[27mfactorylm.com\"\u001b[39m\nReceived: \u001b[31m\"factorylm.com\"\u001b[39m\n\n  79 |       if (location) {\n  80 |         const resolved = new URL(location, WEB);\n> 81 |         expect(resolved.host, `${aliasPath} redirected off-origin to ${location}`).toBe(webHost);\n     |                                                                                    ^\n  82 |       }\n  83 |       expect([200, 301, 302, 307, 308]).toContain(res.status());\n  84 |     }\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:81:84"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:30.395Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-4db70-ever-redirect-to-production-desktop-web/error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "column": 84,
+                        "line": 81
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 4,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 93,
+                      "error": {
+                        "message": "Error: /api/health/ redirected off-origin to https://factorylm.com/api/health\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mstaging.\u001b[27mfactorylm.com\"\u001b[39m\nReceived: \u001b[31m\"factorylm.com\"\u001b[39m",
+                        "stack": "Error: /api/health/ redirected off-origin to https://factorylm.com/api/health\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mstaging.\u001b[27mfactorylm.com\"\u001b[39m\nReceived: \u001b[31m\"factorylm.com\"\u001b[39m\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:81:84",
+                        "location": {
+                          "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                          "column": 84,
+                          "line": 81
+                        },
+                        "snippet": "  79 |       if (location) {\n  80 |         const resolved = new URL(location, WEB);\n> 81 |         expect(resolved.host, `${aliasPath} redirected off-origin to ${location}`).toBe(webHost);\n     |                                                                                    ^\n  82 |       }\n  83 |       expect([200, 301, 302, 307, 308]).toContain(res.status());\n  84 |     }"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "column": 84,
+                            "line": 81
+                          },
+                          "message": "Error: /api/health/ redirected off-origin to https://factorylm.com/api/health\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"\u001b[7mstaging.\u001b[27mfactorylm.com\"\u001b[39m\nReceived: \u001b[31m\"factorylm.com\"\u001b[39m\n\n  79 |       if (location) {\n  80 |         const resolved = new URL(location, WEB);\n> 81 |         expect(resolved.host, `${aliasPath} redirected off-origin to ${location}`).toBe(webHost);\n     |                                                                                    ^\n  82 |       }\n  83 |       expect([200, 301, 302, 307, 308]).toContain(res.status());\n  84 |     }\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:81:84"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:05.181Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-4db70-ever-redirect-to-production-mobile-phone/error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "column": 84,
+                        "line": 81
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-16b1eb75c8c63e4017e6",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 74,
+              "column": 7
+            },
+            {
+              "title": "public discovery homepage and /mira render cleanly with staging CTAs",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2637,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:31.794Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 5,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2467,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:06.235Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-d884e07039d562de3459",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 87,
+              "column": 7
+            },
+            {
+              "title": "pricing and self-serve Stripe checkout sessions are live (not mailto fallback)",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 1,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 1900,
+                      "error": {
+                        "message": "Error: paid plan cards must expose self-serve /api/checkout/session links\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m2\u001b[39m\nReceived:    \u001b[31m0\u001b[39m",
+                        "stack": "Error: paid plan cards must expose self-serve /api/checkout/session links\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m2\u001b[39m\nReceived:    \u001b[31m0\u001b[39m\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:118:97",
+                        "location": {
+                          "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                          "column": 97,
+                          "line": 118
+                        },
+                        "snippet": "  116 |\n  117 |     const checkoutLinks = await page.locator('.plg-card a[href*=\"/api/checkout/session\"]').count();\n> 118 |     expect(checkoutLinks, \"paid plan cards must expose self-serve /api/checkout/session links\").toBeGreaterThanOrEqual(2);\n      |                                                                                                 ^\n  119 |\n  120 |     for (const plan of [\"solo-tech\", \"plant-team\"]) {\n  121 |       const s = await request.get(`${WEB}/api/checkout/session?product=${plan}`, {"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "column": 97,
+                            "line": 118
+                          },
+                          "message": "Error: paid plan cards must expose self-serve /api/checkout/session links\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m2\u001b[39m\nReceived:    \u001b[31m0\u001b[39m\n\n  116 |\n  117 |     const checkoutLinks = await page.locator('.plg-card a[href*=\"/api/checkout/session\"]').count();\n> 118 |     expect(checkoutLinks, \"paid plan cards must expose self-serve /api/checkout/session links\").toBeGreaterThanOrEqual(2);\n      |                                                                                                 ^\n  119 |\n  120 |     for (const plan of [\"solo-tech\", \"plant-team\"]) {\n  121 |       const s = await request.get(`${WEB}/api/checkout/session?product=${plan}`, {\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:118:97"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:35.134Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-d6cae-e-live-not-mailto-fallback--desktop-web/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-d6cae-e-live-not-mailto-fallback--desktop-web/error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "column": 97,
+                        "line": 118
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 5,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 1626,
+                      "error": {
+                        "message": "Error: paid plan cards must expose self-serve /api/checkout/session links\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m2\u001b[39m\nReceived:    \u001b[31m0\u001b[39m",
+                        "stack": "Error: paid plan cards must expose self-serve /api/checkout/session links\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m2\u001b[39m\nReceived:    \u001b[31m0\u001b[39m\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:118:97",
+                        "location": {
+                          "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                          "column": 97,
+                          "line": 118
+                        },
+                        "snippet": "  116 |\n  117 |     const checkoutLinks = await page.locator('.plg-card a[href*=\"/api/checkout/session\"]').count();\n> 118 |     expect(checkoutLinks, \"paid plan cards must expose self-serve /api/checkout/session links\").toBeGreaterThanOrEqual(2);\n      |                                                                                                 ^\n  119 |\n  120 |     for (const plan of [\"solo-tech\", \"plant-team\"]) {\n  121 |       const s = await request.get(`${WEB}/api/checkout/session?product=${plan}`, {"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "column": 97,
+                            "line": 118
+                          },
+                          "message": "Error: paid plan cards must expose self-serve /api/checkout/session links\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBeGreaterThanOrEqual\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected: >= \u001b[32m2\u001b[39m\nReceived:    \u001b[31m0\u001b[39m\n\n  116 |\n  117 |     const checkoutLinks = await page.locator('.plg-card a[href*=\"/api/checkout/session\"]').count();\n> 118 |     expect(checkoutLinks, \"paid plan cards must expose self-serve /api/checkout/session links\").toBeGreaterThanOrEqual(2);\n      |                                                                                                 ^\n  119 |\n  120 |     for (const plan of [\"solo-tech\", \"plant-team\"]) {\n  121 |       const s = await request.get(`${WEB}/api/checkout/session?product=${plan}`, {\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:118:97"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:08.999Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-d6cae-e-live-not-mailto-fallback--mobile-phone/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-d6cae-e-live-not-mailto-fallback--mobile-phone/error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "column": 97,
+                        "line": 118
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-e78b55721fd09cc6eb45",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 108,
+              "column": 7
+            },
+            {
+              "title": "tenant gate and unauthenticated /v3 redirect hold",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3447,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:38.677Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2872,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:11.747Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-9acd4a5be7104074d653",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 137,
+              "column": 7
+            },
+            {
+              "title": "signup agreement gate enforces consent in UI and API without DB/email side effects",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2476,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:42.743Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2014,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:14.937Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-0977700fadee362bb796",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 147,
+              "column": 7
+            },
+            {
+              "title": "login supports neutral magic-link request, graceful password error recovery, and valid Google OAuth redirect",
+              "ok": false,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 2,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 9190,
+                      "error": {
+                        "message": "Error: Google OAuth returned redirect_uri_mismatch on staging\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mnot\u001b[2m.\u001b[22mtoMatch\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected pattern: not \u001b[32m/redirect_uri_mismatch/i\u001b[39m\nReceived string:      \u001b[31m\"Loading\u001b[39m\n\u001b[31mSign in with Google\u001b[39m\n\u001b[31mAccess blocked: This app's request is invalid\u001b[39m\n\u001b[31mYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\u001b[39m\n\u001b[31mIf you are a developer of this app, see error details.\u001b[39m\n\u001b[31mError 400: \u001b[7mredirect_uri_mismatch\u001b[27m\u001b[39m\n\u001b[31mEnglish (United States)\u001b[39m\n\u001b[31mHelp\u001b[39m\n\u001b[31mPrivacy\u001b[39m\n\u001b[31mTerms\"\u001b[39m",
+                        "stack": "Error: Google OAuth returned redirect_uri_mismatch on staging\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mnot\u001b[2m.\u001b[22mtoMatch\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected pattern: not \u001b[32m/redirect_uri_mismatch/i\u001b[39m\nReceived string:      \u001b[31m\"Loading\u001b[39m\n\u001b[31mSign in with Google\u001b[39m\n\u001b[31mAccess blocked: This app's request is invalid\u001b[39m\n\u001b[31mYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\u001b[39m\n\u001b[31mIf you are a developer of this app, see error details.\u001b[39m\n\u001b[31mError 400: \u001b[7mredirect_uri_mismatch\u001b[27m\u001b[39m\n\u001b[31mEnglish (United States)\u001b[39m\n\u001b[31mHelp\u001b[39m\n\u001b[31mPrivacy\u001b[39m\n\u001b[31mTerms\"\u001b[39m\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:198:85",
+                        "location": {
+                          "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                          "column": 85,
+                          "line": 198
+                        },
+                        "snippet": "  196 |     await captureShot(page, testInfo.project.name, \"05c-login-google-oauth\");\n  197 |     const oauthBody = await page.locator(\"body\").innerText();\n> 198 |     expect(oauthBody, \"Google OAuth returned redirect_uri_mismatch on staging\").not.toMatch(/redirect_uri_mismatch/i);\n      |                                                                                     ^\n  199 |\n  200 |     expect(pageErrors).toEqual([]);\n  201 |   });"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "column": 85,
+                            "line": 198
+                          },
+                          "message": "Error: Google OAuth returned redirect_uri_mismatch on staging\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mnot\u001b[2m.\u001b[22mtoMatch\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected pattern: not \u001b[32m/redirect_uri_mismatch/i\u001b[39m\nReceived string:      \u001b[31m\"Loading\u001b[39m\n\u001b[31mSign in with Google\u001b[39m\n\u001b[31mAccess blocked: This app's request is invalid\u001b[39m\n\u001b[31mYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\u001b[39m\n\u001b[31mIf you are a developer of this app, see error details.\u001b[39m\n\u001b[31mError 400: \u001b[7mredirect_uri_mismatch\u001b[27m\u001b[39m\n\u001b[31mEnglish (United States)\u001b[39m\n\u001b[31mHelp\u001b[39m\n\u001b[31mPrivacy\u001b[39m\n\u001b[31mTerms\"\u001b[39m\n\n  196 |     await captureShot(page, testInfo.project.name, \"05c-login-google-oauth\");\n  197 |     const oauthBody = await page.locator(\"body\").innerText();\n> 198 |     expect(oauthBody, \"Google OAuth returned redirect_uri_mismatch on staging\").not.toMatch(/redirect_uri_mismatch/i);\n      |                                                                                     ^\n  199 |\n  200 |     expect(pageErrors).toEqual([]);\n  201 |   });\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:198:85"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:45.278Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-cfc5b-valid-Google-OAuth-redirect-desktop-web/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-cfc5b-valid-Google-OAuth-redirect-desktop-web/error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "column": 85,
+                        "line": 198
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 6,
+                      "parallelIndex": 0,
+                      "status": "failed",
+                      "duration": 7671,
+                      "error": {
+                        "message": "Error: Google OAuth returned redirect_uri_mismatch on staging\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mnot\u001b[2m.\u001b[22mtoMatch\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected pattern: not \u001b[32m/redirect_uri_mismatch/i\u001b[39m\nReceived string:      \u001b[31m\"Loading\u001b[39m\n\u001b[31mSign in with Google\u001b[39m\n\u001b[31mAccess blocked: This app's request is invalid\u001b[39m\n\u001b[31mYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\u001b[39m\n\u001b[31mIf you are a developer of this app, see error details.\u001b[39m\n\u001b[31mError 400: \u001b[7mredirect_uri_mismatch\u001b[27m\u001b[39m\n\u001b[31mEnglish (United States)\u001b[39m\n\u001b[31mHelp\u001b[39m\n\u001b[31mPrivacy\u001b[39m\n\u001b[31mTerms\"\u001b[39m",
+                        "stack": "Error: Google OAuth returned redirect_uri_mismatch on staging\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mnot\u001b[2m.\u001b[22mtoMatch\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected pattern: not \u001b[32m/redirect_uri_mismatch/i\u001b[39m\nReceived string:      \u001b[31m\"Loading\u001b[39m\n\u001b[31mSign in with Google\u001b[39m\n\u001b[31mAccess blocked: This app's request is invalid\u001b[39m\n\u001b[31mYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\u001b[39m\n\u001b[31mIf you are a developer of this app, see error details.\u001b[39m\n\u001b[31mError 400: \u001b[7mredirect_uri_mismatch\u001b[27m\u001b[39m\n\u001b[31mEnglish (United States)\u001b[39m\n\u001b[31mHelp\u001b[39m\n\u001b[31mPrivacy\u001b[39m\n\u001b[31mTerms\"\u001b[39m\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:198:85",
+                        "location": {
+                          "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                          "column": 85,
+                          "line": 198
+                        },
+                        "snippet": "  196 |     await captureShot(page, testInfo.project.name, \"05c-login-google-oauth\");\n  197 |     const oauthBody = await page.locator(\"body\").innerText();\n> 198 |     expect(oauthBody, \"Google OAuth returned redirect_uri_mismatch on staging\").not.toMatch(/redirect_uri_mismatch/i);\n      |                                                                                     ^\n  199 |\n  200 |     expect(pageErrors).toEqual([]);\n  201 |   });"
+                      },
+                      "errors": [
+                        {
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "column": 85,
+                            "line": 198
+                          },
+                          "message": "Error: Google OAuth returned redirect_uri_mismatch on staging\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mnot\u001b[2m.\u001b[22mtoMatch\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m)\u001b[22m\n\nExpected pattern: not \u001b[32m/redirect_uri_mismatch/i\u001b[39m\nReceived string:      \u001b[31m\"Loading\u001b[39m\n\u001b[31mSign in with Google\u001b[39m\n\u001b[31mAccess blocked: This app's request is invalid\u001b[39m\n\u001b[31mYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\u001b[39m\n\u001b[31mIf you are a developer of this app, see error details.\u001b[39m\n\u001b[31mError 400: \u001b[7mredirect_uri_mismatch\u001b[27m\u001b[39m\n\u001b[31mEnglish (United States)\u001b[39m\n\u001b[31mHelp\u001b[39m\n\u001b[31mPrivacy\u001b[39m\n\u001b[31mTerms\"\u001b[39m\n\n  196 |     await captureShot(page, testInfo.project.name, \"05c-login-google-oauth\");\n  197 |     const oauthBody = await page.locator(\"body\").innerText();\n> 198 |     expect(oauthBody, \"Google OAuth returned redirect_uri_mismatch on staging\").not.toMatch(/redirect_uri_mismatch/i);\n      |                                                                                     ^\n  199 |\n  200 |     expect(pageErrors).toEqual([]);\n  201 |   });\n    at /home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts:198:85"
+                        }
+                      ],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:16.979Z",
+                      "annotations": [],
+                      "attachments": [
+                        {
+                          "name": "screenshot",
+                          "contentType": "image/png",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-cfc5b-valid-Google-OAuth-redirect-mobile-phone/test-failed-1.png"
+                        },
+                        {
+                          "name": "error-context",
+                          "contentType": "text/markdown",
+                          "path": "/home/antigravity/Mikecranesync/MIRA/mira-hub/test-results/tests-e2e-customer-journey-cfc5b-valid-Google-OAuth-redirect-mobile-phone/error-context.md"
+                        }
+                      ],
+                      "errorLocation": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "column": 85,
+                        "line": 198
+                      }
+                    }
+                  ],
+                  "status": "unexpected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-412176d917052c3fbc01",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 167,
+              "column": 7
+            },
+            {
+              "title": "magic-link invalid token strips URL fragment and offers clean recovery",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 3,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3524,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:48:56.485Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3053,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:25.672Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-d76bebb3ba34322f3f7c",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 203,
+              "column": 7
+            },
+            {
+              "title": "public /quickstart/ renders cleanly without overflow",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 3,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 2562,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:00.562Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [],
+                  "expectedStatus": "passed",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "passed",
+                      "duration": 3093,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:29.066Z",
+                      "annotations": [],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "expected"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-0958a3034ffd26d7bdaa",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 217,
+              "column": 7
+            }
+          ]
+        },
+        {
+          "title": "Stage 2 — Authenticated Technician Journey (staging-only, opt-in)",
+          "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+          "line": 225,
+          "column": 6,
+          "specs": [
+            {
+              "title": "sign in, create General project without wizard drift, recover after sign-out",
+              "ok": true,
+              "tags": [],
+              "tests": [
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "Set JOURNEY_EMAIL and JOURNEY_PASSWORD for a synthetic staging account to run Stage 2.",
+                      "location": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "line": 226,
+                        "column": 8
+                      }
+                    }
+                  ],
+                  "expectedStatus": "skipped",
+                  "projectId": "desktop-web",
+                  "projectName": "desktop-web",
+                  "results": [
+                    {
+                      "workerIndex": 3,
+                      "parallelIndex": 0,
+                      "status": "skipped",
+                      "duration": 1,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:03.161Z",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "Set JOURNEY_EMAIL and JOURNEY_PASSWORD for a synthetic staging account to run Stage 2.",
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "line": 226,
+                            "column": 8
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "skipped"
+                },
+                {
+                  "timeout": 60000,
+                  "annotations": [
+                    {
+                      "type": "skip",
+                      "description": "Set JOURNEY_EMAIL and JOURNEY_PASSWORD for a synthetic staging account to run Stage 2.",
+                      "location": {
+                        "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                        "line": 226,
+                        "column": 8
+                      }
+                    }
+                  ],
+                  "expectedStatus": "skipped",
+                  "projectId": "mobile-phone",
+                  "projectName": "mobile-phone",
+                  "results": [
+                    {
+                      "workerIndex": 7,
+                      "parallelIndex": 0,
+                      "status": "skipped",
+                      "duration": 0,
+                      "errors": [],
+                      "stdout": [],
+                      "stderr": [],
+                      "retry": 0,
+                      "startTime": "2026-12-15T02:49:32.210Z",
+                      "annotations": [
+                        {
+                          "type": "skip",
+                          "description": "Set JOURNEY_EMAIL and JOURNEY_PASSWORD for a synthetic staging account to run Stage 2.",
+                          "location": {
+                            "file": "/home/antigravity/Mikecranesync/MIRA/mira-hub/tests/e2e/customer-journey-acceptance.spec.ts",
+                            "line": 226,
+                            "column": 8
+                          }
+                        }
+                      ],
+                      "attachments": []
+                    }
+                  ],
+                  "status": "skipped"
+                }
+              ],
+              "id": "9845eb477edb38554b2c-53f272c92ef7a4356c0e",
+              "file": "tests/e2e/customer-journey-acceptance.spec.ts",
+              "line": 231,
+              "column": 7
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "stats": {
+    "startTime": "2026-12-15T02:48:25.986Z",
+    "duration": 66529.954,
+    "expected": 12,
+    "skipped": 2,
+    "unexpected": 6,
+    "flaky": 0
+  }
+}
