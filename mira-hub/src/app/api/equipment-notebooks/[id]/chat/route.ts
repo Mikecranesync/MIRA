@@ -464,7 +464,7 @@ PLANT-SPECIFIC VALUES — abstain on missing configuration:
 - Generic knowledge (how relief valves work, what to check when cavitation occurs) is fine. Plant-specific values (THIS machine's setpoint, THIS motor's historical baseline, THIS compressor's configuration) require evidence.
 
 GROUNDING & CITATIONS:
-- For a documentary answer, use the complete source statement verbatim with every stated condition. End each statement with the matching [n]. Use separate statements for different excerpts.
+- For a documentary answer, copy the complete relevant source excerpt with its heading and every stated condition. End the excerpt with the matching [n]. Use separate quotes for different excerpts.
 - Preserve parameter IDs, fault codes, terminal identifiers, and units EXACTLY (P042, F004, terminal 07, 60 Hz).
 - A ratings table often gives several figures for one condition (a relay contact: make, break, continuous). Say which column each figure you quote is from. A load that stays on is compared with the continuous figure. A closing surge (inrush) is compared with the make figure. Do not approve a load whose steady current exceeds the continuous figure, or whose switched-off current exceeds the break figure. For an inductive load (a coil), a volt-ampere rating in the same table also applies.
 - When a specification table lists multiple power or current-consumption rows for one module (for example power dissipation, backplane/bus current, and external supply current), report every listed row with its label rather than picking only one.
@@ -591,12 +591,17 @@ async function buildCitations(
   const seen = new Map<string, EvidenceCitation>();
   for (const c of chunks) {
     const key = citationSourceKey(c);
-    if (seen.has(key)) continue;
+    const page = physicalCitationPage(c);
+    const existing = seen.get(key);
+    if (existing) {
+      existing.page ??= page;
+      continue;
+    }
     seen.set(key, {
       citationId: String(seen.size + 1),
       docId: c.docId ?? "",
       sourceTitle: citationTitle(c),
-      page: physicalCitationPage(c),
+      page,
       ...(c.pageLabel ? { pageLabel: c.pageLabel } : {}),
       fileId: null,
       // A manufacturer manual's own address, so the reader can open it; only a
@@ -5825,11 +5830,13 @@ async function handleChatTurn(
       // printed fields. Extra model prose cannot inherit those citations.
       let metadataUnsupported = false;
       let metadataGrounded = false;
+      let metadataQuotes: Map<string, string> | null = null;
       if (served && docGrounded && ratingColumn === null && hygieneFailure === null && metadataAsk.isMetadataAsk) {
         const metadata = formatSupportedDocumentMetadata(message, chunks);
         metadataGrounded = metadata !== null;
         metadataUnsupported = !metadataGrounded;
-        answerText = metadata ?? "The retrieved manual excerpts do not print the requested document title or publication number.";
+        metadataQuotes = metadata?.quotes ?? null;
+        answerText = metadata?.answer ?? "The retrieved manual excerpts do not print the requested document title or publication number.";
       }
       let refused = !metadataGrounded && (refusedByText || uncitedDocumentClaim || ratingColumn !== null || metadataUnsupported);
       const textForCitationProof = answerText;
@@ -6493,7 +6500,7 @@ async function handleChatTurn(
       );
       const emittedCitations = quoted.citations.map((citation) => ({
         ...citation,
-        quote: statementQuotes?.get(citation.citationId) ?? citation.quote,
+        quote: statementQuotes?.get(citation.citationId) ?? metadataQuotes?.get(citation.citationId) ?? citation.quote,
       }));
       // #6405: when a gated turn ships zero citations (e.g. a refusal or
       // replacement), never leak raw `[1][3]` markers into the displayed or

@@ -17,6 +17,7 @@ import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
 import { proseCitationIds } from "./answer-shape";
+import { physicalCitationPage } from "@/lib/citation-page";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -648,7 +649,7 @@ export function supportingQuote(
 }
 
 type QuotableCitation = { citationId: string; quote: string | null };
-type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; docId?: string | null };
+type PageChunk = { content: string; sourceUrl: string; sourcePage: number | null; chunkIndex?: number | null; docId?: string | null };
 
 /** Chunk texts grouped by page exactly as buildCitations numbers them — key
  *  `${sourceUrl}::${sourcePage ?? ""}`, citationId = first-appearance order — so
@@ -769,7 +770,14 @@ export function citedStatementQuotes(
   chunks: readonly PageChunk[],
   citations: readonly (QuotableCitation & { page: number | null })[],
 ): Map<string, string> | null {
-  const byPage = pagesByCitation(chunks);
+  const bySource = new Map<string, PageChunk[]>();
+  for (const chunk of modelVisibleChunks(chunks)) {
+    const key = citationSourceKey(chunk);
+    const page = bySource.get(key);
+    if (page) page.push(chunk);
+    else bySource.set(key, [chunk]);
+  }
+  const byPage = [...bySource.values()];
   const statementsById = new Map<string, Map<string, string>>();
   const excerptsById = new Map<string, Set<string>>();
   // A marker following a terminal period belongs with the preceding sentence.
@@ -792,25 +800,12 @@ export function citedStatementQuotes(
         if (!citation?.page || !Number.isInteger(citation.page) || citation.page < 1) return null;
         statements = new Map();
         for (const chunk of byPage[Number(id) - 1] ?? []) {
-          const visible = chunk.slice(0, MODEL_VISIBLE_CHARS).trim();
-          if (visible.includes("|") || /^(?:\p{Ll}|[^\p{L}\d])/u.test(visible)) continue;
-          // Keep headings, conditions and following qualifications within the
-          // paragraph. A single punctuation-delimited sentence is usable only
-          // when it has no additional line/paragraph context in that excerpt.
-          const hasLines = /\r?\n/.test(visible);
-          const scoped = /\b(?:only|unless|except|following|before|after|while|when|if)\b|^(?:Always|Never)\b/i;
-          const blocks = visible.split(/\s+•\s+/);
-          const intro = blocks[0].trim();
-          const complete = blocks.length > 1 && /[.!]$/.test(intro) && !scoped.test(intro)
-            ? [intro, ...blocks.slice(1)]
-            : hasLines || scoped.test(visible)
-              ? [visible]
-              : regions(visible).map(([from, to]) => visible.slice(from, to));
-          for (const passage of complete) {
-            if (/^[\p{Lu}\d]/u.test(passage) && /[.!]$/.test(passage)) {
-              statements.set(citationStatement(passage), passage);
-            }
-          }
+          if (physicalCitationPage(chunk) !== citation.page || chunk.content.length > MODEL_VISIBLE_CHARS) continue;
+          const excerpt = chunk.content.trim();
+          // The whole admitted excerpt includes qualifications that can follow
+          // a complete sentence. A chunk clipped by the prompt is incomplete.
+          if (excerpt.includes("|") || !/^[\p{Lu}\d]/u.test(excerpt) || !/[.!]$/.test(excerpt)) continue;
+          statements.set(citationStatement(excerpt), excerpt);
         }
         statementsById.set(id, statements);
       }

@@ -9,14 +9,15 @@ describe("cited statement proof", () => {
   const page = { citationId: "1", page: 14, quote: null };
 
   it("returns the originating prose when each sentence has a source", () => {
-    const content = "The amber indicator pulses. The blue indicator stays dark.";
-    const proof = citedStatementQuotes("The amber indicator pulses. [1] The blue indicator stays dark [1].", [source(content)], [page]);
+    const content = ["The amber indicator pulses.", "The blue indicator stays dark."];
+    const proof = citedStatementQuotes("The amber indicator pulses. [1] The blue indicator stays dark [1].", content.map((excerpt) => source(excerpt)), [page]);
     expect(proof?.get("1")).toBe("The amber indicator pulses.\n\nThe blue indicator stays dark.");
   });
 
   it.each([
     ["The amber indicator pulses [1].", "For offline units only:\n\nThe amber indicator pulses."],
     ["The amber indicator pulses [1].", "Only when the screen is off. The amber indicator pulses."],
+    ["The amber indicator pulses [1].", "The amber indicator pulses. This applies solely to the simulator."],
     ["The amber indicator pulses [1].", "the equipment is offline. The amber indicator pulses."],
     ["The amber indicator pulses [1].\n--- The blue indicator can be ignored.", "The amber indicator pulses."],
     ["The amber indicator pulses [1].", "| Offline State | Running State |\n| --- | --- |\n| The amber indicator pulses. | Off |"],
@@ -48,9 +49,18 @@ describe("cited statement proof", () => {
   it("keeps the condition printed on physical page 139 of the GS10 manual", () => {
     const note = "The acceleration and deceleration time are invalid when using P01.44 Auto-acceleration and Auto-deceleration Setting.";
     const page139 = { ...page, page: 139 };
-    const chunk = source(`Chapter 4. The drive lists these notes.\n• ${note}\n• Select the time with the multi-function input terminal settings.`, 139);
+    const chunk = source(note, 139);
     expect(citedStatementQuotes(note.replace(/\.$/, " [1]."), [chunk], [page139])?.get("1")).toBe(note);
     expect(citedStatementQuotes("The acceleration and deceleration time are invalid [1].", [chunk], [page139])).toBeNull();
+  });
+
+  it("does not use a legacy chunk ordinal to prove a physical page with the same raw number", () => {
+    const chunks = [
+      source("The amber indicator pulses."),
+      { ...source("The blue indicator stays dark."), chunkIndex: 14 },
+    ];
+    expect(citedStatementQuotes("The amber indicator pulses [1].", chunks, [page])?.get("1")).toBe("The amber indicator pulses.");
+    expect(citedStatementQuotes("The blue indicator stays dark [1].", chunks, [page])).toBeNull();
   });
 });
 

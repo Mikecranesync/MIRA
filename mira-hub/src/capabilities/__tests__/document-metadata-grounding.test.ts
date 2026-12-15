@@ -101,9 +101,22 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
 
   it("does not attach one manual's publication number to another manual's title", () => {
     const chunks = [chunk(1, MICRO810_P1), chunk(2, "Publication 3AFE68576032", "different.pdf", "doc-other")];
-    const answer = formatSupportedDocumentMetadata(Q, chunks);
+    const answer = formatSupportedDocumentMetadata(Q, chunks)?.answer;
     expect(answer).toContain("Micro810 Programmable Controllers [1]");
     expect(answer).not.toContain("3AFE68576032");
+  });
+
+  it("declines a drive section heading without cover evidence", () => {
+    const ask = "What is the manual title?";
+    expect(formatSupportedDocumentMetadata(ask, [chunk(1, "Drive Operation\nNormal Mode")])).toBeNull();
+    expect(formatSupportedDocumentMetadata(ask, [chunk(38, "Micro810 Controllers User Manual\nDrive Operation")])).toBeNull();
+  });
+
+  it("quotes the actual GS10 cover excerpt with its printed publication code", () => {
+    const cover = "DURApulse GS10 Drive User Manual\nGS10_UMW\nOriginal Instructions";
+    const reply = formatSupportedDocumentMetadata(Q, [chunk(1, "Overview."), chunk(1, cover)]);
+    expect(reply?.answer).toContain("DURApulse GS10 Drive User Manual and the publication number is GS10_UMW [1]");
+    expect(reply?.quotes.get("1")).toBe(cover);
   });
 
   it("reproduces live defect: citing p.38 with 2080-UM001G-EN-E and omitting the title FAILS", () => {

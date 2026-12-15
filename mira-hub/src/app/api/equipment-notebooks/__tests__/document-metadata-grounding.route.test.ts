@@ -172,8 +172,8 @@ describe("POST /api/equipment-notebooks/[id]/chat — document-metadata citation
   ])("only releases and saves the supported manual statement ($draft, gate $gate)", async ({ draft, accepted, gate }) => {
     process.env.NOTEBOOK_ANSWER_GATE = gate;
     ragMock.retrieveNodeChunks.mockResolvedValue([
-      { ...MICRO810_CHUNKS[0], sourcePage: 14, pageLabel: "14", content:
-        "F012 indicates a disconnected encoder. F013 indicates a dirty indicator. The blue indicator never blinks in normal operation." },
+      ...["F012 indicates a disconnected encoder.", "F013 indicates a dirty indicator.", "The blue indicator never blinks in normal operation."]
+        .map((content) => ({ ...MICRO810_CHUNKS[0], sourcePage: 14, pageLabel: "14", content })),
       { ...MICRO810_CHUNKS[1], sourcePage: 32, pageLabel: "32", content:
         "F013 indicates a dirty indicator. The green indicator blinks in normal operation." },
     ]);

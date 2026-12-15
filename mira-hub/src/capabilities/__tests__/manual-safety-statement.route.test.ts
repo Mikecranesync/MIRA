@@ -536,7 +536,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
   it("preserves the cited DANGER notice when a hit chunk contains an operating note", async () => {
     const caution = "Note that setting the acceleration time too short may cause motor damage.";
     const danger = "DANGER: Hazardous voltage. Isolate the power supply.";
-    const answerText = "P01.12 controls acceleration time [1].";
+    const answerText = `P01.12 controls acceleration time. ${cite(caution)}`;
     const question = "Which parameter controls acceleration time, and what cautions apply?";
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(139, `P01.12 controls acceleration time. ${caution}`)]);
     ragMock.retrieveCitedPageChunks.mockResolvedValue([sibling(139, danger)]);

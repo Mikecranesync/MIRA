@@ -74,6 +74,8 @@ const CONTINUATION_TITLE_LINE_RE =
 
 const TITLE_HINT_RE =
   /\b(?:controllers?|drives?|user['’]?s?\s+manual|reference\s+manual|programming\s+manual|installation\s+instructions|quick\s+start|guide|handbook|soft\s+starters?|inverters?|plc|modules?|series)\b/i;
+const COVER_TITLE_MARKER_RE =
+  /\b(?:user['’]?s?\s+manual|reference\s+manual|programming\s+manual|operating\s+instructions|installation\s+instructions|original\s+instructions|quick\s+start\s+guide|handbook)\b/i;
 
 /**
  * Extract the printed document title from a front-matter/title page excerpt,
@@ -114,7 +116,10 @@ export function extractPrintedTitle(pageText: string): string | null {
       }
     }
 
-    if (TITLE_HINT_RE.test(candidate)) {
+    const precededByCoverLabel = lines.slice(0, i).some((prefix) =>
+      GENERIC_COVER_PREFIX_RE.test(prefix) && COVER_TITLE_MARKER_RE.test(prefix),
+    );
+    if (TITLE_HINT_RE.test(candidate) && (COVER_TITLE_MARKER_RE.test(candidate) || precededByCoverLabel)) {
       return candidate;
     }
   }
@@ -128,14 +133,15 @@ const LABELED_PUB_NUMBER_RE =
 /** Well-known OEM publication/document codes printed standalone on title/metadata pages
  *  (e.g. Rockwell 2080-UM001G-EN-E, ABB 3AFE68576032 / 3AXD50000018826, Siemens A5E..., GS10-UM...). */
 const STANDALONE_PUB_CODE_RE =
-  /\b(\d{4}-[A-Z]{2}\d{3}[A-Z0-9]*-[A-Z]{2}-[A-Z]|3A[A-Z]{2}\d{8,12}|A5E\d{8}[A-Z0-9-]*|[A-Z]{2,5}\d{2,4}-UM\d{0,4}[A-Z0-9-]*)\b/;
+  /\b(\d{4}-[A-Z]{2}\d{3}[A-Z0-9]*-[A-Z]{2}-[A-Z]|3A[A-Z]{2}\d{8,12}|A5E\d{8}[A-Z0-9-]*|[A-Z]{2,5}\d{2,4}-UM\d{0,4}[A-Z0-9-]*)\b|^[ \t]*(GS\d{2}_UM[A-Z0-9]*)[ \t]*$/m;
 
 export function extractPrintedPublicationNumber(pageText: string): string | null {
   const clipped = pageText.slice(0, MODEL_VISIBLE_CHARS);
   const labeled = LABELED_PUB_NUMBER_RE.exec(clipped);
   if (labeled?.[1]) return labeled[1].replace(/[.,;:]+$/, "");
   const standalone = STANDALONE_PUB_CODE_RE.exec(clipped);
-  if (standalone?.[1]) return standalone[1].replace(/[.,;:]+$/, "");
+  const code = standalone?.[1] ?? standalone?.[2];
+  if (code) return code.replace(/[.,;:]+$/, "");
   return null;
 }
 
@@ -218,22 +224,39 @@ function extractAnswerPubCodes(answer: string): string[] {
 }
 
 /** Find metadata facts available across the admitted pages (1-indexed citation IDs). */
-function findAdmittedMetadata(chunks: readonly PageChunk[], sameDocument: boolean): {
-  pages: Array<{ citationId: number; page: number | null; text: string }>;
-  titleHit: { citationId: number; title: string } | null;
-  pubHit: { citationId: number; pubNumber: string } | null;
-} {
-  const grouped = new Map<string, { citationId: number; page: number | null; document: string; text: string }>();
+type MetadataPage = { citationId: number; page: number | null; document: string; passages: string[] };
+type MetadataHit = { citationId: number; quote: string };
+
+function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | null {
+  if (page.page === null || page.page > 3) return null;
+  for (const quote of page.passages) {
+    const title = extractPrintedTitle(quote);
+    if (title) return { citationId: page.citationId, title, quote };
+  }
+  return null;
+}
+
+function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: string }) | null {
+  for (const quote of page.passages) {
+    const pubNumber = extractPrintedPublicationNumber(quote);
+    if (pubNumber) return { citationId: page.citationId, pubNumber, quote };
+  }
+  return null;
+}
+
+function findAdmittedMetadata(chunks: readonly PageChunk[], sameDocument: boolean) {
+  const grouped = new Map<string, MetadataPage>();
   for (const chunk of modelVisibleChunks(chunks)) {
     const key = citationSourceKey(chunk);
     const current = grouped.get(key);
     const physicalPage = physicalCitationPage(chunk);
-    const text = physicalPage === null ? "" : chunk.content.slice(0, MODEL_VISIBLE_CHARS);
+    const passages = physicalPage === null ? [] : [chunk.content.slice(0, MODEL_VISIBLE_CHARS)];
     if (current) {
-      current.text += `\n${text}`;
+      current.passages.push(...passages);
+      current.page ??= physicalPage;
     } else {
       grouped.set(key, { citationId: grouped.size + 1, page: physicalPage,
-        document: chunk.docId || chunk.sourceUrl.split("#", 1)[0], text });
+        document: chunk.docId || chunk.sourceUrl.split("#", 1)[0], passages });
     }
   }
   const pages = [...grouped.values()];
@@ -246,25 +269,20 @@ function findAdmittedMetadata(chunks: readonly PageChunk[], sameDocument: boolea
     return (a.page ?? 9999) - (b.page ?? 9999) || a.citationId - b.citationId;
   });
 
-  let titleHit: { citationId: number; title: string } | null = null;
-  let pubHit: { citationId: number; pubNumber: string } | null = null;
+  let titleHit: ReturnType<typeof titleOnCover> = null;
+  let pubHit: ReturnType<typeof publicationOnPage> = null;
   let titleDocument: string | undefined;
 
   for (const p of ordered) {
-    if (!titleHit) {
-      const t = extractPrintedTitle(p.text);
-      if (t) {
-        titleHit = { citationId: p.citationId, title: t };
-        titleDocument = p.document;
-      }
-    }
+    titleHit = titleOnCover(p);
+    if (!titleHit) continue;
+    titleDocument = p.document;
+    break;
   }
   for (const p of ordered) {
     if (sameDocument && titleDocument !== undefined && p.document !== titleDocument) continue;
-    const pub = extractPrintedPublicationNumber(p.text);
-    if (!pub) continue;
-    pubHit = { citationId: p.citationId, pubNumber: pub };
-    break;
+    pubHit = publicationOnPage(p);
+    if (pubHit) break;
   }
   return { pages, titleHit, pubHit };
 }
@@ -299,11 +317,19 @@ function buildRepairedMetadataAnswer(
 }
 
 /** Build a title or publication-number reply using only printed metadata. */
-export function formatSupportedDocumentMetadata(question: string, chunks: readonly PageChunk[]): string | null {
+export function formatSupportedDocumentMetadata(question: string, chunks: readonly PageChunk[]): {
+  answer: string;
+  quotes: Map<string, string>;
+} | null {
   const ask = classifyDocumentMetadataAsk(question);
   if (!ask.isMetadataAsk) return null;
   const { titleHit, pubHit } = findAdmittedMetadata(chunks, ask.asksTitle && ask.asksPublicationNumber);
-  return buildRepairedMetadataAnswer(ask, titleHit, pubHit);
+  const answer = buildRepairedMetadataAnswer(ask, titleHit, pubHit);
+  if (!answer) return null;
+  const quotes = new Map<string, string>();
+  if (ask.asksPublicationNumber && pubHit) quotes.set(String(pubHit.citationId), pubHit.quote);
+  if (ask.asksTitle && titleHit) quotes.set(String(titleHit.citationId), titleHit.quote);
+  return { answer, quotes };
 }
 
 /** Verify that an answer gives the requested metadata and cites the pages that print it. */
@@ -336,7 +362,7 @@ export function checkDocumentMetadataSupport(
         return markerIds.some((id) => {
           const p = pages[id - 1];
           if (!p) return false;
-          const printed = extractPrintedTitle(p.text);
+          const printed = titleOnCover(p)?.title;
           if (!printed) return false;
           const tokens = distinctiveTitleTokens(printed);
           return tokens.length > 0 && tokens.every((tok) => answerNorm.includes(tok));
@@ -374,7 +400,7 @@ export function checkDocumentMetadataSupport(
             const markerIds = afterMarkers.length > 0 ? afterMarkers : clauseMarkers(cl, answerText);
             return markerIds.some((id) => {
               const p = pages[id - 1];
-              return Boolean(p && p.text.toLowerCase().includes(codeNorm));
+              return Boolean(p?.passages.some((passage) => passage.toLowerCase().includes(codeNorm)));
             });
           });
         });
