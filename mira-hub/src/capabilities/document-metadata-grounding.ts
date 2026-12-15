@@ -226,6 +226,9 @@ function extractAnswerPubCodes(answer: string): string[] {
 /** Find metadata facts available across the admitted pages (1-indexed citation IDs). */
 type MetadataPage = { citationId: number; page: number | null; document: string; passages: string[] };
 type MetadataHit = { citationId: number; quote: string };
+const PUBLICATION_LABEL_LINE = /^(?:(?:\d+\s+)?Rockwell Automation\s+)?(?:publication|pub\.?|document\s*(?:id|no\.?|number|code)|doc\.?\s*(?:id|no\.?|number|code)|manual\s*(?:no\.?|number|code))\s*[:#-]?\s*[A-Z0-9._/-]+(?:\s*[-–]\s*[A-Z]+\s+\d{4})?$/i;
+const ROCKWELL_PUBLICATION_FOOTER = /^(?:\d+\s+)?Rockwell Automation Publication\s+[A-Z0-9-]+(?:\s*[-–]\s*[A-Z]+\s+\d{4})?(?:\s+\d+)?$/i;
+const STANDALONE_PUBLICATION_LINE = /^[A-Z0-9._/-]+(?:\s+REV\s+[A-Z0-9]+(?:\s+[A-Z]{2})?)?$/;
 
 function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | null {
   if (page.page === null || page.page > 3) return null;
@@ -237,9 +240,16 @@ function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | n
 }
 
 function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: string }) | null {
+  if (page.page === null) return null;
   for (const quote of page.passages) {
-    const pubNumber = extractPrintedPublicationNumber(quote);
-    if (pubNumber) return { citationId: page.citationId, pubNumber, quote };
+    const lines = quote.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const candidates = page.page <= 3
+      ? lines.filter((line) => PUBLICATION_LABEL_LINE.test(line) || STANDALONE_PUBLICATION_LINE.test(line))
+      : lines.slice(-1).filter((line) => ROCKWELL_PUBLICATION_FOOTER.test(line));
+    for (const line of candidates) {
+      const pubNumber = extractPrintedPublicationNumber(line);
+      if (pubNumber) return { citationId: page.citationId, pubNumber, quote };
+    }
   }
   return null;
 }
@@ -328,7 +338,13 @@ export function formatSupportedDocumentMetadata(question: string, chunks: readon
   if (!answer) return null;
   const quotes = new Map<string, string>();
   if (ask.asksPublicationNumber && pubHit) quotes.set(String(pubHit.citationId), pubHit.quote);
-  if (ask.asksTitle && titleHit) quotes.set(String(titleHit.citationId), titleHit.quote);
+  if (ask.asksTitle && titleHit) {
+    const id = String(titleHit.citationId);
+    const publicationQuote = quotes.get(id);
+    quotes.set(id, publicationQuote && publicationQuote !== titleHit.quote
+      ? `${titleHit.quote}\n\n${publicationQuote}`
+      : titleHit.quote);
+  }
   return { answer, quotes };
 }
 
@@ -400,7 +416,7 @@ export function checkDocumentMetadataSupport(
             const markerIds = afterMarkers.length > 0 ? afterMarkers : clauseMarkers(cl, answerText);
             return markerIds.some((id) => {
               const p = pages[id - 1];
-              return Boolean(p?.passages.some((passage) => passage.toLowerCase().includes(codeNorm)));
+              return Boolean(p && publicationOnPage(p)?.pubNumber.toLowerCase() === codeNorm);
             });
           });
         });

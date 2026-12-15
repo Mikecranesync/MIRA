@@ -119,6 +119,23 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     expect(reply?.quotes.get("1")).toBe(cover);
   });
 
+  it("does not adopt a different manual's code mentioned in a body reference", () => {
+    const title = chunk(1, MICRO810_P1);
+    const references = chunk(15, "See Rockwell Automation Publication 1756-UM001A-EN-E for programming examples.");
+    const reply = formatSupportedDocumentMetadata(Q, [title, references]);
+    expect(reply?.answer).toContain("the publication number is not printed");
+    expect(reply?.answer).not.toContain("1756-UM001A-EN-E");
+    expect(reply?.quotes.has("2")).toBe(false);
+  });
+
+  it("preserves both supporting excerpts when a single cover page prints separate fields", () => {
+    const coverTitle = "DURApulse GS10 Drive User Manual\nOriginal Instructions";
+    const coverNumber = "GS10_UMW";
+    const reply = formatSupportedDocumentMetadata(Q, [chunk(1, coverTitle), chunk(1, coverNumber)]);
+    expect(reply?.answer).toContain("GS10_UMW [1]");
+    expect(reply?.quotes.get("1")).toBe(`${coverTitle}\n\n${coverNumber}`);
+  });
+
   it("reproduces live defect: citing p.38 with 2080-UM001G-EN-E and omitting the title FAILS", () => {
     const chunks = [chunk(38, MICRO810_P38)];
     const verdict = checkDocumentMetadataSupport(
