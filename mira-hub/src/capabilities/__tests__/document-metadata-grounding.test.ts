@@ -123,6 +123,8 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     [15, "See Rockwell Automation Publication 1756-UM001A-EN-E for programming examples."],
     [15, "Related Publications\nRockwell Automation Publication 1756-UM001A-EN-E"],
     [3, "Related Publications\nRockwell Automation Publication 1756-UM001A-EN-E"],
+    [2, "For ControlLogix programming, see\nRockwell Automation Publication 1756-UM001A-EN-E"],
+    [2, "Rockwell Automation Publication 1756-UM001A-EN-E"],
   ])("does not adopt another manual's publication code from reference page %s", (page, content) => {
     const title = chunk(1, MICRO810_P1);
     const references = chunk(page, content);

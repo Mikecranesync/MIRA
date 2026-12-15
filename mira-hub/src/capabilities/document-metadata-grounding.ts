@@ -229,6 +229,7 @@ type MetadataHit = { citationId: number; quote: string };
 const PUBLICATION_LABEL_LINE = /^(?:(?:\d+\s+)?Rockwell Automation\s+)?(?:publication|pub\.?|document\s*(?:id|no\.?|number|code)|doc\.?\s*(?:id|no\.?|number|code)|manual\s*(?:no\.?|number|code))\s*[:#-]?\s*[A-Z0-9._/-]+(?:\s*[-–]\s*[A-Z]+\s+\d{4})?$/i;
 const STANDALONE_PUBLICATION_LINE = /^[A-Z0-9._/-]+(?:\s+REV\s+[A-Z0-9]+(?:\s+[A-Z]{2})?)?$/;
 const REFERENCES_HEADING = /^(?:#+\s*)?(?:additional resources|references|related (?:publications|documents|documentation)|reference documents)\s*:?$/im;
+const REFERENCE_INTRODUCTION = /\b(?:see(?:\s+also)?|refer\s+to)\s*[:]?\s*(?:\r?\n\s*)?(?:Rockwell Automation\s+)?(?:Publication|Document|Manual)\b/i;
 
 function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | null {
   if (page.page === null || page.page > 3) return null;
@@ -241,11 +242,17 @@ function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | n
 
 function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: string }) | null {
   // Chunk boundaries carry no evidence of printed footer position.
-  if (page.page === null || page.page > 3 || page.passages.some((quote) => REFERENCES_HEADING.test(quote))) return null;
+  if (page.page === null || page.page > 3 || page.passages.some((quote) =>
+    REFERENCES_HEADING.test(quote) || REFERENCE_INTRODUCTION.test(quote))) return null;
+  const pageHasTitle = Boolean(titleOnCover(page));
   let hit: (MetadataHit & { pubNumber: string }) | null = null;
   for (const quote of page.passages) {
     const lines = quote.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const candidates = lines.filter((line) => PUBLICATION_LABEL_LINE.test(line) || STANDALONE_PUBLICATION_LINE.test(line));
+    const identifyingRockwellPage = /^Important User Information$/i.test(lines[0] ?? "") &&
+      /^Rockwell Automation Publication\b/i.test(lines.at(-1) ?? "");
+    if (!identifyingRockwellPage && !extractPrintedTitle(quote) && !(pageHasTitle && lines.length === 1)) continue;
+    const candidates = (identifyingRockwellPage ? lines.slice(-1) : lines)
+      .filter((line) => PUBLICATION_LABEL_LINE.test(line) || STANDALONE_PUBLICATION_LINE.test(line));
     for (const line of candidates) {
       const pubNumber = extractPrintedPublicationNumber(line);
       if (!pubNumber) continue;
