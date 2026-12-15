@@ -71,15 +71,17 @@ function Step1({ state, actions }: { state: SetupState; actions: SetupActions })
   return (
     <>
       <p style={muted}>Pick the machine this project is about, or start a general project with no machine.</p>
-      {machineNotice === "loading" ? <p style={muted}>Loading machines…</p> : null}
-      {machineNotice === "load-failed" || machineNotice === "unreadable" ? (
-        <p role="alert" style={alertBox}>{state.machineError ?? "Could not load your machines. Try again."} <button type="button" style={button} onClick={actions.retryMachines}>Retry</button></p>
-      ) : null}
-      {machineNotice === "empty" ? <p style={muted}>No machines yet. Choose General to start without one.</p> : null}
       <div role="group" aria-label="Machines" style={{ display: "grid", gap: 8 }}>
         <button type="button" aria-pressed={generalSelected} onClick={() => actions.choose("general")} style={{ ...button, textAlign: "left", background: generalSelected ? "var(--fl-accent-tint)" : "var(--fl-surface)", color: generalSelected ? "var(--fl-accent-ink)" : "var(--fl-ink)", borderColor: generalSelected ? "var(--fl-accent)" : "var(--fl-line-strong)" }}>
           General (no machine)
         </button>
+        {/* Keep async loading/error/empty notices BELOW General so finishing the
+            machine fetch grows downward and never shifts General under the pointer. */}
+        {machineNotice === "loading" ? <p role="status" style={muted}>Loading machines…</p> : null}
+        {machineNotice === "load-failed" || machineNotice === "unreadable" ? (
+          <p role="alert" style={alertBox}>{state.machineError ?? "Could not load your machines. Try again."} <button type="button" style={button} onClick={actions.retryMachines}>Retry</button></p>
+        ) : null}
+        {machineNotice === "empty" ? <p style={muted}>No machines yet. Choose General to start without one.</p> : null}
         {(state.machines ?? []).map((m) => {
           const pressed = state.selected?.kind === "machine" && state.selected.machine.id === m.id;
           return (
@@ -229,6 +231,22 @@ export type NewProjectSetupProps = {
   onWritten: () => void;
 };
 
+/** Top-anchored (not vertically centered via `margin: "auto"`) so async machine
+ *  rows grow downward instead of shifting `General (no machine)` upward under
+ *  the technician's pointer while clicking. */
+export const DIALOG_STYLE: CSSProperties = {
+  padding: 0,
+  border: "none",
+  borderRadius: "var(--fl-radius)",
+  background: "var(--fl-surface)",
+  color: "var(--fl-ink)",
+  width: "min(600px, 100vw)",
+  maxWidth: "100vw",
+  maxHeight: "calc(100dvh - min(12vh, 96px))",
+  margin: "min(6vh, 48px) auto auto",
+  boxSizing: "border-box",
+};
+
 /** Container: owns the controller, the native dialog and the phone Back layer. */
 export function NewProjectSetup({ open, onClose, notebooks, createNotebook, onOpenProject, onWritten, onPendingManuals }: NewProjectSetupProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -326,7 +344,7 @@ export function NewProjectSetup({ open, onClose, notebooks, createNotebook, onOp
       aria-label="New project"
       onCancel={(e) => { if (ctl?.getState().committing) e.preventDefault(); }}
       onClose={() => { ctl?.cancel(); closeRef.current(); }}
-      style={{ padding: 0, border: "none", borderRadius: "var(--fl-radius)", background: "var(--fl-surface)", color: "var(--fl-ink)", width: "min(600px, 100vw)", maxWidth: "100vw", maxHeight: "100dvh", margin: "auto", boxSizing: "border-box" }}
+      style={DIALOG_STYLE}
     >
       {open && ctl ? <NewProjectSetupView state={state} actions={actions} /> : null}
     </dialog>

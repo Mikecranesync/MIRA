@@ -1,0 +1,379 @@
+/**
+ * Document-metadata grounding & cited-page support verification.
+ *
+ * When a technician asks for a manual's title and/or publication/document number
+ * with page citation (e.g. "Micro810 manual title and publication number with
+ * page citation"), two failures happened on live production (v3.500.1):
+ *   1. Retrieval excluded cover lexemes (`names_document`) in IDF scoring and
+ *      had no front-matter lane, so PDF p.38 (a troubleshooting error-code
+ *      table carrying `Publication 2080-UM001G-EN-E` in its page footer)
+ *      outranked PDF p.1 (the cover page carrying "Micro810 Programmable
+ *      Controllers").
+ *   2. Answer gating only checked that a `[n]` citation existed, not whether
+ *      the cited page actually supported the requested title and publication
+ *      number — so an answer giving only `2080-UM001G-EN-E` while citing p.38
+ *      passed unchecked.
+ *
+ * Pure, deterministic, zero-token. Reads only the model-visible excerpts
+ * (`pagesByCitation`, clipped to `MODEL_VISIBLE_CHARS`).
+ */
+import { MODEL_VISIBLE_CHARS, pagesByCitation } from "./supporting-quote";
+
+export type DocumentMetadataAsk = {
+  isMetadataAsk: boolean;
+  asksTitle: boolean;
+  asksPublicationNumber: boolean;
+};
+
+const TITLE_ASK_RE =
+  /\b(?:(?:manual|document|doc|pdf|guide|handbook|book|publication)['’]?s?\s+(?:full\s+)?title|title\s+(?:and\s+(?:publication|document|doc|manual)\s+(?:number|no\.?|id|code)\s+)?of\s+(?:the|this|that)\s+(?:[a-z0-9-]+\s+){0,3}(?:manual|document|doc|pdf|guide|handbook)|(?:full\s+)?title\s+and\s+(?:publication|document|doc|manual)\s+(?:number|no\.?|id|code)|(?:publication|document|doc|manual)\s+(?:number|no\.?|id|code)\s+and\s+(?:full\s+)?title)\b/i;
+
+const PUB_NUMBER_ASK_RE =
+  /\b(?:publication|pub\.?|document|doc\.?|manual)\s*(?:number|no\.?|#|id|code)\b/i;
+
+export function classifyDocumentMetadataAsk(question: string): DocumentMetadataAsk {
+  const q = question.trim();
+  if (!q) return { isMetadataAsk: false, asksTitle: false, asksPublicationNumber: false };
+  const asksTitle = TITLE_ASK_RE.test(q);
+  const asksPublicationNumber = PUB_NUMBER_ASK_RE.test(q);
+  return {
+    isMetadataAsk: asksTitle || asksPublicationNumber,
+    asksTitle,
+    asksPublicationNumber,
+  };
+}
+
+export function documentMetadataDirective(ask: DocumentMetadataAsk): string {
+  if (!ask.isMetadataAsk) return "";
+  const fields = [
+    ask.asksTitle ? "the manual title" : null,
+    ask.asksPublicationNumber ? "the publication/document number" : null,
+  ].filter(Boolean);
+  return (
+    `\n\nDOCUMENT METADATA QUESTION — the technician explicitly asked for ${fields.join(" and ")}. ` +
+    `Report EVERY requested item that is printed in the excerpts and place each inline [n] immediately after the item that page [n] actually prints. ` +
+    `Cite the cover or title page for the manual title — never cite a body or troubleshooting table page for the title. ` +
+    `If a requested item is not printed in any retrieved excerpt, say so plainly instead of omitting it or citing an unrelated page.`
+  );
+}
+
+const GENERIC_COVER_PREFIX_RE =
+  /^(?:user\s+manual|original\s+instructions|user\s+manual\s+original\s+instructions|installation\s+instructions|quick\s+start(?:\s+guide)?|reference\s+manual|programming\s+manual|technical\s+data|operating\s+instructions|rockwell\s+automation|allen-bradley|abb|siemens|schneider\s+electric|automationdirect)$/i;
+
+const NON_TITLE_LINE_RE =
+  /^(?:catalog\s+numbers?\b|cat\.?\s*no\.?\b|important\s+user\s+information\b|table\s+of\s+contents\b|contents\b|troubleshooting\b|error\s+codes?\b|fault\s+codes?\b|warning\b|caution\b|danger\b|attention\b|notice\b|chapter\s+\d+|appendix\s+[a-z0-9]+|page\s+\d+|\d+\s+rockwell\s+automation\b|rockwell\s+automation\s+publication\b|publication\s+[a-z0-9-]+|effective:|©|\(c\)|copyright\b|read\s+this\s+document\b|all\s+rights\s+reserved\b)/i;
+
+const TROUBLESHOOTING_OR_TABLE_PAGE_RE =
+  /\b(?:error\s+code\s+table|fault\s+code\s+table|corrective\s+action|troubleshooting)\b|\|[^|\n]+\|[^|\n]+\|/i;
+
+const CONTINUATION_TITLE_LINE_RE =
+  /^(?:controllers?|programmable\s+controllers?|drives?|inverters?|user['’]?s?\s+manual|reference\s+manual|installation\s+instructions|quick\s+start\s+guide|programming\s+manual|ac\s+drives?|micro\s+drives?|soft\s+starters?)$/i;
+
+const TITLE_HINT_RE =
+  /\b(?:controllers?|drives?|user['’]?s?\s+manual|reference\s+manual|programming\s+manual|installation\s+instructions|quick\s+start|guide|handbook|soft\s+starters?|inverters?|plc|modules?|series)\b/i;
+
+/**
+ * Extract the printed document title from a front-matter/title page excerpt,
+ * or null if the page is not a title/front-matter page (e.g., a troubleshooting
+ * error-code table like Micro810 p.38).
+ */
+export function extractPrintedTitle(pageText: string): string | null {
+  const clipped = pageText.slice(0, MODEL_VISIBLE_CHARS);
+  if (!clipped.trim()) return null;
+  if (TROUBLESHOOTING_OR_TABLE_PAGE_RE.test(clipped)) return null;
+
+  const lines = clipped
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+
+  for (let i = 0; i < Math.min(lines.length, 6); i++) {
+    const line = lines[i]!;
+    if (GENERIC_COVER_PREFIX_RE.test(line)) continue;
+    if (NON_TITLE_LINE_RE.test(line)) continue;
+    if (line.length < 4 || line.length > 140) continue;
+    // Skip bare publication/document codes (e.g. "3AFE68576032 REV F EN").
+    if (/^[A-Z0-9][A-Z0-9-]{5,}(?:\s+REV\b.*)?$/i.test(line)) continue;
+
+    // Join a wrapped second title line (e.g. "Micro810 Programmable" + "Controllers").
+    let candidate = line;
+    const next = lines[i + 1];
+    if (
+      next &&
+      !NON_TITLE_LINE_RE.test(next) &&
+      !GENERIC_COVER_PREFIX_RE.test(next) &&
+      (CONTINUATION_TITLE_LINE_RE.test(next) || (candidate.length < 40 && /^[A-Z][A-Za-z0-9'’/-]+(?:\s+[A-Za-z0-9'’/-]+){0,3}$/.test(next)))
+    ) {
+      // Avoid merging catalog numbers or dates into the title.
+      if (!/^(?:catalog|effective|publication|rev\.?|edition|\d{4}\b)/i.test(next) && !/^[A-Z0-9]{4,}-[A-Z0-9-]+/i.test(next)) {
+        candidate = `${candidate} ${next}`;
+      }
+    }
+
+    if (TITLE_HINT_RE.test(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** Explicit publication/document number patterns printed in OEM manuals. */
+const LABELED_PUB_NUMBER_RE =
+  /\b(?:publication|pub\.?|document\s*(?:id|no\.?|number|code)|doc\.?\s*(?:id|no\.?|number|code)|manual\s*(?:no\.?|number|code))\s*[:#-]?\s*([A-Z0-9]{2,}[A-Z0-9._/-]*\d[A-Z0-9._/-]*)\b/i;
+
+/** Well-known OEM publication/document codes printed standalone on title/metadata pages
+ *  (e.g. Rockwell 2080-UM001G-EN-E, ABB 3AFE68576032 / 3AXD50000018826, Siemens A5E..., GS10-UM...). */
+const STANDALONE_PUB_CODE_RE =
+  /\b(\d{4}-[A-Z]{2}\d{3}[A-Z0-9]*-[A-Z]{2}-[A-Z]|3A[A-Z]{2}\d{8,12}|A5E\d{8}[A-Z0-9-]*|[A-Z]{2,5}\d{2,4}-UM\d{0,4}[A-Z0-9-]*)\b/;
+
+export function extractPrintedPublicationNumber(pageText: string): string | null {
+  const clipped = pageText.slice(0, MODEL_VISIBLE_CHARS);
+  const labeled = LABELED_PUB_NUMBER_RE.exec(clipped);
+  if (labeled?.[1]) return labeled[1].replace(/[.,;:]+$/, "");
+  const standalone = STANDALONE_PUB_CODE_RE.exec(clipped);
+  if (standalone?.[1]) return standalone[1].replace(/[.,;:]+$/, "");
+  return null;
+}
+
+export type MetadataSupportGapReason =
+  | "missing_requested_title"
+  | "title_not_on_cited_page"
+  | "missing_requested_pub_number"
+  | "pub_number_not_on_cited_page";
+
+export type MetadataSupportVerdict =
+  | { ok: true }
+  | {
+      ok: false;
+      reasons: MetadataSupportGapReason[];
+      repairedAnswer: string | null;
+    };
+
+type PageChunk = {
+  content: string;
+  sourceUrl: string;
+  sourcePage: number | null;
+  docId?: string | null;
+};
+
+const MARKER_RE = /\[(\d+)\]/g;
+
+const TITLE_ABSENT_DISCLOSURE_RE =
+  /\b(?:manual\s+)?title\b[^.!?\n]{0,60}\b(?:not\s+(?:shown|printed|stated|present|included|found|listed|available)|absent|missing|does\s+not\s+(?:state|show|include|contain))\b|\b(?:excerpts?|pages?)\b[^.!?\n]{0,50}\b(?:do\s+not|don't|does\s+not|doesn't)\s+(?:show|state|include|contain|list)\s+(?:the\s+)?(?:manual\s+|document\s+)?title\b/i;
+
+const PUB_ABSENT_DISCLOSURE_RE =
+  /\b(?:publication|document|doc|manual)\s*(?:number|no\.?|id|code)\b[^.!?\n]{0,60}\b(?:not\s+(?:shown|printed|stated|present|included|found|listed|available)|absent|missing)\b|\b(?:excerpts?|pages?)\b[^.!?\n]{0,50}\b(?:do\s+not|don't|does\s+not|doesn't)\s+(?:show|state|include|contain|list)\s+(?:the\s+)?(?:publication|document|doc|manual)\s*(?:number|no\.?|id|code)\b/i;
+
+const ANSWER_PUB_CODE_RE =
+  /\b(\d{4}-[A-Z]{2}\d{3}[A-Z0-9]*-[A-Z]{2}-[A-Z]|3A[A-Z]{2}\d{8,12}|A5E\d{8}[A-Z0-9-]*|[A-Z]{2,5}\d{2,4}-UM\d{0,4}[A-Z0-9-]*)\b/g;
+
+const GENERIC_TITLE_WORDS = new Set([
+  "the", "and", "for", "with", "from", "this", "that", "manual", "document", "title",
+  "publication", "number", "page", "citation", "user", "guide", "pdf", "is", "are", "of",
+]);
+
+function normalizeForMatch(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[‘’`]/g, "'")
+    .replace(/[^a-z0-9'\s-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function distinctiveTitleTokens(title: string): string[] {
+  return normalizeForMatch(title)
+    .split(" ")
+    .filter((w) => w.length >= 3 && !GENERIC_TITLE_WORDS.has(w));
+}
+
+function splitClauses(answer: string): string[] {
+  return answer
+    .split(/(?<=[.!?])\s+|\n+|(?<=;\s*)/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Citation indices [n] attached to a clause, falling back to markers anywhere in the answer
+ *  when the clause itself carries none (e.g. a single-sentence answer with one trailing [n]). */
+function clauseMarkers(clause: string, answer: string): number[] {
+  const local = [...clause.matchAll(MARKER_RE)].map((m) => Number(m[1]));
+  if (local.length > 0) return [...new Set(local)];
+  return [...new Set([...answer.matchAll(MARKER_RE)].map((m) => Number(m[1])))];
+}
+
+function extractAnswerPubCodes(answer: string): string[] {
+  const codes = new Set<string>();
+  for (const m of answer.matchAll(ANSWER_PUB_CODE_RE)) {
+    if (m[1]) codes.add(m[1]);
+  }
+  const labeled = LABELED_PUB_NUMBER_RE.exec(answer);
+  if (labeled?.[1]) codes.add(labeled[1].replace(/[.,;:]+$/, ""));
+  return [...codes];
+}
+
+/** Find metadata facts available across the admitted pages (1-indexed citation IDs). */
+function findAdmittedMetadata(chunks: readonly PageChunk[]): {
+  pages: Array<{ citationId: number; page: number | null; text: string }>;
+  titleHit: { citationId: number; title: string } | null;
+  pubHit: { citationId: number; pubNumber: string } | null;
+} {
+  const grouped = pagesByCitation(chunks);
+  // Track sourcePage for each unique citation slot in the same order pagesByCitation builds them.
+  const pageNumbers: Array<number | null> = [];
+  const seenKeys = new Set<string>();
+  for (const c of chunks) {
+    const k = `${c.docId ?? ""}\0${c.sourceUrl}\0${c.sourcePage ?? ""}`;
+    if (seenKeys.has(k)) continue;
+    seenKeys.add(k);
+    pageNumbers.push(c.sourcePage);
+  }
+
+  const pages = grouped.map((texts, idx) => ({
+    citationId: idx + 1,
+    page: pageNumbers[idx] ?? null,
+    text: texts.map((t) => t.slice(0, MODEL_VISIBLE_CHARS)).join("\n"),
+  }));
+
+  // Prefer front-matter pages (p.1..p.3) first, ordered by page ascending.
+  const ordered = [...pages].sort((a, b) => {
+    const aFront = a.page != null && a.page <= 3 ? 0 : 1;
+    const bFront = b.page != null && b.page <= 3 ? 0 : 1;
+    if (aFront !== bFront) return aFront - bFront;
+    return (a.page ?? 9999) - (b.page ?? 9999) || a.citationId - b.citationId;
+  });
+
+  let titleHit: { citationId: number; title: string } | null = null;
+  let pubHit: { citationId: number; pubNumber: string } | null = null;
+
+  for (const p of ordered) {
+    if (!titleHit) {
+      const t = extractPrintedTitle(p.text);
+      if (t) titleHit = { citationId: p.citationId, title: t };
+    }
+    if (!pubHit) {
+      const pub = extractPrintedPublicationNumber(p.text);
+      if (pub) pubHit = { citationId: p.citationId, pubNumber: pub };
+    }
+  }
+  return { pages, titleHit, pubHit };
+}
+
+function buildRepairedMetadataAnswer(
+  ask: DocumentMetadataAsk,
+  titleHit: { citationId: number; title: string } | null,
+  pubHit: { citationId: number; pubNumber: string } | null,
+): string | null {
+  if (ask.asksTitle && ask.asksPublicationNumber) {
+    if (titleHit && pubHit) {
+      if (titleHit.citationId === pubHit.citationId) {
+        return `The manual title is ${titleHit.title} and the publication number is ${pubHit.pubNumber} [${titleHit.citationId}].`;
+      }
+      return `The manual title is ${titleHit.title} [${titleHit.citationId}], and the publication number is ${pubHit.pubNumber} [${pubHit.citationId}].`;
+    }
+    if (titleHit && !pubHit) {
+      return `The manual title is ${titleHit.title} [${titleHit.citationId}]; the publication number is not printed in the retrieved excerpts.`;
+    }
+    if (!titleHit && pubHit) {
+      return `The publication number is ${pubHit.pubNumber} [${pubHit.citationId}]; the manual title is not printed in the retrieved excerpts.`;
+    }
+    return null;
+  }
+  if (ask.asksTitle) {
+    return titleHit ? `The manual title is ${titleHit.title} [${titleHit.citationId}].` : null;
+  }
+  if (ask.asksPublicationNumber) {
+    return pubHit ? `The publication number is ${pubHit.pubNumber} [${pubHit.citationId}].` : null;
+  }
+  return null;
+}
+
+/**
+ * Verify that an answer to a manual-title / publication-number question
+ * actually answers the requested metadata AND that each cited page [n]
+ * supports the specific metadata claim attached to it.
+ */
+export function checkDocumentMetadataSupport(
+  question: string,
+  answerText: string,
+  chunks: readonly PageChunk[],
+): MetadataSupportVerdict {
+  const ask = classifyDocumentMetadataAsk(question);
+  if (!ask.isMetadataAsk) return { ok: true };
+
+  const { pages, titleHit, pubHit } = findAdmittedMetadata(chunks);
+  const reasons: MetadataSupportGapReason[] = [];
+  const clauses = splitClauses(answerText);
+
+  if (ask.asksTitle) {
+    const disclosedMissing = TITLE_ABSENT_DISCLOSURE_RE.test(answerText);
+    if (!disclosedMissing) {
+      // Find clauses that appear to state a title (mention "title", or carry distinctive title words).
+      const answerNorm = normalizeForMatch(answerText);
+      const titleClauses = clauses.filter(
+        (cl) => /\btitle\b/i.test(cl) || (titleHit ? distinctiveTitleTokens(titleHit.title).every((t) => normalizeForMatch(cl).includes(t)) : false),
+      );
+      // Look for any cited page whose extracted printed title matches the answer.
+      const supportingTitleFound = (titleClauses.length > 0 ? titleClauses : clauses).some((cl) => {
+        // Determine which marker(s) attach to the title portion of the clause (before "publication number" if split).
+        const titleSegment = cl.split(/\b(?:and\s+)?(?:the\s+)?(?:publication|document|doc)\s*(?:number|no\.?|id|code)\b/i)[0] ?? cl;
+        const segMarkers = [...titleSegment.matchAll(MARKER_RE)].map((m) => Number(m[1]));
+        const markerIds = segMarkers.length > 0 ? segMarkers : clauseMarkers(cl, answerText);
+        return markerIds.some((id) => {
+          const p = pages[id - 1];
+          if (!p) return false;
+          const printed = extractPrintedTitle(p.text);
+          if (!printed) return false;
+          const tokens = distinctiveTitleTokens(printed);
+          return tokens.length > 0 && tokens.every((tok) => answerNorm.includes(tok));
+        });
+      });
+
+      if (!supportingTitleFound) {
+        // Distinguish between omitting the title altogether vs stating a title with a non-supporting cited page.
+        const statesAnyTitle =
+          /\b(?:manual\s+|document\s+)?title\s*(?:is|:)/i.test(answerText) ||
+          (titleHit !== null && distinctiveTitleTokens(titleHit.title).every((tok) => answerNorm.includes(tok)));
+        reasons.push(statesAnyTitle ? "title_not_on_cited_page" : "missing_requested_title");
+      }
+    }
+  }
+
+  if (ask.asksPublicationNumber) {
+    const disclosedMissing = PUB_ABSENT_DISCLOSURE_RE.test(answerText);
+    if (!disclosedMissing) {
+      const codes = extractAnswerPubCodes(answerText);
+      if (codes.length === 0) {
+        reasons.push("missing_requested_pub_number");
+      } else {
+        // Every stated publication code must appear on the page cited for its clause/segment.
+        const anyUnsupported = codes.some((code) => {
+          const codeNorm = code.toLowerCase();
+          const matchingClauses = clauses.filter((cl) => cl.toLowerCase().includes(codeNorm));
+          const targetClauses = matchingClauses.length > 0 ? matchingClauses : clauses;
+          return !targetClauses.some((cl) => {
+            // Focus on the segment from the code onwards (or the clause itself) so
+            // "Title [1], publication number 2080-UM001G-EN-E [2]" binds 2080-UM001G-EN-E to [2].
+            const idx = cl.toLowerCase().indexOf(codeNorm);
+            const after = idx >= 0 ? cl.slice(idx) : cl;
+            const afterMarkers = [...after.matchAll(MARKER_RE)].map((m) => Number(m[1]));
+            const markerIds = afterMarkers.length > 0 ? afterMarkers : clauseMarkers(cl, answerText);
+            return markerIds.some((id) => {
+              const p = pages[id - 1];
+              return Boolean(p && p.text.toLowerCase().includes(codeNorm));
+            });
+          });
+        });
+        if (anyUnsupported) reasons.push("pub_number_not_on_cited_page");
+      }
+    }
+  }
+
+  if (reasons.length === 0) return { ok: true };
+  return {
+    ok: false,
+    reasons,
+    repairedAnswer: buildRepairedMetadataAnswer(ask, titleHit, pubHit),
+  };
+}

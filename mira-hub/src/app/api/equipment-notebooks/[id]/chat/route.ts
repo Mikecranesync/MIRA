@@ -220,6 +220,11 @@ import { asksToFindManual, exactManualIdentity, extractCandidateIdentity, isSafe
 import { manufacturerInGroup } from "@/lib/manufacturerNormalize";
 import { citationTitle } from "@/capabilities/citation-title";
 import { ratingColumnFinding, ratingColumnText } from "@/capabilities/rating-column";
+import {
+  checkDocumentMetadataSupport,
+  classifyDocumentMetadataAsk,
+  documentMetadataDirective,
+} from "@/capabilities/document-metadata-grounding";
 import { claimPartSearchProposal } from "@/capabilities/part-search-claim";
 import { translateForSearch } from "@/capabilities/translate-for-search";
 import { rewriteForManualSearch, type QueryRewrite } from "@/capabilities/query-rewrite";
@@ -4939,9 +4944,11 @@ async function handleChatTurn(
   // conditionals computing them are gone. `withHazard`, `withLabelData
   // Identifiers`, and `withPhotoProvenance` still append the real text to
   // `systemPrompt` via their own independent conditionals, unchanged.
+  const metadataAsk = classifyDocumentMetadataAsk(message);
+  const metadataDirective = docGrounded && metadataAsk.isMetadataAsk ? documentMetadataDirective(metadataAsk) : "";
   const systemPrompt = withRetailCodeNote(withLabelDataIdentifiers(withPhotoProvenance(withStepSafety(withAnswerLanguage(
     docGrounded
-      ? appendManualContext(withObserved, chunks) + machineContext + coverageDirective + vendorFallbackDirective + (safetyChapterChunks.length > 0 ? SAFETY_CHAPTER_DIRECTIVE : "")
+      ? appendManualContext(withObserved, chunks) + machineContext + coverageDirective + metadataDirective + vendorFallbackDirective + (safetyChapterChunks.length > 0 ? SAFETY_CHAPTER_DIRECTIVE : "")
       : withObserved + machineContext + identityProposalDirective,
     message,
     // The same thread the output check reads (#6030 F7): "F081?" after a Japanese thread stays Japanese.
@@ -5828,7 +5835,24 @@ async function handleChatTurn(
         console.warn(`[notebook-chat] ratings-table answer withheld (#5466, ${ratingColumn.rule} rule): ${answerText.length} chars, table p. ${ratingColumn.page ?? "?"}`);
         answerText = ratingColumnText(ratingColumn);
       }
-      const refused = refusedByText || uncitedDocumentClaim || ratingColumn !== null;
+      // Document-metadata cited-page support floor: when asked for a manual's
+      // title or publication number, verify the cited page(s) actually support
+      // the requested fields rather than accepting a body/troubleshooting page
+      // citation or silent omission of the title.
+      let metadataUnsupported = false;
+      if (gate && served && docGrounded && !refusedByText && !uncitedDocumentClaim && ratingColumn === null && hygieneFailure === null && metadataAsk.isMetadataAsk) {
+        const metaVerdict = checkDocumentMetadataSupport(message, answerText, chunks);
+        if (!metaVerdict.ok) {
+          console.warn(`[notebook-chat] document-metadata citation support failed (${metaVerdict.reasons.join(",")}): ${answerText.length} chars`);
+          if (metaVerdict.repairedAnswer) {
+            answerText = metaVerdict.repairedAnswer;
+          } else {
+            metadataUnsupported = true;
+            answerText = "The retrieved manual excerpts do not print the requested document title or publication number.";
+          }
+        }
+      }
+      const refused = refusedByText || uncitedDocumentClaim || ratingColumn !== null || metadataUnsupported;
       // A refused or general reply has no sources. Validate the text without
       // markers, including after any quoted recovery from the model's draft.
       if (!docGrounded || refused) answerText = stripOrphanCitationMarkers(answerText, []);

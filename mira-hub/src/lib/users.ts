@@ -561,7 +561,12 @@ export async function redeemLoginToken(token: string): Promise<SessionSnapshot |
     return snapshot;
   } catch (err) {
     await client.query("ROLLBACK").catch(() => {});
-    if (err instanceof CredentialReviewRequiredError) return null;
+    if (err instanceof CredentialReviewRequiredError) {
+      // Zero PII / zero token: lets operators distinguish unknown-provenance
+      // refusals (token stays unused) from genuinely expired or spent links.
+      console.warn("[auth] magic-link login refused: credential_review_required");
+      return null;
+    }
     throw err;
   } finally {
     client.release();
