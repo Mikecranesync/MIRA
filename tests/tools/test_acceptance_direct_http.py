@@ -13,9 +13,16 @@ from urllib.error import HTTPError
 
 import pytest
 
-from tools.qa.capture_acceptance import Harness
+QA_DIR = Path(__file__).resolve().parents[2] / "tools" / "qa"
+MAKE_NOTEBOOK = QA_DIR / "make_notebook.py"
 
-MAKE_NOTEBOOK = Path(__file__).resolve().parents[2] / "tools" / "qa" / "make_notebook.py"
+
+@pytest.fixture
+def capture_harness(monkeypatch):
+    monkeypatch.syspath_prepend(str(QA_DIR))
+    from capture_acceptance import Harness
+
+    return Harness
 
 
 @contextmanager
@@ -72,7 +79,7 @@ def test_notebook_create_accepts_direct_success():
 @pytest.mark.parametrize(
     "operation", ["create", "post", "coverage", "reconcile", "diagnostics", "diagnostic-detail"]
 )
-def test_clients_refuse_redirects_without_contacting_the_second_listener(operation):
+def test_clients_refuse_redirects_without_contacting_the_second_listener(operation, capture_harness):
     destination_requests = []
     first_requests = []
     attempt_path = "/api/equipment-notebooks/fixture/chat/"
@@ -97,7 +104,7 @@ def test_clients_refuse_redirects_without_contacting_the_second_listener(operati
                 assert result.stdout == ""
                 assert first_requests == [("POST", "/api/equipment-notebooks/")]
             else:
-                harness = Harness(origin, "", "fixture")
+                harness = capture_harness(origin, "", "fixture")
                 with pytest.raises(HTTPError) as blocked:
                     if operation == "post":
                         harness.chat(
@@ -123,7 +130,7 @@ def test_clients_refuse_redirects_without_contacting_the_second_listener(operati
     assert destination_requests == []
 
 
-def test_capture_keeps_direct_response_and_reconciliation():
+def test_capture_keeps_direct_response_and_reconciliation(capture_harness):
     turn_id = "fixture-turn"
     trace_id = "fixture-trace"
 
@@ -148,7 +155,7 @@ def test_capture_keeps_direct_response_and_reconciliation():
         return 200, {}, json.dumps({"turns": [{"traceId": trace_id, "turnId": turn_id}]}).encode()
 
     with local_origin(direct) as origin:
-        harness = Harness(origin, "", "fixture")
+        harness = capture_harness(origin, "", "fixture")
         attempt = harness.register("direct", "arrives at the original origin")
         assert harness.chat(attempt, "Synthetic fixture")
         assert attempt.http_status == 200
