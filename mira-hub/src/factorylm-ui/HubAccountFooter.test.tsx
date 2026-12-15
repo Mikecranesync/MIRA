@@ -25,6 +25,7 @@ describe("HubAccountFooter", () => {
   it("names the signed-in account and offers an enabled Sign out", () => {
     const out = html("tech@example.com");
     expect(out).toContain("tech@example.com");
+    expect(out).toMatch(/<a href="\/upgrade\/".*?>Plans and billing<\/a>/);
     expect(out).toMatch(/<button type="button">Sign out<\/button>/);
   });
 
@@ -38,6 +39,7 @@ describe("HubAccountFooter", () => {
     const out = html(null);
     expect(out).toContain(">Sign out<");
     expect(out).not.toContain("fl-card__meta");
+    expect(out).not.toContain("Plans and billing");
   });
 
   it("shows the build version label in the /v3 drawer footer when supplied (#6408)", () => {

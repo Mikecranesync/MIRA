@@ -204,6 +204,75 @@ async function clickSignOut(page: Page, isMobile: boolean): Promise<void> {
   await page.waitForURL(/\/login/i, { timeout: 20_000 });
 }
 
+async function openSandboxBilling(
+  page: Page,
+  cfg: MandatoryJourneyConfig,
+  isMobile: boolean,
+  flow: "checkout" | "portal",
+): Promise<string> {
+  await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  const billingLink = page.getByRole("link", { name: "Plans and billing", exact: true });
+  if (isMobile) {
+    const openNavigation = page.getByRole("button", { name: "Open navigation", exact: true });
+    await expect.poll(async () => await billingLink.isVisible() || await openNavigation.isVisible()).toBe(true);
+    if (!await billingLink.isVisible()) await openNavigation.click();
+  }
+  await billingLink.click();
+  await expect(page).toHaveURL(`${cfg.hubUrl}/upgrade/`);
+
+  const checkout = flow === "checkout";
+  const endpoint = checkout
+    ? `${cfg.webUrl}/api/checkout/session?product=solo-tech`
+    : `${cfg.hubUrl}/api/billing/portal/`;
+  const control = page.getByRole("button", {
+    name: checkout ? /^Start Solo Tech\b/i : /^Manage subscription & billing$/i,
+  });
+  await expect(control).toBeVisible();
+  await expect(control).toBeEnabled();
+
+  function isSandboxSession(url: URL): boolean {
+    if (url.username || url.password) return false;
+    return checkout
+      ? url.origin === "https://checkout.stripe.com" && /^\/c\/pay\/cs_test_[a-z0-9_]+\/?$/i.test(url.pathname)
+      : url.origin === "https://billing.stripe.com" && /^\/p\/session\/test_[a-z0-9_-]+\/?$/i.test(url.pathname);
+  }
+
+  // A redirect can bypass Playwright routing for subsequent hops. Inspect
+  // the real request triggered by the control before releasing its response.
+  const outcome: { url?: URL; blocked?: true } = {};
+  const inspectSession = async (route: import("@playwright/test").Route) => {
+    try {
+      if (route.request().method() !== (checkout ? "GET" : "POST")) {
+        throw new Error("Unexpected billing request method");
+      }
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 20_000 });
+      if (response.status() !== (checkout ? 303 : 200)) throw new Error("Unexpected billing response");
+      const address = checkout ? response.headers().location : (await response.json() as { url?: unknown }).url;
+      if (typeof address !== "string" || !address) throw new Error("Missing billing session URL");
+      const url = new URL(address);
+      if (!isSandboxSession(url)) throw new Error("Expected a sandbox billing session");
+      await route.fulfill({ response });
+      outcome.url = url;
+    } catch {
+      outcome.blocked = true;
+      await route.abort("blockedbyclient");
+    }
+  };
+  await page.route(endpoint, inspectSession, { times: 1 });
+  try {
+    await control.click();
+    await expect.poll(() => Boolean(outcome.url || outcome.blocked), {
+      message: `The visible ${flow} control must initiate the staged billing request`,
+      timeout: 25_000,
+    }).toBe(true);
+    if (!outcome.url) throw new Error(`Blocked ${flow}: expected a verified Stripe sandbox session`);
+    await page.waitForURL(isSandboxSession, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    return outcome.url.href;
+  } finally {
+    await page.unroute(endpoint, inspectSession);
+  }
+}
+
 type PersistedTurn = {
   id: string;
   clientRequestId: string;
@@ -734,14 +803,8 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     expect(await webReady.json()).toMatchObject({ gitSha: cfg.expectWebGitSha, stripe: {
       environment: "staging", mode: "test", consistent: true, checkoutConfigured: true, checkoutEnabled: true,
     } });
-    const checkout = await request.get(`${cfg.webUrl}/api/checkout/session?product=solo-tech`, NO_REDIRECTS);
-    expect(checkout.status()).toBe(303);
-    const checkoutSessionUrl = checkout.headers().location ?? "";
-    const checkoutTarget = new URL(checkoutSessionUrl, cfg.webUrl);
-    const checkoutUsedTestMode = checkoutTarget.origin === "https://checkout.stripe.com" &&
-      /^\/c\/pay\/cs_test_[a-z0-9_]+\/?$/i.test(checkoutTarget.pathname);
-    expect(checkoutUsedTestMode, "Stripe Checkout must return a sandbox session before browser navigation").toBe(true);
-    await page.goto(checkoutTarget.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    const checkoutSessionUrl = await openSandboxBilling(page, cfg, isMobile, "checkout");
+    const checkoutUsedTestMode = /^\/c\/pay\/cs_test_/i.test(new URL(checkoutSessionUrl).pathname);
 
     // Fill Stripe test card form
     await page.locator('input[name="email"], input#email').first().fill(freshEmail);
@@ -764,14 +827,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     await sanitizedShot(page, cfg, testInfo.project.name, "11-paid-solo-tech-active");
 
     // Open Stripe Billing Portal from Hub to change plan (Solo Tech -> Plant Team)
-    const portalRes = await page.request.post(`${cfg.hubUrl}/api/billing/portal/`, NO_REDIRECTS);
-    expect(portalRes.status(), "Hub /api/billing/portal must succeed for active subscriber").toBe(200);
-    const portalJson = (await portalRes.json()) as { url?: string };
-    const portalUrl = portalJson.url ?? "";
-    const portalTarget = new URL(portalUrl, cfg.hubUrl);
-    expect(portalTarget.origin === "https://billing.stripe.com" && /^\/p\/session\/test_/i.test(portalTarget.pathname),
-      "Stripe Portal must return a sandbox session before browser navigation").toBe(true);
-    await page.goto(portalUrl, { waitUntil: "networkidle", timeout: 30_000 });
+    const portalUrl = await openSandboxBilling(page, cfg, isMobile, "portal");
     await page.getByRole("button", { name: /Update plan|Update subscription/i }).first().click();
     await page.getByText(/Plant Team/i).first().click();
     await page.getByRole("button", { name: /Continue|Confirm/i }).first().click();
@@ -787,7 +843,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     await sanitizedShot(page, cfg, testInfo.project.name, "12-plan-changed-plant-team");
 
     // Cancel subscription in Stripe Billing Portal & assert access revocation
-    await page.goto(portalUrl, { waitUntil: "networkidle", timeout: 30_000 });
+    await openSandboxBilling(page, cfg, isMobile, "portal");
     await page.getByRole("button", { name: /Cancel plan|Cancel subscription/i }).first().click();
     await page.getByRole("button", { name: /Cancel plan|Confirm/i }).last().click();
 

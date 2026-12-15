@@ -17,7 +17,10 @@ export function HubAccountFooter({ email, signingOut, onSignOut, build, open }: 
   }, [open, build]);
   return (
     <>
-      {email ? <p className="fl-card__meta">{email}</p> : null}
+      {email ? <>
+        <p className="fl-card__meta">{email}</p>
+        <a href="/upgrade/" className="text-current underline">Plans and billing</a>
+      </> : null}
       <button type="button" disabled={signingOut} onClick={onSignOut}>
         {signingOut ? "Signing out…" : "Sign out"}
       </button>
