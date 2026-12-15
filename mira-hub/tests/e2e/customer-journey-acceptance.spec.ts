@@ -9,14 +9,16 @@
  *     `EXPECT_HUB_GIT_SHA`).
  *   - Strict staging host allowlist + Playwright network interceptor hard-aborts
  *     any accidental production request/redirect or live Stripe session.
- *   - Captures real browser videos (`video: "on"`) and sanitized screenshots
- *     and asserts zero unredacted secrets/tokens in saved evidence.
+ *   - Keeps provider screens out of automatic media and stores only explicit
+ *     screenshots of approved synthetic workspace and public screens.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { test, expect, type Page, type APIRequestContext } from "@playwright/test";
+import { test, expect, type Page, type APIRequestContext, type BrowserContext } from "@playwright/test";
+import { getDocumentProxy } from "unpdf";
+import type { EvidenceCitation } from "../../src/lib/notebook-chat-types";
 import {
   assertDeployedIdentity,
   assertIngestionAndCitationGrounding,
@@ -27,6 +29,7 @@ import {
   extractVerifiedLinkFromEmail,
   installStagingNetworkGuard,
   requireMandatoryJourneyConfig,
+  resolveStagingAlias,
   sanitizeEvidence,
   type HealthIdentity,
   type MandatoryJourneyConfig,
@@ -36,6 +39,7 @@ import {
 const STRIPE_TEST_CARD_NUMBER = "4242424242424242";
 const STRIPE_TEST_CARD_EXP = "12/34";
 const STRIPE_TEST_CARD_CVC = "424";
+const NO_REDIRECTS = { maxRedirects: 0, failOnStatusCode: false } as const;
 
 function allowedOriginsFor(cfg: MandatoryJourneyConfig): Set<string> {
   return new Set([new URL(cfg.webUrl).origin, new URL(cfg.hubUrl).origin]);
@@ -51,7 +55,10 @@ async function sanitizedShot(page: Page, cfg: MandatoryJourneyConfig, projectNam
   }).catch(() => {});
   fs.mkdirSync(cfg.proofDir, { recursive: true });
   const filename = `${projectName}-${slug}.png`;
-  await page.screenshot({ path: path.join(cfg.proofDir, filename), fullPage });
+  await page.screenshot({ path: path.join(cfg.proofDir, filename), fullPage, mask: [
+    page.locator('input[type="email"], input[type="password"], input[autocomplete*="cc-"]'),
+    page.getByText(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i),
+  ] });
   return filename;
 }
 
@@ -64,6 +71,16 @@ async function assertNoOverflow(page: Page): Promise<void> {
     layout.scrollWidth,
     `horizontal overflow detected (${layout.scrollWidth} > ${layout.innerWidth})`,
   ).toBeLessThanOrEqual(layout.innerWidth + 2);
+}
+
+async function requireDeployedIdentity(request: APIRequestContext): Promise<void> {
+  const cfg = requireMandatoryJourneyConfig();
+  const web = await request.get(`${cfg.webUrl}/api/health`, NO_REDIRECTS);
+  const hub = await request.get(`${cfg.hubUrl}/api/health/`, NO_REDIRECTS);
+  expect(web.status(), "Web version endpoint").toBe(200);
+  expect(hub.status(), "Hub version endpoint").toBe(200);
+  assertDeployedIdentity(await web.json() as HealthIdentity, await hub.json() as HealthIdentity,
+    cfg.expectWebGitSha, cfg.expectHubGitSha);
 }
 
 /**
@@ -87,7 +104,7 @@ async function pollInboxForLink(
   while (Date.now() < deadline) {
     const queryUrl = new URL(cfg.inboxApiUrl);
     queryUrl.searchParams.set("to", recipient);
-    const res = await request.get(queryUrl.toString(), { headers, failOnStatusCode: false });
+    const res = await request.get(queryUrl.toString(), { ...NO_REDIRECTS, headers });
     if (res.status() === 200) {
       const payload = (await res.json()) as unknown;
       const list: Array<Record<string, unknown>> = Array.isArray(payload)
@@ -115,7 +132,7 @@ async function pollInboxForLink(
 }
 
 async function fetchEntitlements(page: Page, hubUrl: string): Promise<{ status: number; body: PlanEntitlementSnapshot | null }> {
-  const res = await page.request.get(`${hubUrl}/api/me/`, { failOnStatusCode: false });
+  const res = await page.request.get(`${hubUrl}/api/me/`, NO_REDIRECTS);
   if (res.status() !== 200) return { status: res.status(), body: null };
   return { status: 200, body: (await res.json()) as PlanEntitlementSnapshot };
 }
@@ -137,7 +154,7 @@ async function waitForPlanTier(
     }
     await new Promise((r) => setTimeout(r, 2_000));
   }
-  throw new Error(`Timed out waiting for entitlement state "${label}"; last /api/me snapshot: ${JSON.stringify(last)}`);
+  throw new Error(`Timed out waiting for entitlement state "${label}"; last observed tier: ${last?.entitlements.tier ?? "none"}`);
 }
 
 async function clickSignOut(page: Page, isMobile: boolean): Promise<void> {
@@ -153,24 +170,98 @@ async function clickSignOut(page: Page, isMobile: boolean): Promise<void> {
   await page.waitForURL(/\/login/i, { timeout: 20_000 });
 }
 
-function parseCitedPages(text: string): number[] {
-  const pages = new Set<number>();
-  for (const m of text.matchAll(/\bp\.?\s*(\d{1,4})\b/gi)) {
-    const n = Number(m[1]);
-    if (Number.isInteger(n) && n > 0) pages.add(n);
+type PersistedTurn = {
+  id: string;
+  clientRequestId: string;
+  question: string;
+  answerStatus: string;
+  answerText: string;
+  basis: string;
+  evidence: Array<Partial<EvidenceCitation>>;
+};
+
+async function askAndReadTurn(page: Page, notebookUrl: string, question: string): Promise<PersistedTurn> {
+  const input = page.locator(".fl-composer textarea");
+  await input.fill(question);
+  const [sent] = await Promise.all([
+    page.waitForRequest((request) => request.method() === "POST" && request.url() === `${notebookUrl}chat/`),
+    page.getByRole("button", { name: "Send", exact: true }).click(),
+  ]);
+  const { clientRequestId } = sent.postDataJSON() as { clientRequestId?: string };
+  expect(clientRequestId, "browser must send a request ID for the new turn").toBeTruthy();
+
+  async function readTurn(): Promise<PersistedTurn | undefined> {
+    const response = await page.request.get(notebookUrl, NO_REDIRECTS);
+    expect(response.status()).toBe(200);
+    const { turns } = (await response.json()) as { turns: PersistedTurn[] };
+    return turns.find((turn) => turn.clientRequestId === clientRequestId && turn.question === question);
   }
-  for (const m of text.matchAll(/\bpage\s+(\d{1,4})\b/gi)) {
-    const n = Number(m[1]);
-    if (Number.isInteger(n) && n > 0) pages.add(n);
+  await expect.poll(async () => (await readTurn())?.answerStatus, { timeout: 55_000 }).toBe("answered");
+  const turn = await readTurn();
+  if (!turn || turn.basis !== "oem_documentation" || !turn.answerText?.trim()) {
+    throw new Error("Expected the current request to persist a non-empty OEM-grounded answer");
   }
-  return [...pages];
+  return turn;
+}
+
+async function readOpenedCitation(
+  page: Page,
+  turn: PersistedTurn,
+  docId: string,
+  fileId: string,
+  manualBytes: Buffer,
+  capture?: () => Promise<unknown>,
+): Promise<{ firstPage: number; pages: number[]; pageText: string }> {
+  const ids = new Set([...turn.answerText.matchAll(/\[(\d+)\]/g)].map((match) => match[1]));
+  const citations = turn.evidence.filter((entry) => entry.citationId && ids.has(entry.citationId));
+  expect(citations.length, "every answer citation marker must have persisted evidence").toBe(ids.size);
+  expect(citations.length, "the newly answered turn must have an actual citation").toBeGreaterThan(0);
+  const pages: number[] = [];
+  let pageText = "";
+  const pdf = await getDocumentProxy(new Uint8Array(manualBytes));
+  const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+  try {
+    for (const citation of citations) {
+      expect(citation.docId).toBe(docId);
+      expect(citation.fileId).toBe(fileId);
+      const citedPage = citation.page;
+      if (!citedPage || !Number.isSafeInteger(citedPage) || citedPage < 1 || citedPage > pdf.numPages) {
+        throw new Error("Persisted citation does not identify a physical page in the uploaded PDF");
+      }
+      expect(turn.id).toMatch(/^[a-z0-9-]+$/i);
+      const answer = page.locator(`[data-turn-id="${turn.id}-a"]`);
+      const control = answer.getByRole("button", { name: `Open citation ${citation.citationId}:`, exact: false });
+      await control.click();
+      const viewer = page.getByRole("dialog", { name: "Source viewer", exact: true });
+      const iframe = viewer.locator("iframe");
+      await expect(iframe).toBeVisible();
+      const src = new URL((await iframe.getAttribute("src")) ?? "", page.url());
+      expect(src.origin).toBe(new URL(page.url()).origin);
+      expect(src.pathname).toBe("/v3/source/");
+      expect(src.searchParams.get("file")).toBe(fileId);
+      expect(src.searchParams.get("page")).toBe(String(citedPage));
+      await expect(viewer.frameLocator("iframe").locator("canvas[data-rendered-page]")).toHaveAttribute("data-rendered-page", String(citedPage));
+      const content = await (await pdf.getPage(citedPage)).getTextContent();
+      const text = content.items.map((item) => "str" in item ? item.str : "").join(" ");
+      const quote = normalize(citation.quote ?? "");
+      expect(quote.length, "citation must have inspectable supporting text").toBeGreaterThan(12);
+      expect(normalize(text).includes(quote), "persisted quote must appear on the rendered page of the uploaded PDF").toBe(true);
+      if (pages.length === 0) {
+        pageText = text.replace(/\s+/g, " ");
+        await capture?.();
+      }
+      pages.push(citedPage);
+      await viewer.getByRole("button", { name: "Close source viewer" }).click();
+    }
+  } finally {
+    await pdf.destroy();
+  }
+  return { firstPage: pages[0]!, pages, pageText };
 }
 
 test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, staging-only)", () => {
-  test.beforeAll(() => {
-    // Fail fast with exact missing prerequisites before launching browser sessions.
-    requireMandatoryJourneyConfig();
-  });
+  test.beforeEach(({ request }) => requireDeployedIdentity(request));
+  test.afterEach(({ request }) => requireDeployedIdentity(request));
 
   test("mandatory Web & Hub deployed revisions, strict staging isolation, discovery & self-serve checkout readiness", async ({
     page,
@@ -183,26 +274,12 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
-    // 1) Mandatory Web AND Hub deployed revision verification
-    const webHealthRes = await request.get(`${cfg.webUrl}/api/health`, { maxRedirects: 0, failOnStatusCode: false });
-    expect(webHealthRes.status()).toBe(200);
-    const webHealth = (await webHealthRes.json()) as HealthIdentity;
-
-    const hubHealthRes = await request.get(`${cfg.hubUrl}/api/health/`, { maxRedirects: 0, failOnStatusCode: false });
-    expect(hubHealthRes.status()).toBe(200);
-    const hubHealth = (await hubHealthRes.json()) as HealthIdentity;
-
-    assertDeployedIdentity(webHealth, hubHealth, cfg.expectWebGitSha, cfg.expectHubGitSha);
-
     // 2) Staging aliases MUST remain on staging origin (never 301 to production)
-    const stagingWebHost = new URL(cfg.webUrl).host;
-    for (const aliasPath of ["/api/health/", "/fault-sheet/", "/buy"]) {
-      const r = await request.get(`${cfg.webUrl}${aliasPath}`, { maxRedirects: 0, failOnStatusCode: false });
-      const loc = r.headers()["location"];
-      if (loc) {
-        expect(new URL(loc, cfg.webUrl).host, `${aliasPath} escaped staging to ${loc}`).toBe(stagingWebHost);
-      }
-      expect([200, 301, 302, 307, 308]).toContain(r.status());
+    for (const [aliasPath, canonicalPath] of [["/api/health/", "/api/health"], ["/fault-sheet/", "/fault-sheet"], ["/buy", "/pricing"]]) {
+      const redirect = await request.get(`${cfg.webUrl}${aliasPath}`, NO_REDIRECTS);
+      const target = resolveStagingAlias(cfg.webUrl, aliasPath, canonicalPath, redirect.status(), redirect.headers().location);
+      const terminal = await request.get(target.href, NO_REDIRECTS);
+      expect(terminal.status(), `${aliasPath} must resolve to a working staging endpoint`).toBe(200);
     }
 
     // 3) Public discovery: /, /mira, /pricing
@@ -225,21 +302,16 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     expect(checkoutLinks, "Option B paid plans must link to /api/checkout/session (never mailto:)").toBeGreaterThanOrEqual(2);
     await sanitizedShot(page, cfg, testInfo.project.name, "03-pricing", true);
 
-    for (const plan of ["solo-tech", "plant-team"]) {
-      const s = await request.get(`${cfg.webUrl}/api/checkout/session?product=${plan}`, {
-        maxRedirects: 0,
-        failOnStatusCode: false,
-      });
-      expect(s.status(), `${plan} checkout must 303 to checkout.stripe.com`).toBe(303);
-      const loc = s.headers()["location"] ?? "";
-      expect(new URL(loc, cfg.webUrl).hostname).toBe("checkout.stripe.com");
-      expect(loc, `${plan} checkout must be Stripe TEST MODE (cs_test_), never live`).toContain("cs_test_");
-    }
+    const ready = await request.get(`${cfg.webUrl}/api/ready`, NO_REDIRECTS);
+    expect(ready.status()).toBe(200);
+    expect(await ready.json()).toMatchObject({ gitSha: cfg.expectWebGitSha, stripe: {
+      environment: "staging", mode: "test", consistent: true, checkoutConfigured: true, checkoutEnabled: true,
+    } });
 
     // Retired checkout & unauth gates
-    expect((await request.post(`${cfg.webUrl}/api/checkout/start`, { failOnStatusCode: false })).status()).toBe(410);
-    expect((await request.get(`${cfg.webUrl}/api/billing-portal`, { failOnStatusCode: false })).status()).toBe(401);
-    expect((await request.get(`${cfg.hubUrl}/api/documents/`, { maxRedirects: 0, failOnStatusCode: false })).status()).toBe(401);
+    expect((await request.post(`${cfg.webUrl}/api/checkout/start`, NO_REDIRECTS)).status()).toBe(410);
+    expect((await request.get(`${cfg.webUrl}/api/billing-portal`, NO_REDIRECTS)).status()).toBe(401);
+    expect((await request.get(`${cfg.hubUrl}/api/documents/`, NO_REDIRECTS)).status()).toBe(401);
 
     expect(guard.violations, "network firewall caught forbidden production/external request").toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -249,22 +321,34 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     browser,
   }, testInfo) => {
     const cfg = requireMandatoryJourneyConfig();
+    const stored = JSON.parse(fs.readFileSync(cfg.googleStorageStatePath, "utf8")) as Awaited<ReturnType<BrowserContext["storageState"]>>;
     const ctx = await browser.newContext({
       viewport: testInfo.project.use.viewport,
       isMobile: testInfo.project.use.isMobile,
       hasTouch: testInfo.project.use.hasTouch,
-      storageState: cfg.googleStorageStatePath,
-      recordVideo: cfg.proofDir ? { dir: path.join(cfg.proofDir, "videos") } : undefined,
+      serviceWorkers: "block",
+      storageState: {
+        cookies: stored.cookies.filter(({ domain }) => ["accounts.google.com", ".google.com", "google.com"].includes(domain)),
+        origins: stored.origins.filter(({ origin }) => origin === "https://accounts.google.com"),
+      },
     });
     const page = await ctx.newPage();
     const guard = await installStagingNetworkGuard(page, allowedOriginsFor(cfg));
     try {
-      await page.goto(`${cfg.hubUrl}/login/`, { waitUntil: "networkidle", timeout: 30_000 });
+      expect((await fetchEntitlements(page, cfg.hubUrl)).status, "OAuth must start with no Hub session").toBe(401);
+      await page.goto(`${cfg.hubUrl}/login/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
       await assertNoOverflow(page);
-      await page.getByRole("button", { name: /Continue with Google/i }).click();
-      await page.waitForLoadState("networkidle", { timeout: 30_000 });
-      const bodyText = await page.locator("body").innerText();
-      expect(bodyText, "Google OAuth returned Error 400: redirect_uri_mismatch").not.toMatch(/redirect_uri_mismatch/i);
+      const authorization = page.waitForRequest((request) => {
+        const url = new URL(request.url());
+        return request.isNavigationRequest() && url.origin === "https://accounts.google.com" &&
+          url.searchParams.get("redirect_uri") === `${cfg.hubUrl}/api/auth/callback/google`;
+      });
+      const callback = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.origin === cfg.hubUrl && /^\/api\/auth\/callback\/google\/?$/.test(url.pathname) &&
+          url.searchParams.has("code") && [200, 302, 303].includes(response.status());
+      });
+      await Promise.all([authorization, callback, page.getByRole("button", { name: /Continue with Google/i }).click()]);
 
       // Must complete OAuth back onto staging Hub and establish an authenticated session.
       await page.waitForURL(new RegExp(`^${cfg.hubUrl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(?:v3|feed|equipment|signup)`), {
@@ -272,7 +356,6 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       });
       const me = await fetchEntitlements(page, cfg.hubUrl);
       expect(me.status, "Google OAuth must establish an authenticated Hub session").toBe(200);
-      await sanitizedShot(page, cfg, testInfo.project.name, "04-google-oauth-authenticated");
       expect(guard.violations).toEqual([]);
     } finally {
       await ctx.close();
@@ -295,7 +378,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     const runToken = crypto.randomBytes(5).toString("hex");
     const freshEmail = `journey-${testInfo.project.name}-${runToken}@${cfg.inboxEmailDomain}`;
     const projectName = `QA Journey ${runToken}`;
-    const equipmentNote = `Synthetic verification record ${runToken}: inspected nameplate and verified manual citation.`;
+    const equipmentNote = `Synthetic verification record ${runToken}: observed abnormal noise at ${new Date().toISOString()}.`;
 
     // ── 1. Fresh registration & agreement gate ──────────────────────────────
     await page.goto(`${cfg.hubUrl}/signup/`, { waitUntil: "networkidle", timeout: 30_000 });
@@ -306,7 +389,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
 
     const unacceptedApi = await request.post(`${cfg.hubUrl}/api/public/onboarding/`, {
       data: { email: freshEmail, intent: "technician", accepted: false },
-      failOnStatusCode: false,
+      ...NO_REDIRECTS,
     });
     expect(unacceptedApi.status()).toBe(400);
 
@@ -320,10 +403,12 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     // ── 2. Real email verification & workspace provisioning ─────────────────
     const onboardingLink = await pollInboxForLink(request, cfg, freshEmail, "onboarding", signupSentAt);
     await page.goto(onboardingLink.url, { waitUntil: "networkidle", timeout: 30_000 });
-    const finishBtn = page.getByRole("button", { name: /finish|confirm|create workspace|continue/i }).first();
-    if (await finishBtn.isVisible().catch(() => false)) {
-      await finishBtn.click();
-    }
+    await expect(page.getByRole("heading", { name: "Verify your email and finish setup" })).toBeVisible();
+    const finishBtn = page.getByRole("button", { name: "Agree and finish setup" });
+    await expect(finishBtn).toBeDisabled();
+    await page.getByRole("checkbox").check();
+    await expect(finishBtn).toBeEnabled();
+    await finishBtn.click();
     await page.waitForURL(/\/(v3|feed|equipment)/i, { timeout: 30_000 });
     const initialFree = await waitForPlanTier(
       page,
@@ -363,7 +448,20 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     }
 
     // ── 4. Project wizard stability, stale-name clearing & real creation ────
-    await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "networkidle", timeout: 30_000 });
+    await page.goto(`${cfg.hubUrl}/assets/?create=1`, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { name: "Create Asset", exact: true })).toBeVisible();
+    const createAssetButton = page.getByRole("button", { name: "Create Asset", exact: true });
+    const assetForm = page.locator("form").filter({ has: createAssetButton });
+    await assetForm.getByPlaceholder("e.g. GS10 VFD - Line 3", { exact: true }).fill(cfg.machineName);
+    await assetForm.locator("select").filter({ has: page.locator('option[value=""]').filter({ hasText: "Select OEM…" }) })
+      .selectOption({ label: cfg.machineManufacturer });
+    await assetForm.getByPlaceholder("e.g. GS10", { exact: true }).fill(cfg.machineModel);
+    const [assetResponse] = await Promise.all([
+      page.waitForResponse((response) => response.request().method() === "POST" && response.url() === `${cfg.hubUrl}/api/assets/`),
+      createAssetButton.click(),
+    ]);
+    expect(assetResponse.status()).toBe(201);
+    await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
     if (isMobile) await page.getByRole("button", { name: /open navigation/i }).first().click();
     await page.getByRole("button", { name: /New project/i }).first().click();
     const dlg = page.getByRole("dialog", { name: /New project/i });
@@ -386,24 +484,42 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     expect(boxAfter).not.toBeNull();
 
     // Select machine -> verify auto-fill -> switch back to General -> verify cleared
-    await machineBtns.first().click();
+    const fixtureMachine = machineBtns.filter({ has: dlg.getByText(cfg.machineName, { exact: true }) });
+    await expect(fixtureMachine).toHaveCount(1);
+    await fixtureMachine.click();
     const nameInput = dlg.locator('input[type="text"], input:not([type])').first();
     await expect(nameInput).toBeVisible();
     const nameAfterMachineSelect = await nameInput.inputValue();
+    expect(nameAfterMachineSelect).toBe(cfg.machineName);
     await generalBtn.click();
     const nameAfterSwitchBackToGeneral = await nameInput.inputValue();
 
+    await fixtureMachine.click();
     await nameInput.fill(projectName);
+    await dlg.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(dlg.getByRole("heading", { name: "Load references" })).toBeVisible();
+    await dlg.getByLabel("Upload PDF", { exact: true }).setInputFiles(cfg.manualPdfPath);
+    await dlg.getByRole("button", { name: "Review", exact: true }).click();
     const createResponsePromise = page.waitForResponse(
-      (r) => r.request().method() === "POST" && /\/api\/equipment-notebooks\/?$/.test(new URL(r.url()).pathname),
+      (r) => r.request().method() === "POST" && new URL(r.url()).origin === cfg.hubUrl &&
+        /^\/api\/assets\/[^/]+\/notebook\/?$/.test(new URL(r.url()).pathname),
       { timeout: 25_000 },
     );
-    const createBtn = dlg.getByRole("button", { name: /Create|Start project|Open project/i }).last();
+    const manualUploadPromise = page.waitForResponse(
+      (r) => r.request().method() === "POST" && new URL(r.url()).origin === cfg.hubUrl &&
+        /^\/api\/namespace\/node\/[^/]+\/files\/?$/.test(new URL(r.url()).pathname),
+      { timeout: 60_000 },
+    );
+    const createBtn = dlg.getByRole("button", { name: "Create project", exact: true });
     await expect(createBtn).toBeEnabled();
-    await createBtn.click();
-    const createRes = await createResponsePromise;
-    const createBody = (await createRes.json().catch(() => ({}))) as { notebook?: { id?: string } };
+    const [createRes, manualUploadRes] = await Promise.all([createResponsePromise, manualUploadPromise, createBtn.click()]);
+    const createBody = (await createRes.json()) as { created?: boolean; notebook?: { id?: string } };
+    expect(createBody.created).toBe(true);
     const createdNotebookId = createBody.notebook?.id ?? null;
+    expect(manualUploadRes.ok(), "wizard PDF upload must succeed").toBe(true);
+    const { uploadId: manualDocId, fileId: manualFileId } = (await manualUploadRes.json()) as { uploadId?: string; fileId?: string };
+    expect(manualDocId, "wizard PDF upload must report an indexed document ID").toBeTruthy();
+    expect(manualFileId, "wizard PDF upload must report a stored file ID").toBeTruthy();
 
     assertWizardStabilityAndNameCleanup({
       machineCount,
@@ -415,92 +531,90 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       projectCreateStatus: createRes.status(),
       createdNotebookId,
     });
+    await dlg.getByRole("button", { name: "Continue", exact: true }).click();
+    await dlg.getByRole("button", { name: "Open project", exact: true }).click();
+    await expect(dlg).toBeHidden();
+    await expect.poll(() => new URL(page.url()).searchParams.get("notebook")).toBe(createdNotebookId);
     await sanitizedShot(page, cfg, testInfo.project.name, "08-project-created");
 
     // ── 5. Real manual PDF + equipment photo ingestion, cited chat & record ─
-    const fileInput = page.locator('input[type="file"]').first();
-    await expect(fileInput, "project workspace must expose file upload input").toBeAttached({ timeout: 15_000 });
-
-    const manualUploadPromise = page.waitForResponse(
-      (r) => r.request().method() === "POST" && /\/api\/(?:uploads|namespace\/node\/[^/]+\/files|documents\/upload)/.test(r.url()),
-      { timeout: 60_000 },
-    );
-    await fileInput.setInputFiles(cfg.manualPdfPath);
-    const manualUploadRes = await manualUploadPromise;
-
-    const photoUploadPromise = page.waitForResponse(
-      (r) => r.request().method() === "POST" && /\/api\/(?:uploads|namespace\/node\/[^/]+\/files|equipment-notebooks\/[^/]+\/photos|documents\/upload)/.test(r.url()),
-      { timeout: 60_000 },
-    );
-    await fileInput.setInputFiles(cfg.photoPath);
-    const photoUploadRes = await photoUploadPromise;
-    const photoJson = (await photoUploadRes.json().catch(() => ({}))) as { id?: string; fileId?: string; uploadId?: string };
-    const photoPersistedId = photoJson.fileId ?? photoJson.uploadId ?? photoJson.id ?? null;
-
     // Wait for manual source readiness via notebook detail API
     let manualIngestState = "pending";
     let sourceCount = 0;
     const ingestDeadline = Date.now() + 90_000;
     while (Date.now() < ingestDeadline) {
-      const nbRes = await page.request.get(`${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/`, {
-        failOnStatusCode: false,
-      });
+      const nbRes = await page.request.get(`${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/`, NO_REDIRECTS);
       if (nbRes.status() === 200) {
         const nb = (await nbRes.json()) as {
-          sources?: Array<{ readiness?: { state?: string; canChat?: boolean } }>;
+          sources?: Array<{ docId: string; fileId: string | null; searchable: boolean; readiness: { state: string; canChat: boolean } }>;
         };
         const sources = nb.sources ?? [];
         sourceCount = sources.length;
-        const ready = sources.find((s) => s.readiness?.canChat || /ready/i.test(String(s.readiness?.state ?? "")));
+        const ready = sources.find((s) => s.docId === manualDocId && s.fileId === manualFileId &&
+          s.searchable === true && s.readiness.canChat === true);
         if (ready) {
-          manualIngestState = String(ready.readiness?.state ?? "chat_ready");
+          manualIngestState = ready.readiness.state;
           break;
         }
       }
       await new Promise((r) => setTimeout(r, 3_000));
     }
+    expect(["chat_ready_basic", "chat_ready_enhanced"], "uploaded manual must be searchable before asking").toContain(manualIngestState);
 
-    // Ask for manual title + publication number with page citation
-    const chatInput = page.locator('textarea, input[placeholder*="Ask" i]').first();
-    await expect(chatInput).toBeVisible({ timeout: 15_000 });
-    await chatInput.fill("What is the exact manual title and publication number? Cite the page.");
-    await chatInput.press("Enter");
-    await page.waitForSelector('a[href*="/v3/source"], button[data-citation], [data-testid="citation-chip"]', {
-      timeout: 45_000,
-    });
-    const metadataAnswerText = await page.locator("main, [role='log'], .conversation").first().innerText();
-    const metadataCitedPages = parseCitedPages(metadataAnswerText);
-
-    // Click citation and verify exact supporting page viewer text
-    const citationControl = page
-      .locator('a[href*="/v3/source"], button[data-citation], [data-testid="citation-chip"]')
-      .first();
-    await citationControl.click();
-    await page.waitForTimeout(2_000);
-    const viewerUrl = page.url();
-    const viewerPageParam = new URL(viewerUrl).searchParams.get("page");
-    const citationViewerPage = viewerPageParam ? Number(viewerPageParam) : metadataCitedPages[0] ?? null;
-    const citationViewerText = await page.locator("body").innerText();
-    const citationViewerOpened = /\/v3\/source/i.test(viewerUrl) || (await page.locator('[role="dialog"]').isVisible().catch(() => false));
-    await sanitizedShot(page, cfg, testInfo.project.name, "09-citation-viewer-exact-page");
-
-    // Return to project & ask a real troubleshooting question
-    await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "networkidle", timeout: 30_000 });
-    await page.getByText(projectName).first().click();
-    await expect(chatInput).toBeVisible({ timeout: 15_000 });
-    await chatInput.fill("List one documented fault or alarm condition from this manual and its corrective action with page citation.");
-    await chatInput.press("Enter");
-    await page.waitForTimeout(8_000);
-    const troubleshootingAnswerText = await page.locator("main, [role='log'], .conversation").first().innerText();
-    const troubleshootingCitedPages = parseCitedPages(troubleshootingAnswerText);
+    const notebookUrl = `${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/`;
+    const bound = await page.request.get(notebookUrl, NO_REDIRECTS);
+    expect(bound.status()).toBe(200);
+    const assetId = new URL(createRes.url()).pathname.split("/")[3];
+    const binding = (await bound.json()) as { notebook?: { id: string; asset?: { entityId: string; confirmedAt: string } } };
+    expect(binding.notebook?.id).toBe(createdNotebookId);
+    expect(binding.notebook?.asset?.entityId).toBe(assetId);
+    expect(Number.isFinite(Date.parse(binding.notebook?.asset?.confirmedAt ?? "")), "project asset must be confirmed on readback").toBe(true);
+    const manualBytes = fs.readFileSync(cfg.manualPdfPath);
+    const manualDownload = `${cfg.hubUrl}/api/namespace/files/${manualFileId}/`;
+    const verifiedManual = await page.request.get(manualDownload, NO_REDIRECTS);
+    expect(verifiedManual.status()).toBe(200);
+    expect((await verifiedManual.body()).equals(manualBytes), "served PDF must be the uploaded bytes").toBe(true);
+    const metadataTurn = await askAndReadTurn(page, notebookUrl, "What is the exact manual title and publication number? Cite the page.");
+    const metadataCitation = await readOpenedCitation(page, metadataTurn, manualDocId!, manualFileId!, manualBytes,
+      () => sanitizedShot(page, cfg, testInfo.project.name, "09-citation-viewer-exact-page"));
+    await page.getByRole("button", { name: "Add attachment", exact: true }).click();
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.getByRole("dialog", { name: "Attachment menu" }).getByRole("button", { name: "Photo", exact: true }).click(),
+    ]);
+    await chooser.setFiles(cfg.photoPath);
+    await expect(page.getByRole("list", { name: "Pending attachments" })).toContainText(path.basename(cfg.photoPath));
+    const [photoUploadRes, troubleshootingTurn] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "POST" && r.url() === `${notebookUrl}look/`, { timeout: 60_000 }),
+      askAndReadTurn(page, notebookUrl, cfg.troubleshootingQuestion),
+    ]);
+    const photoJson = (await photoUploadRes.json()) as { fileId?: string; attachment?: { linkId?: string }; observationPersisted?: boolean };
+    const photoPersistedId = photoJson.fileId ?? null;
+    expect(Boolean(photoJson.attachment?.linkId) && photoJson.observationPersisted === true,
+      "nameplate photo must be attached and its observation persisted").toBe(true);
+    const troubleshootingCitation = await readOpenedCitation(page, troubleshootingTurn, manualDocId!, manualFileId!, manualBytes,
+      () => sanitizedShot(page, cfg, testInfo.project.name, "10-troubleshooting-citation-exact-page"));
+    expect(troubleshootingTurn.answerText.toLowerCase().replace(/\s+/g, " ")).toContain(cfg.expectedTroubleshootingText.toLowerCase());
+    expect(troubleshootingCitation.pages.every((cited) => cfg.expectedTroubleshootingPages.includes(cited)),
+      "troubleshooting must cite the independently verified physical pages").toBe(true);
 
     // Save a persistent equipment observation / note
-    const obsRes = await page.request.post(`${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/observations/`, {
-      data: { note: equipmentNote, text: equipmentNote },
-      failOnStatusCode: false,
-    });
-    const obsJson = (await obsRes.json().catch(() => ({}))) as { id?: string; observation?: { id?: string } };
-    const equipmentRecordId = obsJson.observation?.id ?? obsJson.id ?? null;
+    await page.getByRole("button", { name: "Machine state", exact: true }).click();
+    const statePanel = page.getByRole("dialog", { name: "Machine state", exact: true });
+    await statePanel.getByLabel("Observation", { exact: true }).fill(equipmentNote);
+    await statePanel.getByRole("button", { name: "Preview", exact: true }).click();
+    await statePanel.getByLabel("What", { exact: true }).selectOption("abnormal_noise");
+    await statePanel.getByLabel("Status", { exact: true }).selectOption("present");
+    const observedAt = new Date();
+    const localTime = new Date(observedAt.valueOf() - observedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    await statePanel.getByLabel("Observed at", { exact: true }).fill(localTime);
+    const [obsRes] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "POST" && r.url() === `${notebookUrl}observations/`),
+      statePanel.getByRole("button", { name: "Confirm", exact: true }).click(),
+    ]);
+    const obsJson = (await obsRes.json()) as { observation?: { id?: string } };
+    const equipmentRecordId = obsJson.observation?.id ?? null;
+    await expect(statePanel.getByTestId("observation-status")).toHaveAttribute("data-phase", "confirmed");
 
     assertIngestionAndCitationGrounding({
       manualUploaded: manualUploadRes.status() >= 200 && manualUploadRes.status() < 300,
@@ -510,28 +624,36 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       photoUploaded: photoUploadRes.status() >= 200 && photoUploadRes.status() < 300,
       photoUploadStatus: photoUploadRes.status(),
       photoPersistedId,
-      answerText: metadataAnswerText,
+      answerText: metadataTurn.answerText,
       expectedManualTitle: cfg.expectedManualTitle,
       expectedPubNumber: cfg.expectedPubNumber,
       expectedTitlePages: cfg.expectedTitlePages,
       forbiddenTitlePages: cfg.forbiddenTitlePages,
-      citedPages: metadataCitedPages,
-      citationViewerOpened,
-      citationViewerPage,
-      citationViewerText,
-      troubleshootingAnswerText,
-      troubleshootingCitedPages,
+      citedPages: metadataCitation.pages,
+      citationViewerOpened: true,
+      citationViewerPage: metadataCitation.firstPage,
+      citationViewerText: metadataCitation.pageText,
+      troubleshootingAnswerText: troubleshootingTurn.answerText,
+      troubleshootingCitedPages: troubleshootingCitation.pages,
       equipmentRecordPersisted: obsRes.status() >= 200 && obsRes.status() < 300,
       equipmentRecordId,
     });
     await sanitizedShot(page, cfg, testInfo.project.name, "10-troubleshooting-and-record");
 
     // ── 6. Stripe sandbox purchase -> entitlement -> plan change -> cancel -> revocation
-    await page.goto(`${cfg.webUrl}/api/checkout/session?product=solo-tech`, { waitUntil: "networkidle", timeout: 30_000 });
-    const checkoutSessionUrl = page.url();
-    const checkoutBody = await page.locator("body").innerText();
-    const checkoutUsedTestMode = /test mode/i.test(checkoutBody) || checkoutSessionUrl.includes("cs_test_");
-    expect(checkoutUsedTestMode, "Stripe Checkout MUST be in TEST MODE").toBe(true);
+    const webReady = await request.get(`${cfg.webUrl}/api/ready`, NO_REDIRECTS);
+    expect(webReady.status()).toBe(200);
+    expect(await webReady.json()).toMatchObject({ gitSha: cfg.expectWebGitSha, stripe: {
+      environment: "staging", mode: "test", consistent: true, checkoutConfigured: true, checkoutEnabled: true,
+    } });
+    const checkout = await request.get(`${cfg.webUrl}/api/checkout/session?product=solo-tech`, NO_REDIRECTS);
+    expect(checkout.status()).toBe(303);
+    const checkoutSessionUrl = checkout.headers().location ?? "";
+    const checkoutTarget = new URL(checkoutSessionUrl, cfg.webUrl);
+    const checkoutUsedTestMode = checkoutTarget.origin === "https://checkout.stripe.com" &&
+      /^\/c\/pay\/cs_test_[a-z0-9_]+\/?$/i.test(checkoutTarget.pathname);
+    expect(checkoutUsedTestMode, "Stripe Checkout must return a sandbox session before browser navigation").toBe(true);
+    await page.goto(checkoutTarget.href, { waitUntil: "domcontentloaded", timeout: 30_000 });
 
     // Fill Stripe test card form
     await page.locator('input[name="email"], input#email').first().fill(freshEmail);
@@ -553,10 +675,13 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     await sanitizedShot(page, cfg, testInfo.project.name, "11-paid-solo-tech-active");
 
     // Open Stripe Billing Portal from Hub to change plan (Solo Tech -> Plant Team)
-    const portalRes = await page.request.post(`${cfg.hubUrl}/api/billing/portal/`, { failOnStatusCode: false });
+    const portalRes = await page.request.post(`${cfg.hubUrl}/api/billing/portal/`, NO_REDIRECTS);
     expect(portalRes.status(), "Hub /api/billing/portal must succeed for active subscriber").toBe(200);
     const portalJson = (await portalRes.json()) as { url?: string };
     const portalUrl = portalJson.url ?? "";
+    const portalTarget = new URL(portalUrl, cfg.hubUrl);
+    expect(portalTarget.origin === "https://billing.stripe.com" && /^\/p\/session\/test_/i.test(portalTarget.pathname),
+      "Stripe Portal must return a sandbox session before browser navigation").toBe(true);
     await page.goto(portalUrl, { waitUntil: "networkidle", timeout: 30_000 });
     await page.getByRole("button", { name: /Update plan|Update subscription/i }).first().click();
     await page.getByText(/Plant Team/i).first().click();
@@ -576,13 +701,26 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     await page.getByRole("button", { name: /Cancel plan|Cancel subscription/i }).first().click();
     await page.getByRole("button", { name: /Cancel plan|Confirm/i }).last().click();
 
+    await expect.poll(async () => (await fetchEntitlements(page, cfg.hubUrl)).status, {
+      message: "cancellation must invalidate the paid session",
+      timeout: 45_000,
+    }).toBe(401);
+    await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("link", { name: "Sign in", exact: true }).click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe("/login/");
+    const cancellationReauthAt = Date.now();
+    await page.locator('input[type="email"]').first().fill(freshEmail);
+    await page.getByRole("button", { name: /^Send link$/i }).click();
+    const cancellationLink = await pollInboxForLink(request, cfg, freshEmail, "login", cancellationReauthAt);
+    await page.goto(cancellationLink.url, { waitUntil: "domcontentloaded" });
+    await page.waitForURL(/\/(v3|feed|equipment)/i, { timeout: 30_000 });
     const afterCancellation = await waitForPlanTier(
       page,
       cfg.hubUrl,
-      (s) => !s.entitlements.canInviteTeam && !s.entitlements.canExportShiftReports,
+      (s) => s.entitlements.tier === "technician_free",
       "revoked paid entitlements after cancellation",
     );
-    const paidOnlyCheck = await page.request.get(`${cfg.hubUrl}/api/team/`, { failOnStatusCode: false });
+    const paidOnlyCheck = await page.request.get(`${cfg.hubUrl}/api/team/`, NO_REDIRECTS);
 
     assertSubscriptionLifecycle({
       checkoutUsedTestMode,
@@ -618,27 +756,25 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       await page.getByText(projectName).first().click();
       await page.waitForTimeout(2_000);
     }
-    const nbDetailRes = await page.request.get(`${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/`, {
-      failOnStatusCode: false,
-    });
-    const nbDetail = (await nbDetailRes.json().catch(() => ({}))) as {
-      sources?: unknown[];
-      turns?: unknown[];
+    const nbDetailRes = await page.request.get(notebookUrl, NO_REDIRECTS);
+    expect(nbDetailRes.status()).toBe(200);
+    const nbDetail = (await nbDetailRes.json()) as {
+      notebook: { id: string };
+      sources: Array<{ docId: string; fileId: string }>;
+      turns: PersistedTurn[];
+      photos: Array<{ fileId: string }>;
     };
-    const obsListRes = await page.request.get(`${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/observations/`, {
-      failOnStatusCode: false,
-    });
-    const obsListText = await obsListRes.text().catch(() => "");
+    expect(nbDetail.notebook.id).toBe(createdNotebookId);
+    const savedManual = await page.request.get(manualDownload, NO_REDIRECTS);
+    const savedObservation = await page.request.get(`${notebookUrl}observations/?observation=${equipmentRecordId}`, NO_REDIRECTS);
+    const savedObservationBody = (await savedObservation.json()) as { observation?: { id: string; rawReport: string } };
 
     const photoRecoveryRes = photoPersistedId
-      ? await page.request.get(`${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/photos/${photoPersistedId}/source/`, {
-          failOnStatusCode: false,
-        })
+      ? await page.request.get(`${cfg.hubUrl}/api/namespace/files/${photoPersistedId}/`, NO_REDIRECTS)
       : null;
     const recoveredPhotoVisible = Boolean(
-      photoPersistedId &&
-        ((photoRecoveryRes && photoRecoveryRes.status() === 200) ||
-          JSON.stringify(nbDetail).includes(photoPersistedId)),
+      nbDetail.photos.some((photo) => photo.fileId === photoPersistedId) && photoRecoveryRes?.status() === 200 &&
+      (await photoRecoveryRes.body()).equals(fs.readFileSync(cfg.photoPath)),
     );
 
     assertLogoutAndWorkRecovery({
@@ -646,10 +782,13 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       v3RedirectedToLoginAfterLogout,
       meStatusAfterRelogin,
       recoveredProjectVisible,
-      recoveredManualVisible: (nbDetail.sources?.length ?? 0) >= 1,
+      recoveredManualVisible: nbDetail.sources.some((source) => source.docId === manualDocId && source.fileId === manualFileId) &&
+        savedManual.status() === 200 && (await savedManual.body()).equals(manualBytes),
       recoveredPhotoVisible,
-      recoveredTurnVisible: (nbDetail.turns?.length ?? 0) >= 2,
-      recoveredEquipmentRecordVisible: obsListText.includes(runToken),
+      recoveredTurnVisible: [metadataTurn, troubleshootingTurn].every((expected) => nbDetail.turns.some((turn) =>
+        turn.id === expected.id && turn.answerStatus === "answered" && turn.answerText === expected.answerText)),
+      recoveredEquipmentRecordVisible: savedObservation.status() === 200 && savedObservationBody.observation?.id === equipmentRecordId &&
+        savedObservationBody.observation.rawReport === equipmentNote,
     });
     await sanitizedShot(page, cfg, testInfo.project.name, "14-saved-work-recovered");
 
@@ -666,8 +805,8 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
         loginLink: loginLink.redactedUrl,
         reloginLink: reloginLink.redactedUrl,
         createdNotebookId,
-        metadataCitedPages,
-        troubleshootingCitedPages,
+        metadataCitedPages: metadataCitation.pages,
+        troubleshootingCitedPages: troubleshootingCitation.pages,
         initialTier: initialFree.entitlements.tier,
         soloTier: afterSoloPurchase.entitlements.tier,
         changedTier: afterPlanChange.entitlements.tier,

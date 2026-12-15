@@ -196,7 +196,7 @@ test("REAL CHROME MUTATION 4, 5 & 6: bad p.38 citation, broken logout 200, and u
     assertIngestionAndCitationGrounding({
       manualUploaded: true,
       manualUploadStatus: 201,
-      manualIngestState: "chat_ready",
+      manualIngestState: "chat_ready_basic",
       sourceCount: 1,
       photoUploaded: true,
       photoUploadStatus: 201,

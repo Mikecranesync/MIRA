@@ -21,6 +21,7 @@ import {
   assertWizardStabilityAndNameCleanup,
   extractVerifiedLinkFromEmail,
   requireMandatoryJourneyConfig,
+  resolveStagingAlias,
   sanitizeEvidence,
   type IngestionAndCitationEvidence,
   type LogoutAndRecoveryEvidence,
@@ -98,6 +99,7 @@ describe("Customer-journey acceptance suite — deliberate failure-injection pro
   });
 
   const validEnv = (): NodeJS.ProcessEnv => ({
+    NODE_ENV: "test",
     WEB_URL: "https://staging.factorylm.com",
     HUB_URL: "https://app-staging.factorylm.com",
     EXPECT_WEB_GIT_SHA: SHA_A,
@@ -106,12 +108,27 @@ describe("Customer-journey acceptance suite — deliberate failure-injection pro
     JOURNEY_INBOX_EMAIL_DOMAIN: "inbox.staging.example.test",
     JOURNEY_MANUAL_PDF: pdfPath,
     JOURNEY_PHOTO_PATH: photoPath,
+    JOURNEY_MACHINE_NAME: "Synthetic Micro810",
+    JOURNEY_MACHINE_MANUFACTURER: "Allen-Bradley",
+    JOURNEY_MACHINE_MODEL: "Micro810",
     JOURNEY_EXPECTED_MANUAL_TITLE: "Micro810 Programmable Controllers",
     JOURNEY_EXPECTED_PUB_NUMBER: "2080-UM001G-EN-E",
     JOURNEY_EXPECTED_TITLE_PAGES: "1,2",
     JOURNEY_FORBIDDEN_TITLE_PAGES: "38",
+    JOURNEY_TROUBLESHOOTING_QUESTION: "What is the documented cause of this fault?",
+    JOURNEY_EXPECTED_TROUBLESHOOTING_TEXT: "supply voltage",
+    JOURNEY_EXPECTED_TROUBLESHOOTING_PAGES: "38",
     JOURNEY_GOOGLE_STORAGE_STATE: googleStatePath,
     JOURNEY_STRIPE_TEST_ENABLED: "1",
+  });
+
+  it("validates the exact staging alias destination before any redirect is followed", () => {
+    const web = "https://staging.factorylm.com";
+    expect(resolveStagingAlias(web, "/buy", "/pricing", 302, "/pricing").href).toBe(`${web}/pricing`);
+    for (const location of [undefined, "/mira", "/pricing?unexpected=1", "https://factorylm.com/pricing"]) {
+      expect(() => resolveStagingAlias(web, "/buy", "/pricing", 302, location)).toThrow(/canonical staging URL/);
+    }
+    expect(() => resolveStagingAlias(web, "/buy", "/pricing", 200, "/pricing")).toThrow(/canonical staging URL/);
   });
 
   describe("1. Zero-skip mandatory prerequisite validation & staging allowlist", () => {
@@ -269,6 +286,14 @@ describe("Customer-journey acceptance suite — deliberate failure-injection pro
       expect(() => assertIngestionAndCitationGrounding(goodIngest)).not.toThrow();
     });
 
+    it("rejects misleading readiness labels, unrelated pages, and reuse of the metadata answer", () => {
+      for (const manualIngestState of ["not_ready", "unindexed"]) {
+        expect(() => assertIngestionAndCitationGrounding({ ...goodIngest, manualIngestState })).toThrow(/INGESTION FAILURE/);
+      }
+      expect(() => assertIngestionAndCitationGrounding({ ...goodIngest, citedPages: [1, 47] })).toThrow(/unsupported pages/);
+      expect(() => assertIngestionAndCitationGrounding({ ...goodIngest, troubleshootingAnswerText: goodIngest.answerText })).toThrow(/TROUBLESHOOTING FAILURE/);
+    });
+
     it("MUTATION: catches missing manual upload, missing photo, omitted title, wrong citation p.38, viewer mismatch, and missing record", () => {
       expect(() => assertIngestionAndCitationGrounding({ ...goodIngest, manualUploaded: false })).toThrow(/INGESTION FAILURE/);
       expect(() => assertIngestionAndCitationGrounding({ ...goodIngest, photoUploaded: false, photoPersistedId: null })).toThrow(
@@ -319,6 +344,13 @@ describe("Customer-journey acceptance suite — deliberate failure-injection pro
 
     it("passes on complete sandbox purchase -> change -> cancel -> revocation lifecycle", () => {
       expect(() => assertSubscriptionLifecycle(goodSub)).not.toThrow();
+    });
+
+    it("rejects partial paid access and lingering paid capabilities after cancellation", () => {
+      const badPlant = { ...PLANT_SNAP, entitlements: { ...PLANT_SNAP.entitlements, canAccessWorkspace: false } };
+      expect(() => assertSubscriptionLifecycle({ ...goodSub, afterPlanChange: badPlant })).toThrow(/ENTITLEMENT FAILURE/);
+      const badFree = { ...FREE_SNAP, entitlements: { ...FREE_SNAP.entitlements, canUsePlantAnalytics: true } };
+      expect(() => assertSubscriptionLifecycle({ ...goodSub, afterCancellation: badFree })).toThrow(/REVOCATION FAILURE/);
     });
 
     it("MUTATION: catches non-test-mode checkout, missing paid upgrade, unrevoked access, and non-403 paid API", () => {

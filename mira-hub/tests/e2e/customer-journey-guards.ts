@@ -51,10 +51,16 @@ export interface MandatoryJourneyConfig {
   readonly inboxEmailDomain: string;
   readonly manualPdfPath: string;
   readonly photoPath: string;
+  readonly machineName: string;
+  readonly machineManufacturer: string;
+  readonly machineModel: string;
   readonly expectedManualTitle: string;
   readonly expectedPubNumber: string;
   readonly expectedTitlePages: readonly number[];
   readonly forbiddenTitlePages: readonly number[];
+  readonly troubleshootingQuestion: string;
+  readonly expectedTroubleshootingText: string;
+  readonly expectedTroubleshootingPages: readonly number[];
   readonly googleStorageStatePath: string;
   readonly stripeTestEnabled: boolean;
   readonly proofDir: string;
@@ -219,6 +225,24 @@ export function assertAllowedNetworkUrl(
   throw new Error(`BLOCKED NON-ALLOWLISTED NETWORK TARGET: ${parsed.origin}${parsed.pathname}`);
 }
 
+/** Validate Location before issuing a second request. Keep redirects disabled on both requests. */
+export function resolveStagingAlias(
+  webOrigin: string,
+  aliasPath: string,
+  canonicalPath: string,
+  status: number,
+  location: string | undefined,
+): URL {
+  if (![301, 302, 307, 308].includes(status) || !location) {
+    throw new Error(`${aliasPath} must redirect to its canonical staging URL`);
+  }
+  const target = new URL(location, webOrigin);
+  if (target.href !== new URL(canonicalPath, webOrigin).href) {
+    throw new Error(`${aliasPath} did not redirect to its canonical staging URL`);
+  }
+  return target;
+}
+
 /**
  * Installs a fail-closed network firewall on a Playwright page so ANY request or
  * redirect targeting production or an unapproved host aborts immediately and
@@ -292,6 +316,17 @@ export function requireMandatoryJourneyConfig(env: NodeJS.ProcessEnv = process.e
 
   const expectedManualTitle = (env.JOURNEY_EXPECTED_MANUAL_TITLE ?? "").trim();
   const expectedPubNumber = (env.JOURNEY_EXPECTED_PUB_NUMBER ?? "").trim();
+  const troubleshootingQuestion = (env.JOURNEY_TROUBLESHOOTING_QUESTION ?? "").trim();
+  const expectedTroubleshootingText = (env.JOURNEY_EXPECTED_TROUBLESHOOTING_TEXT ?? "").trim();
+  if (!troubleshootingQuestion) missing.push("JOURNEY_TROUBLESHOOTING_QUESTION (unhinted fixture question)");
+  if (!expectedTroubleshootingText) missing.push("JOURNEY_EXPECTED_TROUBLESHOOTING_TEXT (independently verified answer expectation)");
+  if (!env.JOURNEY_EXPECTED_TROUBLESHOOTING_PAGES?.trim()) missing.push("JOURNEY_EXPECTED_TROUBLESHOOTING_PAGES (verified physical PDF pages)");
+  const machineName = (env.JOURNEY_MACHINE_NAME ?? "").trim();
+  const machineManufacturer = (env.JOURNEY_MACHINE_MANUFACTURER ?? "").trim();
+  const machineModel = (env.JOURNEY_MACHINE_MODEL ?? "").trim();
+  if (!machineName) missing.push("JOURNEY_MACHINE_NAME (the reviewed synthetic equipment fixture name)");
+  if (!machineManufacturer) missing.push("JOURNEY_MACHINE_MANUFACTURER (manufacturer of the reviewed synthetic fixture)");
+  if (!machineModel) missing.push("JOURNEY_MACHINE_MODEL (model shown on the reviewed nameplate fixture)");
   if (!expectedManualTitle) missing.push("JOURNEY_EXPECTED_MANUAL_TITLE (exact printed manual title expected in answer)");
   if (!expectedPubNumber) missing.push("JOURNEY_EXPECTED_PUB_NUMBER (exact publication number expected in answer)");
 
@@ -311,20 +346,32 @@ export function requireMandatoryJourneyConfig(env: NodeJS.ProcessEnv = process.e
     );
   }
 
+  const inbox = new URL(inboxApiUrl);
+  if (inbox.protocol !== "https:" || inbox.username || inbox.password || inbox.hash ||
+      FORBIDDEN_PRODUCTION_HOSTS.has(inbox.hostname.toLowerCase())) {
+    throw new Error("JOURNEY_INBOX_API_URL must be a dedicated HTTPS test mailbox endpoint without embedded credentials or a fragment");
+  }
+
   return {
     webUrl: webOrigin,
     hubUrl: hubOrigin,
     expectWebGitSha,
     expectHubGitSha,
-    inboxApiUrl,
+    inboxApiUrl: inbox.href,
     inboxApiToken,
     inboxEmailDomain,
     manualPdfPath,
     photoPath,
+    machineName,
+    machineManufacturer,
+    machineModel,
     expectedManualTitle,
     expectedPubNumber,
     expectedTitlePages: parsePageList(env.JOURNEY_EXPECTED_TITLE_PAGES, [1, 2]),
     forbiddenTitlePages: parsePageList(env.JOURNEY_FORBIDDEN_TITLE_PAGES, [38]),
+    troubleshootingQuestion,
+    expectedTroubleshootingText,
+    expectedTroubleshootingPages: parsePageList(env.JOURNEY_EXPECTED_TROUBLESHOOTING_PAGES, []),
     googleStorageStatePath,
     stripeTestEnabled,
     proofDir: (env.PROOF_DIR ?? "").trim(),
@@ -433,7 +480,7 @@ export function assertIngestionAndCitationGrounding(ev: IngestionAndCitationEvid
   if (!ev.manualUploaded || ev.manualUploadStatus < 200 || ev.manualUploadStatus >= 300) {
     throw new Error(`INGESTION FAILURE: manual PDF upload failed (uploaded=${ev.manualUploaded}, status=${ev.manualUploadStatus})`);
   }
-  if (!/ready|indexed|chat_ready/i.test(ev.manualIngestState) || ev.sourceCount < 1) {
+  if (!["chat_ready_basic", "chat_ready_enhanced"].includes(ev.manualIngestState) || ev.sourceCount < 1) {
     throw new Error(`INGESTION FAILURE: manual PDF not chat-ready (state=${ev.manualIngestState}, sources=${ev.sourceCount})`);
   }
   if (!ev.photoUploaded || ev.photoUploadStatus < 200 || ev.photoUploadStatus >= 300 || !ev.photoPersistedId) {
@@ -455,10 +502,9 @@ export function assertIngestionAndCitationGrounding(ev: IngestionAndCitationEvid
       throw new Error(`CITATION FAILURE: metadata answer cited forbidden non-title page p.${badPage}`);
     }
   }
-  const citesSupportingPage = ev.citedPages.some((p) => ev.expectedTitlePages.includes(p));
-  if (!citesSupportingPage) {
+  if (!ev.citedPages.every((p) => ev.expectedTitlePages.includes(p))) {
     throw new Error(
-      `CITATION FAILURE: cited pages [${ev.citedPages.join(", ")}] do not include expected supporting page(s) [${ev.expectedTitlePages.join(", ")}]`,
+      `CITATION FAILURE: cited pages [${ev.citedPages.join(", ")}] include unsupported pages outside [${ev.expectedTitlePages.join(", ")}]`,
     );
   }
 
@@ -475,7 +521,8 @@ export function assertIngestionAndCitationGrounding(ev: IngestionAndCitationEvid
     throw new Error("CITATION VIEWER FAILURE: opened cited page text does not contain the supported manual title or publication number");
   }
 
-  if (ev.troubleshootingAnswerText.trim().length < 25 || ev.troubleshootingCitedPages.length === 0) {
+  if (ev.troubleshootingAnswerText.trim().length < 25 || ev.troubleshootingCitedPages.length === 0 ||
+      ev.troubleshootingAnswerText.trim() === ev.answerText.trim()) {
     throw new Error("TROUBLESHOOTING FAILURE: troubleshooting response lacked grounded answer text or page citations");
   }
   if (!ev.equipmentRecordPersisted || !ev.equipmentRecordId) {
@@ -487,41 +534,34 @@ export function assertIngestionAndCitationGrounding(ev: IngestionAndCitationEvid
  * Enforces the complete Stripe sandbox subscription lifecycle:
  * free baseline -> Solo Tech purchase -> Plant Team plan change -> cancellation -> access revocation.
  */
+function hasPlan(snapshot: PlanEntitlementSnapshot, expected: "technician_free" | "solo_tech" | "plant_team"): boolean {
+  const { entitlements } = snapshot;
+  const isPlant = expected === "plant_team";
+  return snapshot.status === "approved" && snapshot.plan === expected && entitlements.tier === expected &&
+    entitlements.canAccessWorkspace === true && entitlements.canUseMiraChat === true &&
+    entitlements.canExportShiftReports === (expected !== "technician_free") &&
+    entitlements.canInviteTeam === isPlant && entitlements.canManageTeam === isPlant &&
+    entitlements.canUseCmmsSync === isPlant && entitlements.canUsePlantAnalytics === isPlant;
+}
+
 export function assertSubscriptionLifecycle(ev: SubscriptionLifecycleEvidence): void {
   if (!ev.checkoutUsedTestMode || /cs_live_|pk_live_|sk_live_/i.test(ev.checkoutSessionUrl)) {
     throw new Error("BILLING SAFETY FAILURE: checkout was not verified as Stripe TEST MODE");
   }
-  if (
-    ev.initialFree.entitlements.tier !== "technician_free" ||
-    ev.initialFree.entitlements.canExportShiftReports ||
-    ev.initialFree.entitlements.canInviteTeam
-  ) {
-    throw new Error(`ENTITLEMENT FAILURE: initial free account did not match technician_free baseline (${JSON.stringify(ev.initialFree)})`);
+  if (!hasPlan(ev.initialFree, "technician_free")) {
+    throw new Error("ENTITLEMENT FAILURE: initial free account did not match technician_free baseline");
   }
-  if (
-    ev.afterSoloPurchase.entitlements.tier !== "solo_tech" ||
-    !ev.afterSoloPurchase.entitlements.canExportShiftReports ||
-    ev.afterSoloPurchase.entitlements.canInviteTeam
-  ) {
-    throw new Error(`ENTITLEMENT FAILURE: Solo Tech purchase did not activate solo_tech entitlements (${JSON.stringify(ev.afterSoloPurchase)})`);
+  if (!hasPlan(ev.afterSoloPurchase, "solo_tech")) {
+    throw new Error("ENTITLEMENT FAILURE: Solo Tech purchase did not activate solo_tech entitlements");
   }
   if (!ev.portalOpened || !/^https:\/\/(?:[a-z0-9-]+\.)?billing\.stripe\.com\//i.test(ev.portalUrl)) {
-    throw new Error(`BILLING PORTAL FAILURE: expected billing.stripe.com portal session (opened=${ev.portalOpened}, url=${ev.portalUrl})`);
+    throw new Error("BILLING PORTAL FAILURE: expected billing.stripe.com portal session");
   }
-  if (
-    ev.afterPlanChange.entitlements.tier !== "plant_team" ||
-    !ev.afterPlanChange.entitlements.canInviteTeam ||
-    !ev.afterPlanChange.entitlements.canUseCmmsSync
-  ) {
-    throw new Error(`ENTITLEMENT FAILURE: subscription change to Plant Team did not activate team entitlements (${JSON.stringify(ev.afterPlanChange)})`);
+  if (!hasPlan(ev.afterPlanChange, "plant_team")) {
+    throw new Error("ENTITLEMENT FAILURE: subscription change to Plant Team did not activate team entitlements");
   }
-  if (
-    ev.afterCancellation.entitlements.tier === "solo_tech" ||
-    ev.afterCancellation.entitlements.tier === "plant_team" ||
-    ev.afterCancellation.entitlements.canInviteTeam ||
-    ev.afterCancellation.entitlements.canExportShiftReports
-  ) {
-    throw new Error(`REVOCATION FAILURE: cancelled subscription still retained paid entitlements (${JSON.stringify(ev.afterCancellation)})`);
+  if (!hasPlan(ev.afterCancellation, "technician_free")) {
+    throw new Error("REVOCATION FAILURE: cancelled subscription did not restore exactly the free technician entitlements");
   }
   if (ev.paidOnlyEndpointStatusAfterCancel !== 403) {
     throw new Error(

@@ -23,39 +23,24 @@ const ARTIFACT_OUT = process.env.PROOF_DIR
   ? path.join(process.env.PROOF_DIR, "playwright-artifacts")
   : "test-results/customer-journey";
 
-const BROWSERS_PATH = process.env.PLAYWRIGHT_BROWSERS_PATH ?? "/opt/ms-playwright";
-const HAS_MATCHING_FFMPEG = (() => {
-  try {
-    const corePkg = path.join(process.cwd(), "node_modules", "playwright-core", "browsers.json");
-    if (!fs.existsSync(corePkg)) return false;
-    const json = JSON.parse(fs.readFileSync(corePkg, "utf8")) as {
-      browsers?: Array<{ name?: string; revision?: string }>;
-    };
-    const rev = json.browsers?.find((b) => b.name === "ffmpeg")?.revision;
-    return Boolean(rev && fs.existsSync(path.join(BROWSERS_PATH, `ffmpeg-${rev}`, "ffmpeg-linux")));
-  } catch {
-    return false;
-  }
-})();
-
-const VIDEO_MODE =
-  process.env.REQUIRE_VIDEO === "1" || HAS_MATCHING_FFMPEG ? "on" : "off";
-
 export default defineConfig({
   testMatch: ["**/customer-journey-acceptance.spec.ts"],
   fullyParallel: false,
   retries: 0,
   workers: 1,
-  timeout: 180_000,
+  timeout: 600_000,
   outputDir: ARTIFACT_OUT,
-  reporter: JSON_OUT ? [["list"], ["json", { outputFile: JSON_OUT }]] : [["list"]],
+  preserveOutput: "never",
+  reporter: [["./tests/e2e/customer-journey-reporter.ts", { outputFile: JSON_OUT }]],
   use: {
-    screenshot: "on",
-    video: VIDEO_MODE,
+    screenshot: "off",
+    video: "off",
     trace: "off",
+    serviceWorkers: "block",
     launchOptions: {
       ...(CHROME_PATH ? { executablePath: CHROME_PATH } : {}),
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      args: ["--no-sandbox", "--disable-dev-shm-usage",
+        "--host-resolver-rules=MAP factorylm.com ~NOTFOUND, MAP www.factorylm.com ~NOTFOUND, MAP app.factorylm.com ~NOTFOUND, MAP cmms.factorylm.com ~NOTFOUND"],
     },
   },
   projects: [
