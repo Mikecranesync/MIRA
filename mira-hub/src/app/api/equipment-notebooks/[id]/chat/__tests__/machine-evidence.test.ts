@@ -19,6 +19,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import type { ManualChunk } from "@/lib/manual-rag";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -101,6 +102,9 @@ function providerStream(text: string) {
     },
   });
 }
+function providerResponds(text: string) {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream(text), { status: 200 })));
+}
 function req(body: unknown) {
   return new NextRequest("http://test/api/equipment-notebooks/x/chat", {
     method: "POST",
@@ -138,7 +142,19 @@ function sentSystemPrompt(): string {
   return body.messages[0].content as string;
 }
 
-const CHUNK = { docId: DOC_A, title: "GS10 manual", sourceUrl: "u", sourcePage: 4, content: "CE10 comm fault." };
+const MANUAL_PASSAGE = "A CE10 fault indicates a communication timeout.";
+const DOCUMENT_ANSWER = "A CE10 fault indicates a communication timeout [1].";
+const MACHINE_ANSWER = "The photo-eye signal activated, then the recorded conveyor fault alarm became active.";
+const CHUNK: ManualChunk = {
+  docId: DOC_A,
+  title: "GS10 manual",
+  manufacturer: "Automation Direct",
+  modelNumber: "GS10",
+  sourceUrl: "https://example.invalid/gs10.pdf",
+  sourcePage: 4,
+  content: MANUAL_PASSAGE,
+  rank: 0.4,
+};
 
 const KG_HIT: Handler = [/FROM kg_entities/, { rows: [{ uns_path: UNS }] }];
 const EVENTS: Handler = [
@@ -187,7 +203,7 @@ beforeEach(() => {
   nbMock.resolveBoundAsset.mockResolvedValue({ state: "resolved", entityId: ASSET, name: "Conveyor 1", unsPath: UNS, selectedVia: "qr_scan", confirmedAt: "2026-08-27T23:00:00.000Z" });
   nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "n1" });
   ragMock.retrieveNodeChunks.mockResolvedValue([CHUNK]);
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream("The photo eye went ON, then the drive faulted [1]."), { status: 200 })));
+  providerResponds(DOCUMENT_ANSWER);
 });
 
 describe("grounded turn + machineEvidence (stale signals)", () => {
@@ -245,7 +261,9 @@ describe("grounded turn + machineEvidence (stale signals)", () => {
     });
     const sources = fr.find((f) => f.kind === "sources")!;
     expect(sources.sourceSnapshot).toEqual([DOC_A]);
-    expect((sources.citations as { docId?: string; kind?: string }[]).every((c) => c.docId === DOC_A && !c.kind)).toBe(true);
+    expect(sources.citations).toEqual([expect.objectContaining({ docId: DOC_A, page: 4, quote: MANUAL_PASSAGE })]);
+    expect((sources.citations as { kind?: string }[])[0]).not.toHaveProperty("kind");
+    expect(fr.find((f) => f.kind === "status")!.status).toBe("answered");
     // frame order is unchanged: sources → evidence → status
     const kinds = fr.map((f) => f.kind).filter((k) => k !== "content");
     expect(kinds.indexOf("sources")).toBeLessThan(kinds.indexOf("evidence"));
@@ -255,6 +273,19 @@ describe("grounded turn + machineEvidence (stale signals)", () => {
     expect(persisted.basis).toBe("machine_history");
     expect(persisted.evidence.at(-1)).toEqual(evidence.machineEvidence);
     expect(persisted.evidence.filter((e) => (e as { docId?: string }).docId === DOC_A)).toHaveLength(1);
+  });
+
+  it("credits only the recorded history when a retrieved manual did not support the replay answer", async () => {
+    providerResponds(MACHINE_ANSWER);
+    const fr = await frames(await POST(req({ message: "what happened?", sourceDocIds: [DOC_A], machineEvidence: ME }), params));
+    expect(fr.filter((f) => f.kind === "content").map((f) => f.content).join("")).toContain(MACHINE_ANSWER);
+    expect(fr.find((f) => f.kind === "status")!.status).toBe("answered");
+    expect(fr.find((f) => f.kind === "sources")!.citations).toEqual([]);
+    expect(fr.find((f) => f.kind === "evidence")).toMatchObject({
+      basis: "machine_history",
+      label: "Grounded in recorded machine history — not live.",
+    });
+    expect(persistedTurn<{ basis: string }>().basis).toBe("machine_history");
   });
 
   it("the server re-fetches the window itself with SELECT-only, tenant-bound SQL", async () => {
@@ -289,6 +320,7 @@ describe("basis follows the EXISTING freshness model", () => {
   });
 
   it("general mode + machine evidence: still no [n] citations, basis from the machine, entry persisted", async () => {
+    providerResponds(`${MACHINE_ANSWER.slice(0, -1)} [1].`);
     nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     dbMock.handlers = [KG_HIT, EVENTS, DIFFS, STALE];
@@ -369,6 +401,7 @@ describe("honest degradation", () => {
 // refusal -- these tests pin the exact line between the two.
 describe("Gate G -- a non-empty machine window is grounding (BLOCKER-1)", () => {
   it("sourced notebook + zero chunks + NON-EMPTY window: answered from the machine, provider called, MACHINE section present", async () => {
+    providerResponds(MACHINE_ANSWER);
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     dbMock.handlers = [KG_HIT, EVENTS, DIFFS, STALE];
     const res = await POST(req({ message: "what happened around the fault?", sourceDocIds: [DOC_A], machineEvidence: ME }), params);
@@ -431,6 +464,7 @@ describe("approved-context gate — machine evidence only (D3)", () => {
   // true) every stale replay refused 412. A window the SERVER re-fetched from
   // its own tenant-scoped tables IS approved context.
   it("stale NON-EMPTY window + no approved sources: answered, NOT 412 (the server-fetched window is approved context)", async () => {
+    providerResponds(MACHINE_ANSWER);
     nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     dbMock.handlers = [KG_HIT, EVENTS, DIFFS, STALE];
@@ -442,6 +476,7 @@ describe("approved-context gate — machine evidence only (D3)", () => {
   });
 
   it("sourced notebook + zero chunks + stale NON-EMPTY window: answered under enforcement (BLOCKER-1 + BLOCKER-2 together)", async () => {
+    providerResponds(MACHINE_ANSWER);
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     dbMock.handlers = [KG_HIT, EVENTS, DIFFS, STALE];
     const res = await POST(req({ message: "what happened around the fault?", sourceDocIds: [DOC_A], machineEvidence: ME }), params);
@@ -486,6 +521,7 @@ describe("approved-context gate — machine evidence only (D3)", () => {
   });
 
   it("fresh live signals alone satisfy the gate (mirrors approvedLiveSignalCount)", async () => {
+    providerResponds(MACHINE_ANSWER);
     nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     dbMock.handlers = [KG_HIT, EVENTS, DIFFS, FRESH];
@@ -494,6 +530,7 @@ describe("approved-context gate — machine evidence only (D3)", () => {
   });
 
   it("document-only turns never reach the gate: enforcement on, no machineEvidence, general mode still answers", async () => {
+    providerResponds("A variable frequency drive controls motor speed by adjusting the frequency of its output.");
     nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
     ragMock.retrieveNodeChunks.mockResolvedValue([]);
     // A conceptual question: #4068 declines a machine-specific one ("drive
@@ -562,7 +599,8 @@ describe("visualEvidence — the server verifies the link and re-derives the ent
     expect(evidence.visualEvidence).toEqual({ kind: "visual_observation", fileId: FILE, capturedAt: CAPTURED, provenance: "phone_photo" });
     const sources = fr.find((f) => f.kind === "sources")!;
     expect(sources.sourceSnapshot).toEqual([DOC_A]);
-    expect((sources.citations as { kind?: string }[]).every((c) => !c.kind)).toBe(true);
+    expect(sources.citations).toEqual([expect.objectContaining({ docId: DOC_A, page: 4, quote: MANUAL_PASSAGE })]);
+    expect((sources.citations as { kind?: string }[])[0]).not.toHaveProperty("kind");
     const persisted = persistedTurn<{ basis: string; evidence: unknown[] }>();
     expect(persisted.basis).toBe("oem_documentation");
     expect(persisted.evidence.at(-1)).toEqual(evidence.visualEvidence);

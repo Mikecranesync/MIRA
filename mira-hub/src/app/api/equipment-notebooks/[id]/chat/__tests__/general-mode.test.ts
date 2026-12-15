@@ -16,6 +16,7 @@
  */
 import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import { NextRequest } from "next/server";
+import type { ManualChunk } from "@/lib/manual-rag";
 
 const TENANT = "11111111-1111-4111-8111-111111111111";
 const NB = "22222222-2222-4222-8222-222222222222";
@@ -211,13 +212,27 @@ describe("basis persistence (084 / #3387) — the badge must survive reload", ()
 
   it("persists oem_documentation on a served grounded turn — exactly what the frame streamed", async () => {
     nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: ["d1"], nodeId: "n1" });
-    ragMock.retrieveNodeChunks.mockResolvedValue([
-      { docId: "d1", filename: "PF525.pdf", page: 87, content: "Fault F004 is DC bus undervoltage." },
-    ]);
+    const passage = "Fault F004 is DC bus undervoltage.";
+    const chunk: ManualChunk = {
+      docId: "d1",
+      title: "PF525.pdf",
+      manufacturer: "Allen-Bradley",
+      modelNumber: "PowerFlex 525",
+      sourceUrl: "https://example.invalid/pf525.pdf",
+      sourcePage: 87,
+      content: passage,
+      rank: 0.4,
+    };
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk]);
     // The documentation badge is earned by a shipped citation (2026-09-22: a
     // grounded answer that cites nothing must not imply the manual backed it).
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream("F004 is DC bus undervoltage [1]."), { status: 200 })));
-    await (await POST(req({ message: "what is F004" }), params)).text();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream("Fault F004 is DC bus undervoltage [1]."), { status: 200 })));
+    const out = await frames(await POST(req({ message: "what is F004" }), params));
+    expect(out.find((f) => f.kind === "status")!.status).toBe("answered");
+    expect(out.find((f) => f.kind === "evidence")!.basis).toBe("oem_documentation");
+    expect(out.find((f) => f.kind === "sources")!.citations).toEqual([
+      expect.objectContaining({ docId: "d1", page: 87, quote: passage }),
+    ]);
     expect(nbMock.recordTurn).toHaveBeenCalledWith(
       expect.any(String),
       NB,

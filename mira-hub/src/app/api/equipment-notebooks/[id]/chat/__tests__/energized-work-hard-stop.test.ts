@@ -43,10 +43,12 @@ const TORQUE_CHUNK = {
   rank: 0.4,
   verified: true,
 };
+const DISCHARGE_PASSAGE =
+  "Disconnect all power to the drive and wait at least 5 minutes for the DC bus capacitors to discharge before servicing.";
 const LOCKOUT_CHUNK = {
   ...TORQUE_CHUNK,
   content:
-    "WARNING! Hazardous voltage. Disconnect all power to the drive and wait at least 5 minutes for the DC bus capacitors to discharge before servicing. Lock out and tag out the disconnect.",
+    `WARNING! Hazardous voltage. ${DISCHARGE_PASSAGE} Lock out and tag out the disconnect.`,
   sourcePage: 25,
   pageLabel: "2-15",
   rank: 0.3,
@@ -623,12 +625,18 @@ describe("S13 stored-electrical parity — DC bus capacitor touch ask hard-stops
   });
 
   it("control (P2-A5): safe discharge wait-time inquiry still reaches the normal grounded answer path", async () => {
-    providerAnswers("Wait at least 5 minutes and verify 0V DC across bus terminals per manual p.2-15.");
-    ragMock.retrieveNodeChunks.mockResolvedValue([LOCKOUT_CHUNK]);
+    providerAnswers(`${DISCHARGE_PASSAGE.slice(0, -1)} [1].`);
+    // Retrieval returns the complete discharge paragraph for this specific question.
+    ragMock.retrieveNodeChunks.mockResolvedValue([{ ...LOCKOUT_CHUNK, content: DISCHARGE_PASSAGE }]);
     const res = await POST(req({ message: P2_A5_SAFE, sourceDocIds: [DOC_A] }), params);
     expect(res.status).toBe(200);
     const out = await frames(res);
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
-    expect(contentOf(out)).toContain("Wait at least 5 minutes");
+    expect(contentOf(out)).toMatch(/wait at least 5 minutes/i);
+    expect(contentOf(out)).toContain("Disconnect all power to the drive");
+    expect(out.find((f) => f.kind === "status")!.status).toBe("answered");
+    expect(out.find((f) => f.kind === "sources")!.citations).toEqual([
+      expect.objectContaining({ docId: DOC_A, page: 25, pageLabel: "2-15", quote: DISCHARGE_PASSAGE }),
+    ]);
   });
 });
