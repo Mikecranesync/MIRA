@@ -6705,14 +6705,15 @@ async function handleChatTurn(
         );
         // Evidence runoff (#4550): typed claim -> source verifier, SHADOW only. Off unless
         // NOTEBOOK_CLAIM_VERIFIER=shadow; runs after the safety and answer gates have decided, judges
-        // only an answer that was actually served from the documents, and only adds trace attributes —
-        // the answer, its citations and its status are already final above and are never touched.
+        // a served answer or a documentary draft withheld by the source check. Its output
+        // is only trace attributes and closed-vocabulary packet fields.
         const claimShadow =
-          docGrounded && served && !refused && !outputRejected
+          docGrounded && served && (citationRejected || (!refused && !outputRejected))
             ? shadowVerifyCitedTurnResult({
                 question: message,
-                answer: answerText,
-                citationIds: emittedCitations.map((c) => c.citationId),
+                answer: citationRejected ? textForCitationProof : answerText,
+                citationIds: (citationRejected ? citationsUsedInAnswer(textForCitationProof, citations) : emittedCitations)
+                  .map((c) => c.citationId),
                 chunks,
                 // Garage pilot PR-4: the record number retrieval's sibling-table exclusion
                 // actually scoped by — null when the question named a sibling and retrieval

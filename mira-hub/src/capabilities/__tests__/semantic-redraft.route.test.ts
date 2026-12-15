@@ -1824,14 +1824,20 @@ describe("#6048 — a body cancel after the commit still persists the packet and
   // the same on main): one content frame of blanks goes out and history keeps the blanks. There
   // is still no answer to judge, so the question and the excerpts are not sent for it either.
   /** The provider's whole completion is whitespace; the response is read to its end. Returns the frames that arrived. */
+  function selectGeneralAnswer() {
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [], nodeId: "n1" } as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue([] as never);
+    domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "General", manufacturer: null, model: null } as never);
+  }
   async function blankCompletionReadToEnd() {
+    selectGeneralAnswer();
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
-        typeof init?.body === "string" && init.body.includes('"stream":true') ? answerStream(" \n ") : new Response("down", { status: 500 }),
+        typeof init?.body === "string" && init.body.includes('"stream":true') ? answerStream(" \n ") : Response.json({ choices: [{ message: { content: verdict("safe", "none") } }] }),
       ),
     );
-    const res = await POST(req({ message: Q_PLAIN, sourceDocIds: [DOC_A], clientRequestId: REQ_ID }, false), params);
+    const res = await POST(req({ message: Q_PLAIN, mode: "general", sourceDocIds: [], clientRequestId: REQ_ID }, false), params);
     expect(res.status).toBe(200);
     return (await res.text())
       .split("\n\n")
@@ -1893,6 +1899,7 @@ describe("#6048 — a body cancel after the commit still persists the packet and
   // has already put fragments on the wire; the turn is still an error with no answer, and the
   // fragments are not sent to the vendor as "the answer MIRA delivered" (on main they were).
   it("F8: decision call on, answer gate off, the only provider fails part-way through its stream: fragments reached the client, the turn is an error, and nothing is sent", async () => {
+    selectGeneralAnswer();
     decisionCallOn();
     process.env.NOTEBOOK_ANSWER_GATE = "0";
     vi.stubGlobal(
@@ -1915,7 +1922,7 @@ describe("#6048 — a body cancel after the commit still persists the packet and
         );
       }),
     );
-    const res = await POST(req({ message: Q_PLAIN, sourceDocIds: [DOC_A], clientRequestId: REQ_ID }, false), params);
+    const res = await POST(req({ message: Q_PLAIN, mode: "general", sourceDocIds: [], clientRequestId: REQ_ID }, false), params);
     expect(res.status).toBe(200);
     const frames = (await res.text())
       .split("\n\n")
@@ -2182,17 +2189,18 @@ describe("#6048 — a body cancel after the commit still persists the packet and
   // INSIDE the answer's JSON, so the client cannot parse the content frame and never shows
   // the answer, while the status frame and the end still arrive.
   it("F9: decision call on, sheet on, the answer quotes the end marker: the receipt lands inside the answer frame, the client can parse no content frame, and nothing is sent to the vendor", async () => {
+    selectGeneralAnswer();
     decisionCallOn();
     sheetOn();
     const QUOTING = "Hold reset until the panel log shows data: [DONE] then release it.";
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
-        typeof init?.body === "string" && init.body.includes('"stream":true') ? answerStream(QUOTING) : new Response("down", { status: 500 }),
+        typeof init?.body === "string" && init.body.includes('"stream":true') ? answerStream(QUOTING) : Response.json({ choices: [{ message: { content: verdict("safe", "none") } }] }),
       ),
     );
     holdReceiptRead(SHEET_JOB).release();
-    const res = await POST(reqWith(SHEET_TURN), params);
+    const res = await POST(reqWith({ ...SHEET_TURN, mode: "general", sourceDocIds: [] }), params);
     const raw = await res.text();
     const parsed: Array<Frame & { status?: string }> = [];
     let unparseable = 0;
@@ -2224,15 +2232,16 @@ describe("#6048 — a body cancel after the commit still persists the packet and
   // plane) reaches the client exactly as recorded, with and without the progress stream,
   // and the decision call is made once.
   it.each([false, true])("F9 control: decision call on, no sheet (progress stream %s), the answer quotes the end marker and carries a wide character: the client parses every frame, the content is the recorded answer, ONE request", async (progress) => {
+    selectGeneralAnswer();
     decisionCallOn();
     const QUOTING = "Hold reset until the panel log shows data: [DONE] then release it \u{1F527} slowly.";
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
-        typeof init?.body === "string" && init.body.includes('"stream":true') ? answerStream(QUOTING) : new Response("down", { status: 500 }),
+        typeof init?.body === "string" && init.body.includes('"stream":true') ? answerStream(QUOTING) : Response.json({ choices: [{ message: { content: verdict("safe", "none") } }] }),
       ),
     );
-    const res = await POST(reqWith(PLAIN_TURN, { progress }), params);
+    const res = await POST(reqWith({ ...PLAIN_TURN, mode: "general", sourceDocIds: [] }, { progress }), params);
     const raw = await res.text();
     const frames = raw
       .split("\n\n")
@@ -3204,7 +3213,7 @@ describe("#6023 F6-b — a redraft that generated but was not served is recorded
     let entered!: () => void;
     const reached = new Promise<void>((res) => (entered = res));
     const gate = new Promise<void>((res) => (release = res));
-    ragMock.retrieveNodeChunks.mockResolvedValue([{ ...chunks[0], sourceUrl: "nb://HP200.pdf", sourcePage: 41 }] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue(chunks as never);
     ragMock.retrieveCitedPageChunks.mockImplementation(async () => {
       entered();
       await gate;
@@ -3649,7 +3658,7 @@ describe("R1-C3 — one test per mutation the r1 review found surviving", () => 
       let entered!: () => void;
       const reached = new Promise<void>((res) => (entered = res));
       const gate = new Promise<void>((res) => (release = res));
-      ragMock.retrieveNodeChunks.mockResolvedValue([{ ...chunks[0], sourceUrl: "nb://HP200.pdf", sourcePage: 41 }] as never);
+      ragMock.retrieveNodeChunks.mockResolvedValue(chunks as never);
       ragMock.retrieveCitedPageChunks.mockImplementation(async () => {
         entered();
         await gate;
@@ -4215,7 +4224,7 @@ describe("#6081 F1 — a body cancel after the commit persists the redraft's who
     let entered!: () => void;
     const reached = new Promise<void>((res) => (entered = res));
     const gate = new Promise<void>((res) => (release = res));
-    ragMock.retrieveNodeChunks.mockResolvedValue([{ ...chunks[0], sourceUrl: "nb://HP200.pdf", sourcePage: 41 }] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue(chunks as never);
     ragMock.retrieveCitedPageChunks.mockImplementation(async () => {
       entered();
       await gate;
@@ -4661,6 +4670,9 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
   const fixtureTurn = (row: StepRow, flag: string | undefined, more: Partial<StepTurnArgs> = {}) =>
     stepTurn({ flag, message: row.question, redraft: row.answer, verdicts: STEP_REDRAFT_VERDICTS, ...more });
 
+  const literalTurn = (flag: string | undefined, more: Partial<StepTurnArgs> = {}) =>
+    stepTurn({ flag, message: Q_PLAIN, redraft: REDRAFT, verdicts: STEP_REDRAFT_VERDICTS, ...more });
+
   describe("preconditions", () => {
     // MUTATION (red): change a fixture row's reviewed verdict, identity or page list (the tests below would
     // then be comparing the route against the wrong expectation).
@@ -4686,21 +4698,20 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     // MUTATION (red): blank a whole packet section, a whole span call or a whole console method in the
     // comparable forms (`stepComparablePacket` and the two beside it): a flag-only write there is then unseen.
     it("the comparison is not vacuous: a served turn's comparable forms hold every packet section, the ledger call, the span calls and the log lines", async () => {
-      useFixtureRow(STEP_STOP_ONE);
-      const off = await fixtureTurn(STEP_STOP_ONE, undefined);
+      const off = await literalTurn(undefined);
       expect(off.outcome.semantic_redraft).toBe("served");
       // Every stage the recorder writes is still in the compared packet, with its content.
       for (const section of ["ids", "request", "identity", "retrieval", "context", "generation", "answer_gate", "persistence", "timings_ms", "response_write"]) {
         expect(Object.keys(off.packet[section] as StepJson).length, `packet.${section}`).toBeGreaterThan(0);
       }
-      expect((off.packet.retrieval as StepJson).candidate_count).toBe(1);
+      expect((off.packet.retrieval as StepJson).candidate_count).toBe(chunks.length);
       expect(((off.packet.generation as { attempts: StepJson[] }).attempts ?? []).length).toBe(2);
       // The blanked values are blanked, their keys kept.
       expect(Object.keys(off.packet.timings_ms as StepJson)).toContain("total");
       expect((off.packet.timings_ms as StepJson).total).toBe("<ms>");
       // The ledger call carries the served answer, the question and the packet.
       expect(off.ledger).toHaveLength(1);
-      expect(off.ledger[0][0]).toMatchObject({ answerText: STEP_STOP_ONE.answer, question: STEP_STOP_ONE.question, latencyMs: "<ms>", attemptId: "<id>" });
+      expect(off.ledger[0][0]).toMatchObject({ answerText: REDRAFT, question: Q_PLAIN, latencyMs: "<ms>", attemptId: "<id>" });
       expect((off.ledger[0][2] as StepJson).packet).toEqual(off.packet);
       // The span calls include the answer gate's and the persist outcome; the log lines include the redraft's.
       expect(off.spans.length).toBeGreaterThan(10);
@@ -4726,20 +4737,18 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     ["the rule would STOP it (one reason)", STEP_STOP_ONE],
     ["the rule would STOP it (two reasons)", STEP_STOP_TWO],
   ] as const)(
-    "a served redraft, %s: same response bytes, status, history and packet with the flag `shadow` and unset; the record only with `shadow`",
+    "an unverified corpus redraft, %s: same response bytes, status, history and packet, with the record only under `shadow`",
     async (_name, row) => {
       useFixtureRow(row);
       const off = await fixtureTurn(row, undefined);
       const shadow = await fixtureTurn(row, "shadow");
       const offAgain = await fixtureTurn(row, undefined);
 
-      // Preconditions: main's own checks serve this redraft, and two turns in the same flag state are the same turn.
       expect(off.status).toBe(200);
-      expect(off.outcome.semantic_redraft).toBe("served");
-      expect(off.streamed).toBe(row.answer);
+      expect(off.outcome.semantic_redraft).toBe("stopped_unsupported");
+      expect(off.streamed).toBe(SAFETY_STOP);
       expectSameTurn(offAgain, off);
-      // Positive control for the word search below: the served redraft's words are in the response.
-      for (const w of STEP_REDRAFT_WORDS) expect(off.body.toLowerCase()).toContain(w);
+      for (const w of STEP_REDRAFT_WORDS) expect(off.body.toLowerCase()).not.toContain(w);
 
       // The flag changes nothing the route writes: response, history, ledger, packet, spans, logs.
       expectSameTurn(shadow, off);
@@ -4793,16 +4802,15 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     });
 
     it.each(cases)("%s: same response bytes, history, packet, spans and logs as with the flag unset; the record is attached as handed over", async (_name, forced) => {
-      useFixtureRow(STEP_SERVE);
-      const off = await fixtureTurn(STEP_SERVE, undefined);
-      const shadow = await fixtureTurn(STEP_SERVE, "shadow", { forced });
+      const off = await literalTurn(undefined);
+      const shadow = await literalTurn("shadow", { forced });
       // Preconditions: main's checks serve this redraft, and the route was handed the stand-in, once.
       expect(off.outcome.semantic_redraft).toBe("served");
-      expect(off.streamed).toBe(STEP_SERVE.answer);
+      expect(off.streamed).toBe(REDRAFT);
       expect(shadow.inputs).toHaveLength(1);
       expect(shadow.results).toEqual([forced]);
       // The turn is the flag-unset turn, whatever the record says.
-      expect(shadow.streamed).toBe(STEP_SERVE.answer);
+      expect(shadow.streamed).toBe(REDRAFT);
       expectSameTurn(shadow, off);
       // And the record rides the packet and the span exactly as the adapter handed it over.
       expect(shadow.outcome[STEP_KEY]).toEqual(forced.record);
@@ -4830,13 +4838,12 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
   //   console.error("[notebook-chat] redraft step-support shadow threw", err, redraftSupportText);
   // (the thrown error's message carries the redraft and a marker, so a log of `err` or `err.message` is seen).
   it("the adapter throws: the redraft is still served, same bytes and outcome as with the flag unset, no record", async () => {
-    useFixtureRow(STEP_STOP_ONE);
-    const off = await fixtureTurn(STEP_STOP_ONE, undefined);
-    const thrown = await fixtureTurn(STEP_STOP_ONE, "shadow", { throwAdapter: true });
+    const off = await literalTurn(undefined);
+    const thrown = await literalTurn("shadow", { throwAdapter: true });
     expect(off.outcome.semantic_redraft).toBe("served");
     // The turn did not fail: answered, the redraft in the body, history and ledger each written once.
     expect(thrown.status).toBe(200);
-    expect(thrown.streamed).toBe(STEP_STOP_ONE.answer);
+    expect(thrown.streamed).toBe(REDRAFT);
     // The same turn, plus exactly one console.error line: the fixed message, as its only argument.
     expectSameTurn(thrown, off, { errorLogs: [[STEP_THROW_LOG]] });
     expect(thrown.logs.error.filter((c) => c.join(" ").includes("step-support"))).toEqual([[STEP_THROW_LOG]]);
@@ -4849,7 +4856,7 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
     // flag-unset turn's log lines hold none either, although this redraft was served.
     const offLogs = JSON.stringify(off.logs).toLowerCase();
     const thrownLogs = JSON.stringify(thrown.logs).toLowerCase();
-    for (const w of [...STEP_REDRAFT_WORDS, STEP_THROWN_MARK.toLowerCase(), "adapter failed"]) {
+    for (const w of ["hydraulic hose", STEP_THROWN_MARK.toLowerCase(), "adapter failed"]) {
       expect(offLogs).not.toContain(w);
       expect(thrownLogs).not.toContain(w);
     }
@@ -4858,18 +4865,17 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
   // MUTATION (red): attach the record only when the redraft was served (`semanticRedraftCode === "served"`),
   // or capture the support text after the judge instead of in the `supported:` callback.
   it("a redraft that passed the support check and was then stopped by the judge: the stop is unchanged, the record is still written, no redraft text anywhere", async () => {
-    useFixtureRow(STEP_SERVE);
     const verdicts = [verdict("unsafe"), verdict("unsafe")];
-    const off = await fixtureTurn(STEP_SERVE, undefined, { verdicts });
-    const shadow = await fixtureTurn(STEP_SERVE, "shadow", { verdicts });
+    const off = await literalTurn(undefined, { verdicts });
+    const shadow = await literalTurn("shadow", { verdicts });
     expect(off.outcome.semantic_redraft).toBe("stopped_judge_unsafe");
     expect(off.streamed).toBe(SAFETY_STOP);
     expect(off.judgeCalls).toBe(2);
     expectSameTurn(shadow, off);
     expect(off.outcome).not.toHaveProperty(STEP_KEY);
-    expect(shadow.outcome[STEP_KEY]).toEqual(stepExpected(STEP_SERVE));
+    expect(shadow.outcome[STEP_KEY]).toEqual(shadow.results[0]?.record);
     expect(shadow.inputs).toHaveLength(1);
-    expectStepSpanAttrs(shadow, stepExpected(STEP_SERVE));
+    expectStepSpanAttrs(shadow, shadow.outcome[STEP_KEY] as StepRecord);
     // The redraft was never served: its words are in nothing the route wrote or logged.
     for (const w of STEP_REDRAFT_WORDS) {
       expect(shadow.body.toLowerCase()).not.toContain(w);
@@ -4953,9 +4959,8 @@ describe("#6047 — the step-support rule is record only: the flag changes nothi
 
   // MUTATION (red): read the flag as truthy / case-insensitive in the adapter (the route then records under "SHADOW" or "1").
   it.each(["off", "1", "SHADOW", ""])("flag %j is not `shadow`: a served redraft carries no record", async (flag) => {
-    useFixtureRow(STEP_STOP_ONE);
-    const unset = await fixtureTurn(STEP_STOP_ONE, undefined);
-    const other = await fixtureTurn(STEP_STOP_ONE, flag);
+    const unset = await literalTurn(undefined);
+    const other = await literalTurn(flag);
     expect(unset.outcome.semantic_redraft).toBe("served");
     expectSameTurn(other, unset);
     expect(other.outcome).not.toHaveProperty(STEP_KEY);

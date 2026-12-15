@@ -106,7 +106,7 @@ function providerStream(text: string, usage?: Record<string, unknown>): Response
 }
 
 const groundedChunks = [
-  { docId: DOC_A, filename: "PF525.pdf", page: 87, content: "Fault F004 indicates DC bus undervoltage." },
+  { docId: DOC_A, title: "PF525.pdf", sourceUrl: "nb://PF525.pdf", sourcePage: 87, content: "Fault F004 indicates DC bus undervoltage." },
 ];
 
 const ENV = { ...process.env };
@@ -133,7 +133,7 @@ afterEach(async () => {
 describe("flag OFF — production path unchanged (rollback behaviour)", () => {
   it("uses the LEGACY cascade and emits NO usage frame", async () => {
     delete process.env.MIRA_CANONICAL_SEAM;
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("DC bus undervoltage [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Fault F004 indicates DC bus undervoltage [1].")));
 
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
     const f = await frames(res);
@@ -147,10 +147,14 @@ describe("flag OFF — production path unchanged (rollback behaviour)", () => {
 
   it("still streams content and status in the original order", async () => {
     delete process.env.MIRA_CANONICAL_SEAM;
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("answer [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Fault F004 indicates DC bus undervoltage [1].")));
     const f = await frames(await POST(chatReq({ message: "q", sourceDocIds: [DOC_A] }), params));
-    expect(f.some((x) => x.kind === "content")).toBe(true);
-    expect(f.at(-1)?.kind).toBe("status");
+    const contentAt = f.findIndex((x) => x.kind === "content");
+    const statusAt = f.findIndex((x) => x.kind === "status");
+    expect(contentAt).toBeGreaterThanOrEqual(0);
+    expect(statusAt).toBeGreaterThan(contentAt);
+    expect(f.filter((x) => x.kind === "status")).toEqual([expect.objectContaining({ status: "answered" })]);
+    expect(f.slice(statusAt + 1).every((x) => x.kind === "followups")).toBe(true);
   });
 });
 
@@ -214,7 +218,7 @@ describe("flag ON — canonical seam", () => {
   });
 
   it("preserves grounded retrieval, citations and history on the seam path", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("DC bus undervoltage [1]", { prompt_tokens: 10, completion_tokens: 5 })));
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Fault F004 indicates DC bus undervoltage [1].", { prompt_tokens: 10, completion_tokens: 5 })));
     const f = await frames(await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params));
 
     // retrieval boundary still enforced at SQL level
@@ -300,7 +304,7 @@ describe("failure paths", () => {
   });
 
   it("does not fabricate usage when the provider omits the usage block", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("answer [1]"))); // no usage
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Fault F004 indicates DC bus undervoltage [1]."))); // no usage
     const f = await frames(await POST(chatReq({ message: "q", sourceDocIds: [DOC_A] }), params));
     const usage = f.find((x) => x.kind === "usage")!;
     expect(usage.provider).toBe("Groq"); // it DID serve
@@ -390,7 +394,7 @@ describe("telemetry persistence through the real route", () => {
   it("a ledger failure does NOT break an otherwise valid cited answer", async () => {
     // The whole point of the non-fatal posture: telemetry down != chat down.
     persistMock.persistTurnUsage.mockResolvedValue({ persisted: false, reason: "42703" } as never);
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("DC bus undervoltage [1]", {
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Fault F004 indicates DC bus undervoltage [1].", {
       prompt_tokens: 10, completion_tokens: 5,
     })));
     const f = await frames(await POST(chatReq({ message: "q", sourceDocIds: [DOC_A] }), params));
@@ -401,7 +405,7 @@ describe("telemetry persistence through the real route", () => {
 
   it("survives persistence THROWING, not just returning failure", async () => {
     persistMock.persistTurnUsage.mockRejectedValue(new Error("connection terminated"));
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("answer [1]", { prompt_tokens: 3, completion_tokens: 2 })));
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Fault F004 indicates DC bus undervoltage [1].", { prompt_tokens: 3, completion_tokens: 2 })));
     const res = await POST(chatReq({ message: "q", sourceDocIds: [DOC_A] }), params);
     const f = await frames(res);
     expect(f.find((x) => x.kind === "status")?.status).toBe("answered");
@@ -410,7 +414,7 @@ describe("telemetry persistence through the real route", () => {
 
   it("seam off: the ledger row is still written (flight recorder) but carries UNKNOWN spend, and no usage frame is streamed", async () => {
     delete process.env.MIRA_CANONICAL_SEAM;
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("answer [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Fault F004 indicates DC bus undervoltage [1].")));
     const f = await frames(await POST(chatReq({ message: "q", sourceDocIds: [DOC_A] }), params));
     // Wire contract unchanged: the canonical `usage` frame is seam-only.
     expect(f.find((x) => x.kind === "usage")).toBeUndefined();

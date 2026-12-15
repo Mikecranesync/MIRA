@@ -1305,6 +1305,11 @@ describe("an unsampled turn still records its stage timings (#4107 review F2)", 
 describe("retrieval routing is decided by evidence context, not by general mode alone (2026-09-22)", () => {
   const chunk = (docId: string | null, sourceUrl = "https://oem.example/tp700.pdf") => ({ docId, sourceUrl, title: "TP700 Comfort Operating Instructions", content: "Rated 24 VDC, 0.85 A max.", sourcePage: 12, manufacturer: "Siemens", modelNumber: "TP700", rank: 1, verified: true });
   const oemChunk = () => chunk(null);
+  const relatedExcerpt = "DH-485 communication uses the network interface.";
+  const relatedChunk = () => ({
+    ...oemChunk(), title: "CompactLogix fixture", manufacturer: "Allen-Bradley",
+    modelNumber: "CompactLogix", retrievalScope: "vendor_fallback", content: relatedExcerpt,
+  });
   const framesOf = (text: string) => text.split("\n\n").filter((l) => l.startsWith("data: {")).map((l) => JSON.parse(l.slice(6)) as { kind: string; [k: string]: unknown });
   const packetOf = () => (persistMock.persistTurnUsage.mock.calls[0] as unknown as [unknown, unknown, TurnRecord])[2].packet;
   const nb = (extra: Record<string, unknown> = {}) => ({ id: NB, displayName: "Unknown box", manufacturer: null, model: null, ...extra });
@@ -1324,7 +1329,7 @@ describe("retrieval routing is decided by evidence context, not by general mode 
   it("Golden Walk: a citation with no title is named by maker and model, never 'Attached document'", async () => {
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Siemens", model: "TP700 Comfort" }) as never);
     ragMock.retrieveManualChunks.mockResolvedValueOnce([{ ...oemChunk(), title: "" }] as never);
-    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Per the manual the supply is 24 VDC [1].")));
+    vi.stubGlobal("fetch", vi.fn(async () => providerStream("Rated 24 VDC, 0.85 A max [1].")));
     const text = await (await POST(chatReq({ message: "what supply voltage does this panel need", mode: "general" }), params)).text();
     const cites = framesOf(text).find((f) => f.kind === "sources")?.citations as { sourceTitle: string }[];
     expect(cites).toHaveLength(1);
@@ -1334,7 +1339,7 @@ describe("retrieval routing is decided by evidence context, not by general mode 
   it("2. empty notebook + resolved identity (manufacturer on the notebook) → OEM corpus retrieval runs, doc ids traceable, and the OEM chunks GROUND the turn", async () => {
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Siemens", model: "TP700 Comfort" }) as never);
     ragMock.retrieveManualChunks.mockResolvedValueOnce([oemChunk()] as never);
-    const fetchMock = vi.fn(async () => providerStream("Per the manual the supply is 24 VDC [1]."));
+    const fetchMock = vi.fn(async () => providerStream("Rated 24 VDC, 0.85 A max [1]."));
     vi.stubGlobal("fetch", fetchMock);
     const text = await (await POST(chatReq({ message: "what supply voltage does this panel need", mode: "general" }), params)).text();
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
@@ -1570,8 +1575,8 @@ describe("retrieval routing is decided by evidence context, not by general mode 
 
   it("2l. #4068 owner decision ('allow with a warning'): related-manual answers carry a fixed server-written warning", async () => {
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Allen-Bradley", model: "SLC 5/03" }) as never);
-    ragMock.retrieveManualChunks.mockResolvedValueOnce([{ ...oemChunk(), retrievalScope: "vendor_fallback" }] as never);
-    const fetchMock = vi.fn(async () => providerStream("A related CompactLogix manual says DH-485 needs a 1761-NET-AIC [1]."));
+    ragMock.retrieveManualChunks.mockResolvedValueOnce([relatedChunk()] as never);
+    const fetchMock = vi.fn(async () => providerStream("DH-485 communication uses the network interface [1]."));
     vi.stubGlobal("fetch", fetchMock);
     const fr = await frames(await POST(chatReq({ message: "why did it stop communicating after the swap", mode: "general" }), params));
     expect(fetchMock).toHaveBeenCalled();
@@ -1590,7 +1595,7 @@ describe("retrieval routing is decided by evidence context, not by general mode 
 
   it("2l2. Codex #4069 pass 11 F2: gate-off, a streamed related-manual note never claims a refusal used it", async () => {
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Allen-Bradley", model: "SLC 5/03" }) as never);
-    ragMock.retrieveManualChunks.mockResolvedValueOnce([{ ...oemChunk(), retrievalScope: "vendor_fallback" }] as never);
+    ragMock.retrieveManualChunks.mockResolvedValueOnce([relatedChunk()] as never);
     vi.stubGlobal("fetch", vi.fn(async () => providerStream("I don't have documentation covering that, so I can't answer it.")));
     const fr = await frames(await POST(chatReq({ message: "why did it stop communicating after the swap", mode: "general" }), params));
     const shown = fr.filter((f) => f.kind === "content").map((f) => String(f.content)).join("");
@@ -1598,39 +1603,40 @@ describe("retrieval routing is decided by evidence context, not by general mode 
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
   });
 
-  it("2l3. Codex #4069 pass 18 F2: a stopped gate-off related-manual turn saves the warning the tech saw", async () => {
+  it("2l3. a stopped gate-off related-manual turn withholds both the unverified prose and its preface", async () => {
     domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Allen-Bradley", model: "SLC 5/03" }) as never);
-    ragMock.retrieveManualChunks.mockResolvedValueOnce([{ ...oemChunk(), retrievalScope: "vendor_fallback" }] as never);
+    ragMock.retrieveManualChunks.mockResolvedValueOnce([relatedChunk()] as never);
     const enc2 = new TextEncoder();
+    let pulled = false;
+    let reached!: () => void;
+    const pending = new Promise<void>((resolve) => { reached = resolve; });
     const body = new ReadableStream<Uint8Array>({
-      start(c) {
-        c.enqueue(enc2.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "A related manual says " } }] })}\n\n`));
+      pull(controller) {
+        if (!pulled) {
+          pulled = true;
+          controller.enqueue(enc2.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: "A related manual says " } }] })}\n\n`));
+          return;
+        }
+        reached();
+        return new Promise<void>(() => {});
       },
-    });
+    }, { highWaterMark: 0 });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200 })));
     const res = await POST(chatReq({ message: "why did it stop communicating after the swap", mode: "general" }), params);
     const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let received = "";
-    while (!received.includes("A related manual says")) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      received += dec.decode(value, { stream: true });
-    }
+    await pending;
     await reader.cancel();
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
-    const rec = (domainMock.recordTurn.mock.calls[0] as unknown[])[2] as { answerText: string | null };
-    expect(received).toContain("The closest match is a related manual");
-    expect(rec.answerText?.startsWith("⚠️ No page of the Allen-Bradley SLC 5/03 manual matched this question")).toBe(true);
-    expect(rec.answerText).toContain("A related manual says");
+    const rec = (domainMock.recordTurn.mock.calls[0] as unknown[])[2];
+    expect(rec).toMatchObject({ answerStatus: "error", answerText: null, basis: null });
   });
 
   it("2m. #4068 related-manual warning with the answer gate ON (the production default)", async () => {
     delete process.env.NOTEBOOK_ANSWER_GATE;
     try {
       domainMock.getNotebook.mockResolvedValue(nb({ manufacturer: "Allen-Bradley", model: "SLC 5/03" }) as never);
-      ragMock.retrieveManualChunks.mockResolvedValueOnce([{ ...oemChunk(), retrievalScope: "vendor_fallback" }] as never);
-      vi.stubGlobal("fetch", vi.fn(async () => providerStream("A related CompactLogix manual says DH-485 needs a 1761-NET-AIC [1].")));
+      ragMock.retrieveManualChunks.mockResolvedValueOnce([relatedChunk()] as never);
+      vi.stubGlobal("fetch", vi.fn(async () => providerStream("DH-485 communication uses the network interface [1].")));
       const fr = await frames(await POST(chatReq({ message: "why did it stop communicating after the swap", mode: "general" }), params));
       const shown = fr.filter((f) => f.kind === "content").map((f) => String(f.content)).join("");
       expect(shown.startsWith("⚠️ No page of the Allen-Bradley SLC 5/03 manual matched this question")).toBe(true);
@@ -1717,16 +1723,18 @@ describe("retrieval routing is decided by evidence context, not by general mode 
 
     it("flag on: a value the cited page states is `supported`", async () => {
       process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
-      const { gate } = await ask("Rated 24 VDC [1].");
+      const { gate } = await ask("Rated 24 VDC, 0.85 A max [1].");
       expect(gate!.attributes["mira.claim_verifier.verdict"]).toBe("supported");
     });
 
-    it("flag on: a value the cited page does not state is `unsupported` — and the answer still ships unchanged", async () => {
+    it("flag on: a value the cited page does not state is `unsupported` and withheld with no citation", async () => {
       process.env.NOTEBOOK_CLAIM_VERIFIER = "shadow";
       const { text, gate } = await ask("Rated 12 VDC [1].");
       expect(gate!.attributes["mira.claim_verifier.verdict"]).toBe("unsupported");
-      expect(framesOf(text).filter((f) => f.kind === "content").map((f) => f.content).join("")).toContain("Rated 12 VDC");
-      expect(packetOf().answer_gate.decision).toBe("answered");
+      expect(framesOf(text).filter((f) => f.kind === "content").map((f) => f.content).join("")).not.toContain("Rated 12 VDC");
+      expect(framesOf(text).find((f) => f.kind === "sources")?.citations).toEqual([]);
+      expect(packetOf().answer_gate.decision).toBe("blocked");
+      expect(framesOf(text).find((f) => f.kind === "status")?.status).toBe("insufficient_evidence");
     });
 
     it("flag off (default): no claim-verifier attribute at all", async () => {
@@ -2067,11 +2075,11 @@ describe("Jev shadow sufficiency on the packet (MIRA_JEV_SHADOW)", () => {
     return chatReq({ message: "rated voltage?", sourceDocIds: [DOC_A] });
   }
   /** Route fetch by URL: the Jev endpoint gets a JSON judgment, everything else the provider stream. */
-  function splitFetch(jev: () => Promise<Response>) {
+  function splitFetch(jev: () => Promise<Response>, answer = "General guidance here.") {
     return vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
       const u = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
       if (u.startsWith("https://api.typesafe.ai/")) return jev();
-      return providerStream("General guidance here.", { prompt_tokens: 3, completion_tokens: 2 });
+      return providerStream(answer, { prompt_tokens: 3, completion_tokens: 2 });
     });
   }
 
@@ -2107,6 +2115,7 @@ describe("Jev shadow sufficiency on the packet (MIRA_JEV_SHADOW)", () => {
     process.env.JEV_API_KEY = "stg-key";
     const fetchMock = splitFetch(async () =>
       new Response(JSON.stringify({ model: "jev-1.13.0", answers: { sufficient: { noul: 0.07 } }, usage: { input_tokens: 40 } }), { status: 200 }),
+      "Rated 24 VDC, 0.85 A max [1].",
     );
     vi.stubGlobal("fetch", fetchMock);
     const res = await POST(grounded(), params);
@@ -2136,7 +2145,7 @@ describe("Jev shadow sufficiency on the packet (MIRA_JEV_SHADOW)", () => {
       "fetch",
       splitFetch(async () => {
         throw new TypeError("fetch failed");
-      }),
+      }, "Rated 24 VDC, 0.85 A max [1]."),
     );
     const res = await POST(grounded(), params);
     await res.text();
@@ -2857,7 +2866,7 @@ describe("ADR-0040 decision 1 — both sides of the labelled general fallback", 
   it("confirmed equipment with a matching passage gets the grounded, cited answer — no fallback, no miss line", async () => {
     process.env.NOTEBOOK_ANSWER_GATE = "1";
     ragMock.retrieveNodeChunks.mockResolvedValue([notebookChunk] as never);
-    const fetchMock = vi.fn(async () => providerStream("Accel Time 1 is parameter P041 [1]."));
+    const fetchMock = vi.fn(async () => providerStream("Accel Time 1 (P041) sets the ramp time [1]."));
     vi.stubGlobal("fetch", fetchMock);
     await (await POST(chatReq({ message: "which parameter sets the acceleration time", sourceDocIds: [DOC_A] }), params)).text();
     expect(bodyOf(fetchMock).messages[0].content).not.toContain("MANUAL SEARCHED, NOTHING MATCHED");
@@ -3206,7 +3215,7 @@ describe("ADR-0040 #6286 — the claim check on fallback drafts (semantic judge,
     process.env.OPENAI_API_KEY = "k-test";
     delete process.env.OPENAI_MODEL;
     ragMock.retrieveNodeChunks.mockResolvedValue([GROUNDED_CHUNK] as never);
-    const fetchMock = routedFetch('{"verdict":"safe","hazard_class":"none","reason":"cited"}', "Accel Time 1 is parameter P041 [1].");
+    const fetchMock = routedFetch('{"verdict":"safe","hazard_class":"none","reason":"cited"}', "Accel Time 1 (P041) sets the ramp time [1].");
     vi.stubGlobal("fetch", fetchMock);
     await (await POST(chatReq({ message: "which parameter sets the acceleration time", sourceDocIds: [DOC_A] }), params)).text();
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));

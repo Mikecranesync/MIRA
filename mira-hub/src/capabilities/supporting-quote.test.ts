@@ -30,6 +30,13 @@ describe("cited statement proof", () => {
     ])).toBeNull();
   });
 
+  it("accepts a complete block with its enclosing condition", () => {
+    const content = "For offline units only:\n\nThe amber indicator pulses.";
+    expect(citedStatementQuotes("For offline units only:\n\nThe amber indicator pulses [1].", [
+      source(content),
+    ], [page])?.get("1")).toBe(content);
+  });
+
   it("keeps the condition printed on physical page 139 of the GS10 manual", () => {
     const note = "The acceleration and deceleration time are invalid when using P01.44 Auto-acceleration and Auto-deceleration Setting.";
     const page139 = { ...page, page: 139 };

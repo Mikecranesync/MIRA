@@ -773,10 +773,13 @@ export function citedStatementQuotes(
   const excerptsById = new Map<string, Set<string>>();
   // A marker following a terminal period belongs with the preceding sentence.
   const clauses = answer.replace(/([.!?])\s*((?:\[\d+\]\s*)+)(?=\p{Lu})/gu, "$1 $2\n");
-  for (const [start, end] of regions(clauses)) {
-    const clause = clauses.slice(start, end).trim();
-    if (!clause) continue;
-    const marked = /^(.*?)[ \t]*((?:\[\d+\][ \t]*)+)([.!]?)$/u.exec(clause);
+  const regionsOfAnswer = regions(clauses).map(([start, end]) => clauses.slice(start, end).trim()).filter(Boolean);
+  // One final marker can cite an intact block, including a heading or a
+  // condition on its own line. It must match that whole block on the page.
+  const citesWholeBlock = regionsOfAnswer.length > 1 &&
+    regionsOfAnswer.slice(0, -1).every((region) => !/\[\d+\]/.test(region));
+  for (const clause of citesWholeBlock ? [clauses.trim()] : regionsOfAnswer) {
+    const marked = /^([\s\S]*?)[ \t]*((?:\[\d+\][ \t]*)+)([.!]?)$/u.exec(clause);
     if (!marked || /[\[\]|]/.test(marked[1])) return null;
     const statement = citationStatement(marked[1] + marked[3]);
     if (!statement) return null;
@@ -803,7 +806,7 @@ export function citedStatementQuotes(
               ? [visible]
               : regions(visible).map(([from, to]) => visible.slice(from, to));
           for (const passage of complete) {
-            if (/^\p{Lu}|^\d/u.test(passage) && /[.!]$/.test(passage)) {
+            if (/^[\p{Lu}\d]/u.test(passage) && /[.!]$/.test(passage)) {
               statements.set(citationStatement(passage), passage);
             }
           }
