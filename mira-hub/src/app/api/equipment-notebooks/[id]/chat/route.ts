@@ -194,6 +194,7 @@ import {
   isNotebookCitation,
   normalizeCitationMarkers,
   notebookTurnCitations,
+  proseCitationIds,
   refusalSignals,
   refusalVerdict,
   stripOrphanCitationMarkers,
@@ -6329,7 +6330,7 @@ async function handleChatTurn(
         }
       }
 
-      const providerHasCitation = /(?<![\p{L}\p{N}_])\[\d+\](?!\()|【\s*\d+/u.test(providerText);
+      const providerHasCitation = proseCitationIds(providerText).size > 0;
       const needsCitationProof = served && docGrounded && !refused && !outputRejected && !metadataGrounded && !adoptedRedraft &&
         (providerHasCitation || (!groundedMachineEntry && !lookContext && !safetyTrigger));
       if (!adoptedRedraft) statementQuotes = needsCitationProof ? citedStatementQuotes(textForCitationProof, chunks, citations) : null;

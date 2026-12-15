@@ -16,6 +16,7 @@
 import { claimIdentifiers } from "@/lib/quote-window";
 import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
+import { proseCitationIds } from "./answer-shape";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root } from "mdast";
@@ -777,10 +778,10 @@ export function citedStatementQuotes(
   // One final marker can cite an intact block, including a heading or a
   // condition on its own line. It must match that whole block on the page.
   const citesWholeBlock = regionsOfAnswer.length > 1 &&
-    regionsOfAnswer.slice(0, -1).every((region) => !/\[\d+\]/.test(region));
+    regionsOfAnswer.slice(0, -1).every((region) => proseCitationIds(region).size === 0);
   for (const clause of citesWholeBlock ? [clauses.trim()] : regionsOfAnswer) {
-    const marked = /^([\s\S]*?)[ \t]*((?:\[\d+\][ \t]*)+)([.!]?)$/u.exec(clause);
-    if (!marked || /[\[\]|]/.test(marked[1])) return null;
+    const marked = /^([\s\S]*?)[ \t]*((?:(?<![\p{L}\p{N}_])\[\d+\](?!\()[ \t]*)+)([.!]?)$/u.exec(clause);
+    if (!marked || marked[1].includes("|") || proseCitationIds(marked[1]).size > 0) return null;
     const statement = citationStatement(marked[1] + marked[3]);
     if (!statement) return null;
 

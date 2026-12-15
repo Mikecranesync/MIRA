@@ -456,7 +456,7 @@ export function createStreamingOrphanCitationStripper(
 /** Citation-entailment (lite): keep only citations the answer actually used via
  *  a prose [n] marker, ignoring literal `[n]` inside inline or fenced code
  *  (#6442). Kills "cite a retrieved page that didn't support anything". */
-export function citationsUsedInAnswer<C extends { citationId: string }>(answer: string, citations: readonly C[]): C[] {
+export function proseCitationIds(answer: string): Set<string> {
   const used = new Set<string>();
   for (const span of splitProseAndCode(answer)) {
     if (span.kind !== "prose") continue;
@@ -465,6 +465,11 @@ export function citationsUsedInAnswer<C extends { citationId: string }>(answer: 
       if (id !== undefined) used.add(id);
     }
   }
+  return used;
+}
+
+export function citationsUsedInAnswer<C extends { citationId: string }>(answer: string, citations: readonly C[]): C[] {
+  const used = proseCitationIds(answer);
   return citations.filter((c) => used.has(c.citationId));
 }
 

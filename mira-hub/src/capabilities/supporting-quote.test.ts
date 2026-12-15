@@ -37,6 +37,14 @@ describe("cited statement proof", () => {
     ], [page])?.get("1")).toBe(content);
   });
 
+  it("preserves a PLC array index without counting it as documentary evidence", () => {
+    const content = "Read FaultHistory[1] to check the previous event.";
+    expect(citedStatementQuotes("Read FaultHistory[1] to check the previous event [1].", [
+      source(content),
+    ], [page])?.get("1")).toBe(content);
+    expect(citedStatementQuotes("Read FaultHistory[1] to check the previous event.", [source(content)], [page])).toBeNull();
+  });
+
   it("keeps the condition printed on physical page 139 of the GS10 manual", () => {
     const note = "The acceleration and deceleration time are invalid when using P01.44 Auto-acceleration and Auto-deceleration Setting.";
     const page139 = { ...page, page: 139 };
