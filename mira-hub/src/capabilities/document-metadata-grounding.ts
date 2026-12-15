@@ -20,6 +20,7 @@
 import { MODEL_VISIBLE_CHARS } from "./supporting-quote";
 import { citationSourceKey } from "./citation-source-key";
 import { modelVisibleChunks } from "./context-selection";
+import { catalogIdentifierView } from "./catalog-identifier";
 import { physicalCitationPage } from "@/lib/citation-page";
 
 export type DocumentMetadataAsk = {
@@ -226,6 +227,7 @@ function extractAnswerPubCodes(answer: string): string[] {
 /** Find metadata facts available across the admitted pages (1-indexed citation IDs). */
 type MetadataPage = { citationId: number; page: number | null; document: string; passages: string[] };
 type MetadataHit = { citationId: number; quote: string };
+type MetadataCover = { page: MetadataPage; title: string; quote: string };
 const PUBLICATION_LABEL_LINE = /^(?:(?:\d+\s+)?Rockwell Automation\s+)?(?:publication|pub\.?|document\s*(?:id|no\.?|number|code)|doc\.?\s*(?:id|no\.?|number|code)|manual\s*(?:no\.?|number|code))\s*[:#-]?\s*[A-Z0-9._/-]+(?:\s*[-–]\s*[A-Z]+\s+\d{4})?$/i;
 const STANDALONE_PUBLICATION_LINE = /^[A-Z0-9._/-]+(?:\s+REV\s+[A-Z0-9]+(?:\s+[A-Z]{2})?)?$/;
 const REFERENCES_HEADING = /^(?:#+\s*)?(?:additional resources|references|related (?:publications|documents|documentation)|reference documents)\s*:?$/im;
@@ -240,15 +242,19 @@ function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | n
   return null;
 }
 
-function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: string }) | null {
+function publicationOnPage(page: MetadataPage, cover?: MetadataCover): (MetadataHit & { pubNumber: string }) | null {
   // Chunk boundaries carry no evidence of printed footer position.
   if (page.page === null || page.page > 3 || page.passages.some((quote) =>
     REFERENCES_HEADING.test(quote) || REFERENCE_INTRODUCTION.test(quote))) return null;
   const pageTitle = titleOnCover(page)?.title;
+  if (cover && (page.document !== cover.page.document ||
+      (pageTitle && normalizeForMatch(pageTitle) !== normalizeForMatch(cover.title)))) return null;
   let hit: (MetadataHit & { pubNumber: string }) | null = null;
   for (const quote of page.passages) {
     const lines = quote.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const identifyingRockwellPage = /^Important User Information$/i.test(lines[0] ?? "") &&
+    const identifyingRockwellPage = cover?.page.page === 1 && page.page === 2 &&
+      /^Important User Information$/i.test(lines[0] ?? "") &&
+      /^Read this document\b/i.test(lines[1] ?? "") &&
       /^Rockwell Automation Publication\b/i.test(lines.at(-1) ?? "");
     const excerptTitle = extractPrintedTitle(quote);
     const identifiesTitle = Boolean(excerptTitle && pageTitle &&
@@ -259,6 +265,12 @@ function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: stri
     for (const line of candidates) {
       const pubNumber = extractPrintedPublicationNumber(line);
       if (!pubNumber) continue;
+      if (identifyingRockwellPage) {
+        const series = pubNumber.match(/^\d+(?=-)/)?.[0];
+        const catalogLines = cover.quote.split(/\r?\n/).filter((line) => /^Catalog Numbers?\b/i.test(line.trim()));
+        if (!series || !catalogLines.some((line) => catalogIdentifierView(line).spans
+          .some((entry) => entry.detected.startsWith(series + "-")))) continue;
+      }
       if (hit && hit.pubNumber.toLowerCase() !== pubNumber.toLowerCase()) return null;
       hit ??= { citationId: page.citationId, pubNumber, quote };
     }
@@ -266,7 +278,7 @@ function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: stri
   return hit;
 }
 
-function findAdmittedMetadata(chunks: readonly PageChunk[], sameDocument: boolean) {
+function findAdmittedMetadata(chunks: readonly PageChunk[]) {
   const grouped = new Map<string, MetadataPage>();
   for (const chunk of modelVisibleChunks(chunks)) {
     const key = citationSourceKey(chunk);
@@ -293,20 +305,19 @@ function findAdmittedMetadata(chunks: readonly PageChunk[], sameDocument: boolea
 
   let titleHit: ReturnType<typeof titleOnCover> = null;
   let pubHit: ReturnType<typeof publicationOnPage> = null;
-  let titleDocument: string | undefined;
+  let cover: MetadataCover | undefined;
 
   for (const p of ordered) {
     titleHit = titleOnCover(p);
     if (!titleHit) continue;
-    titleDocument = p.document;
+    cover = { page: p, title: titleHit.title, quote: titleHit.quote };
     break;
   }
   for (const p of ordered) {
-    if (sameDocument && titleDocument !== undefined && p.document !== titleDocument) continue;
-    pubHit = publicationOnPage(p);
+    pubHit = publicationOnPage(p, cover);
     if (pubHit) break;
   }
-  return { pages, titleHit, pubHit };
+  return { pages, titleHit, pubHit, cover };
 }
 
 function buildRepairedMetadataAnswer(
@@ -345,7 +356,7 @@ export function formatSupportedDocumentMetadata(question: string, chunks: readon
 } | null {
   const ask = classifyDocumentMetadataAsk(question);
   if (!ask.isMetadataAsk) return null;
-  const { titleHit, pubHit } = findAdmittedMetadata(chunks, ask.asksTitle && ask.asksPublicationNumber);
+  const { titleHit, pubHit } = findAdmittedMetadata(chunks);
   const answer = buildRepairedMetadataAnswer(ask, titleHit, pubHit);
   if (!answer) return null;
   const quotes = new Map<string, string>();
@@ -369,7 +380,7 @@ export function checkDocumentMetadataSupport(
   const ask = classifyDocumentMetadataAsk(question);
   if (!ask.isMetadataAsk) return { ok: true };
 
-  const { pages, titleHit, pubHit } = findAdmittedMetadata(chunks, ask.asksTitle && ask.asksPublicationNumber);
+  const { pages, titleHit, pubHit, cover } = findAdmittedMetadata(chunks);
   const reasons: MetadataSupportGapReason[] = [];
   const clauses = splitClauses(answerText);
 
@@ -408,9 +419,9 @@ export function checkDocumentMetadataSupport(
   }
 
   if (ask.asksPublicationNumber) {
-    const disclosedMissing = PUB_ABSENT_DISCLOSURE_RE.test(answerText);
+    const codes = extractAnswerPubCodes(answerText);
+    const disclosedMissing = codes.length === 0 && PUB_ABSENT_DISCLOSURE_RE.test(answerText);
     if (!disclosedMissing) {
-      const codes = extractAnswerPubCodes(answerText);
       if (codes.length === 0) {
         reasons.push("missing_requested_pub_number");
       } else {
@@ -428,7 +439,7 @@ export function checkDocumentMetadataSupport(
             const markerIds = afterMarkers.length > 0 ? afterMarkers : clauseMarkers(cl, answerText);
             return markerIds.some((id) => {
               const p = pages[id - 1];
-              return Boolean(p && publicationOnPage(p)?.pubNumber.toLowerCase() === codeNorm);
+              return Boolean(p && publicationOnPage(p, cover)?.pubNumber.toLowerCase() === codeNorm);
             });
           });
         });

@@ -125,6 +125,9 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     [3, "Related Publications\nRockwell Automation Publication 1756-UM001A-EN-E"],
     [2, "For ControlLogix programming, see\nRockwell Automation Publication 1756-UM001A-EN-E"],
     [2, "Rockwell Automation Publication 1756-UM001A-EN-E"],
+    [2, "Important User Information\nFor more information, consult the following:\nRockwell Automation Publication 1756-UM001A-EN-E"],
+    [2, "Important User Information\nRead this document carefully.\nRockwell Automation Publication 1756-UM001A-EN-E"],
+    [2, "ControlLogix System Reference Manual\nRockwell Automation Publication 1756-UM001A-EN-E"],
   ])("does not adopt another manual's publication code from reference page %s", (page, content) => {
     const title = chunk(1, MICRO810_P1);
     const references = chunk(page, content);
@@ -132,6 +135,8 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     expect(reply?.answer).toContain("the publication number is not printed");
     expect(reply?.answer).not.toContain("1756-UM001A-EN-E");
     expect(reply?.quotes.has("2")).toBe(false);
+    const claimed = "The manual title is Micro810 Programmable Controllers [1], and the publication number is 1756-UM001A-EN-E [2].";
+    expect(checkDocumentMetadataSupport(Q, claimed, [title, references]).ok).toBe(false);
   });
 
   it("preserves both excerpts when the publication excerpt identifies the same cover title", () => {
@@ -218,14 +223,15 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     expect(verdict).toEqual({ ok: true });
   });
 
-  it("positive control: an identifying publication page can support a partial answer", () => {
+  it("withholds a publisher preface code until the matching cover can be corroborated", () => {
     const chunks = [chunk(2, MICRO810_P2)];
     const verdict = checkDocumentMetadataSupport(
       Q,
       "The publication number is 2080-UM001G-EN-E [1]; the manual title is not shown in the retrieved excerpts.",
       chunks,
     );
-    expect(verdict).toEqual({ ok: true });
+    expect(verdict.ok).toBe(false);
+    expect(formatSupportedDocumentMetadata(Q, chunks)).toBeNull();
   });
 });
 
