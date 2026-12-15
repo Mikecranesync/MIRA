@@ -195,12 +195,26 @@ export async function hubCheckoutStillCurrent(tenantId: string, receipt: Billing
   return row?.current === true;
 }
 
+/** A paid renewal may restore a bound account but must never change its binding. */
+export async function restoreBoundHubCheckout(tenantId: string, email: string, customerId: string, receipt: BillingReceipt, plan: BillingPlan): Promise<boolean> {
+  const db = sql();
+  const [, , rows] = await db.transaction([lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants SET tier = 'active'
+     WHERE id = ${tenantId} AND LOWER(email) = LOWER(${email}) AND deleted_at IS NULL
+       AND stripe_customer_id = ${customerId} AND stripe_subscription_id = ${receipt.subscriptionId}
+       AND tier IN ('active', 'churned')
+       AND (${isCurrentBillingReceipt(db, receipt, "grant", plan)})
+     RETURNING id
+  `], { isolationLevel: "ReadCommitted" });
+  return rows.length > 0;
+}
+
 export async function churnHubCheckout(tenantId: string, email: string, receipt: BillingReceipt): Promise<void> {
   const db = sql();
   await db.transaction([lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), db`
     UPDATE plg_tenants SET tier = 'churned'
      WHERE id = ${tenantId} AND stripe_subscription_id = ${receipt.subscriptionId}
-       AND LOWER(email) = LOWER(${email})
+       AND LOWER(email) = LOWER(${email}) AND tier = 'active'
        AND (${isCurrentBillingReceipt(db, receipt, "revoke")})
   `], { isolationLevel: "ReadCommitted" });
 }

@@ -12,12 +12,15 @@ import {
   readAtlasEntitledTenant,
   recordHubBillingGrant,
   releaseStripeEvent,
+  restoreBoundHubCheckout,
   stripeBillingOrder,
 } from "./stripe-events.js";
-import { expireHubUserByEmail, syncHubUserPlanByEmail } from "../lib/hub-user-activation.js";
+import { expireHubUserByEmail, paidHubPlan, syncHubUserPlanByEmail } from "../lib/hub-user-activation.js";
 import { reconcilePendingHubProvisioning, recordPendingHubProvisioning } from "../lib/hub-provisioning-queue.js";
 import { signToken } from "../lib/auth.js";
 import { applyBillingSignal, billingSignalFromEvent, defaultBillingDeps } from "./billing-status.js";
+import { handleSubscriptionUpdatedWebhook, type PartnerKeyRevocationDeps } from "./partner-key-revocation.js";
+import { findTenantByStripeCustomerId } from "../lib/quota.js";
 
 const socket = process.env.MIRA_BILLING_ORDER_TEST_SOCKET;
 const port = Number(process.env.MIRA_BILLING_ORDER_TEST_PORT);
@@ -356,6 +359,105 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     await expect(recovered()).resolves.toMatchObject({ applied: true, status: "ok" });
     await expect(renewalFailure()).resolves.toEqual({ applied: false, why: "unchanged" });
     expect(audit).toEqual(["billing.payment_failed", "billing.payment_recovered"]);
+  });
+
+  test("terminal subscription updates churn Web and recover only their current paid binding", async () => {
+    const fixtureEmail = "terminal-update-owner@example.invalid";
+    const fixtureTenantId = "plg-terminal-update";
+    const fixtureSub = "sub_terminal_update";
+    const customerId = "cus_terminal_update";
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier, stripe_customer_id, stripe_subscription_id)
+      VALUES ('same-customer-other-sub', 'other@example.invalid', 'drive_commander_pro', $3, 'sub_dc_other'),
+             ($1, $2, 'active', $3, $4)
+    `, [fixtureTenantId, fixtureEmail, customerId, fixtureSub]);
+    await localQuery("INSERT INTO hub_tenants VALUES ('hub-terminal-update', 'terminal-owner', 'technician_free')");
+    await localQuery(`
+      INSERT INTO hub_users (id, tenant_id, email, role, status, plan, credential_epoch, email_verified_at, terms_accepted_at)
+      VALUES ('terminal-owner', 'hub-terminal-update', $1, 'owner', 'approved', 'plant_team', 1, NOW(), NOW())
+    `, [fixtureEmail]);
+    const fixtureState = async () => (await localQuery(`
+      SELECT t.tier, t.stripe_subscription_id, u.status, u.plan FROM plg_tenants t
+      JOIN hub_users u ON LOWER(t.email) = u.email_lower WHERE t.id = $1
+    `, [fixtureTenantId])).rows[0];
+
+    async function subscriptionUpdate(id: string, created: number, status: string, price = "price_fixture_plant", recoveredInvoice = false) {
+      const invoice = {
+        id: `in_${id}`, customer: customerId, status: "paid", livemode: false,
+        parent: { subscription_details: { subscription: fixtureSub } },
+        lines: { has_more: false, data: [{ amount: 500, subscription: fixtureSub,
+          pricing: { type: "price_details", price_details: { price } },
+        }] },
+      };
+      const snapshot = {
+        id: fixtureSub, customer: customerId, status, metadata: { product: "drive-commander-pro" },
+        items: { data: [{ price: { id: price } }] }, latest_invoice: invoice, livemode: false,
+      } as unknown as Stripe.Subscription;
+      const ev = { id, created, type: recoveredInvoice ? "invoice.paid" : "customer.subscription.updated",
+        data: { object: recoveredInvoice ? invoice : snapshot },
+      } as Stripe.Event;
+      const receipt = stripeBillingOrder(ev);
+      if (!receipt) throw new Error("Fixture requires an ordered subscription update");
+      expect(await claimStripeEvent(id, ev.type, receipt)).toBe("claimed");
+      const deps = {
+        async isBoundPartnerApiSubscription() { return false; },
+        findTenantByStripeCustomerId,
+        applyBillingSignal,
+        billingDeps: () => ({ ...defaultBillingDeps(receipt), audit: async () => {} }),
+        revocationDeps: () => ({
+          findPartnerSubscriptionsBySubId: async () => [],
+          findPlgTenantForSubscription: async () => null,
+        } as unknown as PartnerKeyRevocationDeps),
+        churnHubCheckout: (tenant: string, email: string) => churnHubCheckout(tenant, email, receipt),
+        expireHubUserByEmail: (email: string, tenantId: string) => expireHubUserByEmail(email, { ...receipt, tenantId }),
+        syncHubUserPlanByEmail: async (email: string, plan: "solo_tech" | "plant_team" | "technician_free", tenantId: string, customer: string) => {
+          if (plan === "technician_free") throw new Error("Fixture requires a paid plan");
+          await recordHubBillingGrant(receipt, plan);
+          if (!await restoreBoundHubCheckout(tenantId, email, customer, receipt, plan)) return { matched: 0, stale: true };
+          return syncHubUserPlanByEmail(email, plan, { ...receipt, tenantId });
+        },
+        env: { STRIPE_PRICE_PLANT_MONTHLY: "price_fixture_plant" },
+      };
+      return { receipt, process: () => handleSubscriptionUpdatedWebhook(ev, deps, recoveredInvoice ? snapshot : undefined),
+        paidPlan: paidHubPlan(snapshot, deps.env),
+      };
+    }
+
+    const grace = await subscriptionUpdate("evt_web_tier_past_due", 600, "past_due");
+    expect((await grace.process()).planSyncOutcome.action).toBe("none");
+    expect(await fixtureState()).toEqual(["active", fixtureSub, "approved", "plant_team"]);
+
+    const unpaid = await subscriptionUpdate("evt_web_tier_unpaid", 602, "unpaid");
+    expect((await unpaid.process()).planSyncOutcome.action).toBe("expired");
+    expect(await fixtureState()).toEqual(["churned", fixtureSub, "approved", "technician_free"]);
+    const stalePaid = await subscriptionUpdate("evt_web_tier_stale_paid", 601, "active");
+    expect((await stalePaid.process()).planSyncOutcome.action).toBe("none");
+    expect(await fixtureState()).toEqual(["churned", fixtureSub, "approved", "technician_free"]);
+
+    const unrelatedSku = await subscriptionUpdate("evt_web_tier_other_sku", 603, "active", "price_unrelated");
+    expect((await unrelatedSku.process()).planSyncOutcome.action).toBe("none");
+    const recovered = await subscriptionUpdate("evt_web_tier_recovered", 604, "active", "price_fixture_plant", true);
+    expect(recovered.paidPlan).toBe("plant_team");
+    expect((await recovered.process()).planSyncOutcome.action).toBe("synced");
+    expect(await fixtureState()).toEqual(["active", fixtureSub, "approved", "plant_team"]);
+    await unpaid.process();
+    expect(await fixtureState()).toEqual(["active", fixtureSub, "approved", "plant_team"]);
+
+    const incomplete = await subscriptionUpdate("evt_web_tier_incomplete_expired", 605, "incomplete_expired");
+    expect((await incomplete.process()).planSyncOutcome.action).toBe("expired");
+    expect(await fixtureState()).toEqual(["churned", fixtureSub, "approved", "technician_free"]);
+    const cancelled = await subscriptionUpdate("evt_web_tier_cancelled", 606, "canceled");
+    expect((await cancelled.process()).planSyncOutcome.action).toBe("expired");
+    const replacementSub = "sub_terminal_update_replacement";
+    const replacement = event("evt_web_tier_replacement", 607, replacementSub, false);
+    expect(await replacement.claim()).toBe("claimed");
+    await recordHubBillingGrant(replacement.receipt, "plant_team");
+    expect(await bindPaidHubCheckout(fixtureTenantId, fixtureEmail, customerId, replacement.receipt, "plant_team")).toBe(true);
+    const lateOldPaid = await subscriptionUpdate("evt_web_tier_paid_after_replacement", 608, "active");
+    await recordHubBillingGrant(lateOldPaid.receipt, "plant_team");
+    expect(await restoreBoundHubCheckout(fixtureTenantId, fixtureEmail, customerId, lateOldPaid.receipt, "plant_team")).toBe(false);
+    expect((await lateOldPaid.process()).planSyncOutcome.action).toBe("none");
+    expect(await fixtureState()).toEqual(["active", replacementSub, "approved", "technician_free"]);
   });
 
   test("Atlas requires a current Plant grant or explicit non-Stripe Atlas integration", async () => {

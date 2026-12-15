@@ -99,7 +99,8 @@ export async function findTenantById(
 }
 
 export async function findTenantByStripeCustomerId(
-  stripeCustomerId: string
+  stripeCustomerId: string,
+  stripeSubscriptionId?: string,
 ): Promise<Tenant | null> {
   const db = sql();
   const rows = await db`
@@ -110,7 +111,9 @@ export async function findTenantByStripeCustomerId(
            activation_email_status, demo_seed_status,
            provisioning_attempts, provisioning_last_attempt_at,
            provisioning_last_error, inbox_slug, created_at
-    FROM plg_tenants WHERE stripe_customer_id = ${stripeCustomerId} LIMIT 1`;
+    FROM plg_tenants WHERE stripe_customer_id = ${stripeCustomerId}
+      AND (${stripeSubscriptionId ?? null}::text IS NULL OR stripe_subscription_id = ${stripeSubscriptionId ?? null})
+    LIMIT 1`;
   return (rows[0] as Tenant) || null;
 }
 

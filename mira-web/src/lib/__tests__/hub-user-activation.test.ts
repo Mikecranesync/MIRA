@@ -225,12 +225,13 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
     );
     const synced: Array<{ email: string; plan: string }> = [];
     const expired: string[] = [];
+    const churned: string[] = [];
 
     const makeDeps = () => ({
       isBoundPartnerApiSubscription: async () => false,
       findTenantByStripeCustomerId: async (cid: string) =>
         cid === "cus_hub_1"
-          ? { id: "t-1", email: "tech@plant.com", stripe_subscription_id: "sub_hub_1" }
+          ? { id: "t-1", email: "tech@plant.com", tier: "active", stripe_customer_id: cid, stripe_subscription_id: "sub_hub_1" }
           : null,
       applyBillingSignal: async () => ({ updated: true } as never),
       billingDeps: () => ({} as never),
@@ -248,6 +249,7 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
         synced.push({ email, plan });
         return { matched: 1 };
       },
+      churnHubCheckout: async (tenantId: string) => { churned.push(tenantId); },
       expireHubUserByEmail: async (email: string) => {
         expired.push(email);
         return { matched: 1 };
@@ -265,7 +267,7 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
             id: "sub_hub_1",
             customer: "cus_hub_1",
             status: "active",
-            metadata: { mira_plan: "solo-tech" },
+            metadata: { mira_plan: "solo-tech", product: "drive-commander-pro" },
             items: { data: [{ price: { id: "price_plant_499" } }] },
           },
         },
@@ -318,7 +320,7 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
             id: "sub_hub_1",
             customer: "cus_hub_1",
             status: "canceled",
-            metadata: { mira_plan: "solo-tech" },
+            metadata: { mira_plan: "solo-tech", product: "partner-api" },
             items: { data: [{ price: { id: "price_solo_29" } }] },
           },
         },
@@ -353,6 +355,7 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
       { email: "tech@plant.com", plan: "solo_tech" },
     ]);
     expect(expired).toEqual(["tech@plant.com"]);
+    expect(churned).toEqual(["t-1"]);
   });
 });
 

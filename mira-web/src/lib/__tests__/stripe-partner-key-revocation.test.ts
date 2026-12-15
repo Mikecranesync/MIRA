@@ -560,13 +560,15 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       t.billing_status = status;
       return true;
     });
+    const churnHubCheckout = mock(async () => {});
 
-    // 1) subscription.updated (status=unpaid) on standalone partner-api sub (no metadata!)
+    // The verified Partner API binding outranks a stale Drive Commander label.
     const updResult = await handleSubscriptionUpdatedWebhook(
       makeSubEvent("customer.subscription.updated", {
         id: "sub_api_standalone",
         customer: "cus_shared_hub_and_api",
         status: "unpaid",
+        metadata: { product: "drive-commander-pro" },
       }),
       {
         isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
@@ -578,11 +580,13 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
           setBillingStatus,
           audit: async () => {},
         }),
+        churnHubCheckout,
         revocationDeps: makeRevocationDeps,
       },
     );
 
     expect(updResult.skippedHubBilling).toBe(true);
+    expect(churnHubCheckout).not.toHaveBeenCalled();
     expect(setBillingStatus).not.toHaveBeenCalled();
     expect(dbState.plgTenants[0].billing_status).toBe("ok");
     expect(updResult.revocationOutcome?.revokedCount).toBe(1);
@@ -598,7 +602,6 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       }),
       {
         isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
-        findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
         findTenantByStripeCustomerId: async (cid) =>
           dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
         updateTenantTier,
@@ -656,7 +659,6 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     const expireHubUserByEmail = mock(async () => ({ matched: 1 }));
     const res = await handleSubscriptionDeletedWebhook(dcCancelEvent, {
       isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
-      findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
       findTenantByStripeCustomerId: async (cid) =>
         dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
       updateTenantTier,
@@ -893,7 +895,6 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
       }),
       {
         isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
-        findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
         findTenantByStripeCustomerId: async (cid) =>
           dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
         updateTenantTier,
@@ -915,11 +916,10 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
         id: "sub_plant_current",
         customer: "cus_plant_1",
         status: "canceled",
-        metadata: { tenant_id: "obsolete-tenant" },
+        metadata: { tenant_id: "obsolete-tenant", product: "drive-commander-pro" },
       }),
       {
         isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),
-        findTenantById: async (id) => dbState.plgTenants.find((t) => t.id === id) ?? null,
         findTenantByStripeCustomerId: async (cid) =>
           dbState.plgTenants.find((t) => t.stripe_customer_id === cid) ?? null,
         updateTenantTier,

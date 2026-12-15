@@ -127,6 +127,7 @@ import {
   readAtlasEntitledTenant,
   recordHubBillingGrant,
   releaseStripeEvent,
+  restoreBoundHubCheckout,
   stripeBillingOrder,
 } from "./capabilities/stripe-events.js";
 import {
@@ -139,6 +140,7 @@ import {
   defaultPartnerKeyRevocationDeps,
   handleSubscriptionDeletedWebhook,
   handleSubscriptionUpdatedWebhook,
+  hubTenantMatchesSubscription,
   isBoundPartnerApiSubscription,
 } from "./capabilities/partner-key-revocation.js";
 import { ensureDCProTenant } from "./lib/dc-pro-activation.js";
@@ -1330,7 +1332,6 @@ app.post("/api/checkout/start", (c) => {
 
 const subscriptionUpdateDeps = {
   isBoundPartnerApiSubscription,
-  findTenantById,
   findTenantByStripeCustomerId,
   applyBillingSignal,
   revocationDeps: defaultPartnerKeyRevocationDeps,
@@ -1376,9 +1377,14 @@ app.post("/api/stripe/webhook", async (c) => {
   const billingDeps = {
     ...subscriptionUpdateDeps,
     billingDeps: () => defaultBillingDeps(billingOrder),
-    syncHubUserPlanByEmail: async (email: string, plan: HubPlan, tenantId: string) => {
+    churnHubCheckout: (tenantId: string, email: string) => {
+      if (!billingOrder?.revoke) throw new Error("Hub churn lacks an ordered terminal receipt");
+      return churnHubCheckout(tenantId, email, billingOrder);
+    },
+    syncHubUserPlanByEmail: async (email: string, plan: HubPlan, tenantId: string, customerId: string) => {
       if (!billingOrder || plan === "technician_free") throw new Error("Paid Hub grant lacks an ordered receipt");
       await recordHubBillingGrant(billingOrder, plan);
+      if (!await restoreBoundHubCheckout(tenantId, email, customerId, billingOrder, plan)) return { matched: 0, stale: true };
       await recordPendingHubProvisioning({ stripeEventId: event.id, email, tenantId, kind: "activate", plan });
       return syncHubUserPlanByEmail(email, plan, { ...billingOrder, tenantId });
     },
@@ -1639,45 +1645,11 @@ app.post("/api/stripe/webhook", async (c) => {
     case "invoice.payment_failed":
     case "invoice.paid":
     case "invoice.payment_succeeded": {
-      const invoiceObj = event.data.object as unknown as {
-        subscription?: string | { id?: string } | null;
-        parent?: {
-          subscription_details?: {
-            subscription?: string | { id?: string } | null;
-            metadata?: Record<string, string | null | undefined> | null;
-          } | null;
-        } | null;
-        subscription_details?: {
-          metadata?: Record<string, string | null | undefined> | null;
-        } | null;
-      };
-      const rawInvoiceSub =
-        invoiceObj.subscription ?? invoiceObj.parent?.subscription_details?.subscription ?? null;
-      const invoiceSubId =
-        typeof rawInvoiceSub === "string" ? rawInvoiceSub : rawInvoiceSub?.id ?? "";
-      const invoiceProduct = (
-        invoiceObj.parent?.subscription_details?.metadata?.product ??
-        invoiceObj.subscription_details?.metadata?.product ??
-        ""
-      )
-        .trim()
-        .toLowerCase();
-      const isStandaloneInvoice =
-        invoiceProduct === "partner-api" ||
-        invoiceProduct === "drive-commander-pro" ||
-        (invoiceSubId ? await isBoundPartnerApiSubscription(invoiceSubId) : false);
-      if (isStandaloneInvoice) {
-        console.log(
-          "[stripe-webhook] Skipping Hub billing status %s for standalone subscription %s",
-          event.type,
-          invoiceSubId || invoiceProduct,
-        );
-        break;
-      }
+      const invoiceSubId = billingOrder?.subscriptionId;
       const signal = billingSignalFromEvent(event);
-      if (!signal || !invoiceSubId) break;
-      const tenant = await findTenantByStripeCustomerId(signal.customerId);
-      if (!tenant || tenant.stripe_subscription_id !== invoiceSubId) break;
+      if (!signal || !invoiceSubId || await isBoundPartnerApiSubscription(invoiceSubId)) break;
+      const tenant = await findTenantByStripeCustomerId(signal.customerId, invoiceSubId);
+      if (!hubTenantMatchesSubscription(tenant, invoiceSubId, signal.customerId)) break;
       const current = await currentBillingSubscription(invoiceSubId, signal.customerId);
       const invoice = current.latest_invoice;
       if (!invoice || typeof invoice === "string" || invoice.id !== signal.reference) break;
@@ -1704,12 +1676,8 @@ app.post("/api/stripe/webhook", async (c) => {
     case "customer.subscription.deleted": {
       const outcome = await handleSubscriptionDeletedWebhook(event, {
         isBoundPartnerApiSubscription,
-        findTenantById,
         findTenantByStripeCustomerId,
-        updateTenantTier: (tenantId, _tier, email) => {
-          if (!billingOrder?.revoke) throw new Error("Hub churn lacks an ordered terminal receipt");
-          return churnHubCheckout(tenantId, email, billingOrder);
-        },
+        updateTenantTier: (tenantId, _tier, email) => billingDeps.churnHubCheckout(tenantId, email),
         recordAuditEvent,
         expireHubUserByEmail: billingDeps.expireHubUserByEmail,
         markHubProvisioningDoneByEmail,
