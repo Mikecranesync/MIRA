@@ -7,6 +7,7 @@ import {
   bindPaidHubCheckout,
   claimStripeEvent,
   churnHubCheckout,
+  findPaidCheckoutTenantByEmail,
   hubCheckoutStillCurrent,
   readAtlasEntitledTenant,
   recordHubBillingGrant,
@@ -23,7 +24,12 @@ const port = Number(process.env.MIRA_BILLING_ORDER_TEST_PORT);
 type Query = { query: string; params?: unknown[] };
 type QueryResult = { fields: { name: string; dataTypeID: number }[]; rows: unknown[][]; rowCount: number };
 type LocalConnection = {
-  query(options: string | { text: string; values?: unknown[]; rowMode: "array" }): Promise<QueryResult>;
+  query(options: string | {
+    text: string;
+    values?: unknown[];
+    rowMode: "array";
+    types?: { getTypeParser: () => (value: string) => string };
+  }): Promise<QueryResult>;
   release(): void;
 };
 type LocalPool = { connect(): Promise<LocalConnection>; end(): Promise<void> };
@@ -69,15 +75,23 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     neonConfig.fetchFunction = async (_url: RequestInfo | URL, request?: RequestInit) => {
       const payload = JSON.parse(String(request?.body)) as Query | { queries: Query[] };
       const client = await pool.connect();
+      // Neon decodes PostgreSQL text values itself. Using node-postgres parsers
+      // here as well would send JavaScript booleans where Neon expects t/f.
+      const runQuery = ({ query, params }: Query) => client.query({
+        text: query,
+        values: params,
+        rowMode: "array",
+        types: { getTypeParser: () => (value) => value },
+      });
       try {
         if (!("queries" in payload)) {
-          return Response.json(await client.query({ text: payload.query, values: payload.params, rowMode: "array" }));
+          return Response.json(await runQuery(payload));
         }
         expect(new Headers(request?.headers).get("Neon-Batch-Isolation-Level")).toBe("ReadCommitted");
         await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
         const results: QueryResult[] = [];
         for (const query of payload.queries) {
-          results.push(await client.query({ text: query.query, values: query.params, rowMode: "array" }));
+          results.push(await runQuery(query));
         }
         await client.query("COMMIT");
         return Response.json({ results });
@@ -92,7 +106,7 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     try {
       await client.query(`
         CREATE TABLE plg_tenants (
-          id text PRIMARY KEY, email text NOT NULL, tier text NOT NULL,
+          id text PRIMARY KEY, email text UNIQUE NOT NULL, tier text NOT NULL,
           stripe_customer_id text, stripe_subscription_id text, deleted_at timestamptz,
           cmms_tier text, cmms_provider text, atlas_company_id int DEFAULT 0, atlas_user_id int DEFAULT 0,
           company text DEFAULT 'Fixture', first_name text, atlas_password text, atlas_provisioning_status text,
@@ -139,6 +153,52 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     await pool?.end();
   });
 
+  test("anonymous checkout finds a case-variant legacy email and refuses ambiguous billing rows", async () => {
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier)
+      VALUES ('checkout-case-legacy', 'LegacyCheckout@example.invalid', 'pending')
+    `);
+    await expect(findPaidCheckoutTenantByEmail("legacycheckout@example.invalid"))
+      .resolves.toEqual({ id: "checkout-case-legacy" });
+
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier)
+      VALUES ('checkout-case-other', 'legacycheckout@example.invalid', 'pending')
+    `);
+    await expect(findPaidCheckoutTenantByEmail("LEGACYCHECKOUT@example.invalid"))
+      .rejects.toThrow("Paid checkout email matches multiple billing accounts");
+  });
+
+  test("concurrent variant-email checkouts cannot bind two paid subscriptions to one payer", async () => {
+    const firstEmail = "ConcurrentBuyer@example.invalid";
+    const secondEmail = "concurrentbuyer@example.invalid";
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier)
+      VALUES ('checkout-buyer-first', $1, 'pending'), ('checkout-buyer-second', $2, 'pending')
+    `, [firstEmail, secondEmail]);
+    const first = event("evt_case_first", 90, "sub_case_first", false);
+    const second = event("evt_case_second", 90, "sub_case_second", false);
+    await expect(first.claim()).resolves.toBe("claimed");
+    await expect(second.claim()).resolves.toBe("claimed");
+    await recordHubBillingGrant(first.receipt, "solo_tech");
+    await recordHubBillingGrant(second.receipt, "plant_team");
+
+    const bindings = await Promise.allSettled([
+      bindPaidHubCheckout("checkout-buyer-first", firstEmail, "cus_case_first", first.receipt, "solo_tech"),
+      bindPaidHubCheckout("checkout-buyer-second", secondEmail, "cus_case_second", second.receipt, "plant_team"),
+    ]);
+    expect(bindings).toContainEqual({ status: "fulfilled", value: true });
+    expect(bindings).toContainEqual({
+      status: "rejected",
+      reason: new Error("Current paid Hub checkout could not bind the billing account"),
+    });
+    const rows = await localQuery(`
+      SELECT COUNT(*)::int FROM plg_tenants
+       WHERE LOWER(email) = $1 AND tier = 'active' AND stripe_subscription_id IS NOT NULL
+    `, [secondEmail]);
+    expect(rows.rows).toEqual([[1]]);
+  });
+
   test("a terminal receipt survives retry and fences a delayed paid result before it binds", async () => {
     const paid = event("evt_z_paid_first", 100, "sub_never_bound", false);
     const cancelled = event("evt_a_cancel_first", 100, "sub_never_bound", true);
@@ -148,7 +208,8 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     await recordHubBillingGrant(paid.receipt, "plant_team");
     expect(await bindPaidHubCheckout(tenantId, email, "cus_fixture", paid.receipt, "plant_team")).toBe(false);
     expect(await cancelled.claim()).toBe("claimed");
-    expect((await localQuery("SELECT tier, stripe_subscription_id FROM plg_tenants")).rows).toEqual([["pending", null]]);
+    const rows = await localQuery("SELECT tier, stripe_subscription_id FROM plg_tenants WHERE id = $1", [tenantId]);
+    expect(rows.rows).toEqual([["pending", null]]);
   });
 
   test("verified retry hydrates stale legacy claims without reopening completed receipts", async () => {

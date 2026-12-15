@@ -121,6 +121,7 @@ import {
   bindPaidHubCheckout,
   claimStripeEvent,
   churnHubCheckout,
+  findPaidCheckoutTenantByEmail,
   markStripeEventDone,
   hubCheckoutStillCurrent,
   readAtlasEntitledTenant,
@@ -1464,12 +1465,12 @@ app.post("/api/stripe/webhook", async (c) => {
 
       // No tenant_id — direct checkout from pricing page. Find or create by email.
       if (!tenantId) {
-        const email = session.customer_details?.email;
+        const email = session.customer_details?.email?.trim().toLowerCase();
         if (!email) {
           console.error("[stripe-webhook] No tenant_id and no email in session");
           break;
         }
-        let t = await findTenantByEmail(email);
+        let t = await findPaidCheckoutTenantByEmail(email);
         if (!t) {
           const newId = crypto.randomUUID();
           await createTenant({

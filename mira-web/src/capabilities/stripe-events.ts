@@ -141,18 +141,38 @@ export async function recordHubBillingGrant(receipt: BillingReceipt, plan: Billi
   `], { isolationLevel: "ReadCommitted" });
 }
 
+/** Resolve an anonymous Checkout to one canonical Web billing account. */
+export async function findPaidCheckoutTenantByEmail(email: string): Promise<{ id: string } | null> {
+  const db = sql();
+  const rows = await db`
+    SELECT id FROM plg_tenants
+     WHERE LOWER(email) = LOWER(${email})
+     LIMIT 2
+  `;
+  if (rows.length > 1) throw new Error("Paid checkout email matches multiple billing accounts");
+  return (rows[0] as { id: string } | undefined) ?? null;
+}
+
 /** Atomically fence initial/replacement Checkout binding with its paid receipt. */
 export async function bindPaidHubCheckout(tenantId: string, email: string, customerId: string, receipt: BillingReceipt, plan: BillingPlan): Promise<boolean> {
   const db = sql();
   const [, , rows, state] = await db.transaction([lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), db`
-    UPDATE plg_tenants
+    UPDATE plg_tenants AS target
        SET stripe_customer_id = ${customerId}, stripe_subscription_id = ${receipt.subscriptionId}, tier = 'active'
-     WHERE id = ${tenantId}
-       AND LOWER(email) = LOWER(${email})
-       AND deleted_at IS NULL
-       AND (tier <> 'active' OR stripe_subscription_id IS NULL OR stripe_subscription_id = ${receipt.subscriptionId})
+     WHERE target.id = ${tenantId}
+       AND LOWER(target.email) = LOWER(${email})
+       AND target.deleted_at IS NULL
+       AND (target.tier <> 'active' OR target.stripe_subscription_id IS NULL OR target.stripe_subscription_id = ${receipt.subscriptionId})
+       AND NOT EXISTS (
+         SELECT 1 FROM plg_tenants AS other
+          WHERE other.id <> target.id
+            AND LOWER(other.email) = LOWER(target.email)
+            AND other.tier = 'active'
+            AND other.deleted_at IS NULL
+            AND other.stripe_subscription_id IS NOT NULL
+       )
        AND (${isCurrentBillingReceipt(db, receipt, "grant", plan)})
-     RETURNING id
+     RETURNING target.id
   `, db`
     SELECT (${isCurrentBillingReceipt(db, receipt, "grant", plan)}) AS current
   `], { isolationLevel: "ReadCommitted" });
