@@ -31,6 +31,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const hubRoot = path.resolve(here, "..", "..", "..");
 const repoRoot = path.resolve(hubRoot, "..");
 const seed = JSON.parse(fs.readFileSync(path.join(here, "seed.json"), "utf8"));
+const journey = process.env.MLR_SUITE === "journey";
 
 if (process.env.MIRA_TEST_DB_CONFIRM !== "DISPOSABLE") {
   throw new Error("Set MIRA_TEST_DB_CONFIRM=DISPOSABLE to confirm this database is throwaway");
@@ -67,6 +68,47 @@ const MIGRATIONS = [
     "001_knowledge_graph.sql", "027_namespace_direct_uploads.sql", "059_namespace_filing_cabinet.sql"]
     .map((name) => path.join(hubRoot, "db", "migrations", name)),
 ];
+
+if (journey) {
+  MIGRATIONS.push(
+    path.join(hubRoot, "db", "integration-fixtures", "000_base_cmms_rls.sql"),
+    // The shared test schema trims Atlas columns that the browser asset form reads/writes.
+    // Readiness counts non-null embeddings. This fixture only permits unembedded chunks.
+    `CREATE TYPE criticalitylevel AS ENUM ('low', 'medium', 'high', 'critical');
+     DROP POLICY cmms_equipment_tenant ON cmms_equipment;
+     ALTER TABLE cmms_equipment DROP CONSTRAINT cmms_equipment_tenant_id_fkey;
+     ALTER TABLE cmms_equipment ALTER COLUMN tenant_id TYPE text USING tenant_id::text;
+     CREATE POLICY cmms_equipment_tenant ON cmms_equipment FOR ALL TO factorylm_app
+       USING (tenant_id IN (current_setting('app.tenant_id', true), current_setting('app.current_tenant_id', true)))
+       WITH CHECK (tenant_id IN (current_setting('app.tenant_id', true), current_setting('app.current_tenant_id', true)));
+     ALTER TABLE cmms_equipment
+       ALTER COLUMN slug DROP NOT NULL, ALTER COLUMN path DROP NOT NULL,
+       ADD COLUMN model_number text, ADD COLUMN serial_number text, ADD COLUMN equipment_type text,
+       ADD COLUMN location text, ADD COLUMN department text, ADD COLUMN criticality criticalitylevel,
+       ADD COLUMN work_order_count integer, ADD COLUMN total_downtime_hours numeric,
+       ADD COLUMN last_maintenance_date timestamptz, ADD COLUMN last_work_order_at timestamptz,
+       ADD COLUMN last_reported_fault text, ADD COLUMN description text, ADD COLUMN installation_date date,
+       ADD COLUMN parent_asset_id uuid, ADD COLUMN manufacturer_part_number text;
+     ALTER TABLE knowledge_entries ADD COLUMN embedding double precision[] CHECK (embedding IS NULL);`,
+    ...["003_kb_hardening.sql", "004_asset_enrichment.sql", "010_kg_uns_path.sql", "011_grant_app_kb_access.sql", "012_qr_permanent_binding.sql",
+      "015_equipment_uns_path.sql", "018_relationship_proposals.sql", "026_kg_entities_dedupe_and_constraint.sql",
+      "029_kg_approval_state.sql", "045_knowledge_entries_chunk_anchors.sql", "049_grant_app_knowledge_entries_insert.sql",
+      "061_grant_app_asset_enrichment_reports.sql", "068_hub_uploads.sql",
+      "072_hub_uploads_content_sha256.sql", "073_equipment_notebooks.sql", "075_workspace_file_links.sql",
+      "077_ingest_claim.sql", "079_grant_app_knowledge_entries_update.sql", "081_notebook_asset_binding.sql", "082_namespace_uploads_node_nullable.sql",
+      "084_notebook_turn_basis_and_source_origin.sql", "085_notebook_source_canonical_provenance.sql",
+      "086_notebook_turn_owner.sql", "087_notebook_thread_identity.sql", "088_notebook_turn_idempotency.sql",
+      "089_notebook_turn_request_claim.sql", "095_asset_fix_records.sql", "096_asset_fix_records_notebook_fk.sql",
+      "097_asset_fix_records_idempotency.sql", "098_asset_fix_records_request_fingerprint.sql", "111_notebook_domain_events_outbox.sql",
+      "112_notebook_domain_events_notebook_fk.sql", "113_asset_observations.sql", "120_shift_passdown_evidence.sql"].map(
+      (name) => path.join(hubRoot, "db", "migrations", name),
+    ),
+    `GRANT SELECT, INSERT, UPDATE ON kg_entities, kg_relationships TO factorylm_app;
+     GRANT SELECT, INSERT ON kg_triples_log TO factorylm_app;
+     GRANT SELECT, INSERT, UPDATE ON relationship_proposals TO factorylm_app;
+     GRANT SELECT, INSERT ON relationship_evidence TO factorylm_app;`,
+  );
+}
 
 function manualPdf(pages) {
   return new Promise((resolve, reject) => {
@@ -105,6 +147,7 @@ function manualPdf(pages) {
   try {
     await adminDb.query("CREATE EXTENSION IF NOT EXISTS pgcrypto");
     await adminDb.query("CREATE EXTENSION IF NOT EXISTS ltree");
+    if (journey) await adminDb.query("CREATE EXTENSION IF NOT EXISTS btree_gist");
   } finally {
     await adminDb.end();
   }

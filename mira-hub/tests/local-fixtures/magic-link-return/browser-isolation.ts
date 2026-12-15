@@ -31,7 +31,7 @@
  * for every request including each redirect hop, independently of the proxy.
  * Service workers are blocked so none can answer a request out of sight.
  */
-import { expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { expect, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from "@playwright/test";
 import * as http from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 
@@ -158,6 +158,7 @@ export async function isolatedContext(
   browser: Browser,
   allowedOrigin: string,
   upstreamSocket: string,
+  device?: Pick<BrowserContextOptions, "viewport" | "userAgent" | "isMobile" | "hasTouch" | "deviceScaleFactor">,
 ): Promise<IsolatedContext> {
   const allowed = new URL(allowedOrigin);
   if (allowed.protocol !== "http:" || !allowed.port) {
@@ -170,6 +171,7 @@ export async function isolatedContext(
   const attempted: string[] = [];
   const proxy = await startProxy(allowed.origin, upstreamSocket, blocked, upstreamFailures);
   const context = await browser.newContext({
+    ...device,
     serviceWorkers: "block",
     proxy: { server: `http://127.0.0.1:${proxy.port}` },
   });
@@ -202,8 +204,9 @@ export async function withIsolatedContext(
   upstreamSocket: string,
   body: (iso: IsolatedContext) => Promise<void>,
   finalChecks?: (iso: IsolatedContext) => void,
+  device?: Parameters<typeof isolatedContext>[3],
 ): Promise<void> {
-  const iso = await isolatedContext(browser, allowedOrigin, upstreamSocket);
+  const iso = await isolatedContext(browser, allowedOrigin, upstreamSocket, device);
   try {
     await body(iso);
   } finally {

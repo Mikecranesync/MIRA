@@ -8,8 +8,10 @@
 #
 # Options (environment):
 #   MLR_SKIP_BUILD=1   reuse .next (it must be built with the flags below)
-#   MLR_PGBIN=<dir>    PostgreSQL 16 bin directory (searched for otherwise)
+#   MLR_PGBIN=<dir>    PostgreSQL 16 or 18 bin directory (16 is searched for otherwise)
 #   MLR_PORT           Hub port (3953)
+#   MLR_SUITE=journey  app-backed signup and save/recovery on desktop and phone
+#   MLR_EVIDENCE_DIR   optional directory for journey screenshots
 #
 # Isolation (#5795 review):
 #   - The database listens on no TCP port at all, only on a Unix socket inside
@@ -46,6 +48,11 @@ cd "$HUB_DIR"
 PORT="${MLR_PORT:-3953}"
 PG_PORT=55753          # only names the socket file; nothing listens on TCP
 EXPECTED_TESTS=13
+SUITE=magic-link-return
+if [ "${MLR_SUITE:-}" = "journey" ]; then
+  SUITE=customer-journey
+  EXPECTED_TESTS=2
+fi
 umask 077
 TMP_ROOT="${TMPDIR:-/tmp}"
 WORK="$(mktemp -d "${TMP_ROOT%/}/mlr.XXXXXX")"
@@ -112,7 +119,7 @@ WITH_ENV_FILE='set -e; . "$1"; shift; exec "$@"'
 find_pgbin() {
   local dir
   for dir in "${MLR_PGBIN:-}" /opt/homebrew/opt/postgresql@16/bin /usr/local/opt/postgresql@16/bin /usr/lib/postgresql/16/bin; do
-    if [ -n "$dir" ] && [ -x "$dir/initdb" ] && "$dir/postgres" --version | grep -q ' 16\.'; then
+    if [ -n "$dir" ] && [ -x "$dir/initdb" ] && "$dir/postgres" --version | grep -Eq ' (16|18)\.'; then
       echo "$dir"
       return 0
     fi
@@ -124,7 +131,7 @@ refuse_dotenv
 if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
   echo "refusing to run: something already listens on 127.0.0.1:$PORT; stop it or set MLR_PORT" >&2; exit 1
 fi
-PGBIN="$(find_pgbin)" || { echo "PostgreSQL 16 not found; set MLR_PGBIN" >&2; exit 1; }
+PGBIN="$(find_pgbin)" || { echo "PostgreSQL 16 or 18 not found; set MLR_PGBIN" >&2; exit 1; }
 random_hex > "$WORK/su.pw"
 HUB_DB_PASSWORD="$(random_hex)"
 "$PGBIN/initdb" -D "$WORK/pg" -U mlr --auth=scram-sha-256 --pwfile="$WORK/su.pw" -E UTF8 >/dev/null
@@ -177,6 +184,10 @@ env_file "$WORK/server.env" "${BUILD_ENV[@]}" \
   MLR_READY_TOKEN "$READY_TOKEN" \
   MLR_LISTEN_SOCKET "$HUB_SOCKET" \
   NODE_OPTIONS "--require \"$HERE/mail-capture.cjs\""
+if [ "${MLR_SUITE:-}" = "journey" ]; then
+  env_file "$WORK/journey.env" MIRA_FREE_TECHNICIANS true NODE_EMBED_ON_WRITE 0 MIRA_OBSERVATION_STATE 1
+  cat "$WORK/journey.env" >> "$WORK/server.env"
+fi
 unset DB_URL HUB_DB_PASSWORD
 refuse_dotenv
 env -i PATH="$PATH" HOME="$HOME" bash -c "$WITH_ENV_FILE" mlr-env "$WORK/server.env" \
@@ -238,8 +249,8 @@ fi
 node -e '
   const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
   const s = r.stats, want = Number(process.argv[2]);
-  console.log(`magic-link-return: expected=${s.expected} unexpected=${s.unexpected} skipped=${s.skipped} flaky=${s.flaky} (want ${want} passed)`);
+  console.log(`${process.argv[3]}: expected=${s.expected} unexpected=${s.unexpected} skipped=${s.skipped} flaky=${s.flaky} (want ${want} passed)`);
   if (s.expected !== want || s.unexpected || s.skipped || s.flaky) process.exit(1);
-' "$WORK/report.json" "$EXPECTED_TESTS" || status=1
+' "$WORK/report.json" "$EXPECTED_TESTS" "$SUITE" || status=1
 
 exit "$status"

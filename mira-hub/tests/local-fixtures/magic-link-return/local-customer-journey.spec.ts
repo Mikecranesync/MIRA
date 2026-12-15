@@ -1,0 +1,238 @@
+import { test, expect, type Page } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { offOrigin, withIsolatedContext } from "./browser-isolation";
+
+const hub = process.env.MLR_HUB_URL ?? "";
+const socket = process.env.MLR_HUB_SOCKET ?? "";
+const capture = process.env.MLR_MAIL_CAPTURE ?? "";
+const evidenceDir = process.env.MLR_EVIDENCE_DIR;
+const pdf = path.resolve(__dirname, "../../e2e/fixtures/zephyr-zx9000-service-manual.pdf");
+if (!hub || new URL(hub).hostname !== "127.0.0.1" || !socket || !capture) {
+  throw new Error("Run this test through the local magic-link fixture launcher");
+}
+
+async function emailLink(recipient: string, subject: string, pathname: string): Promise<string> {
+  let link = "";
+  await expect.poll(() => {
+    const matches = fs.readFileSync(capture, "utf8").trim().split("\n").filter(Boolean)
+      .map((entry) => JSON.parse(entry).email as { to: string[]; subject: string; html: string })
+      .filter((email) => email.to.length === 1 && email.to[0] === recipient && email.subject === subject);
+    if (matches.length === 1) link = /href="([^"]+)"/.exec(matches[0].html)?.[1]?.replace(/&amp;/g, "&") ?? "";
+    return matches.length;
+  }, { message: `one captured ${subject} message for the synthetic recipient` }).toBe(1);
+  const target = new URL(link);
+  expect(target.origin).toBe(hub);
+  expect(target.pathname).toBe(pathname);
+  expect(target.searchParams.has("token")).toBe(false);
+  expect(/^#token=[0-9a-f-]{36}$/.test(target.hash)).toBe(true);
+  return target.href;
+}
+
+async function browserRead(page: Page, url: string) {
+  return page.evaluate(async (target) => {
+    const response = await fetch(target, { cache: "no-store", redirect: "error" });
+    return { status: response.status, data: await response.json().catch(() => null) };
+  }, url);
+}
+
+test("fresh account creates and later recovers its project and original PDF", async ({ browser }, testInfo) => {
+  const { viewport, userAgent, isMobile, hasTouch, deviceScaleFactor } = testInfo.project.use;
+  const device = { viewport, userAgent, isMobile, hasTouch, deviceScaleFactor };
+  const run = randomUUID().slice(0, 8);
+  const email = `local-journey-${run}@example.test`;
+  const machine = `Local ${run} test drive`;
+  const project = `Local ${run} saved project`;
+  const observation = `Synthetic run ${run}: abnormal noise during test observation.`;
+  let notebookId = "";
+  let fileId = "";
+  let observationId = "";
+  let userId = "";
+
+  async function screenshot(page: Page, name: string) {
+    if (!evidenceDir) return;
+    fs.mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+    expect(new URL(page.url()).hash, "capture after the link fragment has been cleared").toBe("");
+    await page.screenshot({
+      path: path.join(evidenceDir, `${testInfo.project.name}-${name}.png`),
+      mask: [page.getByText(email), page.locator('input[type="email"]')],
+      maskColor: "#64748b",
+    });
+  }
+
+  const checkIsolation: NonNullable<Parameters<typeof withIsolatedContext>[4]> = (iso) => {
+    expect(iso.blocked).toEqual([]);
+    expect(offOrigin(iso.attempted, hub)).toEqual([]);
+  };
+
+  await withIsolatedContext(browser, hub, socket, async ({ page }) => {
+    await test.step("register a fresh free technician through both agreement gates", async () => {
+      await page.goto(`${hub}/signup/`, { waitUntil: "domcontentloaded" });
+      await page.getByRole("textbox", { name: "Work email" }).fill(email);
+      const request = page.getByRole("button", { name: "Email me a setup link" });
+      await expect(request).toBeDisabled();
+      await page.getByRole("checkbox").check();
+      await expect(request).toBeEnabled();
+      await request.click();
+      await expect(page.getByRole("status")).toContainText("look for a setup link");
+      await screenshot(page, "setup-requested");
+
+      await page.goto(await emailLink(email, "Verify your FactoryLM account", "/signup/"));
+      await expect(page.getByRole("heading", { name: "Verify your email and finish setup" })).toBeVisible();
+      const confirm = page.getByRole("button", { name: "Agree and finish setup" });
+      await expect(confirm).toBeDisabled();
+      await page.getByRole("checkbox").check();
+      await expect(confirm).toBeEnabled();
+      await confirm.click();
+      await expect(page).toHaveURL((url) => ["/v3/", "/feed/"].includes(url.pathname));
+      expect(new URL(page.url()).hash).toBe("");
+      const me = await browserRead(page, "/api/me/");
+      expect(me.status).toBe(200);
+      expect(me.data).toMatchObject({ email, entitlements: { tier: "technician_free" } });
+      userId = me.data.id;
+      expect(userId).toBeTruthy();
+      await screenshot(page, "workspace");
+    });
+
+    await test.step("create the machine and confirm the project through the wizard", async () => {
+      await page.goto(`${hub}/assets/?create=1`, { waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("heading", { name: "Create Asset", exact: true })).toBeVisible();
+      const create = page.getByRole("button", { name: "Create Asset", exact: true });
+      const form = page.locator("form").filter({ has: create });
+      await form.getByPlaceholder("e.g. GS10 VFD - Line 3", { exact: true }).fill(machine);
+      await form.locator("select").filter({ has: page.locator("option", { hasText: "Select OEM…" }) })
+        .selectOption({ label: "AutomationDirect" });
+      await form.getByPlaceholder("e.g. GS10", { exact: true }).fill("GS10");
+      const [asset] = await Promise.all([
+        page.waitForResponse((r) => r.url() === `${hub}/api/assets/` && r.request().method() === "POST"),
+        create.click(),
+      ]);
+      expect(asset.status(), "asset POST").toBe(201);
+      const registered = await asset.json();
+      expect(registered).toMatchObject({ name: machine, model: "GS10" });
+      expect(registered.id).toBeTruthy();
+      await screenshot(page, "asset-created");
+      const namespace = await browserRead(page, "/api/namespace/tree/");
+      expect(namespace.status, "namespace tree read").toBe(200);
+      expect(JSON.stringify(namespace.data), "newly created asset appears in the namespace").toContain(machine);
+
+      await page.goto(`${hub}/v3/`, { waitUntil: "domcontentloaded" });
+      if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+      await page.getByRole("button", { name: "New project", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "New project", exact: true });
+      await expect(dialog).toBeVisible();
+      await screenshot(page, "project-wizard");
+      const selectedMachine = dialog.getByRole("button").filter({ has: page.getByText(machine, { exact: true }) });
+      await selectedMachine.click();
+      const name = dialog.getByRole("textbox", { name: /project name/i });
+      await expect(name).toHaveValue(machine);
+      await dialog.getByRole("button", { name: "General (no machine)", exact: true }).click();
+      await expect(name).toHaveValue("");
+      await selectedMachine.click();
+      await name.fill(project);
+      await dialog.getByRole("button", { name: "Next", exact: true }).click();
+      await dialog.getByLabel("Upload PDF", { exact: true }).setInputFiles(pdf);
+      await dialog.getByRole("button", { name: "Review", exact: true }).click();
+      const [createNotebook, upload] = await Promise.all([
+        page.waitForResponse((r) => r.request().method() === "POST" && /^\/api\/assets\/[^/]+\/notebook\/$/.test(new URL(r.url()).pathname), { timeout: 30_000 }),
+        page.waitForResponse((r) => r.request().method() === "POST" && /^\/api\/namespace\/node\/[^/]+\/files\/$/.test(new URL(r.url()).pathname), { timeout: 30_000 }),
+        dialog.getByRole("button", { name: "Create project", exact: true }).click(),
+      ]);
+      expect(createNotebook.status(), "asset notebook POST").toBe(201);
+      const created = await createNotebook.json();
+      expect(created).toMatchObject({ created: true });
+      notebookId = created.notebook.id;
+      expect(upload.ok(), "wizard PDF upload").toBe(true);
+      const uploaded = await upload.json();
+      expect(uploaded.indexed, "the provider-free PDF produced an indexed document").toBe(true);
+      expect(uploaded.uploadId).toBeTruthy();
+      fileId = uploaded.fileId;
+      expect(fileId).toBeTruthy();
+      await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+      await dialog.getByRole("button", { name: "Open project", exact: true }).click();
+      await expect(page).toHaveURL((url) => url.searchParams.get("notebook") === notebookId);
+      const notebook = await browserRead(page, `/api/equipment-notebooks/${notebookId}/`);
+      expect(notebook.status).toBe(200);
+      expect(notebook.data.notebook).toMatchObject({ id: notebookId, displayName: project });
+      expect(notebook.data.notebook.asset.entityId).toBe(registered.id);
+      expect(Date.parse(notebook.data.notebook.asset.confirmedAt)).not.toBeNaN();
+      expect(notebook.data.sources).toEqual(expect.arrayContaining([
+        expect.objectContaining({ docId: uploaded.uploadId, fileId, readiness: expect.objectContaining({ canChat: true }) }),
+      ]));
+      await screenshot(page, "project-open");
+    });
+
+    await test.step("save a technician-confirmed observation", async () => {
+      await page.getByTestId("notebook-more").click();
+      await page.getByRole("dialog", { name: "Notebook tools" }).getByTestId("notebook-more-item-machine-state").click();
+      const panel = page.getByRole("dialog", { name: "Machine state", exact: true });
+      await panel.getByLabel("Observation", { exact: true }).fill(observation);
+      const [preview] = await Promise.all([
+        page.waitForResponse((r) => r.url() === `${hub}/api/equipment-notebooks/${notebookId}/observations/preview/` && r.request().method() === "POST"),
+        panel.getByRole("button", { name: "Preview", exact: true }).click(),
+      ]);
+      expect(preview.status()).toBe(200);
+      await panel.getByTestId("observation-fact").selectOption("abnormal_noise");
+      await panel.getByTestId("observation-value").selectOption("present");
+      const now = new Date();
+      const localMinute = new Date(now.valueOf() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+      await panel.getByTestId("observation-time").fill(localMinute);
+      const [saved] = await Promise.all([
+        page.waitForResponse((r) => r.url() === `${hub}/api/equipment-notebooks/${notebookId}/observations/` && r.request().method() === "POST"),
+        panel.getByRole("button", { name: "Confirm", exact: true }).click(),
+      ]);
+      expect(saved.status()).toBe(201);
+      observationId = (await saved.json()).observation.id;
+      expect(observationId).toBeTruthy();
+      await expect(panel.getByTestId("observation-status")).toHaveAttribute("data-phase", "confirmed");
+      await screenshot(page, "observation-saved");
+      await panel.getByRole("button", { name: "Close", exact: true }).click();
+    });
+
+    await test.step("logout clears access to the saved project and original file", async () => {
+      if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+      await page.getByRole("button", { name: "Sign out", exact: true }).click();
+      await expect(page).toHaveURL((url) => url.pathname === "/login/");
+      expect((await browserRead(page, "/api/me/")).status).toBe(401);
+      expect((await browserRead(page, `/api/equipment-notebooks/${notebookId}/`)).status).toBe(401);
+      expect((await browserRead(page, `/api/namespace/files/${fileId}/`)).status).toBe(401);
+    });
+  }, checkIsolation, device);
+
+  await withIsolatedContext(browser, hub, socket, async ({ context, page }) => {
+    await test.step("a fresh browser session restores the same project and PDF bytes", async () => {
+      expect(await context.cookies()).toEqual([]);
+      await page.goto(`${hub}/login/`);
+      await page.locator("#magic-email").fill(email);
+      await page.getByRole("button", { name: "Send link", exact: true }).click();
+      await expect(page.getByText("Check your inbox", { exact: true })).toBeVisible();
+      await page.goto(await emailLink(email, "Your FactoryLM sign-in link", "/magic/"));
+      await expect(page).toHaveURL((url) => ["/v3/", "/feed/"].includes(url.pathname));
+      const me = await browserRead(page, "/api/me/");
+      expect(me.status).toBe(200);
+      expect(me.data).toMatchObject({ id: userId, email });
+      if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+      const savedProject = page.getByRole("button", { name: project, exact: true }).and(page.locator('[data-kind="project"]'));
+      await expect(savedProject).toHaveAttribute("data-project-id", `project-${notebookId}`);
+      await savedProject.click();
+      await expect(page).toHaveURL((url) => url.searchParams.get("notebook") === notebookId);
+      await screenshot(page, "project-recovered");
+      const restored = await browserRead(page, `/api/equipment-notebooks/${notebookId}/observations/?observation=${observationId}`);
+      expect(restored.status).toBe(200);
+      expect(restored.data.observation).toMatchObject({ id: observationId, rawReport: observation, factKey: "abnormal_noise" });
+
+      const file = await page.evaluate(async (url) => {
+        const response = await fetch(url, { redirect: "error" });
+        return { status: response.status, mimeType: response.headers.get("content-type"), bytes: [...new Uint8Array(await response.arrayBuffer())] };
+      }, `/api/namespace/files/${fileId}/`);
+      expect(file.status).toBe(200);
+      expect(file.mimeType).toContain("application/pdf");
+      expect(Buffer.from(file.bytes).equals(fs.readFileSync(pdf)), "download uses the exact uploaded PDF bytes").toBe(true);
+      await page.goto(`${hub}/v3/source/?file=${fileId}&page=1`);
+      await expect(page.getByTestId("viewer-caption")).toContainText(`${path.basename(pdf)} · page 1 of 1`);
+      await expect(page.locator('canvas[data-rendered-page="1"]')).toBeVisible();
+      await screenshot(page, "pdf-recovered");
+    });
+  }, checkIsolation, device);
+});

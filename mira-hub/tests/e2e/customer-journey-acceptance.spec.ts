@@ -461,6 +461,9 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       createAssetButton.click(),
     ]);
     expect(assetResponse.status()).toBe(201);
+    const registeredAsset = (await assetResponse.json()) as { id?: string; name?: string };
+    expect(registeredAsset.id).toBeTruthy();
+    expect(registeredAsset.name).toBe(cfg.machineName);
     await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
     if (isMobile) await page.getByRole("button", { name: /open navigation/i }).first().click();
     await page.getByRole("button", { name: /New project/i }).first().click();
@@ -484,7 +487,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     expect(boxAfter).not.toBeNull();
 
     // Select machine -> verify auto-fill -> switch back to General -> verify cleared
-    const fixtureMachine = machineBtns.filter({ has: dlg.getByText(cfg.machineName, { exact: true }) });
+    const fixtureMachine = machineBtns.filter({ has: page.getByText(cfg.machineName, { exact: true }) });
     await expect(fixtureMachine).toHaveCount(1);
     await fixtureMachine.click();
     const nameInput = dlg.locator('input[type="text"], input:not([type])').first();
@@ -564,10 +567,9 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     const notebookUrl = `${cfg.hubUrl}/api/equipment-notebooks/${createdNotebookId}/`;
     const bound = await page.request.get(notebookUrl, NO_REDIRECTS);
     expect(bound.status()).toBe(200);
-    const assetId = new URL(createRes.url()).pathname.split("/")[3];
     const binding = (await bound.json()) as { notebook?: { id: string; asset?: { entityId: string; confirmedAt: string } } };
     expect(binding.notebook?.id).toBe(createdNotebookId);
-    expect(binding.notebook?.asset?.entityId).toBe(assetId);
+    expect(binding.notebook?.asset?.entityId).toBe(registeredAsset.id);
     expect(Number.isFinite(Date.parse(binding.notebook?.asset?.confirmedAt ?? "")), "project asset must be confirmed on readback").toBe(true);
     const manualBytes = fs.readFileSync(cfg.manualPdfPath);
     const manualDownload = `${cfg.hubUrl}/api/namespace/files/${manualFileId}/`;
@@ -599,15 +601,20 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       "troubleshooting must cite the independently verified physical pages").toBe(true);
 
     // Save a persistent equipment observation / note
-    await page.getByRole("button", { name: "Machine state", exact: true }).click();
+    await page.getByTestId("notebook-more").click();
+    await page.getByRole("dialog", { name: "Notebook tools" }).getByTestId("notebook-more-item-machine-state").click();
     const statePanel = page.getByRole("dialog", { name: "Machine state", exact: true });
     await statePanel.getByLabel("Observation", { exact: true }).fill(equipmentNote);
-    await statePanel.getByRole("button", { name: "Preview", exact: true }).click();
-    await statePanel.getByLabel("What", { exact: true }).selectOption("abnormal_noise");
-    await statePanel.getByLabel("Status", { exact: true }).selectOption("present");
+    const [observationPreview] = await Promise.all([
+      page.waitForResponse((r) => r.request().method() === "POST" && r.url() === `${notebookUrl}observations/preview/`),
+      statePanel.getByRole("button", { name: "Preview", exact: true }).click(),
+    ]);
+    expect(observationPreview.status()).toBe(200);
+    await statePanel.getByTestId("observation-fact").selectOption("abnormal_noise");
+    await statePanel.getByTestId("observation-value").selectOption("present");
     const observedAt = new Date();
     const localTime = new Date(observedAt.valueOf() - observedAt.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-    await statePanel.getByLabel("Observed at", { exact: true }).fill(localTime);
+    await statePanel.getByTestId("observation-time").fill(localTime);
     const [obsRes] = await Promise.all([
       page.waitForResponse((r) => r.request().method() === "POST" && r.url() === `${notebookUrl}observations/`),
       statePanel.getByRole("button", { name: "Confirm", exact: true }).click(),
@@ -751,11 +758,13 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     const meStatusAfterRelogin = (await fetchEntitlements(page, cfg.hubUrl)).status;
 
     await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "networkidle", timeout: 30_000 });
-    const recoveredProjectVisible = await page.getByText(projectName).first().isVisible().catch(() => false);
-    if (recoveredProjectVisible) {
-      await page.getByText(projectName).first().click();
-      await page.waitForTimeout(2_000);
-    }
+    if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+    const projectRow = page.getByRole("button", { name: projectName, exact: true }).and(page.locator('[data-kind="project"]'));
+    await expect(projectRow).toHaveAttribute("data-project-id", `project-${createdNotebookId}`);
+    await expect(projectRow).toBeVisible();
+    const recoveredProjectVisible = await projectRow.isVisible();
+    await projectRow.click();
+    await expect(page).toHaveURL((url) => url.searchParams.get("notebook") === createdNotebookId);
     const nbDetailRes = await page.request.get(notebookUrl, NO_REDIRECTS);
     expect(nbDetailRes.status()).toBe(200);
     const nbDetail = (await nbDetailRes.json()) as {
