@@ -119,9 +119,13 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     expect(reply?.quotes.get("1")).toBe(cover);
   });
 
-  it("does not adopt a different manual's code mentioned in a body reference", () => {
+  it.each([
+    [15, "See Rockwell Automation Publication 1756-UM001A-EN-E for programming examples."],
+    [15, "Related Publications\nRockwell Automation Publication 1756-UM001A-EN-E"],
+    [3, "Related Publications\nRockwell Automation Publication 1756-UM001A-EN-E"],
+  ])("does not adopt another manual's publication code from reference page %s", (page, content) => {
     const title = chunk(1, MICRO810_P1);
-    const references = chunk(15, "See Rockwell Automation Publication 1756-UM001A-EN-E for programming examples.");
+    const references = chunk(page, content);
     const reply = formatSupportedDocumentMetadata(Q, [title, references]);
     expect(reply?.answer).toContain("the publication number is not printed");
     expect(reply?.answer).not.toContain("1756-UM001A-EN-E");
@@ -146,9 +150,8 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     expect(verdict.ok).toBe(false);
     if (!verdict.ok) {
       expect(verdict.reasons).toContain("missing_requested_title");
-      // Without p.1 in excerpts, repair discloses the missing title honestly and cites [1] only for the number.
-      expect(verdict.repairedAnswer).toContain("2080-UM001G-EN-E [1]");
-      expect(verdict.repairedAnswer).toMatch(/title.*not (?:shown|printed)/i);
+      expect(verdict.reasons).toContain("pub_number_not_on_cited_page");
+      expect(verdict.repairedAnswer).toBeNull();
     }
   });
 
@@ -204,8 +207,8 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     expect(verdict).toEqual({ ok: true });
   });
 
-  it("positive control: honest disclosure when title is absent from retrieved excerpts passes", () => {
-    const chunks = [chunk(38, MICRO810_P38)];
+  it("positive control: an identifying publication page can support a partial answer", () => {
+    const chunks = [chunk(2, MICRO810_P2)];
     const verdict = checkDocumentMetadataSupport(
       Q,
       "The publication number is 2080-UM001G-EN-E [1]; the manual title is not shown in the retrieved excerpts.",

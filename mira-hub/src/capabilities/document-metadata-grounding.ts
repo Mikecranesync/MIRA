@@ -227,8 +227,8 @@ function extractAnswerPubCodes(answer: string): string[] {
 type MetadataPage = { citationId: number; page: number | null; document: string; passages: string[] };
 type MetadataHit = { citationId: number; quote: string };
 const PUBLICATION_LABEL_LINE = /^(?:(?:\d+\s+)?Rockwell Automation\s+)?(?:publication|pub\.?|document\s*(?:id|no\.?|number|code)|doc\.?\s*(?:id|no\.?|number|code)|manual\s*(?:no\.?|number|code))\s*[:#-]?\s*[A-Z0-9._/-]+(?:\s*[-–]\s*[A-Z]+\s+\d{4})?$/i;
-const ROCKWELL_PUBLICATION_FOOTER = /^(?:\d+\s+)?Rockwell Automation Publication\s+[A-Z0-9-]+(?:\s*[-–]\s*[A-Z]+\s+\d{4})?(?:\s+\d+)?$/i;
 const STANDALONE_PUBLICATION_LINE = /^[A-Z0-9._/-]+(?:\s+REV\s+[A-Z0-9]+(?:\s+[A-Z]{2})?)?$/;
+const REFERENCES_HEADING = /^(?:#+\s*)?(?:additional resources|references|related (?:publications|documents|documentation)|reference documents)\s*:?$/im;
 
 function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | null {
   if (page.page === null || page.page > 3) return null;
@@ -240,18 +240,20 @@ function titleOnCover(page: MetadataPage): (MetadataHit & { title: string }) | n
 }
 
 function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: string }) | null {
-  if (page.page === null) return null;
+  // Chunk boundaries carry no evidence of printed footer position.
+  if (page.page === null || page.page > 3 || page.passages.some((quote) => REFERENCES_HEADING.test(quote))) return null;
+  let hit: (MetadataHit & { pubNumber: string }) | null = null;
   for (const quote of page.passages) {
     const lines = quote.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const candidates = page.page <= 3
-      ? lines.filter((line) => PUBLICATION_LABEL_LINE.test(line) || STANDALONE_PUBLICATION_LINE.test(line))
-      : lines.slice(-1).filter((line) => ROCKWELL_PUBLICATION_FOOTER.test(line));
+    const candidates = lines.filter((line) => PUBLICATION_LABEL_LINE.test(line) || STANDALONE_PUBLICATION_LINE.test(line));
     for (const line of candidates) {
       const pubNumber = extractPrintedPublicationNumber(line);
-      if (pubNumber) return { citationId: page.citationId, pubNumber, quote };
+      if (!pubNumber) continue;
+      if (hit && hit.pubNumber.toLowerCase() !== pubNumber.toLowerCase()) return null;
+      hit ??= { citationId: page.citationId, pubNumber, quote };
     }
   }
-  return null;
+  return hit;
 }
 
 function findAdmittedMetadata(chunks: readonly PageChunk[], sameDocument: boolean) {

@@ -25,7 +25,7 @@ describe("HubAccountFooter", () => {
   it("names the signed-in account and offers an enabled Sign out", () => {
     const out = html("tech@example.com");
     expect(out).toContain("tech@example.com");
-    expect(out).toMatch(/<a href="\/upgrade\/".*?>Plans and billing<\/a>/);
+    expect(out).toMatch(/<a\b[^>]*\bhref="\/upgrade\/?"[^>]*>Plans and billing<\/a>/);
     expect(out).toMatch(/<button type="button">Sign out<\/button>/);
   });
 

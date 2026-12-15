@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import { retryAppVersion, useAppVersion } from "./app-version";
 
 /** #4693 / #6408 / #6461: the drawer footer on web /v3 — signed-in account, Sign out, and live build version. Mirrors the mobile host's footer. */
@@ -19,7 +20,7 @@ export function HubAccountFooter({ email, signingOut, onSignOut, build, open }: 
     <>
       {email ? <>
         <p className="fl-card__meta">{email}</p>
-        <a href="/upgrade/" className="text-current underline">Plans and billing</a>
+        <Link href="/upgrade/" prefetch={false} className="text-current underline">Plans and billing</Link>
       </> : null}
       <button type="button" disabled={signingOut} onClick={onSignOut}>
         {signingOut ? "Signing out…" : "Sign out"}
