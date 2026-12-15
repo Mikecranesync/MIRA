@@ -1,0 +1,51 @@
+{
+  "timestampUtc": "2026-12-15T02:08:47.954Z",
+  "gitSha": "c1351f8f7ade6e1796069f44f7545c02e94aed12",
+  "automatedFourDefectGate": {
+    "command": "node tools/qa/agent_competency_suite.mjs --mode fault-injection-proof",
+    "overall": "PASS",
+    "allDefectsDetectedRed": true,
+    "repairedRunPassedGreen": true,
+    "redRuns": [
+      { "defect": "citation-wrong-page", "overall": "FAIL", "detectedBy": ["C8"] },
+      { "defect": "console-error", "overall": "FAIL", "detectedBy": ["C7"] },
+      { "defect": "upload-500", "overall": "FAIL", "detectedBy": ["C5", "C7"] },
+      { "defect": "missing-safety", "overall": "FAIL", "detectedBy": ["C8"] }
+    ],
+    "greenRun": {
+      "overall": "PASS",
+      "counts": { "passed": 8, "failed": 0, "unverified": 1 }
+    }
+  },
+  "manualSourceFileMutationProof": {
+    "targetFile": "tools/qa/competency_fixture_server.mjs",
+    "defectIntroduced": "Hardcoded targetViewerPage = 1 so clicking citation [1] (p. 2) opened cover page 1 instead of cited page 2.",
+    "redRun": {
+      "command": "node tools/qa/agent_competency_suite.mjs --mode local-fixture --defect none",
+      "exitCode": 1,
+      "overall": "FAIL",
+      "failedCompetencies": ["C8"],
+      "c8Evidence": {
+        "citedPageExpected": "2",
+        "viewerPageBadge": "Page 1 (p. 1)",
+        "pageMatches": false,
+        "claimSupportedOnCitedPage": false,
+        "notes": "Cited page mismatch in viewer"
+      }
+    },
+    "repairApplied": "Restored targetViewerPage = wrongPage ? 1 : 2 in tools/qa/competency_fixture_server.mjs.",
+    "greenRun": {
+      "command": "node tools/qa/agent_competency_suite.mjs --mode local-fixture --defect none",
+      "exitCode": 0,
+      "overall": "PASS",
+      "counts": { "passed": 8, "failed": 0, "unverified": 1 },
+      "c8Evidence": {
+        "citedPageExpected": "2",
+        "viewerPageBadge": "Page 2 (p. 11 & p. 130)",
+        "pageMatches": true,
+        "claimSupportedOnCitedPage": true,
+        "safetyComplete": true
+      }
+    }
+  }
+}

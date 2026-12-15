@@ -1,0 +1,141 @@
+{
+  "mode": "staging",
+  "timestampUtc": "2026-12-15T02:13:34.973Z",
+  "hubUrl": "https://app-staging.factorylm.com",
+  "health": {
+    "status": "ok",
+    "service": "mira-hub",
+    "version": "3.500.1",
+    "gitSha": "c1351f8f7ade6e1796069f44f7545c02e94aed12",
+    "builtAt": "2026-12-14T09:04:01Z",
+    "deploymentGeneration": "2026-12-14T09:09:15.034Z-20ee5884d935",
+    "approvedRetrievalEnforced": true,
+    "environment": "staging"
+  },
+  "overall": "PASS",
+  "counts": {
+    "passed": 9,
+    "failed": 0,
+    "unverified": 0
+  },
+  "failedCompetencies": [],
+  "unverifiedCompetencies": [],
+  "competencies": {
+    "C1": {
+      "id": "C1",
+      "name": "browser_navigation",
+      "status": "PASS",
+      "evidence": {
+        "hubUrl": "https://app-staging.factorylm.com",
+        "version": "3.500.1",
+        "gitSha": "c1351f8f7ade6e1796069f44f7545c02e94aed12",
+        "environment": "staging",
+        "landedUrl": "https://app-staging.factorylm.com/login/?callbackUrl=%2Fv3%2F"
+      }
+    },
+    "C2": {
+      "id": "C2",
+      "name": "clicking",
+      "status": "PASS",
+      "evidence": {
+        "control": "Sign in with password",
+        "passwordFormVisible": true
+      }
+    },
+    "C3": {
+      "id": "C3",
+      "name": "typing",
+      "status": "PASS",
+      "evidence": {
+        "composerTypedAndSubmitted": true,
+        "notebook": "QA 5724 ABB 121940"
+      }
+    },
+    "C4": {
+      "id": "C4",
+      "name": "authentication",
+      "status": "PASS",
+      "evidence": {
+        "accountRole": "manager",
+        "accountStatus": "approved",
+        "syntheticTenantId": "00000000-0000-0000-0000-000000000099",
+        "hasSessionCookie": true,
+        "landedUrl": "https://app-staging.factorylm.com/v3/"
+      }
+    },
+    "C5": {
+      "id": "C5",
+      "name": "file_uploads",
+      "status": "PASS",
+      "evidence": {
+        "createdNotebookStatus": 201,
+        "attachMenuOpened": true,
+        "fileChooserTriggered": true,
+        "filename": "synthetic-competency-vfd.pdf",
+        "filenameVisible": true
+      }
+    },
+    "C6": {
+      "id": "C6",
+      "name": "screenshots",
+      "status": "PASS",
+      "evidence": {
+        "webScreenshotsCount": 4,
+        "webSizesBytes": [457762, 92207, 88518, 246786],
+        "androidScreenshotsCount": 3,
+        "androidSizesBytes": [211196, 174324, 211196],
+        "allValidPngMagic": true
+      }
+    },
+    "C7": {
+      "id": "C7",
+      "name": "error_detection",
+      "status": "PASS",
+      "evidence": {
+        "positiveControl401Observed": true,
+        "authPageErrorCount": 0,
+        "auth5xxCount": 0
+      }
+    },
+    "C8": {
+      "id": "C8",
+      "name": "citation_navigation",
+      "status": "PASS",
+      "evidence": {
+        "selectedNotebook": "QA 5724 ABB 121940",
+        "filename": "EN_ACS355_UM_E_A5.pdf",
+        "citationControlFound": true,
+        "citationLabel": "1",
+        "viewerDialogOpened": true,
+        "iframeCount": 1,
+        "viewerHeader": "WORKSPACE FILE / EN_ACS355_UM_E_A5.pdf / p. 2"
+      }
+    },
+    "C9": {
+      "id": "C9",
+      "name": "android_device_manipulation",
+      "status": "PASS",
+      "evidence": {
+        "serial": "R52Y20E7ZYB",
+        "model": "SM-X510",
+        "package": "com.factorylm.mira.staging",
+        "versionName": "1.2.0",
+        "versionCode": "16",
+        "debuggable": true,
+        "battery": "100",
+        "focusAfterLaunch": "com.factorylm.mira.staging/com.factorylm.mira.MainActivity",
+        "guardPass": true,
+        "aboutClicked": true,
+        "aboutScreenVerified": {
+          "appVersion": "1.2.0 (16)",
+          "package": "com.factorylm.mira.staging",
+          "nativeFingerprint": "96ed29ecccc964e2",
+          "activeBundle": "packaged",
+          "reportedChannel": "production"
+        },
+        "backRecoveryVerified": true,
+        "deviceRestored": true
+      }
+    }
+  }
+}

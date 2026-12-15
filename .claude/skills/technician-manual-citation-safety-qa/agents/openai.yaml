@@ -1,0 +1,3 @@
+# Codex may pick this guidance skill on its own; its consequential steps still ask first.
+policy:
+  allow_implicit_invocation: true
