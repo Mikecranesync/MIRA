@@ -20,7 +20,7 @@ mockNeon(() => ({
     const query = (strings: TemplateStringsArray, ...values: unknown[]) => {
       // Keep the queue assertions indexed by business queries rather than row locks.
       const statement = strings.join("?").trim();
-      if (/^(?:SELECT id FROM hub_users WHERE email_lower|SELECT pg_advisory_xact_lock|SELECT \(\?|SELECT EXISTS|SELECT event_id FROM plg_stripe_events|CREATE TABLE IF NOT EXISTS plg_stripe_events|ALTER TABLE plg_stripe_events|CREATE INDEX IF NOT EXISTS idx_plg_stripe_events_billing_order)/.test(statement)) {
+      if (/^(?:SELECT id FROM hub_users WHERE email_lower|SELECT pg_advisory_xact_lock|SELECT \(\?|SELECT EXISTS|SELECT event_id FROM plg_stripe_events|CREATE TABLE IF NOT EXISTS plg_stripe_events|ALTER TABLE plg_stripe_events|CREATE INDEX IF NOT EXISTS idx_plg_stripe_events_(?:billing|payment)_order)/.test(statement)) {
         return Promise.resolve([]);
       }
       capturedQueries.push({ strings, values });
