@@ -82,9 +82,6 @@ import {
   getQuota,
   logQuery,
   hasQuotaRemaining,
-  updateTenantAtlas,
-  updateTenantSeedStatus,
-  recordProvisioningAttempt,
   findTenantByStripeCustomerId,
   ensureSchema,
 } from "./lib/quota.js";
@@ -118,6 +115,7 @@ import {
   stripeModeAttestation,
 } from "./lib/stripe.js";
 import {
+  atlasActivationStillCurrent,
   bindPaidHubCheckout,
   bindPaidPlantAtlas,
   claimStripeEvent,
@@ -127,14 +125,16 @@ import {
   markStripeEventDone,
   hubCheckoutStillCurrent,
   paidCheckoutStillCurrent,
+  readAtlasActivationBinding,
   readAtlasEntitledTenant,
   recordPaidCheckoutAtlasAttempt,
   recordHubBillingGrant,
   releaseStripeEvent,
   restoreBoundHubCheckout,
   stripeBillingOrder,
-  updateCurrentAtlasEmailStatus,
+  updateBoundAtlasActivation,
   updatePaidCheckoutEmailStatus,
+  updatePaidCheckoutSeedStatus,
 } from "./capabilities/stripe-events.js";
 import {
   applyBillingSignal,
@@ -1611,7 +1611,7 @@ app.post("/api/stripe/webhook", async (c) => {
       const result = await finalizeActivation(tenant, {
         ...atlasProvisioningDeps,
         canProvisionAtlas: async (id) => hubPlan === "plant_team" &&
-          Boolean(await readAtlasEntitledTenant(id)) && await hubCheckoutStillCurrent(id, billingOrder, hubPlan),
+          Boolean(await readAtlasEntitledTenant(id)) && await paidCheckoutStillCurrent(checkoutReceipt),
         canSendWelcome: () => paidCheckoutStillCurrent(checkoutReceipt),
         signinTenantAtlas,
         updateTenantAtlas: async (id, companyId, userId, status) => {
@@ -1621,7 +1621,7 @@ app.post("/api/stripe/webhook", async (c) => {
           }
         },
         seedDemoData,
-        updateTenantSeedStatus,
+        updateTenantSeedStatus: (_id, status) => updatePaidCheckoutSeedStatus(checkoutReceipt, status),
         signToken,
         sendActivatedEmail,
         updateTenantEmailStatus: (_id, status) => updatePaidCheckoutEmailStatus(checkoutReceipt, status),
@@ -1817,7 +1817,8 @@ const lastActivationRetry = new Map<string, number>();
 
 app.post("/api/activation/retry", requireActive, async (c) => {
   const user = c.get("user") as MiraTokenPayload;
-  if (!await readAtlasEntitledTenant(user.sub)) return c.json(cmmsUpgradeRequired, 403);
+  const initiatingBinding = await readAtlasActivationBinding(user.sub);
+  if (!initiatingBinding) return c.json(cmmsUpgradeRequired, 403);
   const now = Date.now();
   const prev = lastActivationRetry.get(user.sub) ?? 0;
   if (now - prev < RETRY_COOLDOWN_MS) {
@@ -1827,19 +1828,42 @@ app.post("/api/activation/retry", requireActive, async (c) => {
 
   const tenant = await findTenantById(user.sub);
   if (!tenant) return c.json({ error: "Tenant not found" }, 404);
+  if (tenant.email !== initiatingBinding.email || tenant.stripe_customer_id !== initiatingBinding.stripe_customer_id ||
+      tenant.stripe_subscription_id !== initiatingBinding.stripe_subscription_id ||
+      tenant.atlas_company_id !== initiatingBinding.atlas_company_id || tenant.atlas_user_id !== initiatingBinding.atlas_user_id) {
+    return c.json(cmmsUpgradeRequired, 403);
+  }
+  let binding = initiatingBinding;
+  let canContinue = true;
+  const stillCurrent = () => canContinue ? atlasActivationStillCurrent(binding) : Promise.resolve(false);
 
   const result = await finalizeActivation(tenant, {
     ...atlasProvisioningDeps,
-    canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
-    canSendWelcome: async (id) => Boolean(await readAtlasEntitledTenant(id)),
+    canProvisionAtlas: stillCurrent,
+    canSendWelcome: stillCurrent,
     signinTenantAtlas,
-    updateTenantAtlas,
+    updateTenantAtlas: async (_id, companyId, userId, status) => {
+      if (status === "failed") {
+        await updateBoundAtlasActivation(binding, { kind: "provisioning_failed" });
+        return;
+      }
+      canContinue = false;
+      if (await updateBoundAtlasActivation(binding, { kind: "provisioned", companyId, userId })) {
+        binding = { ...binding, atlas_company_id: companyId, atlas_user_id: userId };
+        canContinue = true;
+      }
+    },
     seedDemoData,
-    updateTenantSeedStatus,
+    updateTenantSeedStatus: (_id, status) => canContinue
+      ? updateBoundAtlasActivation(binding, { kind: "seed", status }) : Promise.resolve(false),
     signToken,
     sendActivatedEmail,
-    updateTenantEmailStatus: updateCurrentAtlasEmailStatus,
-    recordProvisioningAttempt,
+    updateTenantEmailStatus: async (_id, status) => {
+      if (canContinue) await updateBoundAtlasActivation(binding, { kind: "email", status });
+    },
+    recordProvisioningAttempt: async (_id, error) => {
+      if (canContinue) await updateBoundAtlasActivation(binding, { kind: "attempt", failed: error !== null });
+    },
   });
   console.log("[activation-retry] %s:", user.sub, {
     atlas: result.atlas,

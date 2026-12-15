@@ -41,7 +41,7 @@ export interface ActivationDeps extends AtlasProvisioningDeps {
   updateTenantSeedStatus: (
     id: string,
     status: "pending" | "ok" | "failed",
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   signToken: (payload: {
     tenantId: string;
     email: string;
@@ -81,8 +81,16 @@ export function atlasAccountIsProvisioned(tenant: Tenant): boolean {
 }
 
 /** Provision the tenant account without seeding demo data or sending mail. */
-export async function provisionAtlasAccount(tenant: Tenant, deps: AtlasProvisioningDeps): Promise<AtlasAuth> {
+export async function provisionAtlasAccount(
+  tenant: Tenant,
+  deps: AtlasProvisioningDeps,
+  canDispatch?: () => Promise<boolean>,
+): Promise<AtlasAuth> {
   const password = deps.deriveAtlasPassword(tenant.id);
+  const requireEntitlement = async () => {
+    if (canDispatch && !await canDispatch()) throw new Error("Atlas activation entitlement changed");
+  };
+  await requireEntitlement();
   let atlas: AtlasAuth;
   if (tenant.atlas_company_id > 0 || tenant.atlas_user_id > 0) {
     atlas = await deps.signinAtlasUser(tenant.email, password);
@@ -92,6 +100,7 @@ export async function provisionAtlasAccount(tenant: Tenant, deps: AtlasProvision
       atlas = await deps.signupUser(tenant.email, password, tenant.first_name || name, "", tenant.company || `${name}'s Plant`);
     } catch (signupError) {
       // Signup may have succeeded before a provider response or local write failed.
+      await requireEntitlement();
       try {
         atlas = await deps.signinAtlasUser(tenant.email, password);
       } catch {
@@ -128,7 +137,7 @@ export async function finalizeActivation(
   // Step A: Atlas provisioning — skip if already ok (idempotent retry)
   if (atlasEnabled && !provisioned) {
     try {
-      const atlas = await provisionAtlasAccount(tenant, deps);
+      const atlas = await provisionAtlasAccount(tenant, deps, () => deps.canProvisionAtlas(tenant.id));
       atlasCompanyId = atlas.companyId;
       atlasUserId = atlas.userId;
       atlasToken = atlas.accessToken;
@@ -157,14 +166,14 @@ export async function finalizeActivation(
   // Step B: Demo seed — runs only when Atlas is provisioned; non-fatal
   let demoStatus: ActivationResult["demo"] = atlasEnabled ? "pending" : "not_applicable";
   if (atlasStatus === "ok" && await deps.canProvisionAtlas(tenant.id)) {
-    demoStatus = "ok";
     try {
       const token = atlasToken || (await deps.signinTenantAtlas(tenant)).accessToken;
-      await deps.seedDemoData(token, tenant.id);
-      await deps.updateTenantSeedStatus(tenant.id, "ok");
+      if (await deps.canProvisionAtlas(tenant.id)) {
+        await deps.seedDemoData(token, tenant.id);
+        if (await deps.updateTenantSeedStatus(tenant.id, "ok") !== false) demoStatus = "ok";
+      }
     } catch {
-      await deps.updateTenantSeedStatus(tenant.id, "failed");
-      demoStatus = "failed";
+      if (await deps.updateTenantSeedStatus(tenant.id, "failed") !== false) demoStatus = "failed";
     }
   }
 

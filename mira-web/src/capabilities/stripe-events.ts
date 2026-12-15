@@ -99,6 +99,10 @@ export interface AtlasEntitlementBinding extends AtlasEntitledTenant {
   stripe_subscription_id: string | null;
 }
 
+export interface AtlasActivationBinding extends AtlasEntitlementBinding {
+  billing_event_id: string | null;
+}
+
 function atlasEntitlementPredicate(db: BillingSql) {
   return db`t.tier = 'active' AND t.deleted_at IS NULL
     AND (t.cmms_provider IS NULL OR t.cmms_provider = 'atlas')
@@ -138,34 +142,89 @@ export async function readAtlasEntitlementBinding(tenantId: string): Promise<Atl
   return (row as AtlasEntitlementBinding | undefined) ?? null;
 }
 
+/** Pin a Checkout or manual Atlas retry to the recognized grant at entry. */
+export async function readAtlasActivationBinding(tenantId: string): Promise<AtlasActivationBinding | null> {
+  await ensureStripeEventSchema();
+  const db = sql();
+  const [row] = await db`
+    SELECT t.id, t.email, t.atlas_company_id, t.atlas_user_id, t.stripe_customer_id, t.stripe_subscription_id,
+           (${latestBillingEvent(db, db`t.stripe_subscription_id`)}) AS billing_event_id
+      FROM plg_tenants t WHERE t.id = ${tenantId} AND (${atlasEntitlementPredicate(db)})
+  `;
+  return (row as AtlasActivationBinding | undefined) ?? null;
+}
+
 export function lockAtlasEntitlement(db: BillingSql, binding: AtlasEntitlementBinding) {
   const locks = [lockBillingEmail(db, binding.email)];
   if (binding.stripe_subscription_id) locks.push(lockBillingSubscription(db, binding.stripe_subscription_id));
   return locks;
 }
 
-/** Use in the write statement after acquiring the billing locks in READ COMMITTED. */
-export function atlasEntitlementForWrite(db: BillingSql, binding: AtlasEntitlementBinding) {
+function atlasEntitlementMatch(db: BillingSql, binding: AtlasEntitlementBinding, billingEventId?: string | null) {
+  const matchesEvent = billingEventId === undefined
+    ? true
+    : db`(${latestBillingEvent(db, db`t.stripe_subscription_id`)}) IS NOT DISTINCT FROM ${billingEventId}`;
   return db`
     SELECT t.id FROM plg_tenants t
      WHERE t.id = ${binding.id} AND LOWER(t.email) = LOWER(${binding.email})
        AND t.stripe_customer_id IS NOT DISTINCT FROM ${binding.stripe_customer_id}
        AND t.stripe_subscription_id IS NOT DISTINCT FROM ${binding.stripe_subscription_id}
        AND t.atlas_company_id = ${binding.atlas_company_id} AND t.atlas_user_id = ${binding.atlas_user_id}
-       AND (${atlasEntitlementPredicate(db)})
-     FOR SHARE OF t
+       AND (${atlasEntitlementPredicate(db)}) AND (${matchesEvent})
   `;
 }
 
-export async function updateCurrentAtlasEmailStatus(tenantId: string, status: "pending" | "sent" | "failed") {
-  const binding = await readAtlasEntitlementBinding(tenantId);
-  if (!binding) return;
+/** Use in the write statement after acquiring the billing locks in READ COMMITTED. */
+export function atlasEntitlementForWrite(db: BillingSql, binding: AtlasEntitlementBinding) {
+  return db`${atlasEntitlementMatch(db, binding)} FOR SHARE OF t`;
+}
+
+export async function atlasActivationStillCurrent(binding: AtlasActivationBinding): Promise<boolean> {
   const db = sql();
-  await db.transaction([...lockAtlasEntitlement(db, binding), db`
-    WITH entitled AS MATERIALIZED (${atlasEntitlementForWrite(db, binding)})
-    UPDATE plg_tenants SET activation_email_status = ${status}
+  const [row] = await db`SELECT EXISTS (${atlasEntitlementMatch(db, binding, binding.billing_event_id)}) AS current`;
+  return row?.current === true;
+}
+
+type AtlasActivationUpdate =
+  | { kind: "provisioned"; companyId: number; userId: number }
+  | { kind: "provisioning_failed" }
+  | { kind: "attempt"; failed: boolean }
+  | { kind: "seed"; status: "pending" | "ok" | "failed" }
+  | { kind: "email"; status: "pending" | "sent" | "failed" };
+
+/** Record a retry result only for the entitlement that initiated it. */
+export async function updateBoundAtlasActivation(binding: AtlasActivationBinding, change: AtlasActivationUpdate): Promise<boolean> {
+  const db = sql();
+  let update: ReturnType<BillingSql>;
+  switch (change.kind) {
+    case "provisioned":
+      if ((binding.atlas_company_id > 0 && binding.atlas_company_id !== change.companyId) ||
+          (binding.atlas_user_id > 0 && binding.atlas_user_id !== change.userId)) return false;
+      update = db`atlas_company_id = ${change.companyId}, atlas_user_id = ${change.userId}, atlas_provisioning_status = 'ok'`;
+      break;
+    case "provisioning_failed":
+      update = db`atlas_provisioning_status = 'failed'`;
+      break;
+    case "attempt":
+      update = db`provisioning_attempts = provisioning_attempts + 1, provisioning_last_attempt_at = NOW(),
+        provisioning_last_error = ${change.failed ? "Atlas provisioning failed" : null}`;
+      break;
+    case "seed":
+      update = db`demo_seed_status = ${change.status}`;
+      break;
+    case "email":
+      update = db`activation_email_status = ${change.status}`;
+      break;
+  }
+  const failedProvisioning = change.kind === "provisioning_failed" || (change.kind === "attempt" && change.failed);
+  const results = await db.transaction([...lockAtlasEntitlement(db, binding), db`
+    WITH entitled AS MATERIALIZED (${atlasEntitlementMatch(db, binding, binding.billing_event_id)} FOR SHARE OF t)
+    UPDATE plg_tenants SET ${update}
       FROM entitled WHERE plg_tenants.id = entitled.id
+       AND (NOT ${failedProvisioning} OR atlas_provisioning_status IS DISTINCT FROM 'ok')
+     RETURNING plg_tenants.id
   `], { isolationLevel: "ReadCommitted" });
+  return results.at(-1)!.length > 0;
 }
 
 /** Use inside the subscription lock, after validating the account binding. */
@@ -269,6 +328,17 @@ export async function updatePaidCheckoutEmailStatus(receipt: PaidCheckoutReceipt
     UPDATE plg_tenants SET activation_email_status = ${status}
      WHERE (${currentPaidCheckoutTarget(db, receipt)})
   `], { isolationLevel: "ReadCommitted" });
+}
+
+export async function updatePaidCheckoutSeedStatus(receipt: PaidCheckoutReceipt, status: "pending" | "ok" | "failed"): Promise<boolean> {
+  if (receipt.plan !== "plant_team") return false;
+  const db = sql();
+  const [, , rows] = await db.transaction([lockBillingEmail(db, receipt.email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants SET demo_seed_status = ${status}
+     WHERE (${currentPaidCheckoutTarget(db, receipt)}) AND (cmms_provider IS NULL OR cmms_provider = 'atlas')
+     RETURNING id
+  `], { isolationLevel: "ReadCommitted" });
+  return rows.length > 0;
 }
 
 export async function markPaidCheckoutAtlasFailed(receipt: PaidCheckoutReceipt) {

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { neonConfig } from "@neondatabase/serverless";
 import type Stripe from "stripe";
 import {
+  atlasActivationStillCurrent,
   bindPaidHubCheckout,
   bindPaidPlantAtlas,
   claimStripeEvent,
@@ -12,13 +13,16 @@ import {
   hubCheckoutStillCurrent,
   markPaidCheckoutAtlasFailed,
   paidCheckoutStillCurrent,
+  readAtlasActivationBinding,
   readAtlasEntitledTenant,
   recordPaidCheckoutAtlasAttempt,
   recordHubBillingGrant,
   releaseStripeEvent,
   restoreBoundHubCheckout,
   stripeBillingOrder,
+  updateBoundAtlasActivation,
   updatePaidCheckoutEmailStatus,
+  updatePaidCheckoutSeedStatus,
 } from "./stripe-events.js";
 import { expireHubUserByEmail, paidHubPlan, syncHubUserPlanByEmail } from "../lib/hub-user-activation.js";
 import { reconcilePendingHubProvisioning, recordPendingHubProvisioning } from "../lib/hub-provisioning-queue.js";
@@ -490,19 +494,65 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, { ...account, companyId: 62 })).toBe(false);
     await markPaidCheckoutAtlasFailed(checkout);
     await updatePaidCheckoutEmailStatus(checkout, "sent");
+    await updatePaidCheckoutSeedStatus(checkout, "ok");
     expect((await localQuery(`
       SELECT atlas_company_id, atlas_user_id, atlas_provisioning_status, activation_email_status, demo_seed_status
         FROM plg_tenants WHERE id = $1
-    `, [id])).rows).toEqual([[61, 9, "ok", "sent", null]]);
+    `, [id])).rows).toEqual([[61, 9, "ok", "sent", "ok"]]);
 
     const cancelled = event("evt_atlas_upgrade_cancelled", 572, subscription, true);
     expect(await cancelled.claim()).toBe("claimed");
     expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, account)).toBe(false);
     await updatePaidCheckoutEmailStatus(checkout, "failed");
+    await updatePaidCheckoutSeedStatus(checkout, "failed");
     await recordPaidCheckoutAtlasAttempt(checkout, true);
-    expect((await localQuery("SELECT activation_email_status, provisioning_attempts FROM plg_tenants WHERE id = $1", [id])).rows)
-      .toEqual([["sent", 1]]);
+    expect((await localQuery("SELECT activation_email_status, demo_seed_status, provisioning_attempts FROM plg_tenants WHERE id = $1", [id])).rows)
+      .toEqual([["sent", "ok", 1]]);
     await expect(readAtlasEntitledTenant(id)).resolves.toBeNull();
+  });
+
+  test("activation retry keeps the initiating grant and advances Atlas IDs only within that grant", async () => {
+    const id = "plg-activation-bound-retry";
+    const email = "activation-bound-retry@example.invalid";
+    const subscription = "sub_activation_bound_retry";
+    await localQuery("INSERT INTO plg_tenants (id, email, tier) VALUES ($1, $2, 'pending')", [id, email]);
+    const initial = event("evt_activation_bound_retry_plant", 580, subscription, false);
+    expect(await initial.claim()).toBe("claimed");
+    await recordHubBillingGrant(initial.receipt, "plant_team");
+    expect(await bindPaidHubCheckout(id, email, "cus_activation_bound_retry", initial.receipt, "plant_team")).toBe(true);
+    const binding = await readAtlasActivationBinding(id);
+    if (!binding) throw new Error("Fixture requires a paid Plant binding");
+    expect(binding.billing_event_id).toBe(initial.receipt.eventId);
+    expect(await atlasActivationStillCurrent(binding)).toBe(true);
+    expect(await updateBoundAtlasActivation(binding, { kind: "provisioned", companyId: 72, userId: 12 })).toBe(true);
+    expect(await atlasActivationStillCurrent(binding)).toBe(false);
+    const advanced = { ...binding, atlas_company_id: 72, atlas_user_id: 12 };
+    expect(await atlasActivationStillCurrent(advanced)).toBe(true);
+    expect(await updateBoundAtlasActivation(advanced, { kind: "seed", status: "ok" })).toBe(true);
+
+    // A later paid grant can keep the plan active while superseding the original authorization.
+    const renewal = event("evt_activation_bound_retry_renewal", 581, subscription, false);
+    expect(await renewal.claim()).toBe("claimed");
+    await recordHubBillingGrant(renewal.receipt, "plant_team");
+    expect(await atlasActivationStillCurrent(advanced)).toBe(false);
+    expect(await updateBoundAtlasActivation(advanced, { kind: "seed", status: "failed" })).toBe(false);
+    expect(await updateBoundAtlasActivation(advanced, { kind: "email", status: "failed" })).toBe(false);
+    expect(await updateBoundAtlasActivation(advanced, { kind: "attempt", failed: true })).toBe(false);
+    expect((await localQuery(`
+      SELECT demo_seed_status, activation_email_status, provisioning_attempts FROM plg_tenants WHERE id = $1
+    `, [id])).rows).toEqual([["ok", null, 0]]);
+    expect((await readAtlasActivationBinding(id))?.billing_event_id).toBe(renewal.receipt.eventId);
+
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier, cmms_tier, cmms_provider)
+      VALUES ('plg-manual-atlas-retry', 'manual-atlas-retry@example.invalid', 'active', 'integrated', 'atlas')
+    `);
+    const operator = await readAtlasActivationBinding("plg-manual-atlas-retry");
+    if (!operator) throw new Error("Fixture requires an operator Atlas integration");
+    expect(operator.billing_event_id).toBeNull();
+    expect(await updateBoundAtlasActivation(operator, { kind: "email", status: "sent" })).toBe(true);
+    await localQuery("UPDATE plg_tenants SET cmms_provider = 'external' WHERE id = 'plg-manual-atlas-retry'");
+    expect(await updateBoundAtlasActivation(operator, { kind: "email", status: "failed" })).toBe(false);
   });
 
   test("terminal subscription updates churn Web and recover only their current paid binding", async () => {

@@ -88,6 +88,27 @@ describe("finalizeActivation", () => {
     expect(deps.updateTenantEmailStatus).not.toHaveBeenCalled();
   });
 
+  test("entitlement is rechecked after Atlas sign-in and before demo seeding", async () => {
+    let current = true;
+    const deps = makeDeps({
+      canProvisionAtlas: mock(async () => current),
+      signinTenantAtlas: mock(async () => { current = false; return { accessToken: "tenant-token" }; }),
+      canSendWelcome: mock(async () => current),
+    });
+    const result = await finalizeActivation({
+      ...baseTenant, atlas_company_id: 42, atlas_user_id: 7, atlas_provisioning_status: "ok",
+    }, deps);
+    expect(result).toEqual({ atlas: "ok", demo: "pending", email: "pending", token: null });
+    expect(deps.seedDemoData).not.toHaveBeenCalled();
+    expect(deps.updateTenantSeedStatus).not.toHaveBeenCalled();
+    expect(deps.updateTenantEmailStatus).not.toHaveBeenCalled();
+  });
+
+  test("does not report demo setup as complete when the status write is superseded", async () => {
+    const deps = makeDeps({ updateTenantSeedStatus: mock(async () => false) });
+    expect((await finalizeActivation(baseTenant, deps)).demo).toBe("pending");
+  });
+
   test("a plan without Atlas sends a Hub welcome without reusing old Atlas credentials", async () => {
     const deps = makeDeps({ canProvisionAtlas: mock(async () => false) });
     const result = await finalizeActivation({
@@ -256,5 +277,13 @@ describe("provisionAtlasAccount", () => {
     await expect(provisionAtlasAccount({ ...baseTenant, atlas_company_id: 42, atlas_user_id: 7 }, deps))
       .rejects.toThrow("Atlas account does not match the bound tenant");
     expect(deps.signupUser).not.toHaveBeenCalled();
+  });
+
+  test("does not start recovery sign-in when authorization ended during signup", async () => {
+    let current = true;
+    const deps = makeDeps({ signupUser: mock(async () => { current = false; throw new Error("Signup unavailable"); }) });
+    await expect(provisionAtlasAccount(baseTenant, deps, async () => current)).rejects.toThrow("Atlas activation entitlement changed");
+    expect(deps.signupUser).toHaveBeenCalledTimes(1);
+    expect(deps.signinAtlasUser).not.toHaveBeenCalled();
   });
 });
