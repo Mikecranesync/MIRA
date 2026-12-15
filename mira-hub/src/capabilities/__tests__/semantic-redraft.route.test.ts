@@ -231,6 +231,7 @@ const UNRELATED_TEXT = "SECTION 2.1 Paint colour codes for the panels and the de
 const page41 = { docId: DOC_A, title: "HP200.pdf", sourceUrl: "nb://HP200.pdf", sourcePage: 41 };
 const chunks = [
   { ...page41, content: SOURCE_TEXT },
+  { ...page41, content: "Check the display contrast setting first." },
   { ...page41, content: "With the press stopped and locked out, check the hydraulic hose for wear." },
   { ...page41, content: "With the press stopped and locked out, check the ribbon cable connector for looseness." },
 ];
@@ -610,8 +611,7 @@ describe("#6019 — a Stop after the redraft's judge and before the commit point
     let entered!: () => void;
     const reached = new Promise<void>((res) => (entered = res));
     const gate = new Promise<void>((res) => (release = res));
-    // A page number the cited-page read can address (the shared fixture carries none).
-    ragMock.retrieveNodeChunks.mockResolvedValue([{ ...chunks[0], sourceUrl: "nb://HP200.pdf", sourcePage: 41 }] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue(chunks as never);
     ragMock.retrieveCitedPageChunks.mockImplementation(async () => {
       entered();
       await gate;
@@ -1000,7 +1000,7 @@ describe("#6048 — a body cancel after the commit still persists the packet and
     let entered!: () => void;
     const reached = new Promise<void>((res) => (entered = res));
     const gate = new Promise<void>((res) => (release = res));
-    ragMock.retrieveNodeChunks.mockResolvedValue([{ ...chunks[0], sourceUrl: "nb://HP200.pdf", sourcePage: 41 }] as never);
+    ragMock.retrieveNodeChunks.mockResolvedValue(chunks as never);
     ragMock.retrieveCitedPageChunks.mockImplementation(async () => {
       entered();
       await gate;

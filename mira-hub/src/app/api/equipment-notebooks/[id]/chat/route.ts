@@ -6736,25 +6736,25 @@ async function handleChatTurn(
         citations: emittedCitations,
         sourceSnapshot: docIds,
       };
+      const documentLabel = emittedCitations.length === 0 ? null
+        : oemRetrieval ? "the manufacturer's documentation" : "this notebook's sources";
       const evidenceFrame: NotebookBasisEvidenceFrame = groundedMachineEntry
         ? groundedMachineEntry.freshness === "live"
           ? {
               kind: "evidence",
               basis: "live_machine_evidence",
-              label: !docGrounded
-                ? "Grounded in live machine evidence — no documents for this machine."
-                : oemRetrieval
-                  ? "Grounded in live machine evidence and the manufacturer's documentation."
-                  : "Grounded in live machine evidence and this notebook's sources.",
+              label: documentLabel
+                ? `Grounded in live machine evidence and ${documentLabel}.`
+                : docGrounded ? "Grounded in live machine evidence."
+                  : "Grounded in live machine evidence — no documents for this machine.",
             }
           : {
               kind: "evidence",
               basis: "machine_history",
-              label: !docGrounded
-                ? "Grounded in recorded machine history — not live, no documents for this machine."
-                : oemRetrieval
-                  ? "Grounded in recorded machine history and the manufacturer's documentation — not live."
-                  : "Grounded in recorded machine history and this notebook's sources — not live.",
+              label: documentLabel
+                ? `Grounded in recorded machine history and ${documentLabel} — not live.`
+                : docGrounded ? "Grounded in recorded machine history — not live."
+                  : "Grounded in recorded machine history — not live, no documents for this machine.",
             }
         : docGrounded && citesOnlyUnconfirmedPhotoReadings(emittedCitations, chunks)
           ? {

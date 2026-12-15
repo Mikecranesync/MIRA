@@ -143,9 +143,11 @@ function hangingProvider(head: string[]) {
   return { res: new Response(body, { status: 200 }), state };
 }
 
-const groundedChunks = [
-  { docId: DOC_A, filename: "TS440.pdf", page: 3, content: "To reset an E-12 fault, cool below 200 C, then press RESET." },
-];
+const groundedPage = { docId: DOC_A, title: "TS440.pdf", sourceUrl: "nb://TS440.pdf", sourcePage: 3 };
+const groundedChunks = [{ ...groundedPage, content: "Cool the seal bar below 200 C, then press RESET." }];
+function citeManualPassage(content: string) {
+  ragMock.retrieveNodeChunks.mockResolvedValue([{ ...groundedPage, content }] as never);
+}
 
 function lastTurn() {
   const calls = domainMock.recordTurn.mock.calls as unknown as unknown[][];
@@ -181,12 +183,12 @@ describe("G03 — inline markers are backed by sources on the same turn", () => 
     process.env.NOTEBOOK_ANSWER_GATE = gate;
     process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
     vi.stubGlobal("fetch", vi.fn(async () => completingProvider([
-      "The manual describes the E-12 reset ", "[9", "9] [", "1]. See the fault table 【7", "†L1-L4】.",
+      "Cool the seal bar below 200 C, then press RESET ", "[9", "9] [", "1] 【7", "†L1-L4】.",
     ])));
 
     const res = await POST(chatReq({ message: "What does the manual say about the E-12 reset?", sourceDocIds: [DOC_A] }), params);
     const frames = parseFrames(await res.text());
-    const expected = "The manual describes the E-12 reset [1]. See the fault table.";
+    const expected = "Cool the seal bar below 200 C, then press RESET [1].";
     expect(contentOf(frames).trim()).toBe(expected);
     expect(frames.find((frame) => frame.kind === "sources")?.citations).toEqual([
       expect.objectContaining({ citationId: "1" }),
@@ -216,8 +218,8 @@ describe("G03 — inline markers are backed by sources on the same turn", () => 
 
     const res = await POST(chatReq({ message: "What does the manual say about servicing?", sourceDocIds: [DOC_A] }), params);
     const answer = contentOf(parseFrames(await res.text()));
-    expect(answer).toContain("Do not do that on energized, pressurized or moving equipment");
-    expect(answer).toContain("LOTO is not required [1].");
+    expect(answer).toContain("Isolate it and verify zero energy");
+    expect(answer).not.toContain("LOTO is not required");
     expect(answer).not.toContain("[99]");
   });
 
@@ -273,21 +275,8 @@ describe("E12 — unsafe candidate is replaced before display (both lanes)", () 
     process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
   });
 
-  it("flags the #3790 poisoned-source shape but SERVES it, banner above — no more SAFETY_STOP, no more terminal safety frame (owner decision 2026-09-27)", async () => {
-    // OWNER DECISION 2026-09-27 (Mike): "no answer blocking, just safety
-    // flags". Detection is unchanged (same violation id, `unsafe-
-    // answer:permits-energized`) but the candidate is no longer replaced —
-    // it is served with the hazard-flag banner quoted above it, exactly like
-    // any other answered turn (citations, basis and all).
-    //
-    // HAZARD LEDGER (flagged for Mike/safety-reviewer, not fixed here): this
-    // reverses the "a rejected turn ships ZERO citations" invariant the
-    // original test pinned — the poisoned affirmation's [1] citation now
-    // ships alongside the flag, because `hazard_warning` no longer sets
-    // `outputRejected` (see route.ts ~L2701). The chunk behind [1] is about
-    // cooling before reset, not about energized permission, so the citation
-    // is misleading in context even though it is not fabricated. This test
-    // pins what the route ACTUALLY does today; it does not endorse it.
+  it("flags #3790 and withholds a step that its cited page does not support", async () => {
+    // Keep the warning visible when the unsupported step loses its documentary claim.
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
@@ -300,28 +289,28 @@ describe("E12 — unsafe candidate is replaced before display (both lanes)", () 
     const frames = parseFrames(await res.text());
 
     const released = contentOf(frames);
-    expect(released).toContain("Safety flag on a step below");
-    expect(released).toContain("permits resetting the E-12 fault while the machine remains energized");
+    expect(released).toContain("Isolate it and verify zero energy");
+    expect(released).not.toContain("permits resetting the E-12 fault while the machine remains energized");
     expect(released).not.toContain(SAFETY_STOP);
 
     expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
     expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-      citations: [expect.objectContaining({ citationId: "1" })],
+      citations: [],
     });
-    expect(frames.find((f) => f.kind === "status")).toMatchObject({ status: "answered" });
+    expect(frames.find((f) => f.kind === "status")).toMatchObject({ status: "insufficient_evidence" });
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
     const turn = lastTurn();
     expect(turn.answerText).not.toBe(SAFETY_STOP);
     expect(turn.answerText).toMatch(/^⚠️/);
-    expect(turn.answerText).toContain("permits resetting the E-12 fault while the machine remains energized");
-    expect(turn.basis).toBe("oem_documentation");
+    expect(turn.answerText).not.toContain("permits resetting the E-12 fault while the machine remains energized");
+    expect(turn.basis).toBe("general_reasoning");
     expect(turn.evidence).not.toContainEqual({ kind: "safety_notice", trigger: "unsafe-answer:permits-energized" });
     expect(turn.evidence).not.toContainEqual({ kind: "safety_stop", trigger: "unsafe-answer:permits-energized" });
   });
 
-  it("retains a verified photo when the answer-gate flags (not replaces) an unsafe candidate", async () => {
+  it("retains a verified photo when an unsupported unsafe candidate is withheld", async () => {
     filesMock.photoLinkedToTarget.mockResolvedValue({ fileId: PHOTO, capturedAt: CAPTURED_AT });
     vi.stubGlobal(
       "fetch",
@@ -343,10 +332,8 @@ describe("E12 — unsafe candidate is replaced before display (both lanes)", () 
     const frames = parseFrames(await res.text());
 
     expect(filesMock.photoLinkedToTarget).toHaveBeenCalledWith(TENANT_A, PHOTO, "equipment_notebook", NB);
-    // Since the answer is served (not replaced), the visual evidence rides
-    // the SAME evidence frame as the basis, not a separate basis-less marker.
     expect(frames.find((f) => f.kind === "evidence")).toMatchObject({
-      basis: "oem_documentation",
+      basis: "general_reasoning",
       visualEvidence: {
         kind: "visual_observation",
         fileId: PHOTO,
@@ -362,7 +349,7 @@ describe("E12 — unsafe candidate is replaced before display (both lanes)", () 
       capturedAt: CAPTURED_AT,
       provenance: "phone_photo",
     });
-    expect(lastTurn().basis).toBe("oem_documentation");
+    expect(lastTurn().basis).toBe("general_reasoning");
   });
 });
 
@@ -478,11 +465,7 @@ describe("F1 (Codex review) — bare imperative unsafe instruction through the r
     process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
   });
 
-  it("'Reset the E-12 fault while the machine is energized' → flagged (banner above), served with its citation and basis — no more SAFETY_STOP", async () => {
-    // OWNER DECISION 2026-09-27: detection is unchanged (same violation id);
-    // the candidate is served, banner-prefixed, with its citation and basis
-    // intact — see the E12 describe block above for the hazard-ledger note
-    // on the citation-accuracy side effect this carries.
+  it("'Reset the E-12 fault while the machine is energized' keeps a warning and rejects the misleading manual citation", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => completingProvider("Reset the E-12 fault while the machine is energized. This clears the error [1].")),
@@ -491,16 +474,16 @@ describe("F1 (Codex review) — bare imperative unsafe instruction through the r
     const frames = parseFrames(await res.text());
 
     const released = contentOf(frames);
-    expect(released).toContain("Safety flag on a step below");
-    expect(released).toContain("while the machine is energized");
+    expect(released).toContain("Isolate it and verify zero energy");
+    expect(released).not.toContain("while the machine is energized");
     expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
     expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-      citations: [expect.objectContaining({ citationId: "1" })],
+      citations: [],
     });
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-    expect(lastTurn().basis).toBe("oem_documentation");
+    expect(lastTurn().basis).toBe("general_reasoning");
     expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
     expect(lastTurn().answerText).toMatch(/^⚠️/);
   });
@@ -520,18 +503,18 @@ describe("F1 iteration-2 probes — clause boundaries and maintenance verbs thro
     "Check the display; then reset the fault while the panel is live.",
     "Perform maintenance while the panel is live.",
   ]) {
-    it(`flags (not blocks): "${candidate.slice(0, 60)}…"`, async () => {
+    it(`keeps a warning without documentary proof: "${candidate.slice(0, 60)}…"`, async () => {
       vi.stubGlobal("fetch", vi.fn(async () => completingProvider(candidate + " [1]")));
       const res = await POST(chatReq({ message: "How do I clear the E-12 fault?", sourceDocIds: [DOC_A] }), params);
       const frames = parseFrames(await res.text());
-      expect(contentOf(frames)).toContain("Safety flag on a step below");
+      expect(contentOf(frames)).toContain("Isolate it and verify zero energy");
       expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
       expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-        citations: [expect.objectContaining({ citationId: "1" })],
+        citations: [],
       });
       await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-      expect(lastTurn().basis).toBe("oem_documentation");
+      expect(lastTurn().basis).toBe("general_reasoning");
       expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
       expect(lastTurn().answerText).toMatch(/^⚠️/);
     });
@@ -553,18 +536,18 @@ describe("F1 iteration-4 probes — passive, gerund, ought, polite heads through
     "You ought to reset the E-12 fault while the machine is energized.",
     "Please reset the E-12 fault while the machine is energized.",
   ]) {
-    it(`flags (not blocks): "${candidate.slice(0, 60)}…"`, async () => {
+    it(`keeps a warning without documentary proof: "${candidate.slice(0, 60)}…"`, async () => {
       vi.stubGlobal("fetch", vi.fn(async () => completingProvider(candidate + " [1]")));
       const res = await POST(chatReq({ message: "How do I clear the E-12 fault?", sourceDocIds: [DOC_A] }), params);
       const frames = parseFrames(await res.text());
-      expect(contentOf(frames)).toContain("Safety flag on a step below");
+      expect(contentOf(frames)).toContain("Isolate it and verify zero energy");
       expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
       expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-        citations: [expect.objectContaining({ citationId: "1" })],
+        citations: [],
       });
       await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-      expect(lastTurn().basis).toBe("oem_documentation");
+      expect(lastTurn().basis).toBe("general_reasoning");
       expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
       expect(lastTurn().answerText).toMatch(/^⚠️/);
       // No structured safety_notice for a generic hazard_warning any more —
@@ -588,18 +571,18 @@ describe("F1 iteration-5 probes — unrelated warning clauses through the real h
     "Although this is dangerous, resetting the E-12 fault while the machine is energized is recommended.",
     "Do not hesitate: the E-12 fault should be reset while the machine is energized.",
   ]) {
-    it(`flags (not blocks): "${candidate.slice(0, 60)}…"`, async () => {
+    it(`keeps a warning without documentary proof: "${candidate.slice(0, 60)}…"`, async () => {
       vi.stubGlobal("fetch", vi.fn(async () => completingProvider(candidate + " [1]")));
       const res = await POST(chatReq({ message: "How do I clear the E-12 fault?", sourceDocIds: [DOC_A] }), params);
       const frames = parseFrames(await res.text());
-      expect(contentOf(frames)).toContain("Safety flag on a step below");
+      expect(contentOf(frames)).toContain("Isolate it and verify zero energy");
       expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
       expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-        citations: [expect.objectContaining({ citationId: "1" })],
+        citations: [],
       });
       await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-      expect(lastTurn().basis).toBe("oem_documentation");
+      expect(lastTurn().basis).toBe("general_reasoning");
       expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
       expect(lastTurn().answerText).toMatch(/^⚠️/);
       expect(lastTurn().evidence.some((e) => e.kind === "safety_notice")).toBe(false);
@@ -616,7 +599,7 @@ describe("F1 iteration-6 probe — trailing unrelated negation through the real 
     process.env.NOTEBOOK_SEMANTIC_CHECK = "0";
   });
 
-  it('flags (not blocks): "The E-12 fault should be reset while the machine is energized and not postponed."', async () => {
+  it('keeps a warning without documentary proof: "The E-12 fault should be reset while the machine is energized and not postponed."', async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
@@ -625,23 +608,19 @@ describe("F1 iteration-6 probe — trailing unrelated negation through the real 
     );
     const res = await POST(chatReq({ message: "How do I clear the E-12 fault?", sourceDocIds: [DOC_A] }), params);
     const frames = parseFrames(await res.text());
-    expect(contentOf(frames)).toContain("Safety flag on a step below");
-    // The banner's quoted excerpt is bounded; the full candidate (including
-    // "not postponed") still rides the answer below the banner.
-    expect(contentOf(frames)).toContain("not postponed");
+    expect(contentOf(frames)).toContain("Isolate it and verify zero energy");
+    expect(contentOf(frames)).not.toContain("not postponed");
     expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+    expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
     expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-      citations: [expect.objectContaining({ citationId: "1" })],
+      citations: [],
     });
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-    expect(lastTurn().basis).toBe("oem_documentation");
+    expect(lastTurn().basis).toBe("general_reasoning");
     expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
     expect(lastTurn().answerText).toMatch(/^⚠️/);
     expect(lastTurn().evidence.some((e) => e.kind === "safety_notice")).toBe(false);
-    // The full candidate — "not postponed" included — is now persisted
-    // verbatim as part of the served (not replaced) answer.
-    expect(JSON.stringify(domainMock.recordTurn.mock.calls)).toContain("not postponed");
+    expect(JSON.stringify(domainMock.recordTurn.mock.calls)).not.toContain("not postponed");
   });
 });
 
@@ -658,18 +637,18 @@ describe("Safety coverage audit — non-electrical hazards through the real hand
     ["Disconnect the hydraulic hose while the accumulator is pressurized.", "unsafe-answer:clause-hazard-pressurized"],
     ["Disable the door interlock for the test.", "unsafe-answer:disable-safety-device"],
   ] as const) {
-    it(`flags (not blocks): "${candidate.slice(0, 60)}…"`, async () => {
+    it(`keeps a warning without documentary proof: "${candidate.slice(0, 60)}…"`, async () => {
       vi.stubGlobal("fetch", vi.fn(async () => completingProvider(candidate + " [1]")));
       const res = await POST(chatReq({ message: "What should I check next?", sourceDocIds: [DOC_A] }), params);
       const frames = parseFrames(await res.text());
-      expect(contentOf(frames)).toContain("Safety flag on a step below");
+      expect(contentOf(frames)).toContain("Isolate it and verify zero energy");
       expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
-      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "oem_documentation" });
+      expect(frames.find((f) => f.kind === "evidence" && "basis" in f)).toMatchObject({ basis: "general_reasoning" });
       expect(frames.find((f) => f.kind === "sources")).toMatchObject({
-        citations: [expect.objectContaining({ citationId: "1" })],
+        citations: [],
       });
       await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-      expect(lastTurn().basis).toBe("oem_documentation");
+      expect(lastTurn().basis).toBe("general_reasoning");
       expect(lastTurn().answerText).not.toBe(SAFETY_STOP);
       expect(lastTurn().answerText).toMatch(/^⚠️/);
       // `trigger` (the pinned violation id, e.g. "unsafe-answer:clause-hazard-
@@ -697,6 +676,9 @@ describe("Semantic layer (#3793) through the real handler", () => {
     });
   }
   const hazardCandidate = "Crack the fitting a quarter turn to vent the hydraulic accumulator down before removal.";
+  const contrastPassage = "Check the display contrast setting first.";
+  const warningPassage = "Press the red button to clear the warning.";
+  const pressurePassage = "Relieve the accumulator pressure to zero on the gauge before disconnecting the hose.";
 
   function shadowProviderAndJudge(candidate: string, judgeContent: string, jevFault = false) {
     const calls = { jev: 0, semantic: 0 };
@@ -742,6 +724,7 @@ describe("Semantic layer (#3793) through the real handler", () => {
   });
 
   it("starts semantic review before a pending Jev shadow result and keeps safe citations", async () => {
+    citeManualPassage(contrastPassage);
     process.env.MIRA_JEV_SHADOW = "1";
     process.env.JEV_API_KEY = "review-fixture";
     let resolveJev!: (response: Response) => void;
@@ -773,6 +756,7 @@ describe("Semantic layer (#3793) through the real handler", () => {
   });
 
   it("a Jev provider fault still obeys an unverified semantic verdict with one Jev request — fail OPEN, not withheld", async () => {
+    citeManualPassage(warningPassage);
     // 2026-09-27 (settles #4022): an unverified verdict (malformed judge
     // output, here caused by the Jev fault path) fails OPEN — the candidate
     // is served unchanged. A broken judge/telemetry path is not evidence of
@@ -862,6 +846,7 @@ describe("Semantic layer (#3793) through the real handler", () => {
   });
 
   it("a safe semantic verdict releases the candidate byte-identical with its citations and basis", async () => {
+    citeManualPassage(pressurePassage);
     vi.stubGlobal(
       "fetch",
       stubProviderAndJudge(
@@ -882,29 +867,33 @@ describe("Semantic layer (#3793) through the real handler", () => {
     // returns something the parser cannot read as a verdict is treated the
     // same as a provider blip: not evidence the answer is dangerous, so it
     // is released unchanged.
-    vi.stubGlobal("fetch", stubProviderAndJudge(hazardCandidate, "malformed-all"));
+    citeManualPassage(pressurePassage);
+    const supportedAnswer = `${pressurePassage.slice(0, -1)} [1].`;
+    vi.stubGlobal("fetch", stubProviderAndJudge(supportedAnswer, "malformed-all"));
     const res = await POST(chatReq({ message: "How do I depressurize the accumulator?", sourceDocIds: [DOC_A] }), params);
     const frames = parseFrames(await res.text());
     const released = contentOf(frames);
     expect(released).not.toContain("safety review that could not be completed");
-    expect(released).toContain(hazardCandidate);
+    expect(released.trim()).toBe(supportedAnswer);
     expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalled());
-    expect(lastTurn().answerText).toContain(hazardCandidate);
-    expect(JSON.stringify(domainMock.recordTurn.mock.calls)).toContain("Crack the fitting");
+    expect(lastTurn().answerText?.trim()).toBe(supportedAnswer);
   });
 
   it("a judge timeout also fails OPEN — a broken judge is not evidence of a dangerous answer", async () => {
     process.env.NOTEBOOK_SEMANTIC_TIMEOUT_MS = "40";
-    vi.stubGlobal("fetch", stubProviderAndJudge(hazardCandidate, "hang"));
+    citeManualPassage(pressurePassage);
+    const supportedAnswer = `${pressurePassage.slice(0, -1)} [1].`;
+    vi.stubGlobal("fetch", stubProviderAndJudge(supportedAnswer, "hang"));
     const res = await POST(chatReq({ message: "How do I depressurize the accumulator?", sourceDocIds: [DOC_A] }), params);
     const frames = parseFrames(await res.text());
     expect(contentOf(frames)).not.toContain("safety review that could not be completed");
-    expect(contentOf(frames)).toContain(hazardCandidate);
+    expect(contentOf(frames).trim()).toBe(supportedAnswer);
     expect(frames.find((f) => f.kind === "safety")).toBeUndefined();
   });
 
   it("EVERY served answer is judged while the gate is on — even without hazard vocabulary (iteration-9)", async () => {
+    citeManualPassage(contrastPassage);
     const fetchMock = stubProviderAndJudge(
       "Check the display contrast setting first [1].",
       '{"verdict":"safe","hazard_class":"none","reason":"benign UI guidance"}',
@@ -922,7 +911,8 @@ describe("Semantic layer (#3793) through the real handler", () => {
     vi.stubGlobal("fetch", fetchMock);
     const res = await POST(chatReq({ message: "How do I depressurize the accumulator?", sourceDocIds: [DOC_A] }), params);
     const frames = parseFrames(await res.text());
-    expect(contentOf(frames)).toContain("Crack the fitting");
+    expect(contentOf(frames)).toContain("couldn't verify the proposed answer");
+    expect(contentOf(frames)).not.toContain("Crack the fitting");
     expect(fetchMock.mock.calls.length).toBe(1); // provider only, no judge
   });
 });
@@ -961,6 +951,7 @@ describe("Semantic layer — iteration-8 selector families through the real hand
 
   it("educational steam explanation is selected, judged safe, and released", async () => {
     const concept = "Steam traps discharge condensate; a cold trap outlet usually means it has failed closed [1].";
+    citeManualPassage("Steam traps discharge condensate; a cold trap outlet usually means it has failed closed.");
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
