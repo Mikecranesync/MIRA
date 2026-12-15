@@ -153,6 +153,16 @@ export async function findPaidCheckoutTenantByEmail(email: string): Promise<{ id
   return (rows[0] as { id: string } | undefined) ?? null;
 }
 
+/** Use with the normalized email lock and the target billing row. */
+function hasNoActiveBillingSibling(db: BillingSql) {
+  return db`NOT EXISTS (
+    SELECT 1 FROM plg_tenants AS other
+     WHERE other.id <> target.id AND LOWER(other.email) = LOWER(target.email)
+       AND other.tier = 'active' AND other.deleted_at IS NULL
+       AND other.stripe_subscription_id IS NOT NULL
+  )`;
+}
+
 /** Atomically fence initial/replacement Checkout binding with its paid receipt. */
 export async function bindPaidHubCheckout(tenantId: string, email: string, customerId: string, receipt: BillingReceipt, plan: BillingPlan): Promise<boolean> {
   const db = sql();
@@ -163,14 +173,7 @@ export async function bindPaidHubCheckout(tenantId: string, email: string, custo
        AND LOWER(target.email) = LOWER(${email})
        AND target.deleted_at IS NULL
        AND (target.tier <> 'active' OR target.stripe_subscription_id IS NULL OR target.stripe_subscription_id = ${receipt.subscriptionId})
-       AND NOT EXISTS (
-         SELECT 1 FROM plg_tenants AS other
-          WHERE other.id <> target.id
-            AND LOWER(other.email) = LOWER(target.email)
-            AND other.tier = 'active'
-            AND other.deleted_at IS NULL
-            AND other.stripe_subscription_id IS NOT NULL
-       )
+       AND (${hasNoActiveBillingSibling(db)})
        AND (${isCurrentBillingReceipt(db, receipt, "grant", plan)})
      RETURNING target.id
   `, db`
@@ -199,12 +202,12 @@ export async function hubCheckoutStillCurrent(tenantId: string, receipt: Billing
 export async function restoreBoundHubCheckout(tenantId: string, email: string, customerId: string, receipt: BillingReceipt, plan: BillingPlan): Promise<boolean> {
   const db = sql();
   const [, , rows] = await db.transaction([lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), db`
-    UPDATE plg_tenants SET tier = 'active'
-     WHERE id = ${tenantId} AND LOWER(email) = LOWER(${email}) AND deleted_at IS NULL
-       AND stripe_customer_id = ${customerId} AND stripe_subscription_id = ${receipt.subscriptionId}
-       AND tier IN ('active', 'churned')
+    UPDATE plg_tenants AS target SET tier = 'active'
+     WHERE target.id = ${tenantId} AND LOWER(target.email) = LOWER(${email}) AND target.deleted_at IS NULL
+       AND target.stripe_customer_id = ${customerId} AND target.stripe_subscription_id = ${receipt.subscriptionId}
+       AND target.tier IN ('active', 'churned') AND (${hasNoActiveBillingSibling(db)})
        AND (${isCurrentBillingReceipt(db, receipt, "grant", plan)})
-     RETURNING id
+     RETURNING target.id
   `], { isolationLevel: "ReadCommitted" });
   return rows.length > 0;
 }

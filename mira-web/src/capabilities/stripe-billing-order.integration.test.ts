@@ -202,6 +202,29 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     expect(rows.rows).toEqual([[1]]);
   });
 
+  test("a paid renewal cannot reactivate a second billing row for the same canonical email", async () => {
+    const pastEmail = "ReturningBuyer@example.invalid";
+    const activeEmail = "returningbuyer@example.invalid";
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier, stripe_customer_id, stripe_subscription_id)
+      VALUES ('returning-old', $1, 'churned', 'cus_returning_old', 'sub_returning_old'),
+             ('returning-current', $2, 'active', 'cus_returning_current', 'sub_returning_current')
+    `, [pastEmail, activeEmail]);
+    const renewal = event("evt_returning_renewal", 95, "sub_returning_old", false);
+    await expect(renewal.claim()).resolves.toBe("claimed");
+    await recordHubBillingGrant(renewal.receipt, "plant_team");
+    await expect(restoreBoundHubCheckout(
+      "returning-old", pastEmail, "cus_returning_old", renewal.receipt, "plant_team",
+    )).resolves.toBe(false);
+    expect((await localQuery(`
+      SELECT id, tier, stripe_subscription_id FROM plg_tenants
+       WHERE LOWER(email) = $1 ORDER BY id
+    `, [activeEmail])).rows).toEqual([
+      ["returning-current", "active", "sub_returning_current"],
+      ["returning-old", "churned", "sub_returning_old"],
+    ]);
+  });
+
   test("a terminal receipt survives retry and fences a delayed paid result before it binds", async () => {
     const paid = event("evt_z_paid_first", 100, "sub_never_bound", false);
     const cancelled = event("evt_a_cancel_first", 100, "sub_never_bound", true);
