@@ -13,18 +13,24 @@
  * skipped. Steps B and C may retry a failed first attempt.
  */
 import type { Tenant } from "./quota";
+import type { AtlasAuth } from "./atlas";
 
-export interface ActivationDeps {
-  canProvisionAtlas: (tenantId: string) => Promise<boolean>;
-  canSendPaidWelcome?: (tenantId: string) => Promise<boolean>;
-  signinTenantAtlas: (tenant: Tenant) => Promise<{ accessToken: string }>;
+export interface AtlasProvisioningDeps {
   signupUser: (
     email: string,
     password: string,
     firstName: string,
     lastName: string,
     company: string,
-  ) => Promise<{ companyId: number; userId: number; accessToken: string }>;
+  ) => Promise<AtlasAuth>;
+  signinAtlasUser: (email: string, password: string) => Promise<AtlasAuth>;
+  deriveAtlasPassword: (id: string) => string;
+}
+
+export interface ActivationDeps extends AtlasProvisioningDeps {
+  canProvisionAtlas: (tenantId: string) => Promise<boolean>;
+  canSendPaidWelcome?: (tenantId: string) => Promise<boolean>;
+  signinTenantAtlas: (tenant: Tenant) => Promise<{ accessToken: string }>;
   updateTenantAtlas: (
     id: string,
     companyId: number,
@@ -60,7 +66,6 @@ export interface ActivationDeps {
     id: string,
     error: string | null,
   ) => Promise<void>;
-  deriveAtlasPassword: (id: string) => string;
 }
 
 export interface ActivationResult {
@@ -68,6 +73,41 @@ export interface ActivationResult {
   demo: "ok" | "failed" | "pending" | "not_applicable";
   email: "sent" | "failed" | "pending";
   token: string | null;
+}
+
+export function atlasAccountIsProvisioned(tenant: Tenant): boolean {
+  return tenant.atlas_provisioning_status === "ok" && tenant.atlas_company_id > 0 && tenant.atlas_user_id > 0;
+}
+
+/** Provision the tenant account without seeding demo data or sending mail. */
+export async function provisionAtlasAccount(tenant: Tenant, deps: AtlasProvisioningDeps): Promise<AtlasAuth> {
+  const password = deps.deriveAtlasPassword(tenant.id);
+  let atlas: AtlasAuth;
+  if (tenant.atlas_company_id > 0 || tenant.atlas_user_id > 0) {
+    atlas = await deps.signinAtlasUser(tenant.email, password);
+  } else {
+    const name = tenant.email.split("@")[0];
+    try {
+      atlas = await deps.signupUser(tenant.email, password, tenant.first_name || name, "", tenant.company || `${name}'s Plant`);
+    } catch (signupError) {
+      // Signup may have succeeded before a provider response or local write failed.
+      try {
+        atlas = await deps.signinAtlasUser(tenant.email, password);
+      } catch {
+        throw signupError;
+      }
+    }
+  }
+  if (!Number.isSafeInteger(atlas.companyId) || atlas.companyId <= 0 ||
+      !Number.isSafeInteger(atlas.userId) || atlas.userId <= 0 ||
+      typeof atlas.accessToken !== "string" || !atlas.accessToken.trim()) {
+    throw new Error("Atlas did not return a valid tenant account");
+  }
+  if ((tenant.atlas_company_id > 0 && tenant.atlas_company_id !== atlas.companyId) ||
+      (tenant.atlas_user_id > 0 && tenant.atlas_user_id !== atlas.userId)) {
+    throw new Error("Atlas account does not match the bound tenant");
+  }
+  return atlas;
 }
 
 export async function finalizeActivation(
@@ -78,20 +118,16 @@ export async function finalizeActivation(
   let atlasCompanyId = atlasEnabled ? tenant.atlas_company_id : 0;
   let atlasUserId = atlasEnabled ? tenant.atlas_user_id : 0;
   let atlasToken = "";
+  const provisioned = atlasAccountIsProvisioned(tenant);
   let atlasStatus: ActivationResult["atlas"] = !atlasEnabled
     ? "not_applicable"
-    : tenant.atlas_provisioning_status === "ok" ? "ok" : "failed";
+    : provisioned ? "ok" : "failed";
   const firstName = tenant.first_name || tenant.email.split("@")[0];
 
   // Step A: Atlas provisioning — skip if already ok (idempotent retry)
-  if (atlasEnabled && tenant.atlas_provisioning_status !== "ok") {
+  if (atlasEnabled && !provisioned) {
     try {
-      const password = deps.deriveAtlasPassword(tenant.id);
-      const company = tenant.company || `${tenant.email.split("@")[0]}'s Plant`;
-      const atlas = await deps.signupUser(tenant.email, password, firstName, "", company);
-      if (atlas.companyId <= 0 || atlas.userId <= 0 || !atlas.accessToken.trim()) {
-        throw new Error("Atlas did not return a valid tenant account");
-      }
+      const atlas = await provisionAtlasAccount(tenant, deps);
       atlasCompanyId = atlas.companyId;
       atlasUserId = atlas.userId;
       atlasToken = atlas.accessToken;
@@ -109,7 +145,7 @@ export async function finalizeActivation(
       atlasUserId = 0;
       atlasStatus = "failed";
       try {
-        await deps.updateTenantAtlas(tenant.id, 0, 0, "failed");
+        await deps.updateTenantAtlas(tenant.id, tenant.atlas_company_id, tenant.atlas_user_id, "failed");
         await deps.recordProvisioningAttempt(tenant.id, msg);
       } catch (dbErr) {
         console.error("[activation] bookkeeping (atlas-failed) failed:", dbErr);
@@ -119,7 +155,7 @@ export async function finalizeActivation(
 
   // Step B: Demo seed — runs only when Atlas is provisioned; non-fatal
   let demoStatus: ActivationResult["demo"] = atlasEnabled ? "pending" : "not_applicable";
-  if (atlasStatus === "ok") {
+  if (atlasStatus === "ok" && await deps.canProvisionAtlas(tenant.id)) {
     demoStatus = "ok";
     try {
       const token = atlasToken || (await deps.signinTenantAtlas(tenant)).accessToken;

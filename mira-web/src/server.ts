@@ -70,6 +70,7 @@ import { buildSessionCookie, parseCookies } from "./lib/cookie-session.js";
 import {
   createWorkOrder,
   listWorkOrders,
+  signinUser,
   signupUser,
   signinTenantAtlas,
 } from "./lib/atlas.js";
@@ -88,7 +89,7 @@ import {
   findTenantByStripeCustomerId,
   ensureSchema,
 } from "./lib/quota.js";
-import { finalizeActivation } from "./lib/activation.js";
+import { atlasAccountIsProvisioned, finalizeActivation, provisionAtlasAccount } from "./lib/activation.js";
 import { captureServerEvent } from "./lib/posthog-server.js";
 import {
   queryMira,
@@ -119,6 +120,7 @@ import {
 } from "./lib/stripe.js";
 import {
   bindPaidHubCheckout,
+  bindPaidPlantAtlas,
   claimStripeEvent,
   churnHubCheckout,
   findPaidCheckoutTenantByEmail,
@@ -1339,6 +1341,8 @@ const subscriptionUpdateDeps = {
   recordPendingHubProvisioning,
 };
 
+const atlasProvisioningDeps = { signupUser, signinAtlasUser: signinUser, deriveAtlasPassword };
+
 // Stripe webhook (unauthenticated — Stripe sends events here)
 app.post("/api/stripe/webhook", async (c) => {
   const signature = c.req.header("stripe-signature");
@@ -1386,7 +1390,20 @@ app.post("/api/stripe/webhook", async (c) => {
       await recordHubBillingGrant(billingOrder, plan);
       if (!await restoreBoundHubCheckout(tenantId, email, customerId, billingOrder, plan)) return { matched: 0, stale: true };
       await recordPendingHubProvisioning({ stripeEventId: event.id, email, tenantId, kind: "activate", plan });
-      return syncHubUserPlanByEmail(email, plan, { ...billingOrder, tenantId });
+      const result = await syncHubUserPlanByEmail(email, plan, { ...billingOrder, tenantId });
+      if (plan === "plant_team") {
+        const tenant = await findTenantById(tenantId);
+        if (tenant && !atlasAccountIsProvisioned(tenant) && tenant.stripe_customer_id === customerId &&
+            tenant.stripe_subscription_id === billingOrder.subscriptionId &&
+            await readAtlasEntitledTenant(tenantId) && await hubCheckoutStillCurrent(tenantId, billingOrder, plan)) {
+          const atlas = await provisionAtlasAccount(tenant, atlasProvisioningDeps);
+          if (!await bindPaidPlantAtlas(tenantId, tenant.email, customerId, billingOrder, atlas) &&
+              await hubCheckoutStillCurrent(tenantId, billingOrder, plan) && await readAtlasEntitledTenant(tenantId)) {
+            throw new Error("Current Plant grant could not bind the Atlas account");
+          }
+        }
+      }
+      return result;
     },
     expireHubUserByEmail: (email: string, tenantId: string) => {
       if (!billingOrder?.revoke) throw new Error("Hub expiry lacks an ordered terminal receipt");
@@ -1587,18 +1604,23 @@ app.post("/api/stripe/webhook", async (c) => {
 
       if (!await hubCheckoutStillCurrent(tenant.id, billingOrder, hubPlan)) break;
       const result = await finalizeActivation(tenant, {
-        canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
+        ...atlasProvisioningDeps,
+        canProvisionAtlas: async (id) => hubPlan === "plant_team" &&
+          Boolean(await readAtlasEntitledTenant(id)) && await hubCheckoutStillCurrent(id, billingOrder, hubPlan),
         canSendPaidWelcome: (id) => hubCheckoutStillCurrent(id, billingOrder, hubPlan),
         signinTenantAtlas,
-        signupUser,
-        updateTenantAtlas,
+        updateTenantAtlas: async (id, companyId, userId, status) => {
+          if (status === "failed") return updateTenantAtlas(id, companyId, userId, status);
+          if (!await bindPaidPlantAtlas(id, tenant.email, customerId, billingOrder, { companyId, userId })) {
+            throw new Error("Current Plant Checkout could not bind the Atlas account");
+          }
+        },
         seedDemoData,
         updateTenantSeedStatus,
         signToken,
         sendActivatedEmail,
         updateTenantEmailStatus,
         recordProvisioningAttempt,
-        deriveAtlasPassword,
       });
       console.log("[stripe-webhook] Activation result for %s:", tenantId, {
         atlas: result.atlas,
@@ -1802,9 +1824,9 @@ app.post("/api/activation/retry", requireActive, async (c) => {
   if (!tenant) return c.json({ error: "Tenant not found" }, 404);
 
   const result = await finalizeActivation(tenant, {
+    ...atlasProvisioningDeps,
     canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
     signinTenantAtlas,
-    signupUser,
     updateTenantAtlas,
     seedDemoData,
     updateTenantSeedStatus,
@@ -1812,7 +1834,6 @@ app.post("/api/activation/retry", requireActive, async (c) => {
     sendActivatedEmail,
     updateTenantEmailStatus,
     recordProvisioningAttempt,
-    deriveAtlasPassword,
   });
   console.log("[activation-retry] %s:", user.sub, {
     atlas: result.atlas,

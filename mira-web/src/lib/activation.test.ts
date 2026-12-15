@@ -1,5 +1,5 @@
 import { describe, test, expect, mock } from "bun:test";
-import { finalizeActivation, type ActivationDeps } from "./activation";
+import { finalizeActivation, provisionAtlasAccount, type ActivationDeps } from "./activation";
 
 const baseTenant = {
   id: "t_123",
@@ -26,6 +26,7 @@ function makeDeps(overrides: Partial<ActivationDeps> = {}): ActivationDeps {
   return {
     canProvisionAtlas: mock(async () => true),
     signinTenantAtlas: mock(async () => ({ accessToken: "tenant-token" })),
+    signinAtlasUser: mock(async () => { throw new Error("No existing Atlas account"); }),
     signupUser: mock(async () => ({ companyId: 42, userId: 7, accessToken: "tok" })),
     updateTenantAtlas: mock(async () => {}),
     seedDemoData: mock(async () => {}),
@@ -227,5 +228,29 @@ describe("finalizeActivation", () => {
     expect(result.atlas).toBe("ok");
     expect(result.demo).toBe("ok");
     expect(result.email).toBe("failed");
+  });
+});
+
+describe("provisionAtlasAccount", () => {
+  test("provisions and recovers the same account after a first persistence attempt failed", async () => {
+    const account = { companyId: 42, userId: 7, accessToken: "tenant-token" };
+    const deps = makeDeps({
+      signupUser: mock(async () => account).mockResolvedValueOnce(account).mockRejectedValueOnce(new Error("Email already registered")),
+      signinAtlasUser: mock(async () => account),
+    });
+    // The second attempt receives the same unprovisioned database record.
+    await expect(provisionAtlasAccount(baseTenant, deps)).resolves.toEqual(account);
+    await expect(provisionAtlasAccount(baseTenant, deps)).resolves.toEqual(account);
+    expect(deps.deriveAtlasPassword).toHaveBeenCalledWith(baseTenant.id);
+    expect(deps.signinAtlasUser).toHaveBeenCalledWith(baseTenant.email, "derived-pw");
+    expect(deps.seedDemoData).not.toHaveBeenCalled();
+    expect(deps.sendActivatedEmail).not.toHaveBeenCalled();
+  });
+
+  test("does not adopt an Atlas account whose identifiers differ from the existing binding", async () => {
+    const deps = makeDeps({ signinAtlasUser: mock(async () => ({ companyId: 44, userId: 7, accessToken: "tenant-token" })) });
+    await expect(provisionAtlasAccount({ ...baseTenant, atlas_company_id: 42, atlas_user_id: 7 }, deps))
+      .rejects.toThrow("Atlas account does not match the bound tenant");
+    expect(deps.signupUser).not.toHaveBeenCalled();
   });
 });

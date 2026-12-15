@@ -190,10 +190,11 @@ export async function updateTenantAtlas(
   const db = sql();
   await db`
     UPDATE plg_tenants
-    SET atlas_company_id = ${companyId},
-        atlas_user_id = ${userId},
+    SET atlas_company_id = CASE WHEN ${status} = 'ok' THEN ${companyId} ELSE atlas_company_id END,
+        atlas_user_id = CASE WHEN ${status} = 'ok' THEN ${userId} ELSE atlas_user_id END,
         atlas_provisioning_status = ${status}
-    WHERE id = ${tenantId}`;
+    WHERE id = ${tenantId}
+      AND (${status} = 'ok' OR atlas_provisioning_status IS DISTINCT FROM 'ok')`;
 }
 
 export async function updateTenantCmmsConfig(

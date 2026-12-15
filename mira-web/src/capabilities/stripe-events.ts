@@ -198,6 +198,28 @@ export async function hubCheckoutStillCurrent(tenantId: string, receipt: Billing
   return row?.current === true;
 }
 
+/** Save Atlas identifiers only while the same tenant still has the paid Plant receipt. */
+export async function bindPaidPlantAtlas(
+  tenantId: string,
+  email: string,
+  customerId: string,
+  receipt: BillingReceipt,
+  atlas: { companyId: number; userId: number },
+): Promise<boolean> {
+  const db = sql();
+  const [, , rows] = await db.transaction([lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants
+       SET atlas_company_id = ${atlas.companyId}, atlas_user_id = ${atlas.userId}, atlas_provisioning_status = 'ok'
+     WHERE id = ${tenantId} AND LOWER(email) = LOWER(${email}) AND tier = 'active' AND deleted_at IS NULL
+       AND stripe_customer_id = ${customerId} AND stripe_subscription_id = ${receipt.subscriptionId}
+       AND (cmms_provider IS NULL OR cmms_provider = 'atlas')
+       AND atlas_company_id IN (0, ${atlas.companyId}) AND atlas_user_id IN (0, ${atlas.userId})
+       AND (${isCurrentBillingReceipt(db, receipt, "grant", "plant_team")})
+     RETURNING id
+  `], { isolationLevel: "ReadCommitted" });
+  return rows.length > 0;
+}
+
 /** A paid renewal may restore a bound account but must never change its binding. */
 export async function restoreBoundHubCheckout(tenantId: string, email: string, customerId: string, receipt: BillingReceipt, plan: BillingPlan): Promise<boolean> {
   const db = sql();

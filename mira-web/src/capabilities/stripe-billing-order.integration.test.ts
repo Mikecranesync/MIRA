@@ -5,6 +5,7 @@ import { neonConfig } from "@neondatabase/serverless";
 import type Stripe from "stripe";
 import {
   bindPaidHubCheckout,
+  bindPaidPlantAtlas,
   claimStripeEvent,
   churnHubCheckout,
   findPaidCheckoutTenantByEmail,
@@ -449,6 +450,37 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     await expect(recovered()).resolves.toMatchObject({ applied: true, status: "ok" });
     await expect(renewalFailure()).resolves.toEqual({ applied: false, why: "unchanged" });
     expect(audit).toEqual(["billing.payment_failed", "billing.payment_recovered"]);
+  });
+
+  test("a Plant grant on the bound Solo subscription can save Atlas only while still current", async () => {
+    const id = "plg-plant-atlas-upgrade";
+    const email = "plant-atlas-upgrade@example.invalid";
+    const customer = "cus_plant_atlas_upgrade";
+    const subscription = "sub_plant_atlas_upgrade";
+    await localQuery("INSERT INTO plg_tenants (id, email, tier) VALUES ($1, $2, 'pending')", [id, email]);
+    const solo = event("evt_atlas_upgrade_solo", 570, subscription, false);
+    const plant = event("evt_atlas_upgrade_plant", 571, subscription, false);
+    const account = { companyId: 61, userId: 9 };
+    expect(await solo.claim()).toBe("claimed");
+    await recordHubBillingGrant(solo.receipt, "solo_tech");
+    expect(await bindPaidHubCheckout(id, email, customer, solo.receipt, "solo_tech")).toBe(true);
+    expect(await bindPaidPlantAtlas(id, email, customer, solo.receipt, account)).toBe(false);
+
+    expect(await plant.claim()).toBe("claimed");
+    await recordHubBillingGrant(plant.receipt, "plant_team");
+    expect(await bindPaidPlantAtlas(id, email, "cus_other", plant.receipt, account)).toBe(false);
+    expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, account)).toBe(true);
+    expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, account)).toBe(true);
+    expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, { ...account, companyId: 62 })).toBe(false);
+    expect((await localQuery(`
+      SELECT atlas_company_id, atlas_user_id, atlas_provisioning_status, activation_email_status, demo_seed_status
+        FROM plg_tenants WHERE id = $1
+    `, [id])).rows).toEqual([[61, 9, "ok", null, null]]);
+
+    const cancelled = event("evt_atlas_upgrade_cancelled", 572, subscription, true);
+    expect(await cancelled.claim()).toBe("claimed");
+    expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, account)).toBe(false);
+    await expect(readAtlasEntitledTenant(id)).resolves.toBeNull();
   });
 
   test("terminal subscription updates churn Web and recover only their current paid binding", async () => {

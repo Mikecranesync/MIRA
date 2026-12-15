@@ -13,7 +13,7 @@ const ATLAS_URL =
 let _adminToken = "";
 let _adminTokenExpires = 0;
 
-interface AtlasAuth {
+export interface AtlasAuth {
   accessToken: string;
   companyId: number;
   userId: number;
