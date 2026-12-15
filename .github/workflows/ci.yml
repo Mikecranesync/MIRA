@@ -980,6 +980,7 @@ jobs:
               - 'package.json'
               - '.github/workflows/ci.yml'
               - 'mira-web/**'
+              - 'tools/verify_fault_catalog.py'
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: steps.web.outputs.web == 'true'
@@ -1007,6 +1008,12 @@ jobs:
           src/factorylm-ui/marketing-next.test.ts
           src/factorylm-ui/parameter-catalog.test.ts
           src/factorylm-ui/swap-catalog.test.ts
+          src/factorylm-ui/toolkit.test.ts
+          src/factorylm-ui/fault-verification.test.ts
+
+      - name: Run continuous OEM fault catalog provenance & quarantine auditor
+        if: steps.web.outputs.web == 'true'
+        run: python3 tools/verify_fault_catalog.py
 
   architecture-check:
     name: Architecture Check
