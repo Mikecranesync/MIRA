@@ -134,12 +134,21 @@ describe("checkDocumentMetadataSupport — cited page must support the answer", 
     expect(reply?.quotes.has("2")).toBe(false);
   });
 
-  it("preserves both supporting excerpts when a single cover page prints separate fields", () => {
+  it("preserves both excerpts when the publication excerpt identifies the same cover title", () => {
     const coverTitle = "DURApulse GS10 Drive User Manual\nOriginal Instructions";
-    const coverNumber = "GS10_UMW";
+    const coverNumber = "DURApulse GS10 Drive User Manual\nGS10_UMW\nOriginal Instructions";
     const reply = formatSupportedDocumentMetadata(Q, [chunk(1, coverTitle), chunk(1, coverNumber)]);
     expect(reply?.answer).toContain("GS10_UMW [1]");
     expect(reply?.quotes.get("1")).toBe(`${coverTitle}\n\n${coverNumber}`);
+  });
+
+  it("declines a publication fragment without identifying context even on the cover page", () => {
+    const title = chunk(1, "DURApulse GS10 Drive User Manual\nOriginal Instructions");
+    for (const content of ["GS10_UMW", "Publication 1756-UM001A-EN-E"]) {
+      const reply = formatSupportedDocumentMetadata(Q, [title, chunk(1, content)]);
+      expect(reply?.answer).toContain("the publication number is not printed");
+      expect(reply?.quotes.get("1")).toBe(title.content);
+    }
   });
 
   it("reproduces live defect: citing p.38 with 2080-UM001G-EN-E and omitting the title FAILS", () => {

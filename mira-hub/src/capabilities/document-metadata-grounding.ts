@@ -244,13 +244,16 @@ function publicationOnPage(page: MetadataPage): (MetadataHit & { pubNumber: stri
   // Chunk boundaries carry no evidence of printed footer position.
   if (page.page === null || page.page > 3 || page.passages.some((quote) =>
     REFERENCES_HEADING.test(quote) || REFERENCE_INTRODUCTION.test(quote))) return null;
-  const pageHasTitle = Boolean(titleOnCover(page));
+  const pageTitle = titleOnCover(page)?.title;
   let hit: (MetadataHit & { pubNumber: string }) | null = null;
   for (const quote of page.passages) {
     const lines = quote.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const identifyingRockwellPage = /^Important User Information$/i.test(lines[0] ?? "") &&
       /^Rockwell Automation Publication\b/i.test(lines.at(-1) ?? "");
-    if (!identifyingRockwellPage && !extractPrintedTitle(quote) && !(pageHasTitle && lines.length === 1)) continue;
+    const excerptTitle = extractPrintedTitle(quote);
+    const identifiesTitle = Boolean(excerptTitle && pageTitle &&
+      normalizeForMatch(excerptTitle) === normalizeForMatch(pageTitle));
+    if (!identifyingRockwellPage && !identifiesTitle) continue;
     const candidates = (identifyingRockwellPage ? lines.slice(-1) : lines)
       .filter((line) => PUBLICATION_LABEL_LINE.test(line) || STANDALONE_PUBLICATION_LINE.test(line));
     for (const line of candidates) {
