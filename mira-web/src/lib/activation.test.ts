@@ -148,7 +148,7 @@ describe("finalizeActivation", () => {
       tier: "active",
       atlasCompanyId: 0,
       atlasUserId: 0,
-      atlasRole: "ADMIN",
+      atlasRole: "USER",
     });
     expect(deps.sendActivatedEmail).toHaveBeenCalledTimes(1);
     expect(deps.updateTenantAtlas).toHaveBeenCalledWith("t_123", 0, 0, "failed");
@@ -235,14 +235,19 @@ describe("finalizeActivation", () => {
     expect(deps.updateTenantEmailStatus).toHaveBeenCalledWith("t_123", "failed");
   });
 
-  test("updateTenantAtlas throws on ok-path: result still atlas=ok (bookkeeping errors swallowed)", async () => {
+  test("an account that could not be bound cannot seed or grant Atlas admin access", async () => {
     const deps = makeDeps({
       updateTenantAtlas: mock(async () => { throw new Error("neon blip"); }),
     });
-    // Does NOT reject — bookkeeping swallow means the activation result is still structured.
     const result = await finalizeActivation(baseTenant, deps);
-    expect(result.atlas).toBe("ok");   // signup succeeded; status row may be stale but activation logic continues
-    expect(result.email).toBe("sent"); // email still sends
+    expect(result.atlas).toBe("failed");
+    expect(result.demo).toBe("pending");
+    expect(result.email).toBe("sent");
+    expect(deps.seedDemoData).not.toHaveBeenCalled();
+    expect(deps.signToken).toHaveBeenCalledWith(expect.objectContaining({
+      atlasCompanyId: 0, atlasUserId: 0, atlasRole: "USER",
+    }));
+    expect(deps.sendActivatedEmail).toHaveBeenCalledWith("mike@example.com", "Mike", "ACME", "jwt", null, false, undefined);
   });
 
   test("sendActivatedEmail throws: result email=failed, no crash", async () => {

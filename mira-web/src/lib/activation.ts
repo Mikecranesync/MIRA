@@ -138,11 +138,11 @@ export async function finalizeActivation(
   if (atlasEnabled && !provisioned) {
     try {
       const atlas = await provisionAtlasAccount(tenant, deps, () => deps.canProvisionAtlas(tenant.id));
+      await deps.updateTenantAtlas(tenant.id, atlas.companyId, atlas.userId, "ok");
       atlasCompanyId = atlas.companyId;
       atlasUserId = atlas.userId;
       atlasToken = atlas.accessToken;
       try {
-        await deps.updateTenantAtlas(tenant.id, atlasCompanyId, atlasUserId, "ok");
         await deps.recordProvisioningAttempt(tenant.id, null);
       } catch (dbErr) {
         console.error("[activation] bookkeeping (atlas-ok) failed:", dbErr);
@@ -178,15 +178,16 @@ export async function finalizeActivation(
   }
 
   // Step C: Activation email
+  const includeAtlas = atlasStatus === "ok" && await deps.canProvisionAtlas(tenant.id);
   let token: string | null = null;
   try {
     token = await deps.signToken({
       tenantId: tenant.id,
       email: tenant.email,
       tier: "active",
-      atlasCompanyId,
-      atlasUserId,
-      atlasRole: atlasEnabled ? "ADMIN" : "USER",
+      atlasCompanyId: includeAtlas ? atlasCompanyId : 0,
+      atlasUserId: includeAtlas ? atlasUserId : 0,
+      atlasRole: includeAtlas ? "ADMIN" : "USER",
     });
   } catch (err) {
     console.error("[activation] could not sign the welcome token:", err);
@@ -202,7 +203,7 @@ export async function finalizeActivation(
     const check = deps.canSendWelcome;
     try {
       const sent = await deps.sendActivatedEmail(tenant.email, firstName, tenant.company, token, inboxAddress,
-        atlasEnabled, check && (() => check(tenant.id)));
+        includeAtlas, check && (() => check(tenant.id)));
       if (sent === null) return { atlas: atlasStatus, demo: demoStatus, email: "pending", token: null };
       emailStatus = sent ? "sent" : "failed";
     } catch (err) {
