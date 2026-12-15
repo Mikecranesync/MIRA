@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import { FAULT_GUIDES } from "./fault-guides-data.js";
+import { classifyFaultEntry, isGuideQuarantined } from "./fault-verification.js";
 import {
   validateEquipmentGuide,
   type EquipmentCatalogCard,
@@ -133,16 +134,19 @@ export const EQUIPMENT_CATALOG_CARDS: readonly EquipmentCatalogCard[] = [
     pages: "pp. 538, 553–565",
     codeCountLabel: "26 verified codes",
   },
-  ...PACK_EQUIPMENT_GUIDES.map((guide): EquipmentCatalogCard => ({
-    path: guide.path,
-    manufacturer: guide.manufacturer,
-    exactModel: guide.exactModel,
-    summary: guide.lede,
-    publicationNumber: guide.source.publicationNumber,
-    revision: guide.source.revision,
-    pages: guide.source.pages,
-    codeCountLabel: `${guide.faults.length} cited entries`,
-  })),
+  ...PACK_EQUIPMENT_GUIDES.filter((guide) => !isGuideQuarantined(guide.slug)).map((guide): EquipmentCatalogCard => {
+    const verifiedCount = guide.faults.filter((f) => Boolean(classifyFaultEntry(guide, f).verificationTier)).length;
+    return {
+      path: guide.path,
+      manufacturer: guide.manufacturer,
+      exactModel: guide.exactModel,
+      summary: guide.lede,
+      publicationNumber: guide.source.publicationNumber,
+      revision: guide.source.revision,
+      pages: guide.source.pages,
+      codeCountLabel: `${verifiedCount} verified faults`,
+    };
+  }),
   ...FAULT_GUIDES.map((guide): EquipmentCatalogCard => ({
     path: guide.path,
     title: guide.h1,
@@ -164,7 +168,7 @@ export const KNOWLEDGE_PILLARS: readonly KnowledgePillar[] = [
     status: "demonstrated",
     summary: "Fast, exact fault-code lookup across variable frequency drives without confusing similar codes across product families.",
     whatMiraDoesToday: "Looks up fault meanings, reset conditions, and parameter checks from the exact drive manual attached to an equipment notebook, citing the page number.",
-    scopeNote: "Verified guides live for PowerFlex 525, PowerFlex 755, DuraPulse GS10, SINAMICS G120/G120C, and ABB ACS580; attach any readable OEM PDF to cover other drives.",
+    scopeNote: "Verified guides live for PowerFlex 525, PowerFlex 755, DuraPulse GS10, SINAMICS G120/G120C, and ABB ACS580; attach a readable OEM PDF in MIRA to work alongside your manuals (see /limitations for scope).",
     links: [
       { label: "PowerFlex 525", href: "/powerflex-525-fault-codes" },
       { label: "PowerFlex 755", href: "/powerflex-755-fault-codes" },
@@ -556,6 +560,7 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
       publishedDate: "AutomationDirect Rev C",
       section: "Chapter 6: Maintenance and Troubleshooting — Fault Codes",
       pages: "pp. 6–17 to 6–38 (PDF pp. 339–360)",
+      officialUrl: "https://cdn.automationdirect.com/static/manuals/gs10m/gs10usermanual.pdf",
       verifiedDate: CONTENT_LAST_UPDATED,
       scopeNote:
         "Applies to AutomationDirect DURApulse GS10 AC drives. Keypad displays the mnemonic (e.g. ocA, ovd, Lvn) while fault history parameters record the numeric ID No.",
