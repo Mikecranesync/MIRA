@@ -125,3 +125,28 @@ describe("S16: a failed save offers Try again on its row", () => {
     expect(html).not.toContain("Try again:");
   });
 });
+
+describe("machine list loading stability (no reflow under pointer)", () => {
+  it("renders General (no machine) before the Loading machines notice so General never shifts upward when machines arrive", () => {
+    const loadingHtml = render({ step: 1, machines: null });
+    const generalIdx = loadingHtml.indexOf("General (no machine)");
+    const loadingIdx = loadingHtml.indexOf("Loading machines");
+    expect(generalIdx).toBeGreaterThanOrEqual(0);
+    expect(loadingIdx).toBeGreaterThan(generalIdx);
+  });
+
+  it("keeps General (no machine) before loaded machines and reserves vertical stability without top-banner collapse", () => {
+    const gs10 = { id: "node-gs10", name: "GS10", tag: "GS10", unsPath: "enterprise.p.l1.gs10", manufacturer: null, model: null, location: "Line 1" };
+    const loadedHtml = render({ step: 1, machines: [gs10] });
+    const generalIdx = loadedHtml.indexOf("General (no machine)");
+    const gs10Idx = loadedHtml.indexOf("GS10");
+    expect(generalIdx).toBeGreaterThanOrEqual(0);
+    expect(gs10Idx).toBeGreaterThan(generalIdx);
+  });
+
+  it("anchors the dialog near the top (not margin:auto vertical centering) so growing the list never shifts General upward", async () => {
+    const { DIALOG_STYLE } = await import("./NewProjectSetup");
+    expect(DIALOG_STYLE.margin).not.toBe("auto");
+    expect(String(DIALOG_STYLE.margin)).toMatch(/auto\s+auto$/);
+  });
+});

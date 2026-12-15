@@ -31,6 +31,7 @@ import { citationSourceKey } from "@/capabilities/citation-source-key";
 import { modelVisibleChunks, neutralizeReferenceText } from "@/capabilities/context-selection";
 import { confirmedCatalogNumber } from "@/capabilities/notebook-manual-identity";
 import { embedQueryDetailed, hybridRetrievalEnabled, rrfMerge, vectorLiteral } from "@/capabilities/hybrid-retrieval";
+import { classifyDocumentMetadataAsk } from "@/capabilities/document-metadata-grounding";
 import { setSpanAttrs } from "@/capabilities/observability/tracing";
 import { extractCitedOperatingCaution, extractManualSafetyStatement, FUEL_GAS_SAFETY_PATTERN, OPERATING_CAUTION_PATTERN } from "@/capabilities/manual-safety-statement";
 import {
@@ -3067,6 +3068,70 @@ export async function retrieveNodeChunks(
   // original OR pass (a fully off-vocabulary conversational query). Exact-lane
   // rows do not count as lexical coverage (see lexicalRows).
   if (lexicalRows === 0 && opts.includeQueryRecall !== true) await addLexical(OR_TSQUERY, expanded.variants[0]);
+  // Document-metadata ask (manual title / publication number): cover/front-matter
+  // pages (p.1–p.3) often omit query words like "title" or "publication" while
+  // body/troubleshooting footers repeat the publication number. Fetch opening
+  // pages under the exact same tenant/node/doc/approval scope and gate every
+  // row through admit() so model-applicability refusals still hold.
+  const metadataAsk = classifyDocumentMetadataAsk(rawQ ?? q);
+  if (metadataAsk.isMetadataAsk) {
+    let frontSavepoint = false;
+    try {
+      await client.query("SAVEPOINT front_matter_lane");
+      frontSavepoint = true;
+    } catch {
+      frontSavepoint = false;
+    }
+    try {
+      const frontLimit = Math.min(POOL, Math.max(topK * 2, 12));
+      const frontRows: Record<string, unknown>[] = [];
+      for (const window of docWindows) {
+        const frontParams: unknown[] = [tenantId, "", nodeIds, frontLimit, ...(window.length ? [window] : []), ...approvedParams];
+        const res = await client.query(
+          `/* front-matter */ SELECT
+              content,
+              doc_id::text AS doc_id,
+              source_url,
+              source_page,
+              page_start,
+              ${PAGE_LABEL_SQL},
+              metadata->>'chunk_index' AS page_chunk_order,
+              section_path,
+              metadata->>'filename' AS filename,
+              metadata->'table_models' AS table_models, metadata->'table_unqualified' AS table_unqualified, metadata->'table_scope' AS table_scope, metadata->'table_header' AS table_header,
+              ${documentHeadingSql},
+              verified,
+              tsvector_to_array(content_tsv) AS lexemes,
+              0::float4 AS rank
+            FROM knowledge_entries
+            WHERE tenant_id = $1
+              AND ($2::text IS NOT NULL)
+              AND ingest_route = 'v2'
+              ${approvalClauseMain}
+              ${nodeClauseMain}
+              ${docClause}
+              AND COALESCE(page_start, source_page) BETWEEN 1 AND 3
+            ORDER BY doc_id, page_start NULLS LAST, source_page NULLS LAST,
+              (metadata->>'chunk_index')::int NULLS LAST, id
+            LIMIT $4`,
+          frontParams,
+        );
+        frontRows.push(...(res.rows as Record<string, unknown>[]));
+      }
+      await proveOrigins(frontRows);
+      add(frontRows);
+      if (frontSavepoint) await client.query("RELEASE SAVEPOINT front_matter_lane");
+    } catch (err) {
+      console.warn("[retrieveNodeChunks] front-matter lane failed (continuing without):", err instanceof Error ? err.message : err);
+      if (frontSavepoint) {
+        try {
+          await client.query("ROLLBACK TO SAVEPOINT front_matter_lane");
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
   // Judge by its cover every selected manual the passes above returned no
   // passage from. Only when a model rule is in play, and only for the manuals
   // not yet seen, so an unscoped question costs no extra query. Only inside a
@@ -3287,7 +3352,7 @@ export async function retrieveNodeChunks(
     // page of a photo reading is its evidence, not a cover naming a document.
     // Only when at least one topic lexeme remains.
     const rows = res.rows as Array<Record<string, unknown>>;
-    const topical = rows.filter((r) => r.names_document !== true);
+    const topical = metadataAsk.isMetadataAsk ? rows : rows.filter((r) => r.names_document !== true);
     for (const r of topical.length > 0 ? topical : rows) {
       const df = Number(r.df);
       const n = Number(r.n);
@@ -3442,7 +3507,21 @@ export async function retrieveNodeChunks(
   const leadingTerms = gs10RampParameter
     ? [`${gs10RampParameter.parameter_id} ${gs10RampParameter.name}`]
     : expanded.currentCodeTokens;
-  const rerankedAll = prioritizeCurrentCodeEvidence(seated, leadingTerms);
+  const prioritized = prioritizeCurrentCodeEvidence(seated, leadingTerms);
+  // For document-metadata asks (manual title / publication number), ensure
+  // admitted front-matter pages (p.1–p.3) lead the final cut in page order so
+  // the title/cover page reaches the model as [1] instead of being crowded out
+  // by body/troubleshooting pages whose footers repeat the publication number.
+  const rerankedAll = metadataAsk.isMetadataAsk
+    ? (() => {
+        const front = prioritized
+          .filter((c) => c.sourcePage != null && c.sourcePage >= 1 && c.sourcePage <= 3)
+          .sort((a, b) => (a.sourcePage ?? 99) - (b.sourcePage ?? 99));
+        if (front.length === 0) return prioritized;
+        const frontSet = new Set(front);
+        return [...front, ...prioritized.filter((c) => !frontSet.has(c))];
+      })()
+    : prioritized;
   // Facet-guaranteed slots (answer completeness): rerank picks the BEST chunks
   // overall, so one family (e.g. overload) can fill every slot while a planned
   // facet (overcurrent) sits uncovered in the pool. Every facet with pool

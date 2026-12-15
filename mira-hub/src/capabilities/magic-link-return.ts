@@ -71,13 +71,119 @@ export function magicLandingPath(next: string | null): string {
   return safeReturnPath(next) ?? DEFAULT_RETURN_PATH;
 }
 
+export type RedeemDocumentLike = {
+  prerendering?: boolean;
+  visibilityState?: string;
+  addEventListener: (event: string, listener: () => void) => void;
+  removeEventListener: (event: string, listener: () => void) => void;
+};
+
+export type RedeemEnv = {
+  document?: RedeemDocumentLike | null;
+  userAgent?: string | null;
+};
+
+/** Known non-interactive email security scanners and chat link-preview bots.
+ *  Real desktop/mobile browsers (and Playwright Chromium) never match these. */
+const AUTOMATED_LINK_SCANNER_RE =
+  /(?:\b(?:microsoft office|ms-office|outlook(?:-ios|-android)?|whatsapp|google-read-aloud)\b|\b(?:safelinks|mimecast|proofpoint|barracuda|fireeye|ironport|fortiguard|sophos|symantec|slackbot|discordbot|twitterbot|facebookexternalhit|linkedinbot|telegrambot|applebot))/i;
+
+export function isAutomatedLinkScanner(userAgent: string | null | undefined): boolean {
+  if (!userAgent) return false;
+  return AUTOMATED_LINK_SCANNER_RE.test(userAgent);
+}
+
+/** Never consume a single-use token while a browser is speculatively prerendering
+ *  or loading the page in a hidden background prefetch tab. Resolves immediately
+ *  when running in an active visible tab or outside a browser document. */
+export function waitForActiveDocument(doc: RedeemDocumentLike | null | undefined): Promise<void> {
+  if (!doc) return Promise.resolve();
+  const isActive = () =>
+    doc.prerendering !== true &&
+    doc.visibilityState !== "prerender" &&
+    doc.visibilityState !== "hidden";
+  if (isActive()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const check = () => {
+      if (!isActive()) return;
+      doc.removeEventListener("prerenderingchange", check);
+      doc.removeEventListener("visibilitychange", check);
+      resolve();
+    };
+    doc.addEventListener("prerenderingchange", check);
+    doc.addEventListener("visibilitychange", check);
+  });
+}
+
+const MAX_INFLIGHT_REDEMPTIONS = 16;
+const inflightByKey = new Map<string, Promise<string | null>>();
+let settledByDoc = new WeakMap<RedeemDocumentLike, Map<string, Promise<string | null>>>();
+
+export function resetMagicTokenRedemptions(): void {
+  inflightByKey.clear();
+  settledByDoc = new WeakMap<RedeemDocumentLike, Map<string, Promise<string | null>>>();
+}
+
 /** The verify page's redemption, kept out of the component so it is tested:
- *  the destination after an accepted token, or null when sign-in failed. */
+ *  the destination after an accepted token, or null when sign-in failed.
+ *  Single-flight per token so React StrictMode / router-identity re-runs never
+ *  consume a single-use token twice and overwrite a valid sign-in with an error. */
 export async function redeemMagicToken(
-  signInWithToken: (token: string) => Promise<{ ok?: boolean } | undefined | null>,
+  signInWithToken: (token: string) => Promise<{ ok?: boolean; error?: string | null } | undefined | null>,
   token: string,
   next: string | null,
+  env?: RedeemEnv,
 ): Promise<string | null> {
-  const result = await signInWithToken(token);
-  return result?.ok ? magicLandingPath(next) : null;
+  const clean = token.trim();
+  if (!clean) return null;
+  const ua =
+    env && "userAgent" in env
+      ? env.userAgent
+      : typeof navigator !== "undefined"
+        ? navigator.userAgent
+        : null;
+  if (isAutomatedLinkScanner(ua)) return null;
+
+  const destination = magicLandingPath(next);
+  const key = `${clean}\0${destination}`;
+  const doc =
+    env && "document" in env
+      ? env.document
+      : typeof document !== "undefined"
+        ? (document as unknown as RedeemDocumentLike)
+        : null;
+
+  const docCache = doc ? settledByDoc.get(doc) : undefined;
+  const existing = docCache?.get(key) ?? inflightByKey.get(key);
+  if (existing) return existing;
+
+  const work = (async () => {
+    await waitForActiveDocument(doc);
+    const result = await signInWithToken(clean);
+    return result?.ok && !result?.error ? destination : null;
+  })();
+
+  inflightByKey.set(key, work);
+  if (doc) {
+    let cache = settledByDoc.get(doc);
+    if (!cache) {
+      cache = new Map();
+      settledByDoc.set(doc, cache);
+    }
+    if (cache.size >= MAX_INFLIGHT_REDEMPTIONS) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(key, work);
+  }
+  work.then(
+    () => {
+      if (inflightByKey.get(key) === work) inflightByKey.delete(key);
+    },
+    () => {
+      if (inflightByKey.get(key) === work) inflightByKey.delete(key);
+      if (doc && settledByDoc.get(doc)?.get(key) === work) settledByDoc.get(doc)?.delete(key);
+    },
+  );
+  return work;
 }

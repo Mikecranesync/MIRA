@@ -687,6 +687,12 @@ export function createNewProjectSetup(deps: ControllerDeps): SetupController {
     });
   };
 
+  // Tracks the last machine name auto-filled by `choose({ kind: "machine" })`.
+  // Cleared when the technician edits the name manually via `setName()`, so
+  // switching back to General clears an untouched suggested machine name without
+  // wiping a name the technician actually typed.
+  let suggestedName: string | null = null;
+
   const controller: SetupController = {
     getState: () => state,
     subscribe(listener) {
@@ -712,14 +718,26 @@ export function createNewProjectSetup(deps: ControllerDeps): SetupController {
       // #5296: a refusal belongs to the selection it was for; openProjectId()
       // checks it first, so a stale one would open the wrong machine's project.
       if (selection.kind === "general") {
-        set({ selected: selection, duplicate: null, linked: [], chosenDocIds: [], refusal: null, error: null });
+        const clearStale = suggestedName !== null && state.name === suggestedName;
+        if (clearStale) suggestedName = null;
+        set({
+          selected: selection,
+          ...(clearStale ? { name: "" } : {}),
+          duplicate: null,
+          linked: [],
+          chosenDocIds: [],
+          refusal: null,
+          error: null,
+        });
         return;
       }
       const machine = selection.machine;
       const dup = findExistingProject(machine.id, deps.getNotebooks());
+      const shouldSuggest = state.name.trim() === "" || (suggestedName !== null && state.name === suggestedName);
+      if (shouldSuggest) suggestedName = machine.name;
       set({
         selected: selection,
-        name: machine.name,
+        ...(shouldSuggest ? { name: machine.name } : {}),
         duplicate: dup ? { notebookId: dup.id, name: dup.displayName } : null,
         linked: null,
         chosenDocIds: [],
@@ -741,7 +759,10 @@ export function createNewProjectSetup(deps: ControllerDeps): SetupController {
     },
 
     setName(name) {
-      if (!state.committing && !state.done) set({ name });
+      if (!state.committing && !state.done) {
+        suggestedName = null;
+        set({ name });
+      }
     },
 
     toggleDoc(docId) {

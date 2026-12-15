@@ -1375,3 +1375,86 @@ describe("#6407 — a manual that takes longer than the first watch to embed sti
     expect(c.getState().rows[0]!.readiness.label).toBe("Ready to search");
   });
 });
+
+describe("selection transitions and suggested project names", () => {
+  const gs10: Machine = {
+    id: "node-gs10",
+    name: "GS10",
+    tag: "GS10",
+    unsPath: "enterprise.p.l1.gs10",
+    manufacturer: "AutomationDirect",
+    model: "GS10",
+    location: "Line 1",
+  };
+  const cv101: Machine = {
+    id: "node-cv101",
+    name: "CV-101",
+    tag: "CV-101",
+    unsPath: "enterprise.p.l4.cv101",
+    manufacturer: null,
+    model: null,
+    location: "Line 4",
+  };
+
+  it("clears the auto-filled machine name when switching from GS10 to General", async () => {
+    const h = harness({
+      "GET /api/namespace/tree/": { status: 200, body: { nodes: [] } },
+      "GET /api/files/": { status: 200, body: { files: [] } },
+      "GET /api/namespace/node/node-gs10/files/": { status: 200, body: { files: [] } },
+    });
+    const c = createNewProjectSetup({ ...deps(h.fetch), getNotebooks: () => [] });
+    await c.choose({ kind: "machine", machine: gs10 });
+    expect(c.getState().name).toBe("GS10");
+
+    await c.choose({ kind: "general" });
+    expect(c.getState().selected).toEqual({ kind: "general" });
+    expect(c.getState().name).toBe("");
+  });
+
+  it("replaces an untouched suggested name across machine switches and clears it on General", async () => {
+    const h = harness({
+      "GET /api/files/": { status: 200, body: { files: [] } },
+      "GET /api/namespace/node/node-gs10/files/": { status: 200, body: { files: [] } },
+      "GET /api/namespace/node/node-cv101/files/": { status: 200, body: { files: [] } },
+    });
+    const c = createNewProjectSetup({ ...deps(h.fetch), getNotebooks: () => [] });
+    await c.choose({ kind: "machine", machine: gs10 });
+    expect(c.getState().name).toBe("GS10");
+    await c.choose({ kind: "machine", machine: cv101 });
+    expect(c.getState().name).toBe("CV-101");
+    await c.choose({ kind: "general" });
+    expect(c.getState().name).toBe("");
+  });
+
+  it("control: preserves a custom name typed by the technician when switching to General", async () => {
+    const h = harness({
+      "GET /api/files/": { status: 200, body: { files: [] } },
+      "GET /api/namespace/node/node-gs10/files/": { status: 200, body: { files: [] } },
+    });
+    const c = createNewProjectSetup({ ...deps(h.fetch), getNotebooks: () => [] });
+    await c.choose({ kind: "machine", machine: gs10 });
+    c.setName("QA PDF Upload Journey");
+    await c.choose({ kind: "general" });
+    expect(c.getState().name).toBe("QA PDF Upload Journey");
+  });
+
+  it("keeps General selected and name untouched when the machine list finishes loading afterwards", async () => {
+    let resolveTree: (reply: Reply) => void = () => {};
+    const treeLoaded = new Promise<Reply>((r) => { resolveTree = r; });
+    const h = harness({
+      "GET /api/namespace/tree/": () => treeLoaded,
+    });
+    const c = createNewProjectSetup({ ...deps(h.fetch), getNotebooks: () => [] });
+    const starting = c.start();
+    await c.choose({ kind: "general" });
+    c.setName("My General Project");
+    resolveTree({
+      status: 200,
+      body: { nodes: [{ id: "node-gs10", name: "GS10", kind: "asset", unsPath: "enterprise.p.l1.gs10", children: [] }] },
+    });
+    await starting;
+    expect(c.getState().machines?.map((m) => m.name)).toEqual(["GS10"]);
+    expect(c.getState().selected).toEqual({ kind: "general" });
+    expect(c.getState().name).toBe("My General Project");
+  });
+});
