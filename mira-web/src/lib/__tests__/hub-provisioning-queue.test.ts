@@ -17,7 +17,11 @@ let throwOnCall: number | null;
 
 mockNeon(() => ({
   neon: () => {
-    return (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const query = (strings: TemplateStringsArray, ...values: unknown[]) => {
+      // Keep the queue assertions indexed by business queries rather than row locks.
+      if (strings.join("?").startsWith("SELECT id FROM hub_users WHERE email_lower = LOWER(")) {
+        return Promise.resolve([]);
+      }
       capturedQueries.push({ strings, values });
       if (throwOnCall !== null && capturedQueries.length === throwOnCall) {
         return Promise.reject(new Error("connection reset"));
@@ -25,6 +29,7 @@ mockNeon(() => ({
       const next = scriptedReturns.shift() ?? [];
       return Promise.resolve(next);
     };
+    return Object.assign(query, { transaction: (queries: Promise<unknown[]>[]) => Promise.all(queries) });
   },
 }));
 

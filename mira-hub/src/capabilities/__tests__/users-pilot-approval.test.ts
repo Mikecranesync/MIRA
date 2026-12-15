@@ -83,7 +83,7 @@ describe("ensureUserAndTenant — #4878 approval-required signup", () => {
 });
 
 describe("ensureInvitedUser — #4878 crew follow the organization", () => {
-  it("CONTROL — flag off: a new invited user is still 'approved' with no expiry, no transaction opened", async () => {
+  it("CONTROL — flag off: the owner is locked before the approved membership is written, without pilot admission", async () => {
     queryMock.mockImplementation((sql: string) => {
       if (/SELECT .*FROM hub_users WHERE email_lower/.test(sql)) return Promise.resolve({ rows: [] });
       if (/INSERT INTO hub_users/.test(sql)) {
@@ -93,6 +93,7 @@ describe("ensureInvitedUser — #4878 crew follow the organization", () => {
       }
       return Promise.resolve({ rows: [] });
     });
+    connectMock.mockResolvedValue({ query: queryMock, release: vi.fn() });
 
     await expect(
       ensureInvitedUser({ email: "NEW@EXAMPLE.COM", tenantId: "tenant-1", role: "technician" }),
@@ -102,7 +103,10 @@ describe("ensureInvitedUser — #4878 crew follow the organization", () => {
     expect(String(insert?.[0])).toMatch(/'approved'/);
     expect(insert?.[1]).toEqual(["new@example.com", "tenant-1", "technician", null]);
     expect(admitPilotInviteMock).not.toHaveBeenCalled();
-    expect(connectMock).not.toHaveBeenCalled();
+    const lock = queryMock.mock.calls.findIndex((a) => /FOR UPDATE OF u/.test(String(a[0])));
+    const policy = queryMock.mock.calls.findIndex((a) => /u.plan AS owner_plan/.test(String(a[0])));
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(lock).toBeLessThan(policy);
   });
 
   it("a new invited user on an active pilot tenant inherits the org's expiry and redeems the seat", async () => {
@@ -163,12 +167,13 @@ describe("ensureInvitedUser — #4878 crew follow the organization", () => {
     await ensureInvitedUser({ email: "existing@example.com", tenantId: "tenant-1", role: "admin" });
 
     const claim = clientQuery.mock.calls.findIndex((a) => /SET\s+password_hash = CASE/.test(String(a[0])));
-    const roleWrite = clientQuery.mock.calls.findIndex((a) => /SET role = \$1/.test(String(a[0])));
+    const roleWrite = clientQuery.mock.calls.findIndex((a) => /SET role = CASE/.test(String(a[0])));
     expect(claim).toBeGreaterThanOrEqual(0);
     expect(claim).toBeLessThan(roleWrite);
     const update = clientQuery.mock.calls[roleWrite];
     expect(String(update?.[0])).toMatch(/ELSE 'trial' END/);
     expect(String(update?.[0])).toMatch(/WHEN status = 'admin' THEN status/);
+    expect(String(update?.[0])).toContain("t.owner_user_id = hub_users.id");
     expect(update?.[1]).toEqual(["admin", "user-existing", new Date("2026-11-27T00:00:00.000Z")]);
   });
 

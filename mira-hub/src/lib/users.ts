@@ -367,54 +367,12 @@ export async function ensureInvitedUser(input: {
   await ensureSchema();
   const email = input.email.trim().toLowerCase();
   const role = input.role.trim() || "technician";
-  // Flag off: keep the legacy non-transactional path and avoid pilot_* queries.
-  if (!isPilotApprovalRequired()) {
-    const invitedPlan = await assertTeamInvitesAllowed(pool, input.tenantId);
-    const existing = await findUserByEmail(email);
-    if (existing) {
-      if (existing.tenantId !== input.tenantId) {
-        throw new Error("email already belongs to another workspace");
-      }
-      // Codex F28: establish the identity BEFORE changing access. An
-      // unknown-provenance password throws here, so role/status stay unchanged.
-      await claimVerifiedEmail(pool, existing.id);
-      await pool.query(
-        `UPDATE hub_users
-         SET role = $1,
-             status = CASE WHEN status = 'admin' THEN status ELSE 'approved' END,
-             plan = CASE WHEN status = 'admin' THEN plan ELSE COALESCE($3, plan) END,
-             updated_at = NOW()
-         WHERE id = $2`,
-        [role, existing.id, invitedPlan ?? null],
-      );
-      return { id: existing.id, tenantId: existing.tenantId, email: existing.email };
-    }
-    const { rows } = await pool.query(
-      `INSERT INTO hub_users (email, tenant_id, name, role, status, plan)
-       VALUES ($1, $2, NULL, $3, 'approved', $4)
-       RETURNING id, email, tenant_id`,
-      [email, input.tenantId, role, invitedPlan ?? null],
-    );
-    return {
-      id: String(rows[0].id),
-      tenantId: String(rows[0].tenant_id),
-      email: String(rows[0].email),
-    };
-  }
-
-  // #4878 pilot mode (Codex #4664 F1/F2, review round 1): the admission
-  // decision and the hub_users write happen inside ONE transaction, under
-  // the SAME tenant-scoped lock `endPilotTenant` takes — a redemption can't
-  // race a termination and act on a stale 'active' snapshot (F1), and a
-  // token with no reservation on record is capacity-checked right now, not
-  // trusted on faith (F2). `admitPilotInvite` throws `PilotTenantNotActiveError`
-  // for a pending/ended tenant and `PilotSeatCapError` at capacity; both
-  // propagate to the caller (the magic-token credentials provider in
-  // auth.ts), so neither redemption creates or restores access.
+  // Direct and token admissions must hold the same billing owner lock.
+  // Pilot policy still runs only when its flag is enabled.
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const account = await applyInviteOnClient(client, email, input.tenantId, role, true);
+    const account = await applyInviteOnClient(client, email, input.tenantId, role, isPilotApprovalRequired());
     await client.query("COMMIT");
     return account;
   } catch (err) {
@@ -434,8 +392,16 @@ async function applyInviteOnClient(
   role: string,
   pilotMode: boolean,
 ): Promise<{ id: string; tenantId: string; email: string }> {
-  const invitedPlan = await assertTeamInvitesAllowed(client, tenantId);
   const admission = pilotMode ? await admitPilotInvite(client, tenantId, email) : null;
+  // The Stripe plan-sync and cancellation transactions acquire this same row
+  // before their membership scan. Re-read eligibility only after obtaining it.
+  await client.query(
+    `SELECT u.id FROM hub_users u
+       JOIN hub_tenants t ON t.id = u.tenant_id AND t.owner_user_id = u.id
+      WHERE t.id = $1 FOR UPDATE OF u`,
+    [tenantId],
+  );
+  const invitedPlan = await assertTeamInvitesAllowed(client, tenantId);
   const pilotActive = Boolean(admission?.isPilotTenant);
 
   const { rows: existingRows } = await client.query(
@@ -454,13 +420,17 @@ async function applyInviteOnClient(
     await client.query(
       pilotActive
         ? `UPDATE hub_users
-         SET role = $1,
+         SET role = CASE WHEN status = 'admin' OR EXISTS (
+               SELECT 1 FROM hub_tenants t WHERE t.id = hub_users.tenant_id AND t.owner_user_id = hub_users.id
+             ) THEN role ELSE $1 END,
              status = CASE WHEN status = 'admin' THEN status ELSE 'trial' END,
              trial_expires_at = CASE WHEN status = 'admin' THEN trial_expires_at ELSE $3 END,
              updated_at = NOW()
          WHERE id = $2`
         : `UPDATE hub_users
-         SET role = $1,
+         SET role = CASE WHEN status = 'admin' OR EXISTS (
+               SELECT 1 FROM hub_tenants t WHERE t.id = hub_users.tenant_id AND t.owner_user_id = hub_users.id
+             ) THEN role ELSE $1 END,
              status = CASE WHEN status = 'admin' THEN status ELSE 'approved' END,
              plan = CASE WHEN status = 'admin' THEN plan ELSE COALESCE($3, plan) END,
              updated_at = NOW()

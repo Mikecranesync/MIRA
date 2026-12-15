@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@/lib/db", () => ({ default: { query: vi.fn() } }));
+vi.mock("@/lib/db", () => {
+  const query = vi.fn();
+  return { default: { query, connect: async () => ({ query, release: vi.fn() }) } };
+});
 vi.mock("@/lib/data-schema", () => ({ ensureDataSchema: vi.fn() }));
 
 import pool from "@/lib/db";

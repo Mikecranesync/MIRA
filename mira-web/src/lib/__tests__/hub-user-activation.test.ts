@@ -11,20 +11,31 @@ import { mockNeon } from "./neon-fixture.js";
 
 let capturedQueries: Array<{ strings: TemplateStringsArray; values: unknown[] }>;
 let scriptedReturns: Array<unknown[]>;
+let transactionIsolation: string | undefined;
 
 mockNeon(() => ({
   neon: () => {
-    return (strings: TemplateStringsArray, ...values: unknown[]) => {
+    const query = (strings: TemplateStringsArray, ...values: unknown[]) => {
       capturedQueries.push({ strings, values });
+      if (strings.join("?").startsWith("SELECT id FROM hub_users WHERE email_lower = LOWER(")) {
+        return Promise.resolve([]);
+      }
       const next = scriptedReturns.shift() ?? [];
       return Promise.resolve(next);
     };
+    return Object.assign(query, {
+      transaction: (queries: Promise<unknown[]>[], options: { isolationLevel: string }) => {
+        transactionIsolation = options.isolationLevel;
+        return Promise.all(queries);
+      },
+    });
   },
 }));
 
 beforeEach(() => {
   capturedQueries = [];
   scriptedReturns = [];
+  transactionIsolation = undefined;
   process.env.NEON_DATABASE_URL = "postgresql://fake:fake@fake/fake";
 });
 
@@ -71,14 +82,16 @@ describe("activateHubUserByEmail", () => {
 });
 
 describe("expireHubUserByEmail", () => {
-  test("keeps a verified original paid owner on Free Tech Pocket and expires their teammates in one statement", async () => {
+  test("locks the billing owner before restoring Free Tech Pocket and revoking paid teammates", async () => {
     scriptedReturns = [[{ id: "user-456" }, { id: "teammate-789" }]];
     const { expireHubUserByEmail } = await import("../hub-user-activation");
     const out = await expireHubUserByEmail(" paid@x.com ");
     expect(out.matched).toBe(2);
-    expect(capturedQueries).toHaveLength(1);
+    expect(capturedQueries).toHaveLength(2);
     expect(capturedQueries[0].values).toEqual(["paid@x.com"]);
-    const sql = capturedQueries[0].strings.join("?");
+    expect(capturedQueries[0].strings.join("?")).toContain("FOR UPDATE");
+    expect(transactionIsolation).toBe("ReadCommitted");
+    const sql = capturedQueries[1].strings.join("?");
     expect(sql).toContain("FOR UPDATE OF u");
     expect(sql).toContain("u.email_verified_at IS NOT NULL");
     expect(sql).toContain("u.terms_accepted_at IS NOT NULL");
@@ -99,7 +112,7 @@ describe("expireHubUserByEmail", () => {
     const { expireHubUserByEmail } = await import("../hub-user-activation");
     const out = await expireHubUserByEmail("paid@x.com");
     expect(out.matched).toBe(2);
-    const sql = capturedQueries[0].strings.join("?");
+    const sql = capturedQueries[1].strings.join("?");
     expect(sql).toContain("LOWER(COALESCE(u.status, '')) <> 'admin'");
     expect(sql).toContain("u.status IN ('pending', 'trial', 'approved')");
     expect(sql).toContain("AND NOT (affected.keep_free_workspace AND u.status = 'approved'");
@@ -183,24 +196,27 @@ describe("hubPlanFromStripeSubscription & customer.subscription.updated tier syn
     const { syncHubUserPlanByEmail } = await import("../hub-user-activation");
     const outPlant = await syncHubUserPlanByEmail("owner@plant.com", "plant_team");
     expect(outPlant.matched).toBe(2);
-    const plantSql = capturedQueries[0].strings.join("?");
+    const plantSql = capturedQueries[1].strings.join("?");
     expect(plantSql).toContain("LOWER(COALESCE(status, '')) <> 'admin'");
     expect(plantSql).toContain("status IN ('approved', 'trial')");
+    expect(plantSql).toContain("COALESCE(t.owner_user_id = buyer.id, LOWER(COALESCE(buyer.role, '')) = 'owner')");
 
     // Downgrade to 1-seat solo_tech keeps buyer approved and expires non-owner teammates
     capturedQueries.length = 0;
     scriptedReturns = [[{ id: "owner-1" }], [{ id: "member-2" }]];
     const outSolo = await syncHubUserPlanByEmail("owner@plant.com", "solo_tech");
     expect(outSolo.matched).toBe(1);
-    expect(capturedQueries.length).toBe(1);
-    expect(capturedQueries[0].strings.join("?")).toContain("plan = 'solo_tech'");
-    const expireSql = capturedQueries[0].strings.join("?");
+    expect(capturedQueries.length).toBe(2);
+    expect(capturedQueries[0].strings.join("?")).toContain("FOR UPDATE");
+    expect(capturedQueries[1].strings.join("?")).toContain("plan = 'solo_tech'");
+    const expireSql = capturedQueries[1].strings.join("?");
     expect(expireSql).toContain("WITH buyer AS");
     expect(expireSql).toContain("SELECT id FROM buyer");
     expect(expireSql).toContain("status = 'expired'");
     expect(expireSql).toContain("email_lower <> LOWER(");
     expect(expireSql).toContain("credential_epoch = COALESCE(credential_epoch, 0) + 1");
     expect(expireSql).toContain("LOWER(COALESCE(status, '')) <> 'admin'");
+    expect(expireSql).toContain("COALESCE(t.owner_user_id = buyer.id, LOWER(COALESCE(buyer.role, '')) = 'owner')");
   });
 
   test("handleSubscriptionUpdatedWebhook syncs upgrade, downgrade, and terminal cancellation without leaking to non-Hub products", async () => {

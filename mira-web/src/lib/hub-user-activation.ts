@@ -31,6 +31,10 @@ function sql() {
   return neon(url);
 }
 
+function lockBillingBuyer(db: ReturnType<typeof sql>, email: string) {
+  return db`SELECT id FROM hub_users WHERE email_lower = LOWER(${email}) FOR UPDATE`;
+}
+
 export type HubPlan = "technician_free" | "solo_tech" | "plant_team";
 
 export interface HubActivationResult {
@@ -165,7 +169,7 @@ export async function syncHubUserPlanByEmail(
   if (plan === "solo_tech") {
     // One statement prevents a successful downgrade leaving paid seats active
     // after a crash between two UPDATEs. Suspended or unaccepted seats stay closed.
-    const buyerRows = (await db`
+    const [, buyerRows] = await db.transaction([lockBillingBuyer(db, trimmed), db`
       WITH buyer AS (
         UPDATE hub_users
            SET status = 'approved',
@@ -183,14 +187,19 @@ export async function syncHubUserPlanByEmail(
                updated_at = NOW()
          WHERE email_lower <> LOWER(${trimmed})
            AND status IN ('approved', 'trial')
-           AND tenant_id IN (SELECT tenant_id FROM buyer WHERE LOWER(role) = 'owner')
+           AND tenant_id IN (
+             SELECT buyer.tenant_id
+               FROM buyer
+               LEFT JOIN hub_tenants t ON t.id = buyer.tenant_id
+              WHERE COALESCE(t.owner_user_id = buyer.id, LOWER(COALESCE(buyer.role, '')) = 'owner')
+           )
       )
       SELECT id FROM buyer
-    `) as Array<{ id: string }>;
+    `], { isolationLevel: "ReadCommitted" });
     return { matched: buyerRows.length };
   }
 
-  const rows = (await db`
+  const [, rows] = await db.transaction([lockBillingBuyer(db, trimmed), db`
     UPDATE hub_users
        SET status = 'approved',
            plan = ${plan},
@@ -202,16 +211,17 @@ export async function syncHubUserPlanByEmail(
          OR (
            status IN ('approved', 'trial')
            AND tenant_id IN (
-             SELECT tenant_id
-               FROM hub_users
-              WHERE email_lower = LOWER(${trimmed})
-                AND LOWER(COALESCE(role, '')) = 'owner'
-                AND LOWER(COALESCE(status, '')) <> 'admin'
+             SELECT buyer.tenant_id
+               FROM hub_users buyer
+               LEFT JOIN hub_tenants t ON t.id = buyer.tenant_id
+              WHERE buyer.email_lower = LOWER(${trimmed})
+                AND COALESCE(t.owner_user_id = buyer.id, LOWER(COALESCE(buyer.role, '')) = 'owner')
+                AND LOWER(COALESCE(buyer.status, '')) <> 'admin'
            )
          )
        )
      RETURNING id
-  `) as Array<{ id: string }>;
+  `], { isolationLevel: "ReadCommitted" });
   return { matched: rows.length };
 }
 
@@ -227,7 +237,10 @@ export async function expireHubUserByEmail(
   const trimmed = email.trim();
   if (!trimmed) return { matched: 0 };
   const db = sql();
-  const rows = (await db`
+  // Acquire the owner row in a separate statement before scanning teammates.
+  // A redemption that already holds this row can commit a new member while
+  // we wait. Read Committed makes that member visible to the following UPDATE.
+  const [, rows] = await db.transaction([lockBillingBuyer(db, trimmed), db`
     WITH buyer AS MATERIALIZED (
       SELECT u.id, u.tenant_id,
              COALESCE(t.owner_user_id = u.id, LOWER(COALESCE(u.role, '')) = 'owner') AS is_owner,
@@ -269,6 +282,6 @@ export async function expireHubUserByEmail(
                   AND COALESCE(u.plan, '') IN ('technician_free', 'solo_tech', 'plant_team'))
     )
     SELECT id FROM affected
-  `) as Array<{ id: string }>;
+  `], { isolationLevel: "ReadCommitted" });
   return { matched: rows.length };
 }
