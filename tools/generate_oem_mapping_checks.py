@@ -38,6 +38,13 @@ _PARAMETER_LABELS: dict[str, str] = {
     ),
 }
 
+# GS2-M p. 4-2 and GS10 p. 4-69 distinguish the first ramp from
+# later ramps, even when an extracted row drops the ramp number.
+_FIRST_RAMP_CODES = {
+    "automationdirect-gs2": {"param:accel_time_1": "P1.01", "param:decel_time_1": "P1.02"},
+    "durapulse-gs10": {"param:accel_time_1": "P01.12", "param:decel_time_1": "P01.13"},
+}
+
 # These labels are known to mix distinct causes or devices in the source tags.
 _AMBIGUOUS_FAULT_LABELS: dict[str, str] = {
     "fault:aux_interlock_open": r"\b(?:base block|auxiliary input)\b",
@@ -49,12 +56,28 @@ _AMBIGUOUS_FAULT_LABELS: dict[str, str] = {
 }
 
 
-def supports_oem_concept(concept_id: str, title: str | None) -> bool:
+def reviewed_first_ramp_concept(model_slug: str, code: str) -> str | None:
+    """Return the first-ramp concept for a reviewed model and exact register."""
+    code_key = "".join(code.upper().split())
+    return next(
+        (concept for concept, expected in _FIRST_RAMP_CODES.get(model_slug, {}).items()
+         if code_key == expected),
+        None,
+    )
+
+
+def supports_oem_concept(
+    concept_id: str, title: str | None, *, model_slug: str, code: str
+) -> bool:
     """Check a documented label for compatibility with its recorded concept."""
     label = " ".join(re.findall(r"[a-z0-9]+", (title or "").casefold()))
     if not label:
         return False
     if concept_id.startswith("param:"):
+        if concept_id in _FIRST_RAMP_CODES.get(model_slug, {}) and (
+            reviewed_first_ramp_concept(model_slug, code) != concept_id
+        ):
+            return False
         pattern = _PARAMETER_LABELS.get(concept_id)
         return pattern is not None and re.fullmatch(pattern, label) is not None
     ambiguous = _AMBIGUOUS_FAULT_LABELS.get(concept_id)

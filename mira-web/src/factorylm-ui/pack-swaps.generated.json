@@ -812,9 +812,9 @@
           "pageRef": "p.37"
         },
         "param:accel_time_1": {
-          "code": "P 1.02",
-          "title": "Acceleration Time",
-          "pageRef": "p.40"
+          "code": "P1.01",
+          "title": "Acceleration Time 1",
+          "pageRef": "p.4-2"
         },
         "param:min_freq": {
           "code": "P2.06",
@@ -825,6 +825,11 @@
           "code": "Ambient Operating Temperature",
           "title": "Ambient Operating Temperature",
           "pageRef": "p.16"
+        },
+        "param:decel_time_1": {
+          "code": "P1.02",
+          "title": "Deceleration Time 1",
+          "pageRef": "p.4-2"
         }
       }
     },
@@ -2464,15 +2469,16 @@
         "fault:ground_fault",
         "fault:overcurrent",
         "param:accel_time_1",
+        "param:decel_time_1",
         "param:min_freq",
         "param:motor_np_hz"
       ],
-      "sharedCount": 9,
+      "sharedCount": 10,
       "faultCount": 6,
-      "paramCount": 3,
+      "paramCount": 4,
       "title": "GS2 AC Drive to PowerFlex 525 Swap Guide | FactoryLM",
-      "metaDescription": "GS2 AC Drive to PowerFlex 525 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-13",
+      "metaDescription": "GS2 AC Drive to PowerFlex 525 crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-15",
       "faqs": [
         {
           "question": "What is the PowerFlex 525 equivalent of GS2 AC Drive Lu (DC Bus / Line Undervoltage)?",
@@ -3245,17 +3251,18 @@
         "fault:motor_overload",
         "fault:overcurrent",
         "param:accel_time_1",
+        "param:decel_time_1",
         "param:min_freq",
         "param:motor_np_hz",
         "param:start_source",
         "spec:ambient_temp"
       ],
-      "sharedCount": 10,
+      "sharedCount": 11,
       "faultCount": 5,
-      "paramCount": 4,
+      "paramCount": 5,
       "title": "GS2 AC Drive to IMPULSE G+ Mini Swap Guide | FactoryLM",
-      "metaDescription": "GS2 AC Drive to IMPULSE G+ Mini crosswalk: 10 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-13",
+      "metaDescription": "GS2 AC Drive to IMPULSE G+ Mini crosswalk: 11 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
+      "updated": "2026-12-15",
       "faqs": [
         {
           "question": "What is the IMPULSE G+ Mini equivalent of GS2 AC Drive Lu (DC Bus / Line Undervoltage)?",
@@ -3297,7 +3304,7 @@
       "paramCount": 2,
       "title": "GS2 AC Drive to PowerFlex 40 Swap Guide | FactoryLM",
       "metaDescription": "GS2 AC Drive to PowerFlex 40 crosswalk: 9 verified OEM fault and parameter mappings with manual page citations and LOTO checks. FactoryLM.",
-      "updated": "2026-12-13",
+      "updated": "2026-12-15",
       "faqs": [
         {
           "question": "What is the PowerFlex 40 equivalent of GS2 AC Drive EF (Analog Reference / 4-20mA / PID Feedback Loss)?",

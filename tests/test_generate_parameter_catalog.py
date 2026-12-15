@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
+import generate_equipment_guides
 import generate_parameter_catalog as gen
 
 
@@ -247,3 +249,51 @@ def test_parameter_catalog_clean_room_equivalents_and_anti_thin(tmp_path):
     assert not any(
         f"PRIVATE_{field}_PROSE" in serialized for field in ("RANGE", "DEFAULT", "UNITS", "LABEL")
     )
+
+
+def test_first_ramp_equivalents_use_registered_codes_and_clean_room_facts(tmp_path):
+    db = _create_fixture_db(tmp_path / "packs.db")
+    with sqlite3.connect(db) as conn:
+        conn.execute("ALTER TABLE pack_items ADD COLUMN structured_facts TEXT")
+        concept = "param:decel_time_1"
+        conn.execute(
+            "INSERT INTO canonical_concepts VALUES (?, ?, ?)",
+            (concept, "parameter", "Deceleration Ramp Time 1"),
+        )
+        gs2 = "AUTOMATIONDIRECT_GS2_DIRECT"
+        gs10 = "AUTOMATIONDIRECT-GS10-FULL"
+        conn.executemany(
+            "INSERT INTO pack_manifests VALUES (?, 'AutomationDirect', '', ?, 'verified', '')",
+            [(gs2, "a" * 64), (gs10, "b" * 64)],
+        )
+        conn.executemany(
+            """INSERT INTO pack_items (doc_id, kind, code, title, body, pdf_page, printed_page,
+                                       provenance_tier, concepts, structured_facts)
+               VALUES (?, 'parameter', ?, ?, '', ?, ?, 'manual_cited', ?, ?)""",
+            [
+                (gs2, "P 1.01", "Volts/Hertz Settings", "40", "40", "", "{}"),
+                (gs2, "P 1.02", "Acceleration Time", "40", "40", "", "{}"),
+                (gs2, "P1.01", "Acceleration Time 1", "44", "4-2", "param:accel_time_1", "{}"),
+                (gs2, "P1.02", "Deceleration Time 1", "44", "4-2", concept, json.dumps({
+                    "setting_range": "0.1 to 600.0 sec",
+                    "default_value": "30.0 sec",
+                    "units": "sec PROPRIETARY_PROSE",
+                })),
+                (gs10, "P01.19", "Deceleration time", "335", "6-13", concept, "[]"),
+                (gs10, "P01.13", "Deceleration time", "139", "4-69", concept, "{}"),
+            ],
+        )
+    guides = {guide["slug"]: guide for guide in gen.generate_parameter_catalog(db, min_params=2)}
+    gs2_row = next(row for row in guides["automationdirect-gs2"]["parameters"] if row["code"] == "P1.02")
+    assert (gs2_row["range"], gs2_row["defaultValue"], gs2_row["units"]) == (
+        "0.1 to 600.0 sec", "30.0 sec", None
+    )
+    assert [row["code"] for row in gs2_row["equivalents"]] == ["P01.13"]
+    fourth_ramp = guides["durapulse-gs10"]["parameters"][0]
+    assert fourth_ramp["code"] == "P01.19"
+    assert "conceptId" not in fourth_ramp and "equivalents" not in fourth_ramp
+    equipment = generate_equipment_guides.generate_guides(db, min_entries=2)
+    gs2_guide = next(guide for guide in equipment if guide["slug"] == "automationdirect-gs2")
+    assert [(row["code"], row["name"]) for row in gs2_guide["faults"]] == [
+        ("P1.01", "Acceleration Time 1"), ("P1.02", "Deceleration Time 1")
+    ]
