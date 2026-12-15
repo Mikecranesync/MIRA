@@ -2,7 +2,7 @@
  * CSV historical work order importer.
  *
  * Parses a CSV file with columns: date, title, description, priority, asset, category
- * and bulk-creates work orders in the tenant's Atlas store via the admin API.
+ * and bulk-creates work orders with the caller's tenant Atlas session.
  */
 
 import { createWorkOrder } from "./atlas.js";
@@ -91,7 +91,7 @@ function splitCSVLine(line: string): string[] {
 
 export async function importCSV(
   csvText: string,
-  atlasToken?: string,
+  atlasToken: string,
 ): Promise<ImportResult> {
   const rows = parseCSV(csvText);
   if (rows.length === 0) {

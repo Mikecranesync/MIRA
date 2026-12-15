@@ -483,7 +483,7 @@ function buildWorkOrders(): DemoWO[] {
   return orders;
 }
 
-export async function seedDemoData(atlasToken: string | undefined, tenantId: string): Promise<void> {
+export async function seedDemoData(atlasToken: string, tenantId: string): Promise<void> {
   for (const asset of DEMO_ASSETS) {
     try {
       await createAsset(asset, atlasToken);

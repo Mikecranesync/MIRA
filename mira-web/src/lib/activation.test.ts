@@ -24,6 +24,8 @@ const baseTenant = {
 
 function makeDeps(overrides: Partial<ActivationDeps> = {}): ActivationDeps {
   return {
+    canProvisionAtlas: mock(async () => true),
+    signinTenantAtlas: mock(async () => ({ accessToken: "tenant-token" })),
     signupUser: mock(async () => ({ companyId: 42, userId: 7, accessToken: "tok" })),
     updateTenantAtlas: mock(async () => {}),
     seedDemoData: mock(async () => {}),
@@ -48,9 +50,33 @@ describe("finalizeActivation", () => {
       token: "jwt",
     });
     expect(deps.updateTenantAtlas).toHaveBeenCalledWith("t_123", 42, 7, "ok");
+    expect(deps.seedDemoData).toHaveBeenCalledWith("tok", "t_123");
     expect(deps.updateTenantSeedStatus).toHaveBeenCalledWith("t_123", "ok");
     expect(deps.updateTenantEmailStatus).toHaveBeenCalledWith("t_123", "sent");
     expect(deps.recordProvisioningAttempt).toHaveBeenCalledWith("t_123", null);
+  });
+
+  test("a plan without Atlas sends a Hub welcome without reusing old Atlas credentials", async () => {
+    const deps = makeDeps({ canProvisionAtlas: mock(async () => false) });
+    const result = await finalizeActivation({
+      ...baseTenant, atlas_company_id: 42, atlas_user_id: 7, atlas_provisioning_status: "ok",
+    }, deps);
+    expect(result).toEqual({ atlas: "not_applicable", demo: "not_applicable", email: "sent", token: "jwt" });
+    expect(deps.signupUser).not.toHaveBeenCalled();
+    expect(deps.signinTenantAtlas).not.toHaveBeenCalled();
+    expect(deps.seedDemoData).not.toHaveBeenCalled();
+    expect(deps.signToken).toHaveBeenCalledWith({
+      tenantId: "t_123", email: "mike@example.com", tier: "active", atlasCompanyId: 0, atlasUserId: 0, atlasRole: "USER",
+    });
+    expect(deps.sendActivatedEmail).toHaveBeenCalledWith("mike@example.com", "Mike", "ACME", "jwt", null, false);
+  });
+
+  test("an incomplete new Atlas account cannot seed demo records", async () => {
+    const deps = makeDeps({ signupUser: mock(async () => ({ companyId: 42, userId: 0, accessToken: "tok" })) });
+    const result = await finalizeActivation(baseTenant, deps);
+    expect(result.atlas).toBe("failed");
+    expect(deps.seedDemoData).not.toHaveBeenCalled();
+    expect(deps.updateTenantAtlas).toHaveBeenCalledWith("t_123", 0, 0, "failed");
   });
 
   test("atlas fails: logs error, skips demo seed, STILL sends activation email", async () => {
@@ -138,7 +164,8 @@ describe("finalizeActivation", () => {
     expect(deps.signupUser).not.toHaveBeenCalled();
     expect(deps.updateTenantAtlas).not.toHaveBeenCalled();  // not re-written
     expect(result.atlas).toBe("ok");
-    expect(deps.seedDemoData).toHaveBeenCalled();
+    expect(deps.signinTenantAtlas).toHaveBeenCalledWith(tenantAlreadyProvisioned);
+    expect(deps.seedDemoData).toHaveBeenCalledWith("tenant-token", "t_123");
     expect(deps.sendActivatedEmail).toHaveBeenCalled();
     expect(result.email).toBe("sent");
   });

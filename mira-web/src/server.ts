@@ -71,7 +71,7 @@ import {
   createWorkOrder,
   listWorkOrders,
   signupUser,
-  signinUser,
+  signinTenantAtlas,
 } from "./lib/atlas.js";
 import { deriveAtlasPassword } from "./lib/crypto.js";
 import {
@@ -122,6 +122,7 @@ import {
   claimStripeEvent,
   churnHubCheckout,
   markStripeEventDone,
+  readAtlasEntitledTenant,
   recordHubBillingGrant,
   releaseStripeEvent,
   stripeBillingOrder,
@@ -1573,6 +1574,8 @@ app.post("/api/stripe/webhook", async (c) => {
       }
 
       const result = await finalizeActivation(tenant, {
+        canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
+        signinTenantAtlas,
         signupUser,
         updateTenantAtlas,
         seedDemoData,
@@ -1746,19 +1749,18 @@ app.get("/api/billing-portal", requireAuth, async (c) => {
 
 // CMMS SSO — derive password, sign in to Atlas, redirect with token in fragment
 const CMMS_PUBLIC_URL = process.env.CMMS_PUBLIC_URL || "https://cmms.factorylm.com";
+const cmmsUpgradeRequired = { error: "This workspace plan does not include Atlas CMMS.", code: "plan_upgrade_required" };
 
 app.get("/api/cmms/login", requireActive, async (c) => {
   const user = c.get("user") as MiraTokenPayload;
-  const tenant = await findTenantById(user.sub);
-  if (!tenant) return c.json({ error: "Tenant not found" }, 404);
-
-  if (tenant.atlas_provisioning_status === "failed" || tenant.atlas_company_id === 0) {
-    return c.json({ error: "CMMS account not yet provisioned" }, 503);
-  }
 
   try {
-    const password = deriveAtlasPassword(tenant.id);
-    const atlas = await signinUser(String(tenant.email), password);
+    const tenant = await readAtlasEntitledTenant(user.sub);
+    if (!tenant) return c.json(cmmsUpgradeRequired, 403);
+    if (tenant.atlas_company_id <= 0 || tenant.atlas_user_id <= 0) {
+      return c.json({ error: "CMMS account not yet provisioned" }, 503);
+    }
+    const atlas = await signinTenantAtlas(tenant);
     const target = new URL(CMMS_PUBLIC_URL);
     target.hash = `accessToken=${encodeURIComponent(atlas.accessToken)}&companyId=${atlas.companyId}&userId=${atlas.userId}`;
     return c.redirect(target.toString(), 302);
@@ -1777,14 +1779,15 @@ app.get("/api/me", requireActive, async (c) => {
   const user = c.get("user") as MiraTokenPayload;
   const tenant = await findTenantById(user.sub);
   if (!tenant) return c.json({ error: "Tenant not found" }, 404);
+  const atlasEnabled = Boolean(await readAtlasEntitledTenant(user.sub));
   const quota = await getQuota(user.sub, "active");
   const provisioning = {
-    atlas: tenant.atlas_provisioning_status,
-    demo: tenant.demo_seed_status,
+    atlas: atlasEnabled ? tenant.atlas_provisioning_status : "not_applicable",
+    demo: atlasEnabled ? tenant.demo_seed_status : "not_applicable",
     email: tenant.activation_email_status,
     attempts: tenant.provisioning_attempts,
     last_error: tenant.provisioning_last_error,
-    ready: tenant.atlas_provisioning_status === "ok"
+    ready: (!atlasEnabled || tenant.atlas_provisioning_status === "ok")
         && tenant.activation_email_status !== "pending",
   };
   const inboxDomain = process.env.INBOX_DOMAIN || "inbox.factorylm.com";
@@ -1806,6 +1809,7 @@ const lastActivationRetry = new Map<string, number>();
 
 app.post("/api/activation/retry", requireActive, async (c) => {
   const user = c.get("user") as MiraTokenPayload;
+  if (!await readAtlasEntitledTenant(user.sub)) return c.json(cmmsUpgradeRequired, 403);
   const now = Date.now();
   const prev = lastActivationRetry.get(user.sub) ?? 0;
   if (now - prev < RETRY_COOLDOWN_MS) {
@@ -1817,6 +1821,8 @@ app.post("/api/activation/retry", requireActive, async (c) => {
   if (!tenant) return c.json({ error: "Tenant not found" }, 404);
 
   const result = await finalizeActivation(tenant, {
+    canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
+    signinTenantAtlas,
     signupUser,
     updateTenantAtlas,
     seedDemoData,
@@ -1832,7 +1838,7 @@ app.post("/api/activation/retry", requireActive, async (c) => {
     demo: result.demo,
     email: result.email,
   });
-  return c.json({ result });
+  return c.json({ result: { atlas: result.atlas, demo: result.demo, email: result.email } });
 });
 
 const ADMIN_TOKEN = () => process.env.PLG_ADMIN_TOKEN || "";
@@ -1888,10 +1894,14 @@ app.get("/api/quota", requireActive, async (c) => {
   return c.json(quota);
 });
 
-// Tenant work orders (active subscribers only)
+// Tenant work orders (Atlas-entitled workspace only).
 app.get("/demo/tenant-work-orders", requireActive, async (c) => {
+  const user = c.get("user") as MiraTokenPayload;
   try {
-    const wos = await listWorkOrders(undefined, 50);
+    const tenant = await readAtlasEntitledTenant(user.sub);
+    if (!tenant) return c.json(cmmsUpgradeRequired, 403);
+    const atlas = await signinTenantAtlas(tenant);
+    const wos = await listWorkOrders(atlas.accessToken, undefined, 50);
     return c.json(wos);
   } catch (err) {
     console.error("[tenant-wos] Error:", err);
@@ -2086,6 +2096,8 @@ const CSV_MAX_BYTES = 5 * 1024 * 1024;
 
 app.post("/api/cmms/import-csv", requireActive, async (c) => {
   const user = c.get("user") as MiraTokenPayload;
+  const tenant = await readAtlasEntitledTenant(user.sub);
+  if (!tenant) return c.json(cmmsUpgradeRequired, 403);
 
   let form: FormData;
   try {
@@ -2114,7 +2126,8 @@ app.post("/api/cmms/import-csv", requireActive, async (c) => {
   );
 
   try {
-    const result = await importCSV(csvText);
+    const atlas = await signinTenantAtlas(tenant);
+    const result = await importCSV(csvText, atlas.accessToken);
     console.log(
       "[csv-import] tenant=%s imported=%d failed=%d",
       user.sub,
@@ -2166,12 +2179,15 @@ app.post("/api/mira/chat", requireActive, async (c) => {
 
     if (woRec) {
       try {
-        const wo = await createWorkOrder({
-          title: woRec.title,
-          description: `AI-generated from query: ${query}`,
-          priority: woRec.priority as "HIGH" | "MEDIUM" | "LOW" | "NONE",
-        });
-        woCreated = wo;
+        const tenant = await readAtlasEntitledTenant(user.sub);
+        if (tenant) {
+          const atlas = await signinTenantAtlas(tenant);
+          woCreated = await createWorkOrder({
+            title: woRec.title,
+            description: `AI-generated from query: ${query}`,
+            priority: woRec.priority as "HIGH" | "MEDIUM" | "LOW" | "NONE",
+          }, atlas.accessToken);
+        }
       } catch (err) {
         console.error("[mira-chat] Auto WO creation failed:", err);
       }

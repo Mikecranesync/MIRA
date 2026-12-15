@@ -72,7 +72,7 @@ export function lockBillingEmail(db: BillingSql, email: string) {
   return db`SELECT pg_advisory_xact_lock(71234011, hashtext(LOWER(${email})))`;
 }
 
-function latestBillingEvent(db: BillingSql, subscriptionId: string) {
+function latestBillingEvent(db: BillingSql, subscriptionId: string | ReturnType<BillingSql>) {
   // Stripe timestamps have one-second resolution. In that second, prefer
   // revocation and then the less permissive paid tier over a wider grant.
   return db`
@@ -83,6 +83,35 @@ function latestBillingEvent(db: BillingSql, subscriptionId: string) {
               (billing_plan = 'solo_tech') DESC NULLS LAST, event_id DESC
      LIMIT 1
   `;
+}
+
+export interface AtlasEntitledTenant {
+  id: string;
+  email: string;
+  atlas_company_id: number;
+  atlas_user_id: number;
+}
+
+/** Resolve Atlas entitlement for the current Web tenant without calling Stripe. */
+export async function readAtlasEntitledTenant(tenantId: string): Promise<AtlasEntitledTenant | null> {
+  await ensureStripeEventSchema();
+  const db = sql();
+  const rows = await db`
+    SELECT t.id, t.email, t.atlas_company_id, t.atlas_user_id
+      FROM plg_tenants t
+      LEFT JOIN plg_stripe_events e ON e.event_id = (${latestBillingEvent(db, db`t.stripe_subscription_id`)})
+     WHERE t.id = ${tenantId} AND t.tier = 'active' AND t.deleted_at IS NULL
+       AND (t.cmms_provider IS NULL OR t.cmms_provider = 'atlas')
+       AND (
+         (t.stripe_customer_id IS NOT NULL AND e.billing_action = 'grant' AND e.billing_plan = 'plant_team')
+         OR (
+           t.stripe_customer_id IS NULL AND t.stripe_subscription_id IS NULL
+           AND t.cmms_tier = 'integrated' AND t.cmms_provider = 'atlas'
+         )
+       )
+     LIMIT 1
+  `;
+  return (rows[0] as AtlasEntitledTenant | undefined) ?? null;
 }
 
 /** Use inside the subscription lock, after validating the account binding. */

@@ -7,12 +7,14 @@ import {
   bindPaidHubCheckout,
   claimStripeEvent,
   churnHubCheckout,
+  readAtlasEntitledTenant,
   recordHubBillingGrant,
   releaseStripeEvent,
   stripeBillingOrder,
 } from "./stripe-events.js";
 import { expireHubUserByEmail, syncHubUserPlanByEmail } from "../lib/hub-user-activation.js";
 import { reconcilePendingHubProvisioning, recordPendingHubProvisioning } from "../lib/hub-provisioning-queue.js";
+import { signToken } from "../lib/auth.js";
 
 const socket = process.env.MIRA_BILLING_ORDER_TEST_SOCKET;
 const port = Number(process.env.MIRA_BILLING_ORDER_TEST_PORT);
@@ -62,7 +64,7 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     const { Pool } = require("pg") as { Pool: new (options: { host: string; port: number; database: string }) => LocalPool };
     pool = new Pool({ host: socket, port, database: "postgres" });
     process.env.NEON_DATABASE_URL = "postgres://test:test@billing-fixture.invalid/test";
-    neonConfig.fetchFunction = async (_url, request) => {
+    neonConfig.fetchFunction = async (_url: RequestInfo | URL, request?: RequestInit) => {
       const payload = JSON.parse(String(request?.body)) as Query | { queries: Query[] };
       const client = await pool.connect();
       try {
@@ -89,9 +91,25 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
       await client.query(`
         CREATE TABLE plg_tenants (
           id text PRIMARY KEY, email text NOT NULL, tier text NOT NULL,
-          stripe_customer_id text, stripe_subscription_id text
+          stripe_customer_id text, stripe_subscription_id text, deleted_at timestamptz,
+          cmms_tier text, cmms_provider text, atlas_company_id int DEFAULT 0, atlas_user_id int DEFAULT 0,
+          company text DEFAULT 'Fixture', first_name text, atlas_password text, atlas_provisioning_status text,
+          activation_email_status text, demo_seed_status text, provisioning_attempts int DEFAULT 0,
+          provisioning_last_attempt_at timestamptz, provisioning_last_error text, inbox_slug text,
+          created_at timestamptz DEFAULT NOW()
         );
         CREATE TABLE hub_tenants (id text PRIMARY KEY, owner_user_id text, signup_offer text);
+        CREATE TABLE plg_query_log (tenant_id text, query text, created_at timestamptz);
+        CREATE TABLE fault_codes (
+          tenant_id text, code text, description text, cause text, action text, severity text,
+          equipment_model text, manufacturer text, source_url text, UNIQUE (tenant_id, code, equipment_model)
+        );
+        CREATE DOMAIN vector AS text;
+        CREATE TABLE knowledge_entries (
+          id text, tenant_id text, source_type text, manufacturer text, model_number text,
+          content text, embedding vector, source_url text, source_page int, metadata jsonb,
+          is_private bool, verified bool, chunk_type text
+        );
         CREATE TABLE hub_users (
           id text PRIMARY KEY, tenant_id text, email text,
           email_lower text GENERATED ALWAYS AS (LOWER(email)) STORED,
@@ -225,5 +243,166 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     expect((await expireHubUserByEmail(fixtureEmail, { ...staleCancellation.receipt, tenantId: fixtureTenantId })).matched).toBe(0);
     expect((await localQuery("SELECT tier, stripe_subscription_id FROM plg_tenants WHERE id = $1", [fixtureTenantId])).rows).toEqual([["active", replacement]]);
     expect((await localQuery("SELECT status, plan FROM hub_users WHERE id = 'replacement-owner'")).rows).toEqual([["approved", "solo_tech"]]);
+  });
+
+  test("Atlas requires a current Plant grant or explicit non-Stripe Atlas integration", async () => {
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier, cmms_tier, cmms_provider, stripe_customer_id, stripe_subscription_id,
+                               atlas_company_id, atlas_user_id)
+      VALUES ('atlas-generic', 'generic@example.invalid', 'active', 'base', 'atlas', NULL, NULL, 42, 7),
+             ('atlas-manual', 'manual@example.invalid', 'active', 'integrated', 'atlas', NULL, NULL, 42, 7),
+             ('atlas-external', 'external@example.invalid', 'active', 'integrated', 'external', NULL, NULL, 42, 7),
+             ('atlas-stripe', 'stripe@example.invalid', 'active', 'integrated', 'atlas', 'cus_atlas', 'sub_atlas', 42, 7)
+    `);
+    await expect(readAtlasEntitledTenant("atlas-generic")).resolves.toBeNull();
+    await expect(readAtlasEntitledTenant("atlas-manual")).resolves.toEqual({
+      id: "atlas-manual", email: "manual@example.invalid", atlas_company_id: 42, atlas_user_id: 7,
+    });
+    await expect(readAtlasEntitledTenant("atlas-external")).resolves.toBeNull();
+    await expect(readAtlasEntitledTenant("atlas-stripe")).resolves.toBeNull();
+
+    const solo = event("evt_atlas_solo", 400, "sub_atlas", false);
+    expect(await solo.claim()).toBe("claimed");
+    await recordHubBillingGrant(solo.receipt, "solo_tech");
+    await expect(readAtlasEntitledTenant("atlas-stripe")).resolves.toBeNull();
+
+    const plant = event("evt_atlas_plant", 401, "sub_atlas", false);
+    expect(await plant.claim()).toBe("claimed");
+    await recordHubBillingGrant(plant.receipt, "plant_team");
+    await expect(readAtlasEntitledTenant("atlas-stripe")).resolves.toMatchObject({ id: "atlas-stripe" });
+    await localQuery("UPDATE plg_tenants SET stripe_subscription_id = 'sub_replaced' WHERE id = 'atlas-stripe'");
+    await expect(readAtlasEntitledTenant("atlas-stripe")).resolves.toBeNull();
+    await localQuery("UPDATE plg_tenants SET stripe_subscription_id = 'sub_atlas' WHERE id = 'atlas-stripe'");
+
+    const cancelled = event("evt_atlas_cancelled", 402, "sub_atlas", true);
+    expect(await cancelled.claim()).toBe("claimed");
+    await expect(readAtlasEntitledTenant("atlas-stripe")).resolves.toBeNull();
+    await localQuery("UPDATE plg_tenants SET deleted_at = NOW() WHERE id = 'atlas-manual'");
+    await expect(readAtlasEntitledTenant("atlas-manual")).resolves.toBeNull();
+  });
+
+  test("Atlas Web routes verify plan and use the bound tenant's Atlas session", async () => {
+    const soloId = "atlas-route-solo";
+    const plantId = "atlas-route-plant";
+    const plantEmail = "route-plant@example.invalid";
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier, stripe_customer_id, stripe_subscription_id,
+                               atlas_company_id, atlas_user_id, atlas_provisioning_status)
+      VALUES ($1, 'route-solo@example.invalid', 'active', 'cus_route_solo', 'sub_route_solo', 50, 7, 'ok'),
+             ($2, $3, 'active', 'cus_route_plant', 'sub_route_plant', 51, 8, 'ok')
+    `, [soloId, plantId, plantEmail]);
+    const solo = event("evt_route_solo", 410, "sub_route_solo", false);
+    const plant = event("evt_route_plant", 410, "sub_route_plant", false);
+    expect(await solo.claim()).toBe("claimed");
+    expect(await plant.claim()).toBe("claimed");
+    await recordHubBillingGrant(solo.receipt, "solo_tech");
+    await recordHubBillingGrant(plant.receipt, "plant_team");
+
+    const fixtureEnv = {
+      ATLAS_API_URL: "http://atlas-fixture.invalid",
+      ATLAS_PASSWORD_DERIVATION_KEY: "test-derivation-key",
+      MCP_REST_API_KEY: undefined,
+      NEON_DATABASE_URL: process.env.NEON_DATABASE_URL,
+      OLLAMA_BASE_URL: "http://ollama-fixture.invalid",
+      PIPELINE_API_KEY: undefined,
+      PIPELINE_URL: "http://pipeline-fixture.invalid",
+      PLG_JWT_SECRET: "test-web-journey-secret",
+      PLG_POSTHOG_KEY: undefined,
+      RESEND_API_KEY: undefined,
+    };
+    const keys = Object.keys(fixtureEnv) as (keyof typeof fixtureEnv)[];
+    const savedEnv = keys.map((key) => [key, process.env[key]] as const);
+    const previousGlobalFetch = globalThis.fetch;
+    const atlasCalls: string[] = [];
+    let companyId = 51;
+    try {
+      for (const key of keys) {
+        const value = fixtureEnv[key];
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        if (url.hostname === "ollama-fixture.invalid" && url.pathname === "/api/embeddings") {
+          return Response.json({ embedding: [0.25] });
+        }
+        if (url.hostname === "pipeline-fixture.invalid" && url.pathname === "/v1/chat/completions") {
+          return Response.json({ choices: [{ message: { content: "WO RECOMMENDED: Inspect bearing" } }] });
+        }
+        if (url.hostname !== "atlas-fixture.invalid") throw new Error(`Unexpected external fetch: ${url.origin}`);
+        atlasCalls.push(url.pathname);
+        if (url.pathname === "/auth/signin") {
+          expect(JSON.parse(String(init?.body)).email).toBe(plantEmail);
+          return Response.json({ accessToken: "fixture-atlas-session", companyId, userId: 8 });
+        }
+        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fixture-atlas-session");
+        return Response.json({ id: 1 });
+      }) as typeof fetch;
+      // Import the real app without starting database migration or its scheduler.
+      delete process.env.NEON_DATABASE_URL;
+      const { app } = await import("../server.js");
+      process.env.NEON_DATABASE_URL = fixtureEnv.NEON_DATABASE_URL;
+      // Stale Atlas claims on a valid Web token cannot substitute for current plan and tenant binding.
+      const auth = async (tenantId: string, email: string) => new Headers({ Authorization: `Bearer ${await signToken({
+        tenantId, email, tier: "active", atlasCompanyId: 999, atlasUserId: 999, atlasRole: "ADMIN",
+      })}` });
+      const soloHeaders = await auth(soloId, "route-solo@example.invalid");
+      const plantHeaders = await auth(plantId, plantEmail);
+      const routes = [
+        { path: "/api/cmms/login", method: "GET" },
+        { path: "/api/cmms/import-csv", method: "POST" },
+        { path: "/demo/tenant-work-orders", method: "GET" },
+        { path: "/api/activation/retry", method: "POST" },
+      ];
+      for (const { path, method } of routes) {
+        const result = await app.request(path, { method, headers: soloHeaders });
+        expect(result.status).toBe(403);
+        expect(await result.json()).toMatchObject({ code: "plan_upgrade_required" });
+      }
+      expect(atlasCalls).toEqual([]);
+      const chat = (headers: Headers) => app.request("/api/mira/chat", {
+        method: "POST", headers, body: JSON.stringify({ query: "What should I inspect?" }),
+      });
+      const soloChat = await chat(soloHeaders);
+      expect(soloChat.status).toBe(200);
+      expect(soloChat.headers.get("X-WO-Created")).toBe("");
+      expect(await soloChat.text()).toContain("Inspect bearing");
+      expect(atlasCalls).toEqual([]);
+
+      const login = await app.request("/api/cmms/login", { headers: plantHeaders });
+      expect(login.status).toBe(302);
+      expect(new URL(login.headers.get("Location")!).hash).toContain("companyId=51&userId=8");
+      const list = await app.request("/demo/tenant-work-orders", { headers: plantHeaders });
+      expect(list.status).toBe(200);
+      const form = new FormData();
+      form.set("file", new File(["title,description\nInspect bearing,Check vibration\n"], "fixture.csv"));
+      const imported = await app.request("/api/cmms/import-csv", { method: "POST", headers: plantHeaders, body: form });
+      expect(imported.status).toBe(200);
+      expect(await imported.json()).toMatchObject({ imported: 1, failed: 0 });
+      expect(atlasCalls).toEqual(["/auth/signin", "/auth/signin", "/work-orders/search", "/auth/signin", "/work-orders"]);
+      const plantChat = await chat(plantHeaders);
+      expect(plantChat.status).toBe(200);
+      expect(plantChat.headers.get("X-WO-Created")).toBe('{"id":1}');
+      expect(await plantChat.text()).toContain("Inspect bearing");
+      expect(atlasCalls.slice(5)).toEqual(["/auth/signin", "/work-orders"]);
+
+      const retry = await app.request("/api/activation/retry", { method: "POST", headers: plantHeaders });
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toEqual({ result: { atlas: "ok", demo: "ok", email: "failed" } });
+      expect(atlasCalls.slice(7)).toContain("/assets");
+      expect(atlasCalls).not.toContain("/auth/signup");
+
+      companyId = 52;
+      const listCount = atlasCalls.filter((path) => path === "/work-orders/search").length;
+      const mismatched = await app.request("/demo/tenant-work-orders", { headers: plantHeaders });
+      expect(mismatched.status).toBe(500);
+      expect(atlasCalls.filter((path) => path === "/work-orders/search")).toHaveLength(listCount);
+    } finally {
+      globalThis.fetch = previousGlobalFetch;
+      for (const [key, value] of savedEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });

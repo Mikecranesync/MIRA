@@ -4,6 +4,8 @@
  * Mirrors the pattern from mira-mcp/cmms/atlas.py but in TypeScript.
  * Handles: admin signin, user signup, work order + asset creation.
  */
+import { deriveAtlasPassword } from "./crypto.js";
+import type { AtlasEntitledTenant } from "../capabilities/stripe-events.js";
 
 const ATLAS_URL =
   process.env.ATLAS_API_URL || "http://atlas-api:8080";
@@ -110,8 +112,21 @@ export async function signinUser(
   };
 }
 
+/** Sign in as the Atlas user recorded for this exact Web tenant. */
+export async function signinTenantAtlas(tenant: AtlasEntitledTenant): Promise<AtlasAuth> {
+  if (tenant.atlas_company_id <= 0 || tenant.atlas_user_id <= 0 || !tenant.email) {
+    throw new Error("Tenant Atlas credentials are unavailable");
+  }
+  const session = await signinUser(tenant.email, deriveAtlasPassword(tenant.id));
+  if (!session.accessToken.trim() || session.companyId !== tenant.atlas_company_id ||
+      session.userId !== tenant.atlas_user_id) {
+    throw new Error("Atlas account does not match the bound tenant");
+  }
+  return session;
+}
+
 /**
- * Create a work order via Atlas API using the admin token.
+ * Create a work order with the tenant's Atlas session.
  */
 export async function createWorkOrder(wo: {
   title: string;
@@ -120,11 +135,11 @@ export async function createWorkOrder(wo: {
   status?: string;
   category?: string;
   companyId?: number;
-}, authToken?: string): Promise<Record<string, unknown>> {
-  const token = authToken ?? await adminToken();
+}, authToken: string): Promise<Record<string, unknown>> {
+  if (!authToken.trim()) throw new Error("Tenant Atlas authorization is required");
   const resp = await fetch(`${ATLAS_URL}/work-orders`, {
     method: "POST",
-    headers: headers(token),
+    headers: headers(authToken),
     body: JSON.stringify({
       title: wo.title,
       description: wo.description,
@@ -142,18 +157,18 @@ export async function createWorkOrder(wo: {
 }
 
 /**
- * Create an asset via Atlas API using the admin token.
+ * Create an asset with the tenant's Atlas session.
  */
 export async function createAsset(asset: {
   name: string;
   description?: string;
   model?: string;
   area?: string;
-}, authToken?: string): Promise<Record<string, unknown>> {
-  const token = authToken ?? await adminToken();
+}, authToken: string): Promise<Record<string, unknown>> {
+  if (!authToken.trim()) throw new Error("Tenant Atlas authorization is required");
   const resp = await fetch(`${ATLAS_URL}/assets`, {
     method: "POST",
-    headers: headers(token),
+    headers: headers(authToken),
     body: JSON.stringify({
       name: asset.name,
       description: asset.description || "",
@@ -216,20 +231,21 @@ export async function listAssets(limit: number = 100): Promise<Array<{ id: numbe
 }
 
 /**
- * List work orders for a company (via admin token).
+ * List work orders in the signed-in Atlas user's company.
  */
 export async function listWorkOrders(
+  authToken: string,
   status?: string,
   limit = 50
 ): Promise<Record<string, unknown>> {
-  const token = await adminToken();
+  if (!authToken.trim()) throw new Error("Tenant Atlas authorization is required");
   const params = new URLSearchParams();
   if (status) params.set("status", status);
   params.set("limit", String(limit));
 
   const resp = await fetch(
     `${ATLAS_URL}/work-orders/search?${params}`,
-    { headers: headers(token) }
+    { headers: headers(authToken) }
   );
 
   if (!resp.ok) return { error: `Failed to list WOs (${resp.status})` };

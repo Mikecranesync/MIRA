@@ -7,6 +7,7 @@
 
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
+import { hubUrl } from "../capabilities/hub-origin.js";
 
 const RESEND_API_KEY = () => process.env.RESEND_API_KEY || "";
 const FROM_EMAIL = () =>
@@ -199,7 +200,7 @@ export async function sendMagicLinkEmail(
 
 /**
  * Send the "you're in" email after successful Stripe payment.
- * Includes JWT login link for immediate CMMS access.
+ * Sends customers to the activation page or the Hub sign-in for their plan.
  * Also includes the tenant's magic-inbox address if their inbox_slug is set.
  */
 export async function sendActivatedEmail(
@@ -208,6 +209,7 @@ export async function sendActivatedEmail(
   company: string,
   token: string,
   inboxAddress: string | null = null,
+  atlasEnabled = false,
 ): Promise<boolean> {
   return sendEmail({
     to: email,
@@ -217,8 +219,8 @@ export async function sendActivatedEmail(
       FIRST_NAME: firstName || email.split("@")[0],
       COMPANY: company,
       TOKEN: token,
-      ACTIVATED_URL: `${PUBLIC_URL()}/activated?token=${token}`,
-      CMMS_URL: `${PUBLIC_URL()}/api/cmms/login?token=${token}`,
+      ACTIVATED_URL: atlasEnabled ? `${PUBLIC_URL()}/activated?token=${encodeURIComponent(token)}` : hubUrl("/login/"),
+      ACTIVATED_LINK_LABEL: atlasEnabled ? "Upload your first manual" : "Sign in to MIRA",
       INBOX_ADDRESS: inboxAddress || "",
       INBOX_ADDRESS_URL: inboxAddress ? `mailto:${inboxAddress}` : "#",
     },
