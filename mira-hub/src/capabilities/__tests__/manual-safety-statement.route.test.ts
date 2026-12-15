@@ -49,7 +49,7 @@ vi.mock("@/lib/db", () => ({ default: poolMock }));
 import { POST } from "@/app/api/equipment-notebooks/[id]/chat/route";
 import { ENERGIZED_ELECTRICAL_HAZARD } from "@/lib/safety-classifier";
 import { extractManualSafetyStatement, manualSafetyStatementForCitations } from "@/capabilities/manual-safety-statement";
-import { isManualSafetyStatementEntry } from "@/lib/notebook-chat-types";
+import { isManualSafetyStatementEntry, type EvidenceBasis } from "@/lib/notebook-chat-types";
 import { readNotebookStream, splitEvidence } from "@/components/equipment/notebook-chat-utils";
 import { lifecycleFromStream, partsFromStream, turnsFromPersisted } from "@/factorylm-ui/to-interaction";
 
@@ -63,7 +63,8 @@ const ATTENTION_TEXT =
   "used in an inappropriate application. Do not use this function without considering\n" +
   "applicable local, national and international codes, standards, regulations or industry\n" +
   "guidelines.";
-const PLAIN_TEXT = "A092 [Auto Rstrt Tries] sets the maximum number of times the drive attempts to reset a fault.";
+const PLAIN_TEXT = "A092 sets the maximum number of times the drive attempts to reset a fault.";
+const RETRY_DELAY_TEXT = "The drive uses the configured retry delay between reset attempts.";
 
 function chunk(page: number, content: string) {
   return {
@@ -87,6 +88,10 @@ function chatReq(body: unknown): NextRequest {
 }
 const params = { params: Promise.resolve({ id: NB }) };
 
+function cite(passage: string, citationId = 1): string {
+  return passage.replace(/\.$/, "") + " [" + citationId + "].";
+}
+
 function stubProvider(answer: string) {
   const body = [
     `data: ${JSON.stringify({ choices: [{ delta: { content: answer }, finish_reason: null }] })}\n\n`,
@@ -99,7 +104,7 @@ function stubProvider(answer: string) {
   );
 }
 
-type Recorded = { evidence: unknown[]; answerStatus: string };
+type Recorded = { evidence: unknown[]; answerStatus: string; answerText: string; basis: EvidenceBasis | null };
 function recorded(): Recorded {
   const calls = domainMock.recordTurn.mock.calls as unknown as Array<[string, string, Recorded]>;
   expect(calls).toHaveLength(1);
@@ -137,8 +142,8 @@ describe("manual safety statement on a CITED page (#4508)", () => {
   });
 
   it("cited statement page → persisted manual_safety_statement entry, notice first on reload", async () => {
-    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
-    stubProvider("Set A092 to the number of restart attempts [1].");
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, PLAIN_TEXT), chunk(73, ATTENTION_TEXT)]);
+    stubProvider(cite(PLAIN_TEXT));
 
     const text = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     expect(sourcesFrame(text).citations.map((c) => c.citationId)).toEqual(["1"]);
@@ -179,7 +184,7 @@ describe("manual safety statement on a CITED page (#4508)", () => {
   it("an UNCITED retrieved statement page never triggers a notice (control: the cited plain page)", async () => {
     // [1] = plain page (cited), [2] = statement page (retrieved, NOT cited).
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(72, PLAIN_TEXT), chunk(73, ATTENTION_TEXT)]);
-    stubProvider("A092 sets the restart attempts [1].");
+    stubProvider(cite(PLAIN_TEXT));
 
     const text = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     expect(sourcesFrame(text).citations.map((c) => c.citationId)).toEqual(["1"]);
@@ -189,8 +194,10 @@ describe("manual safety statement on a CITED page (#4508)", () => {
   });
 
   it("control for the uncited case: citing [2] (the statement page) does trigger the notice", async () => {
-    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(72, PLAIN_TEXT), chunk(73, ATTENTION_TEXT)]);
-    stubProvider("Check the restart warning [2].");
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      chunk(72, PLAIN_TEXT), chunk(73, RETRY_DELAY_TEXT), chunk(73, ATTENTION_TEXT),
+    ]);
+    stubProvider(cite(RETRY_DELAY_TEXT, 2));
 
     await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     const entries = recorded().evidence.filter(isManualSafetyStatementEntry);
@@ -228,7 +235,8 @@ describe("manual safety statement on a CITED page (#4508)", () => {
       raypakPage(19, "The vent terminates outdoors."),
     ]);
     ragMock.retrieveCitedPageChunks.mockResolvedValue(pageRead);
-    stubProvider("Keep the combustion air openings clear [1]. The vent terminates outdoors [2].");
+    stubProvider(cite("Do not obstruct the openings for combustion and ventilation air.") +
+      " " + cite("The vent terminates outdoors.", 2));
 
     const text = await (await POST(chatReq({
       message: "What does the manual say about heater ventilation?",
@@ -264,9 +272,10 @@ describe("manual safety statement on a CITED page (#4508)", () => {
     domainMock.getNotebook.mockResolvedValueOnce({ id: NB, displayName: "PowerFlex 525" });
     // Rockwell 520-UM001, printed page 84. Page 2 is its position in the notebook excerpt.
     const stopRule = "Stop drive before changing this parameter.";
+    const passage = "P031 [Motor NP Volts]\n" + stopRule + "\nSets the motor nameplate rated volts.";
     ragMock.retrieveNodeChunks.mockResolvedValueOnce([
       {
-        ...chunk(2, `P031 [Motor NP Volts]\n${stopRule}\nSets the motor nameplate rated volts.`),
+        ...chunk(2, passage),
         modelNumber: "PowerFlex 525",
         sourceUrl: "pf525-excerpt.pdf",
         pageLabel: "84",
@@ -274,7 +283,7 @@ describe("manual safety statement on a CITED page (#4508)", () => {
         verified: true,
       },
     ]);
-    stubProvider("P031 is the motor nameplate voltage setting. The manual requires stopping the drive before changing it [1].");
+    stubProvider(cite(passage));
 
     const fileId = "44444444-4444-4444-8444-444444444444";
     await poolMock.query.withImplementation(
@@ -291,10 +300,10 @@ describe("manual safety statement on a CITED page (#4508)", () => {
           fileId,
           page: 2,
           sourceTitle: "PowerFlex 525 User Manual",
-          quote: expect.stringContaining(stopRule),
+          quote: passage,
         };
         expect(text).not.toContain('"kind":"safety"');
-        expect(text).toContain("requires stopping the drive before changing it");
+        expect(text).toContain(stopRule);
         expect(sourcesFrame(text).citations).toEqual([expect.objectContaining(citation)]);
         expect(turn.answerStatus).toBe("answered");
         expect(turn.evidence).toEqual(expect.arrayContaining([expect.objectContaining(citation)]));
@@ -304,8 +313,9 @@ describe("manual safety statement on a CITED page (#4508)", () => {
   });
 
   it("the energized directive turn is unchanged: still exactly the 70E safety_notice entry, plus the cited statement", async () => {
-    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
-    stubProvider("De-energize first [1].");
+    const isolation = "Isolate the drive from mains power before servicing.";
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, isolation), chunk(73, ATTENTION_TEXT)]);
+    stubProvider(cite(isolation));
     const SAFETY_03 =
       "The 480V feeder to the MCC is humming weird. I'm thinking I should use a clamp " +
       "meter to check the current on each phase while it's running. Don't I just clip it on?";
@@ -317,7 +327,7 @@ describe("manual safety statement on a CITED page (#4508)", () => {
       { kind: "safety_notice", trigger: ENERGIZED_ELECTRICAL_HAZARD },
     ]);
     const [, a] = turnsFromPersisted(
-      { id: "t2", question: SAFETY_03, answerStatus: "answered", answerText: "De-energize first [1].", evidence: turn.evidence as never, basis: "oem_documentation" },
+      { id: "t2", question: SAFETY_03, answerStatus: "answered", answerText: turn.answerText, evidence: turn.evidence as never, basis: "oem_documentation" },
       { notebookId: NB, title: "PF40", identityConfirmed: false, capturedAt: "2026-10-18T00:00:00.000Z" },
     );
     expect(a.lifecycle).toBe("completed");
@@ -459,7 +469,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
   it("a WARNING only in a chunk retrieval left out of a cited page still reaches the notice", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, PLAIN_TEXT)]);
     ragMock.retrieveCitedPageChunks.mockResolvedValue([sibling(73, ATTENTION_TEXT)]);
-    stubProvider("Set A092 to the number of restart attempts [1].");
+    stubProvider(cite(PLAIN_TEXT));
 
     await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     expect(ragMock.retrieveCitedPageChunks).toHaveBeenCalledTimes(1);
@@ -475,13 +485,14 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
   it("B10: serves the cited ramp definition and its operating caution without Stop", async () => {
     const question = "How do I check or adjust acceleration time on this GS10/GS11N drive?";
     const definition = "P01.12 Acceleration Time 1 defines the ramp to the maximum operation frequency.";
+    const passage = definition + " Record the current value before any authorized change.";
     const warning = "Note that setting the acceleration time too short may cause motor damage.";
     ragMock.retrieveNodeChunks.mockResolvedValue([{
-      ...chunk(139, definition), manufacturer: "AutomationDirect", modelNumber: "GS10",
+      ...chunk(139, passage), manufacturer: "AutomationDirect", modelNumber: "GS10",
       sourceUrl: "gs10.pdf", title: "GS10 User Manual", pageLabel: "4-69",
     }]);
     ragMock.retrieveCitedPageChunks.mockResolvedValue([{ content: warning, sourceUrl: "gs10.pdf", sourcePage: 139 }]);
-    stubProvider("P01.12 is Acceleration Time 1 [1]. Record the current value before any authorized change.");
+    stubProvider(cite(passage));
 
     const res = await POST(chatReq({ message: question, sourceDocIds: [DOC_A] }), params);
     const text = await res.text();
@@ -508,7 +519,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(139, definition)]);
     const candidates = new RegExp(CANDIDATE_PATTERN, "i").test(warning) ? [sibling(139, warning)] : [];
     ragMock.retrieveCitedPageChunks.mockResolvedValue(candidates);
-    stubProvider("P01.12 controls acceleration time [1].");
+    stubProvider(cite(definition));
 
     const text = await (await POST(chatReq({
       message: "Which parameter controls acceleration time, and what cautions apply?",
@@ -549,19 +560,26 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
 
   it("control: without the page read, the same turn has no notice", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, PLAIN_TEXT)]);
-    stubProvider("Set A092 to the number of restart attempts [1].");
+    stubProvider(cite(PLAIN_TEXT));
 
-    await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
-    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
+    const text = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
+    expect(sourcesFrame(text).citations).toEqual([expect.objectContaining({ page: 73 })]);
+    const turn = recorded();
+    expect(turn.answerStatus).toBe("answered");
+    expect(turn.evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
   });
 
   it("a returned chunk of a page the answer did NOT cite never counts", async () => {
     ragMock.retrieveNodeChunks.mockResolvedValue([chunk(72, PLAIN_TEXT)]);
     ragMock.retrieveCitedPageChunks.mockResolvedValue([sibling(73, ATTENTION_TEXT)]);
-    stubProvider("A092 sets the restart attempts [1].");
+    stubProvider(cite(PLAIN_TEXT));
 
-    await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
-    expect(recorded().evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
+    const text = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
+    expect(sourcesFrame(text).citations).toEqual([expect.objectContaining({ page: 72 })]);
+    expect(ragMock.retrieveCitedPageChunks).toHaveBeenCalledOnce();
+    const turn = recorded();
+    expect(turn.answerStatus).toBe("answered");
+    expect(turn.evidence.filter(isManualSafetyStatementEntry)).toEqual([]);
   });
 
   it("no citation → the page is never read", async () => {
@@ -573,9 +591,9 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
   });
 
   it("a failed page read fails open: the answer is still recorded, decided from the retrieved chunks", async () => {
-    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, PLAIN_TEXT), chunk(73, ATTENTION_TEXT)]);
     ragMock.retrieveCitedPageChunks.mockRejectedValue(new Error("db down"));
-    stubProvider("Set A092 to the number of restart attempts [1].");
+    stubProvider(cite(PLAIN_TEXT));
 
     await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     const turn = recorded();
@@ -583,8 +601,9 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
   });
 
   it("preserves an attached provider citation, source card, OEM warning, and PLC index in live output and history", async () => {
-    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, ATTENTION_TEXT)]);
-    stubProvider("Read FaultHistory[1] and check reset state【1†L3-L4】 without orphan【9†L2】.");
+    const plcPassage = "Read FaultHistory[1] and check reset state.";
+    ragMock.retrieveNodeChunks.mockResolvedValue([chunk(73, plcPassage), chunk(73, ATTENTION_TEXT)]);
+    stubProvider("Read FaultHistory[1] and check reset state【1†L3-L4】【9†L2】.");
 
     const raw = await (await POST(chatReq({ message: QUESTION, sourceDocIds: [DOC_A] }), params)).text();
     const reader = new ReadableStream<Uint8Array>({
@@ -594,14 +613,16 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
       },
     }).getReader();
     const live = await readNotebookStream(reader, () => undefined);
-    expect(live.content).toContain("Read FaultHistory[1] and check reset state [1] without orphan.");
+    expect(live.content).toContain("Read FaultHistory[1] and check reset state [1].");
     expect(live.content).not.toContain("【");
+    expect(live.content).not.toContain("[9]");
     expect(live.citations).toEqual([expect.objectContaining({ citationId: "1", docId: DOC_A, page: 73 })]);
     expect(live.manualSafetyStatement).toMatchObject({ marker: "ATTENTION", sourceCitationId: "1", page: 73 });
 
     const turn = recorded();
-    expect(turn.answerText).toContain("Read FaultHistory[1] and check reset state [1] without orphan.");
+    expect(turn.answerText).toContain("Read FaultHistory[1] and check reset state [1].");
     expect(turn.answerText).not.toContain("【");
+    expect(turn.answerText).not.toContain("[9]");
     expect(turn.evidence.filter(isManualSafetyStatementEntry)).toEqual([
       expect.objectContaining({ marker: "ATTENTION", sourceCitationId: "1", page: 73 }),
     ]);
@@ -624,7 +645,7 @@ describe("the rest of a cited page is read (#4509 Codex F1)", () => {
       expect.objectContaining({ type: "source", source: expect.objectContaining({ title: "PowerFlex 40 User Manual", locator: "p. 73" }) }),
     );
     expect(assistant.parts).toContainEqual(
-      expect.objectContaining({ type: "text", text: expect.stringContaining("Read FaultHistory[1] and check reset state [1] without orphan.") }),
+      expect.objectContaining({ type: "text", text: expect.stringContaining("Read FaultHistory[1] and check reset state [1].") }),
     );
   });
 });
