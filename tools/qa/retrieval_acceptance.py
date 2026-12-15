@@ -90,11 +90,17 @@ class Row:
         self.checks.append((name, bool(ok), detail))
 
 
+class _NoRedirect(urlreq.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class Hub:
     def __init__(self, base: str, cookie: str, timeout: int = 180):
         self.base = base.rstrip("/")
         self.cookie = cookie
         self.timeout = timeout
+        self.opener = urlreq.build_opener(_NoRedirect())
 
     def _req(
         self,
@@ -106,7 +112,7 @@ class Hub:
         h = {"Cookie": self.cookie, **(headers or {})}
         req = urlreq.Request(self.base + path, data=body, method=method, headers=h)
         try:
-            with urlreq.urlopen(req, timeout=self.timeout) as r:
+            with self.opener.open(req, timeout=self.timeout) as r:
                 return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
         except HTTPError as e:
             return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()

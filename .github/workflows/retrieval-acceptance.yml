@@ -66,10 +66,15 @@ jobs:
       - name: Resolve the SHA actually deployed to staging
         id: deployed
         run: |
-          body="$(curl -fsSL --max-time 30 --retry 3 --retry-delay 5 "$ACCEPT_BASE/api/health/")" || {
+          response="$(curl -fsS --max-time 30 --retry 3 --retry-delay 5 -w '\n%{http_code}' "${ACCEPT_BASE%/}/api/health/")" || {
             echo "::error::cannot read $ACCEPT_BASE/api/health/ — refusing to accept an unidentified deploy"
             exit 1
           }
+          [ "${response##*$'\n'}" = "200" ] || {
+            echo "::error::staging health must respond directly with HTTP 200"
+            exit 1
+          }
+          body="${response%$'\n'*}"
           sha="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("gitSha") or "").strip())')"
           case "$sha" in
             ????????????????????????????????????????) ;;
@@ -236,7 +241,9 @@ jobs:
           BUILT_AT_START: ${{ steps.deployed.outputs.built_at }}
           STAGING_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
-          body="$(curl -fsSL --max-time 30 --retry 3 --retry-delay 5 "$ACCEPT_BASE/api/health/")" || body=""
+          response="$(curl -fsS --max-time 30 --retry 3 --retry-delay 5 -w '\n%{http_code}' "${ACCEPT_BASE%/}/api/health/")" || response=""
+          body=""
+          if [ "${response##*$'\n'}" = "200" ]; then body="${response%$'\n'*}"; fi
           now=""; built_now=""
           if [ -n "$body" ]; then
             now="$(printf '%s' "$body" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("gitSha") or "").strip())' 2>/dev/null || true)"
@@ -346,9 +353,17 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          # the writer comes from the TRUSTED BASE (origin/main), not the deployed tree
-          git fetch --depth=1 origin main
-          git show origin/main:tools/acceptance_receipt.py > "$RUNNER_TEMP/acceptance_receipt.py"
+          # Authorizing workflow_run events use the immutable default-branch
+          # workflow commit, which carries the matching writer CLI.
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            git fetch --depth=1 origin "$GITHUB_SHA"
+            git show "$GITHUB_SHA:tools/acceptance_receipt.py" > "$RUNNER_TEMP/acceptance_receipt.py"
+          else
+            # A manual diagnostic on another branch cannot authorize staging.
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            git fetch --depth=1 origin main
+            git show origin/main:tools/acceptance_receipt.py > "$RUNNER_TEMP/acceptance_receipt.py"
+          fi
           if [ "$CAPTURE_SKIPPED" = "true" ]; then capture=SKIPPED
           elif [ "$CAPTURE_OUTCOME" = "success" ]; then capture=PASS
           elif [ "$CAPTURE_OUTCOME" = "failure" ]; then capture=FAIL

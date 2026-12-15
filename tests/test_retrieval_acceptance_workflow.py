@@ -79,9 +79,11 @@ def test_receipt_is_built_from_the_trusted_base_and_uploaded_under_the_sha():
     receipt = steps[_index(steps, lambda s: s.get("id") == "receipt")]
     assert receipt["if"].startswith("always()")
     run = receipt["run"]
-    assert "git show origin/main:tools/acceptance_receipt.py" in run, (
-        "writer comes from the trusted base"
-    )
+    assert '[ "$GITHUB_REF" = "refs/heads/main" ]' in run
+    assert 'git fetch --depth=1 origin "$GITHUB_SHA"' in run
+    assert 'git show "$GITHUB_SHA:tools/acceptance_receipt.py"' in run
+    assert 'test "$GITHUB_EVENT_NAME" = workflow_dispatch' in run
+    assert "git show origin/main:tools/acceptance_receipt.py" in run
     assert (
         "--identity-end" in run
         and "--capture-status" in run

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 
@@ -19,6 +21,33 @@ spec.loader.exec_module(mod)
 
 CRID = "11111111-2222-4333-8444-555555555555"
 TRACE = "0af7651916cd43dd8448eb211c80319c"
+
+
+def test_hub_client_returns_redirect_without_visiting_destination():
+    paths = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            if self.path == "/source":
+                self.send_response(302)
+                self.send_header("Location", "/target")
+            else:
+                self.send_response(200)
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            hub = mod.Hub(f"http://127.0.0.1:{server.server_port}", "", timeout=2)
+            status, headers, _ = hub.json("GET", "/source")
+            assert status == 302
+            assert headers["location"] == "/target"
+            assert paths == ["/source"]
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def _hub(monkeypatch, packet_trace):
