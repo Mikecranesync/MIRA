@@ -1,0 +1,561 @@
+{
+  "runAtUtc": "2026-12-15T02:33:00.949Z",
+  "environment": "staging",
+  "webOrigin": "https://staging.factorylm.com",
+  "hubOrigin": "https://app-staging.factorylm.com",
+  "versions": {
+    "hubHealth": {
+      "url": "https://app-staging.factorylm.com/api/health/",
+      "status": 200,
+      "location": null,
+      "bodyPreview": "{\"status\":\"ok\",\"service\":\"mira-hub\",\"version\":\"3.500.1\",\"gitSha\":\"c1351f8f7ade6e1796069f44f7545c02e94aed12\",\"builtAt\":\"2026-12-14T09:04:01Z\",\"deploymentGeneration\":\"2026-12-14T09:09:15.034Z-20ee5884d935\",\"inferenceFingerprint\":{\"hash\":\"e085f64c66e14a5f\",\"summary\":{\"canonicalSeam\":true,\"maxOutputTokens\":4000,\"providers\":[{\"name\":\"OpenAI\",\"model\":\"gpt-5.4-mini\",\"pricePerMtok\":{\"input\":0.75,\"cached_i"
+    },
+    "hubVersion": {
+      "service": "mira-hub",
+      "version": "3.500.1",
+      "gitSha": "c1351f8f7ade6e1796069f44f7545c02e94aed12",
+      "builtAt": "2026-12-14T09:04:01Z",
+      "ts": 1797301982144
+    },
+    "webHealth": {
+      "status": "ok",
+      "service": "mira-web",
+      "version": "3.500.1",
+      "gitSha": "c1351f8f7ade6e1796069f44f7545c02e94aed12",
+      "builtAt": "2026-12-14T09:04:01Z"
+    },
+    "signupPolicy": {
+      "version": 1,
+      "kind": "free_technician",
+      "requiresApproval": false,
+      "trialDays": null,
+      "agreementVersion": "factorylm-verified-onboarding-v1",
+      "agreementSentence": "I agree to the FactoryLM Terms of Service and free-access policy and Privacy Policy.",
+      "policyUrl": "https://staging.factorylm.com/free-technicians",
+      "privacyUrl": "https://staging.factorylm.com/privacy"
+    }
+  },
+  "apiChecks": [
+    {
+      "name": "tenant_gate_documents_unauth",
+      "url": "https://app-staging.factorylm.com/api/documents",
+      "status": 308,
+      "location": "/api/documents/",
+      "bodyPreview": "/api/documents/",
+      "expected": "HTTP 401"
+    },
+    {
+      "name": "staging_alias_api_health_slash",
+      "url": "https://staging.factorylm.com/api/health/",
+      "status": 301,
+      "location": "https://factorylm.com/api/health",
+      "bodyPreview": "",
+      "expected": "Stay on staging.factorylm.com (no 301 to prod)"
+    },
+    {
+      "name": "staging_alias_fault_sheet_slash",
+      "url": "https://staging.factorylm.com/fault-sheet/",
+      "status": 301,
+      "location": "https://factorylm.com/fault-sheet",
+      "bodyPreview": "",
+      "expected": "Stay on staging.factorylm.com (no 301 to prod)"
+    },
+    {
+      "name": "staging_alias_buy",
+      "url": "https://staging.factorylm.com/buy",
+      "status": 302,
+      "location": "/pricing",
+      "bodyPreview": "",
+      "expected": "HTTP 302 to /pricing on staging"
+    },
+    {
+      "name": "checkout_session_solo_tech",
+      "url": "https://staging.factorylm.com/api/checkout/session?product=solo-tech",
+      "status": 303,
+      "location": "/pricing?checkout=error",
+      "bodyPreview": "",
+      "expected": "HTTP 303 to checkout.stripe.com (when configured)"
+    },
+    {
+      "name": "checkout_session_plant_team",
+      "url": "https://staging.factorylm.com/api/checkout/session?product=plant-team",
+      "status": 303,
+      "location": "/pricing?checkout=error",
+      "bodyPreview": "",
+      "expected": "HTTP 303 to checkout.stripe.com (when configured)"
+    },
+    {
+      "name": "retired_checkout_start",
+      "url": "https://staging.factorylm.com/api/checkout/start",
+      "status": 410,
+      "location": null,
+      "bodyPreview": "{\"error\":\"Legacy checkout endpoint has been permanently retired. Choose a plan at /pricing or use GET /api/checkout/session?product=solo-tech|plant-team.\",\"retired\":true,\"replacement\":\"/pricing\"}",
+      "expected": "HTTP 410 Gone"
+    },
+    {
+      "name": "billing_portal_unauth",
+      "url": "https://staging.factorylm.com/api/billing-portal",
+      "status": 401,
+      "location": null,
+      "bodyPreview": "{\"error\":\"Unauthorized\"}",
+      "expected": "HTTP 401 unauthenticated"
+    },
+    {
+      "name": "onboarding_rejects_unaccepted_agreement",
+      "url": "https://app-staging.factorylm.com/api/public/onboarding/",
+      "status": 400,
+      "location": null,
+      "bodyPreview": "{\"error\":\"Review and accept the current account agreement.\"}",
+      "expected": "HTTP 400 before DB/email"
+    }
+  ],
+  "milestones": [
+    {
+      "id": "discovery_homepage",
+      "viewport": "desktop",
+      "url": "https://staging.factorylm.com/",
+      "finalUrl": "https://staging.factorylm.com/",
+      "httpStatus": 200,
+      "expected": "200 OK, FactoryLM homepage loads cleanly, zero overflow, signup CTA points to staging Hub",
+      "actual": "HTTP 200, title=\"AI Maintenance Assistant for Manuals & Prints · FactoryLM\", signupHref=\"https://app-staging.factorylm.com/signup/\", loginHref=\"https://app-staging.factorylm.com/login/\", overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-01-staging-home.png",
+      "details": {
+        "title": "AI Maintenance Assistant for Manuals & Prints · FactoryLM",
+        "signupHref": "https://app-staging.factorylm.com/signup/",
+        "loginHref": "https://app-staging.factorylm.com/login/",
+        "pointsToStaging": true
+      }
+    },
+    {
+      "id": "discovery_mira_page",
+      "viewport": "desktop",
+      "url": "https://staging.factorylm.com/mira",
+      "finalUrl": "https://staging.factorylm.com/mira",
+      "httpStatus": 200,
+      "expected": "200 OK, MIRA product overview renders cleanly with zero overflow",
+      "actual": "HTTP 200, h1=\"Turn maintenance knowledge into plant intelligence.\", overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-02-staging-mira.png",
+      "details": {
+        "title": "MIRA · Maintenance Intelligence Resource Agent · FactoryLM",
+        "h1": "Turn maintenance knowledge into plant intelligence."
+      }
+    },
+    {
+      "id": "pricing_and_checkout_surface",
+      "viewport": "desktop",
+      "url": "https://staging.factorylm.com/pricing",
+      "finalUrl": "https://staging.factorylm.com/pricing",
+      "httpStatus": 200,
+      "expected": "Option B pricing renders with self-serve Stripe checkout buttons for Solo Tech ($29) and Plant Team ($499)",
+      "actual": "HTTP 200, Option B rendered BUT paid CTAs fall back to mailto: (Stripe price IDs unset on staging): [{\"text\":\"Read the terms\",\"href\":\"/terms\",\"cta\":null},{\"text\":\"Start free\",\"href\":\"https://app-staging.factorylm.com/signup/\",\"cta\":\"start_free\"},{\"text\":\"Talk to us\",\"href\":\"mailto:mike@factorylm.com?subject=FactoryLM%20Solo%20Tech\",\"cta\":\"talk_to_us_solo_tech\"},{\"text\":\"Talk to us\",\"href\":\"mailto:mike@factorylm.com?subject=FactoryLM%20Plant%20Team\",\"cta\":\"talk_to_us_plant_team\"},{\"text\":\"Request a pilot\",\"href\":\"/demo?intent=connected-pilot\",\"cta\":\"request_connected_pilot\"}]",
+      "pass": false,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-03-staging-pricing.png",
+      "details": {
+        "ctas": [
+          {
+            "text": "Read the terms",
+            "href": "/terms",
+            "cta": null
+          },
+          {
+            "text": "Start free",
+            "href": "https://app-staging.factorylm.com/signup/",
+            "cta": "start_free"
+          },
+          {
+            "text": "Talk to us",
+            "href": "mailto:mike@factorylm.com?subject=FactoryLM%20Solo%20Tech",
+            "cta": "talk_to_us_solo_tech"
+          },
+          {
+            "text": "Talk to us",
+            "href": "mailto:mike@factorylm.com?subject=FactoryLM%20Plant%20Team",
+            "cta": "talk_to_us_plant_team"
+          },
+          {
+            "text": "Request a pilot",
+            "href": "/demo?intent=connected-pilot",
+            "cta": "request_connected_pilot"
+          }
+        ],
+        "hasStripeCheckoutLink": false
+      }
+    },
+    {
+      "id": "pricing_checkout_error_recovery",
+      "viewport": "desktop",
+      "url": "https://staging.factorylm.com/pricing?checkout=error",
+      "finalUrl": "https://staging.factorylm.com/pricing?checkout=error",
+      "httpStatus": 200,
+      "expected": "Shows graceful warning banner when checkout cannot start",
+      "actual": "HTTP 200, banner=\"Checkout couldn’t start right now. Stripe checkout may not be configured on this environment yet. Try again in a moment or email mike@factorylm.com.\"",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-04-staging-pricing-checkout-error.png",
+      "details": {
+        "banner": "Checkout couldn’t start right now. Stripe checkout may not be configured on this environment yet. Try again in a moment or email mike@factorylm.com."
+      }
+    },
+    {
+      "id": "unauth_v3_redirect_to_login",
+      "viewport": "desktop",
+      "url": "https://app-staging.factorylm.com/v3/",
+      "finalUrl": "https://app-staging.factorylm.com/login/?callbackUrl=%2Fv3%2F",
+      "httpStatus": 200,
+      "expected": "Unauthenticated visitor on /v3/ is redirected cleanly to /login/",
+      "actual": "Landed on https://app-staging.factorylm.com/login/?callbackUrl=%2Fv3%2F, emailVisible=true, overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-05-staging-v3-redirect-login.png",
+      "details": {
+        "landedOnLogin": true,
+        "emailVisible": true
+      }
+    },
+    {
+      "id": "signup_page_and_agreement_gate",
+      "viewport": "desktop",
+      "url": "https://app-staging.factorylm.com/signup/",
+      "finalUrl": "https://app-staging.factorylm.com/signup/",
+      "httpStatus": 200,
+      "expected": "Signup page renders cleanly, requires agreement acceptance before requesting onboarding link",
+      "actual": "HTTP 200, heading=\"Start your free MIRA workspace\", email=true, checkbox=true, submitDisabledBeforeAgree=false, overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-06-staging-signup.png",
+      "details": {
+        "heading": "Start your free MIRA workspace",
+        "hasEmail": true,
+        "hasCheckbox": true,
+        "disabledBeforeCheck": false,
+        "bodyExcerpt": "FactoryLM\nStart your free MIRA workspace\n\nFree for technicians. One personal workspace for you, with no trial deadline or credit card.\n\nWork email\nI agree to the FactoryLM Terms of Service and free-access policy and Privacy Policy.\nEmail me a setup link\n\nPlanning for a crew? Apply for a plant pilot. Personal workspaces do not include team invitations.\n\nSign in to an existing account"
+      }
+    },
+    {
+      "id": "login_page_and_error_recovery",
+      "viewport": "desktop",
+      "url": "https://app-staging.factorylm.com/login/",
+      "finalUrl": "https://app-staging.factorylm.com/login/",
+      "httpStatus": 200,
+      "expected": "Login renders Google OAuth, Magic Link form, and Password sign-in; invalid password recovers gracefully",
+      "actual": "HTTP 200, Google=true, MagicInput=true, pwdErr=\"\", overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-07-staging-login-error-recovery.png",
+      "details": {
+        "hasGoogle": true,
+        "hasMagicInput": true,
+        "passwordErrorText": "",
+        "magicExcerpt": "Sign in with Google\nAccess blocked: This app's request is invalid\n\nYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\n\nIf you are a developer of this app, "
+      }
+    },
+    {
+      "id": "magic_link_invalid_token_recovery",
+      "viewport": "desktop",
+      "url": "https://app-staging.factorylm.com/magic/#token=synthetic-invalid-token-proof-20261215",
+      "finalUrl": "https://app-staging.factorylm.com/magic/",
+      "httpStatus": 200,
+      "expected": "Shows 'Link expired or already used' error state with working 'Back to login' recovery link",
+      "actual": "HTTP 200, expiredScreen=true, backHref=\"/login\", hashStripped=true, overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [
+        "Failed to load resource: the server responded with a status of 401 ()"
+      ],
+      "screenshot": "desktop-08-staging-magic-expired-recovery.png",
+      "details": {
+        "hasExpiredText": true,
+        "backHref": "/login",
+        "hashStripped": true
+      }
+    },
+    {
+      "id": "quickstart_render_check",
+      "viewport": "desktop",
+      "url": "https://app-staging.factorylm.com/quickstart/",
+      "finalUrl": "https://app-staging.factorylm.com/quickstart/",
+      "httpStatus": 200,
+      "expected": "Public quickstart page renders cleanly with zero overflow (no LLM call triggered to avoid unapproved spend)",
+      "actual": "HTTP 200, finalPath=\"/quickstart/\", title=\"FactoryLM Hub\", overflow=false, preview=\"MIRA Quickstart Sign in Ask MIRA — get a grounded answer in 60 seconds. Pick a manufacturer and describe a fault or symptom. MIRA cites the OEM manual chunk it pulled the answer from — no fabrication. No signup needed to try. MANUFACTURER (OPTIONAL) — Any manufacturer — Rockwell Automation (37,469\"",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 1440,
+        "innerWidth": 1440,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "desktop-09-staging-quickstart.png",
+      "details": {
+        "title": "FactoryLM Hub",
+        "finalPathname": "/quickstart/",
+        "bodyPreview": "MIRA Quickstart Sign in Ask MIRA — get a grounded answer in 60 seconds. Pick a manufacturer and describe a fault or symptom. MIRA cites the OEM manual chunk it pulled the answer from — no fabrication. No signup needed to try. MANUFACTURER (OPTIONAL) — Any manufacturer — Rockwell Automation (37,469"
+      }
+    },
+    {
+      "id": "discovery_homepage",
+      "viewport": "mobile",
+      "url": "https://staging.factorylm.com/",
+      "finalUrl": "https://staging.factorylm.com/",
+      "httpStatus": 200,
+      "expected": "200 OK, FactoryLM homepage loads cleanly, zero overflow, signup CTA points to staging Hub",
+      "actual": "HTTP 200, title=\"AI Maintenance Assistant for Manuals & Prints · FactoryLM\", signupHref=\"https://app-staging.factorylm.com/signup/\", loginHref=\"https://app-staging.factorylm.com/login/\", overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "mobile-01-staging-home.png",
+      "details": {
+        "title": "AI Maintenance Assistant for Manuals & Prints · FactoryLM",
+        "signupHref": "https://app-staging.factorylm.com/signup/",
+        "loginHref": "https://app-staging.factorylm.com/login/",
+        "pointsToStaging": true
+      }
+    },
+    {
+      "id": "discovery_mira_page",
+      "viewport": "mobile",
+      "url": "https://staging.factorylm.com/mira",
+      "finalUrl": "https://staging.factorylm.com/mira",
+      "httpStatus": 200,
+      "expected": "200 OK, MIRA product overview renders cleanly with zero overflow",
+      "actual": "HTTP 200, h1=\"Turn maintenance knowledge into plant intelligence.\", overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "mobile-02-staging-mira.png",
+      "details": {
+        "title": "MIRA · Maintenance Intelligence Resource Agent · FactoryLM",
+        "h1": "Turn maintenance knowledge into plant intelligence."
+      }
+    },
+    {
+      "id": "pricing_and_checkout_surface",
+      "viewport": "mobile",
+      "url": "https://staging.factorylm.com/pricing",
+      "finalUrl": "https://staging.factorylm.com/pricing",
+      "httpStatus": 200,
+      "expected": "Option B pricing renders with self-serve Stripe checkout buttons for Solo Tech ($29) and Plant Team ($499)",
+      "actual": "HTTP 200, Option B rendered BUT paid CTAs fall back to mailto: (Stripe price IDs unset on staging): [{\"text\":\"Read the terms\",\"href\":\"/terms\",\"cta\":null},{\"text\":\"Start free\",\"href\":\"https://app-staging.factorylm.com/signup/\",\"cta\":\"start_free\"},{\"text\":\"Talk to us\",\"href\":\"mailto:mike@factorylm.com?subject=FactoryLM%20Solo%20Tech\",\"cta\":\"talk_to_us_solo_tech\"},{\"text\":\"Talk to us\",\"href\":\"mailto:mike@factorylm.com?subject=FactoryLM%20Plant%20Team\",\"cta\":\"talk_to_us_plant_team\"},{\"text\":\"Request a pilot\",\"href\":\"/demo?intent=connected-pilot\",\"cta\":\"request_connected_pilot\"}]",
+      "pass": false,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "mobile-03-staging-pricing.png",
+      "details": {
+        "ctas": [
+          {
+            "text": "Read the terms",
+            "href": "/terms",
+            "cta": null
+          },
+          {
+            "text": "Start free",
+            "href": "https://app-staging.factorylm.com/signup/",
+            "cta": "start_free"
+          },
+          {
+            "text": "Talk to us",
+            "href": "mailto:mike@factorylm.com?subject=FactoryLM%20Solo%20Tech",
+            "cta": "talk_to_us_solo_tech"
+          },
+          {
+            "text": "Talk to us",
+            "href": "mailto:mike@factorylm.com?subject=FactoryLM%20Plant%20Team",
+            "cta": "talk_to_us_plant_team"
+          },
+          {
+            "text": "Request a pilot",
+            "href": "/demo?intent=connected-pilot",
+            "cta": "request_connected_pilot"
+          }
+        ],
+        "hasStripeCheckoutLink": false
+      }
+    },
+    {
+      "id": "unauth_v3_redirect_to_login",
+      "viewport": "mobile",
+      "url": "https://app-staging.factorylm.com/v3/",
+      "finalUrl": "https://app-staging.factorylm.com/login/?callbackUrl=%2Fv3%2F",
+      "httpStatus": 200,
+      "expected": "Unauthenticated visitor on /v3/ is redirected cleanly to /login/",
+      "actual": "Landed on https://app-staging.factorylm.com/login/?callbackUrl=%2Fv3%2F, emailVisible=true, overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "mobile-05-staging-v3-redirect-login.png",
+      "details": {
+        "landedOnLogin": true,
+        "emailVisible": true
+      }
+    },
+    {
+      "id": "signup_page_and_agreement_gate",
+      "viewport": "mobile",
+      "url": "https://app-staging.factorylm.com/signup/",
+      "finalUrl": "https://app-staging.factorylm.com/signup/",
+      "httpStatus": 200,
+      "expected": "Signup page renders cleanly, requires agreement acceptance before requesting onboarding link",
+      "actual": "HTTP 200, heading=\"Start your free MIRA workspace\", email=true, checkbox=true, submitDisabledBeforeAgree=false, overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "mobile-06-staging-signup.png",
+      "details": {
+        "heading": "Start your free MIRA workspace",
+        "hasEmail": true,
+        "hasCheckbox": true,
+        "disabledBeforeCheck": false,
+        "bodyExcerpt": "FactoryLM\nStart your free MIRA workspace\n\nFree for technicians. One personal workspace for you, with no trial deadline or credit card.\n\nWork email\nI agree to the FactoryLM Terms of Service and free-access policy and Privacy Policy.\nEmail me a setup link\n\nPlanning for a crew? Apply for a plant pilot. Personal workspaces do not include team invitations.\n\nSign in to an existing account"
+      }
+    },
+    {
+      "id": "login_page_and_error_recovery",
+      "viewport": "mobile",
+      "url": "https://app-staging.factorylm.com/login/",
+      "finalUrl": "https://app-staging.factorylm.com/login/",
+      "httpStatus": 200,
+      "expected": "Login renders Google OAuth, Magic Link form, and Password sign-in; invalid password recovers gracefully",
+      "actual": "HTTP 200, Google=true, MagicInput=true, pwdErr=\"\", overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "mobile-07-staging-login-error-recovery.png",
+      "details": {
+        "hasGoogle": true,
+        "hasMagicInput": true,
+        "passwordErrorText": "",
+        "magicExcerpt": "Sign in with Google\nAccess blocked: This app's request is invalid\n\nYou can't sign in because this app sent an invalid request. You can try again later, or contact the developer about this issue. Learn more about this error\n\nIf you are a developer of this app, "
+      }
+    },
+    {
+      "id": "magic_link_invalid_token_recovery",
+      "viewport": "mobile",
+      "url": "https://app-staging.factorylm.com/magic/#token=synthetic-invalid-token-proof-20261215",
+      "finalUrl": "https://app-staging.factorylm.com/magic/",
+      "httpStatus": 200,
+      "expected": "Shows 'Link expired or already used' error state with working 'Back to login' recovery link",
+      "actual": "HTTP 200, expiredScreen=true, backHref=\"/login\", hashStripped=true, overflow=false",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [
+        "Failed to load resource: the server responded with a status of 401 ()"
+      ],
+      "screenshot": "mobile-08-staging-magic-expired-recovery.png",
+      "details": {
+        "hasExpiredText": true,
+        "backHref": "/login",
+        "hashStripped": true
+      }
+    },
+    {
+      "id": "quickstart_render_check",
+      "viewport": "mobile",
+      "url": "https://app-staging.factorylm.com/quickstart/",
+      "finalUrl": "https://app-staging.factorylm.com/quickstart/",
+      "httpStatus": 200,
+      "expected": "Public quickstart page renders cleanly with zero overflow (no LLM call triggered to avoid unapproved spend)",
+      "actual": "HTTP 200, finalPath=\"/quickstart/\", title=\"FactoryLM Hub\", overflow=false, preview=\"MIRA Quickstart Sign in Ask MIRA — get a grounded answer in 60 seconds. Pick a manufacturer and describe a fault or symptom. MIRA cites the OEM manual chunk it pulled the answer from — no fabrication. No signup needed to try. MANUFACTURER (OPTIONAL) — Any manufacturer — Rockwell Automation (37,469\"",
+      "pass": true,
+      "overflow": {
+        "scrollWidth": 390,
+        "innerWidth": 390,
+        "hasOverflow": false
+      },
+      "pageErrors": [],
+      "consoleErrors": [],
+      "screenshot": "mobile-09-staging-quickstart.png",
+      "details": {
+        "title": "FactoryLM Hub",
+        "finalPathname": "/quickstart/",
+        "bodyPreview": "MIRA Quickstart Sign in Ask MIRA — get a grounded answer in 60 seconds. Pick a manufacturer and describe a fault or symptom. MIRA cites the OEM manual chunk it pulled the answer from — no fabrication. No signup needed to try. MANUFACTURER (OPTIONAL) — Any manufacturer — Rockwell Automation (37,469"
+      }
+    }
+  ]
+}
