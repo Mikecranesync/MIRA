@@ -221,7 +221,7 @@ export function assertAllowedNetworkUrl(
   }
   if (allowedOrigins.has(parsed.origin)) return;
   if (opts.allowInboxOrigin && parsed.origin === opts.allowInboxOrigin) return;
-  if (parsed.protocol === "https:" && ALLOWED_THIRD_PARTY_AUTH_AND_TEST_BILLING_HOSTS.has(host)) return;
+  if (parsed.protocol === "https:" && !parsed.port && ALLOWED_THIRD_PARTY_AUTH_AND_TEST_BILLING_HOSTS.has(host)) return;
   throw new Error(`BLOCKED NON-ALLOWLISTED NETWORK TARGET: ${parsed.origin}${parsed.pathname}`);
 }
 
@@ -244,26 +244,32 @@ export function resolveStagingAlias(
 }
 
 /**
- * Installs a fail-closed network firewall on a Playwright page so ANY request or
- * redirect targeting production or an unapproved host aborts immediately and
- * records a fatal violation.
+ * Attest every page and redirect request independently of the Chromium proxy.
+ * Intercept direct browser requests early, and use the request event to record
+ * hops that Playwright does not route a second time.
  */
 export async function installStagingNetworkGuard(
   page: Page,
   allowedOrigins: ReadonlySet<string>,
-  opts: { allowInboxOrigin?: string | null } = {},
 ): Promise<{ violations: string[] }> {
   const violations: string[] = [];
-  await page.route("**/*", async (route: Route) => {
-    const reqUrl = route.request().url();
+  const context = page.context();
+  const inspect = (raw: string): boolean => {
+    if (/^(?:data:|blob:|about:)/.test(raw)) return true;
     try {
-      assertAllowedNetworkUrl(reqUrl, allowedOrigins, opts);
-      await route.continue();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      violations.push(msg);
-      await route.abort("blockedbyclient");
+      assertAllowedNetworkUrl(raw, allowedOrigins);
+      return true;
+    } catch {
+      let origin = "invalid destination";
+      try { origin = new URL(raw).origin; } catch { /* Avoid copying a malformed URL to a receipt. */ }
+      if (!violations.includes(origin)) violations.push(origin);
+      return false;
     }
+  };
+  context.on("request", (request) => { inspect(request.url()); });
+  await context.route("**/*", async (route: Route) => {
+    if (inspect(route.request().url())) await route.continue();
+    else await route.abort("blockedbyclient");
   });
   return { violations };
 }

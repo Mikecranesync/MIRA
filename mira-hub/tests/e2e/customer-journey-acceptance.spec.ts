@@ -16,10 +16,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { test, expect, type Page, type APIRequestContext, type BrowserContext } from "@playwright/test";
+import { test as base, expect, type Page, type APIRequestContext, type BrowserContext } from "@playwright/test";
 import { getDocumentProxy } from "unpdf";
 import type { EvidenceCitation } from "../../src/lib/notebook-chat-types";
 import {
+  ALLOWED_STAGING_HUB_ORIGINS,
+  ALLOWED_STAGING_WEB_ORIGINS,
   assertDeployedIdentity,
   assertIngestionAndCitationGrounding,
   assertLogoutAndWorkRecovery,
@@ -35,6 +37,36 @@ import {
   type MandatoryJourneyConfig,
   type PlanEntitlementSnapshot,
 } from "./customer-journey-guards";
+import { journeyChromiumArgs, startJourneyEgress, type JourneyEgress } from "./customer-journey-egress";
+
+const test = base.extend<object, { journeyEgress: JourneyEgress }>({
+  journeyEgress: [async ({}, provide) => {
+    const proxy = await startJourneyEgress(new Set([...ALLOWED_STAGING_WEB_ORIGINS, ...ALLOWED_STAGING_HUB_ORIGINS]));
+    try {
+      await provide(proxy);
+    } finally {
+      await proxy.close();
+    }
+    expect(proxy.blocked, "Chromium must stay within the staging egress allowlist").toEqual([]);
+  }, { scope: "worker" }],
+  browser: [async ({ browserName, playwright, headless, channel, launchOptions, journeyEgress }, provide) => {
+    if (browserName !== "chromium") throw new Error("Staging acceptance requires local Chromium");
+    const args = (launchOptions.args ?? []).filter((arg) => !arg.startsWith("--host-resolver-rules="));
+    const browser = await playwright.chromium.launch({
+      ...launchOptions,
+      headless,
+      channel,
+      proxy: journeyEgress.proxy,
+      args: [...args, ...journeyChromiumArgs],
+    });
+    try {
+      await provide(browser);
+    } finally {
+      await browser.close();
+    }
+  }, { scope: "worker" }],
+});
+
 
 const STRIPE_TEST_CARD_NUMBER = "4242424242424242";
 const STRIPE_TEST_CARD_EXP = "12/34";
@@ -260,9 +292,11 @@ async function readOpenedCitation(
       await expect(viewer.frameLocator("iframe").locator("canvas[data-rendered-page]")).toHaveAttribute("data-rendered-page", String(citedPage));
       const content = await (await pdf.getPage(citedPage)).getTextContent();
       const text = content.items.map((item) => "str" in item ? item.str : "").join(" ");
-      const quote = normalizeEvidenceText(citation.quote ?? "");
-      expect(quote.length, "citation must have inspectable supporting text").toBeGreaterThan(12);
-      expect(normalizeEvidenceText(text).includes(quote), "persisted quote must appear on the rendered page of the uploaded PDF").toBe(true);
+      const quotes = (citation.quote ?? "").split(/\r?\n[ \t]*\r?\n/).map(normalizeEvidenceText).filter(Boolean);
+      expect(quotes.join(" ").length, "citation must have inspectable supporting text").toBeGreaterThan(12);
+      for (const quote of quotes) {
+        expect(normalizeEvidenceText(text).includes(quote), "each persisted excerpt must appear on the rendered PDF page").toBe(true);
+      }
       if (pages.length === 0) await capture?.();
       pages.push(citedPage);
       pageTexts.push(text.replace(/\s+/g, " "));
@@ -283,9 +317,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     request,
   }, testInfo) => {
     const cfg = requireMandatoryJourneyConfig();
-    const guard = await installStagingNetworkGuard(page, allowedOriginsFor(cfg), {
-      allowInboxOrigin: new URL(cfg.inboxApiUrl).origin,
-    });
+    const guard = await installStagingNetworkGuard(page, allowedOriginsFor(cfg));
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
@@ -409,9 +441,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
   }, testInfo) => {
     const cfg = requireMandatoryJourneyConfig();
     const isMobile = Boolean(testInfo.project.use.isMobile);
-    const guard = await installStagingNetworkGuard(page, allowedOriginsFor(cfg), {
-      allowInboxOrigin: new URL(cfg.inboxApiUrl).origin,
-    });
+    const guard = await installStagingNetworkGuard(page, allowedOriginsFor(cfg));
     const pageErrors: string[] = [];
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
@@ -481,13 +511,14 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     // Prove single-use: re-opening the exact spent magic link in an incognito page MUST fail.
     const replayCtx = await browser.newContext({ viewport: testInfo.project.use.viewport });
     const replayPage = await replayCtx.newPage();
-    await installStagingNetworkGuard(replayPage, allowedOriginsFor(cfg));
+    const replayGuard = await installStagingNetworkGuard(replayPage, allowedOriginsFor(cfg));
     try {
       await replayPage.goto(loginLink.url, { waitUntil: "networkidle", timeout: 30_000 });
       await expect(replayPage.getByText(/Link expired or already used/i)).toBeVisible({ timeout: 15_000 });
       expect(await replayPage.evaluate(() => window.location.hash)).toBe("");
     } finally {
       await replayCtx.close();
+      expect(replayGuard.violations).toEqual([]);
     }
 
     // ── 4. Project wizard stability, stale-name clearing & real creation ────

@@ -60,9 +60,12 @@ function originAndPath(raw: string): string {
 }
 
 // Hop-by-hop headers belong to one connection and are not forwarded.
-const HOP_BY_HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"]);
+const HOP_BY_HOP = new Set([
+  "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection",
+  "te", "trailer", "transfer-encoding", "upgrade",
+]);
 
-function forwardableRequestHeaders(req: http.IncomingMessage): http.OutgoingHttpHeaders {
+export function forwardableRequestHeaders(req: http.IncomingMessage): http.OutgoingHttpHeaders {
   const out: http.OutgoingHttpHeaders = {};
   for (const [name, value] of Object.entries(req.headers)) {
     if (!HOP_BY_HOP.has(name) && value !== undefined) out[name] = value;
@@ -70,7 +73,7 @@ function forwardableRequestHeaders(req: http.IncomingMessage): http.OutgoingHttp
   return out;
 }
 
-function forwardableResponseHeaders(raw: string[]): string[] {
+export function forwardableResponseHeaders(raw: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < raw.length; i += 2) {
     if (!HOP_BY_HOP.has(raw[i].toLowerCase())) out.push(raw[i], raw[i + 1]);

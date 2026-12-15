@@ -7,7 +7,7 @@
  * Drives REAL Google Chrome through Playwright using the exact production guard
  * functions from `customer-journey-guards.ts` and proves that injecting each
  * broken customer outcome triggers an explicit failure rather than a false pass:
- *   1. Production redirect/fetch (`https://factorylm.com/...`) -> BLOCKED & CAUGHT
+ *   1. Disallowed navigation (`second loopback listener`) -> BLOCKED & CAUGHT
  *   2. Async wizard reflow shifting `General` button by 48px -> CAUGHT
  *   3. Wizard keeping stale `"GS10"` name after switching to `General` -> CAUGHT
  *   4. Citation pointing to p.38 error table instead of p.1 title -> CAUGHT
@@ -18,6 +18,7 @@
 import http from "node:http";
 import { test, expect } from "@playwright/test";
 import {
+  assertAllowedNetworkUrl,
   assertIngestionAndCitationGrounding,
   assertLogoutAndWorkRecovery,
   assertStagingOrigins,
@@ -29,7 +30,6 @@ import {
 
 type FaultMode =
   | "healthy"
-  | "prod_redirect"
   | "wizard_reflow"
   | "wizard_stale_name"
   | "bad_citation_p38"
@@ -37,7 +37,10 @@ type FaultMode =
   | "unrevoked_cancel";
 
 let server: http.Server;
+let outside: http.Server;
 let baseUrl = "";
+let outsideUrl = "";
+let outsideRequests = 0;
 let activeFault: FaultMode = "healthy";
 
 const FREE_SNAP: PlanEntitlementSnapshot = {
@@ -79,9 +82,9 @@ test.beforeAll(async () => {
   server = http.createServer((req, res) => {
     const u = new URL(req.url ?? "/", "http://127.0.0.1");
 
-    if (u.pathname === "/prod-trap") {
+    if (u.pathname === "/outside-link") {
       res.writeHead(200, { "content-type": "text/html" });
-      res.end(`<!doctype html><html><body><a id="go" href="https://factorylm.com/api/health">Leak to prod</a></body></html>`);
+      res.end(`<!doctype html><html><body><a id="go" href="${outsideUrl}/health">Open other service</a></body></html>`);
       return;
     }
 
@@ -135,20 +138,31 @@ test.beforeAll(async () => {
   if (!addr || typeof addr === "string") throw new Error("Failed to bind local mutation server");
   baseUrl = `http://127.0.0.1:${addr.port}`;
   assertStagingOrigins(baseUrl, baseUrl, { allowLoopbackForMutationTest: true });
+  outside = http.createServer((_req, res) => {
+    outsideRequests += 1;
+    res.end("outside");
+  });
+  await new Promise<void>((resolve) => outside.listen(0, "127.0.0.1", () => resolve()));
+  const outsideAddress = outside.address();
+  if (!outsideAddress || typeof outsideAddress === "string") throw new Error("Failed to bind external loopback listener");
+  outsideUrl = "http://127.0.0.1:" + outsideAddress.port;
 });
 
 test.afterAll(async () => {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await Promise.all([server, outside].map((listener) =>
+    new Promise<void>((resolve) => listener.close(() => resolve())),
+  ));
 });
 
-test("REAL CHROME MUTATION 1: network firewall aborts and records accidental production navigation", async ({ page }) => {
-  activeFault = "prod_redirect";
-  const guard = await installStagingNetworkGuard(page, new Set([baseUrl]));
-  await page.goto(`${baseUrl}/prod-trap`, { waitUntil: "domcontentloaded" });
+test("REAL CHROME MUTATION 1: network guard refuses an unapproved destination", async ({ page }) => {
+  const allowed = new Set([baseUrl]);
+  expect(() => assertAllowedNetworkUrl("https://factorylm.com/api/health", allowed))
+    .toThrow(/ACCIDENTAL PRODUCTION INTERACTION BLOCKED/);
+  const guard = await installStagingNetworkGuard(page, allowed);
+  await page.goto(baseUrl + "/outside-link", { waitUntil: "domcontentloaded" });
   await page.click("#go").catch(() => {});
-  await page.waitForTimeout(200);
-  expect(guard.violations.length).toBeGreaterThan(0);
-  expect(guard.violations[0]).toMatch(/ACCIDENTAL PRODUCTION INTERACTION BLOCKED/);
+  await expect.poll(() => guard.violations).toEqual([outsideUrl]);
+  expect(outsideRequests).toBe(0);
 });
 
 test("REAL CHROME MUTATION 2 & 3: wizard passes when healthy, fails RED on 48px reflow and on stale GS10 name", async ({
