@@ -131,10 +131,12 @@ async function pollInboxForLink(
   throw new Error(`Timed out waiting ${timeoutMs}ms for real ${kind} email in staging test inbox`);
 }
 
-async function fetchEntitlements(page: Page, hubUrl: string): Promise<{ status: number; body: PlanEntitlementSnapshot | null }> {
+type AccountSnapshot = PlanEntitlementSnapshot & { id: string; email: string };
+
+async function fetchEntitlements(page: Page, hubUrl: string): Promise<{ status: number; body: AccountSnapshot | null }> {
   const res = await page.request.get(`${hubUrl}/api/me/`, NO_REDIRECTS);
   if (res.status() !== 200) return { status: res.status(), body: null };
-  return { status: 200, body: (await res.json()) as PlanEntitlementSnapshot };
+  return { status: 200, body: (await res.json()) as AccountSnapshot };
 }
 
 async function waitForPlanTier(
@@ -143,9 +145,9 @@ async function waitForPlanTier(
   predicate: (snap: PlanEntitlementSnapshot) => boolean,
   label: string,
   timeoutMs = 45_000,
-): Promise<PlanEntitlementSnapshot> {
+): Promise<AccountSnapshot> {
   const deadline = Date.now() + timeoutMs;
-  let last: PlanEntitlementSnapshot | null = null;
+  let last: AccountSnapshot | null = null;
   while (Date.now() < deadline) {
     const res = await fetchEntitlements(page, hubUrl);
     if (res.status === 200 && res.body) {
@@ -429,6 +431,9 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       (s) => s.entitlements.tier === "technician_free",
       "initial technician_free workspace",
     );
+    expect(initialFree.id, "fresh onboarding must establish an account ID").toBeTruthy();
+    expect(initialFree.email).toBe(freshEmail);
+    const freshIdentity = { id: initialFree.id, email: freshEmail };
     await sanitizedShot(page, cfg, testInfo.project.name, "06-verified-workspace");
 
     // ── 3. Logout + real magic-link sign-in + single-use replay rejection ───
@@ -445,7 +450,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     await page.goto(loginLink.url, { waitUntil: "networkidle", timeout: 30_000 });
     await page.waitForURL(/\/(v3|feed|equipment)/i, { timeout: 30_000 });
     expect(await page.evaluate(() => window.location.hash)).toBe("");
-    expect((await fetchEntitlements(page, cfg.hubUrl)).status).toBe(200);
+    expect(await fetchEntitlements(page, cfg.hubUrl)).toMatchObject({ status: 200, body: freshIdentity });
     await sanitizedShot(page, cfg, testInfo.project.name, "07-magic-link-signed-in");
 
     // Prove single-use: re-opening the exact spent magic link in an incognito page MUST fail.
@@ -699,6 +704,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       (s) => s.entitlements.tier === "solo_tech" && s.entitlements.canExportShiftReports,
       "solo_tech entitlement after Stripe sandbox purchase",
     );
+    expect(afterSoloPurchase).toMatchObject(freshIdentity);
     await sanitizedShot(page, cfg, testInfo.project.name, "11-paid-solo-tech-active");
 
     // Open Stripe Billing Portal from Hub to change plan (Solo Tech -> Plant Team)
@@ -721,6 +727,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       (s) => s.entitlements.tier === "plant_team" && s.entitlements.canInviteTeam,
       "plant_team entitlement after subscription change",
     );
+    expect(afterPlanChange).toMatchObject(freshIdentity);
     await sanitizedShot(page, cfg, testInfo.project.name, "12-plan-changed-plant-team");
 
     // Cancel subscription in Stripe Billing Portal & assert access revocation
@@ -760,6 +767,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       afterCancellation,
       paidOnlyEndpointStatusAfterCancel: paidOnlyCheck.status(),
     });
+    expect(afterCancellation).toMatchObject(freshIdentity);
     await sanitizedShot(page, cfg, testInfo.project.name, "13-subscription-cancelled-revoked");
 
     // ── 7. Final logout -> subsequent login -> full saved-work recovery ─────
@@ -775,7 +783,9 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     const reloginLink = await pollInboxForLink(request, cfg, freshEmail, "login", reloginSentAt);
     await page.goto(reloginLink.url, { waitUntil: "networkidle", timeout: 30_000 });
     await page.waitForURL(/\/(v3|feed|equipment)/i, { timeout: 30_000 });
-    const meStatusAfterRelogin = (await fetchEntitlements(page, cfg.hubUrl)).status;
+    const reloggedAccount = await fetchEntitlements(page, cfg.hubUrl);
+    expect(reloggedAccount).toMatchObject({ status: 200, body: freshIdentity });
+    const meStatusAfterRelogin = reloggedAccount.status;
 
     await page.goto(`${cfg.hubUrl}/v3/`, { waitUntil: "networkidle", timeout: 30_000 });
     if (isMobile) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
