@@ -398,7 +398,7 @@ describe("paidHubPlan binds the recurring price to the latest paid invoice", () 
     const { paidHubPlan } = await import("../hub-user-activation");
     const rows = [line("price_solo", -2900), line("price_plant", 40000, 1200, 2000, true)];
     expect(paidHubPlan(snapshot("price_plant", ...rows) as never, env)).toBe("plant_team");
-    expect(paidHubPlan(snapshot("price_solo", ...rows) as never, env)).toBeNull();
+    expect(paidHubPlan(snapshot("price_solo", ...rows) as never, env)).toBe("solo_tech");
     expect(paidHubPlan(snapshot("price_solo", line("price_plant", 49900)) as never, env)).toBe("solo_tech");
     expect(paidHubPlan(snapshot("price_solo", line("price_solo", 2900)) as never, env)).toBe("solo_tech");
   });

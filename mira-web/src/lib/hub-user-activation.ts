@@ -136,8 +136,8 @@ export function paidHubPlan(
       start <= (invoice.status_transitions?.paid_at ?? 0);
     const price = stripeRef(line.pricing.price_details?.price);
     const funded = hubPlanFromStripeCheckout([price ?? ""], env);
-    if (funded === requested && (coversWholePeriod || paidProration)) return requested;
-    if (funded === "plant_team" && requested === "solo_tech" && coversWholePeriod) return requested;
+    if ((coversWholePeriod || paidProration) &&
+        (funded === requested || (funded === "plant_team" && requested === "solo_tech"))) return requested;
   }
   return null;
 }
