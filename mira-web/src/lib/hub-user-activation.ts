@@ -216,11 +216,10 @@ export async function syncHubUserPlanByEmail(
 }
 
 /**
- * Inverse of activateHubUserByEmail — flip back to 'expired' so the
- * Hub middleware redirects the user to /upgrade. Used on
- * `customer.subscription.deleted` (and terminal `customer.subscription.updated`
- * statuses) so churned customers can resubscribe but lose access until they do.
- * Platform admins (`status = 'admin'`) are never expired.
+ * Revoke Hub access on a terminal Stripe event. A verified owner who started
+ * with Free Tech Pocket keeps that workspace on the free plan. Other affected
+ * users expire. Affected users still count as matched on a repeated delivery so
+ * callers do not queue provisioning that has already been applied.
  */
 export async function expireHubUserByEmail(
   email: string,
@@ -229,22 +228,47 @@ export async function expireHubUserByEmail(
   if (!trimmed) return { matched: 0 };
   const db = sql();
   const rows = (await db`
-    UPDATE hub_users
-       SET status = 'expired',
-           credential_epoch = COALESCE(credential_epoch, 0) + 1,
-           updated_at = NOW()
-     WHERE LOWER(COALESCE(status, '')) <> 'admin'
-       AND (
-         email_lower = LOWER(${trimmed})
-         OR tenant_id IN (
-           SELECT tenant_id
-             FROM hub_users
-            WHERE email_lower = LOWER(${trimmed})
-              AND LOWER(COALESCE(role, '')) = 'owner'
-                AND LOWER(COALESCE(status, '')) <> 'admin'
-         )
-       )
-     RETURNING id
+    WITH buyer AS MATERIALIZED (
+      SELECT u.id, u.tenant_id,
+             COALESCE(t.owner_user_id = u.id, LOWER(COALESCE(u.role, '')) = 'owner') AS is_owner,
+             u.email_verified_at IS NOT NULL
+               AND u.terms_accepted_at IS NOT NULL
+               AND t.owner_user_id IS NOT DISTINCT FROM u.id
+               AND t.signup_offer IS NOT DISTINCT FROM 'technician_free'
+               AS verified_free_owner
+        FROM hub_users u
+        LEFT JOIN hub_tenants t ON t.id = u.tenant_id
+       WHERE u.email_lower = LOWER(${trimmed})
+         AND LOWER(COALESCE(u.status, '')) <> 'admin'
+       FOR UPDATE OF u
+    ), affected AS (
+      SELECT u.id,
+             u.id = buyer.id AND buyer.is_owner AND buyer.verified_free_owner AS keep_free_workspace
+        FROM buyer
+        JOIN hub_users u ON u.id = buyer.id OR (buyer.is_owner AND u.tenant_id = buyer.tenant_id)
+       WHERE LOWER(COALESCE(u.status, '')) <> 'admin'
+    ), restored AS (
+      UPDATE hub_users u
+         SET plan = 'technician_free',
+             credential_epoch = COALESCE(u.credential_epoch, 0) + 1,
+             updated_at = NOW()
+        FROM affected
+       WHERE u.id = affected.id
+         AND affected.keep_free_workspace
+         AND u.status = 'approved'
+         AND u.plan IN ('solo_tech', 'plant_team')
+    ), revoked AS (
+      UPDATE hub_users u
+         SET status = 'expired',
+             credential_epoch = COALESCE(u.credential_epoch, 0) + 1,
+             updated_at = NOW()
+        FROM affected
+       WHERE u.id = affected.id
+         AND u.status IN ('pending', 'trial', 'approved')
+         AND NOT (affected.keep_free_workspace AND u.status = 'approved'
+                  AND COALESCE(u.plan, '') IN ('technician_free', 'solo_tech', 'plant_team'))
+    )
+    SELECT id FROM affected
   `) as Array<{ id: string }>;
   return { matched: rows.length };
 }

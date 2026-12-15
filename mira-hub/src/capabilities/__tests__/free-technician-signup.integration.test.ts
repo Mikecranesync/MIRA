@@ -11,7 +11,7 @@ const { testPool, adminPool, scope } = vi.hoisted(() => {
     return { scope, testPool: new PgPool({ connectionString: process.env.TEST_DATABASE_URL, options: "-c search_path=" + scope }) as Pool, adminPool: new PgPool({ connectionString: process.env.TEST_DATABASE_ADMIN_URL, options: "-c search_path=" + scope }) as Pool };
 });
 vi.mock("@/lib/db", () => ({ default: testPool }));
-import { ensureSchema, ensureUserAndTenant, findUserByEmail, createMagicToken, ensureInvitedUser } from "@/lib/users";
+import { ensureSchema, ensureUserAndTenant, findUserByEmail, createMagicToken, ensureInvitedUser, redeemInviteToken } from "@/lib/users";
 import { authOptions } from "@/auth";
 import { POST as register } from "@/app/api/auth/register/route";
 import { POST as requestSetup } from "@/app/api/public/onboarding/route";
@@ -216,6 +216,38 @@ describe.skipIf(!READY)("verified onboarding with a restricted production-shaped
     it("a pilot token issued before a personal account wins cannot record a false application", async () => { const address = email(), pilotToken = await issue(address, "pilot"); const free = await personal(address); expect(await confirm(pilotToken)).toBeNull(); expect((await testPool.query("SELECT count(*)::int AS n FROM pilot_applications WHERE tenant_id=$1", [free.tenantId])).rows[0].n).toBe(0); expect((await findUserByEmail(address))?.plan).toBe("technician_free"); });
     it("ordinary verified claim removes an unproven password and old sessions", async () => { vi.stubEnv("MIRA_FREE_TECHNICIANS", "false"); vi.stubEnv("MIRA_PILOT_APPROVAL_REQUIRED", "0"); const address = email(); await ensureUserAndTenant({ email: address, passwordHash: await bcrypt.hash("legacy-password", 4) }); const old = await provider("credentials")({ email: address, password: "legacy-password" }, {}); expect(await provider("magic-token")({ token: await createMagicToken(address) }, {})).not.toBeNull(); const user = await findUserByEmail(address); expect(user?.passwordHash).toBeNull(); expect(credentialsAreCurrent({ credentialEpoch: old!.credentialEpoch }, user)).toBe(false); expect(await provider("credentials")({ email: address, password: "legacy-password" }, {})).toBeNull(); });
     it("free seats stay personal after rollback while paid invitations still work", async () => { const free = await personal(); vi.stubEnv("MIRA_FREE_TECHNICIANS", "false"); vi.stubEnv("MIRA_PILOT_APPROVAL_REQUIRED", "0"); await testPool.query("UPDATE hub_users SET preferences='{\"signupOffer\":null}'::jsonb WHERE id=$1", [free.id]); await expect(assertTeamInvitesAllowed(testPool, free.tenantId)).rejects.toThrow("one person"); await expect(ensureInvitedUser({ email: email(), tenantId: free.tenantId, role: "technician" })).rejects.toThrow("one person"); expect((await provider("magic-token")({ token: await createMagicToken(free.email) }, {}))?.status).toBe("approved"); const paid = await ensureUserAndTenant({ email: email() }); await testPool.query("UPDATE hub_users SET plan='enterprise',status='approved' WHERE id=$1", [paid.id]); expect((await ensureInvitedUser({ email: email(), tenantId: paid.tenantId, role: "technician" })).tenantId).toBe(paid.tenantId); });
+    it.each(["0", "1"])("persists Plant Team for direct and token membership admission, pilot review=%s", async (pilot) => {
+        const owner = await personal();
+        vi.stubEnv("MIRA_PILOT_APPROVAL_REQUIRED", pilot);
+        await testPool.query("UPDATE hub_users SET plan='plant_team' WHERE id=$1", [owner.id]);
+        const directEmail = email();
+        const direct = await ensureInvitedUser({ email: directEmail, tenantId: owner.tenantId, role: "technician" });
+        expect(await findUserByEmail(directEmail)).toMatchObject({ id: direct.id, status: "approved", plan: "plant_team" });
+
+        const invitedEmail = email();
+        const token = await createMagicToken(invitedEmail, { tenantId: owner.tenantId, role: "technician", invitedBy: owner.id });
+        expect(await redeemInviteToken(token)).toMatchObject({ email: invitedEmail, status: "approved", plan: "plant_team" });
+        expect(await findUserByEmail(invitedEmail)).toMatchObject({ tenantId: owner.tenantId, plan: "plant_team" });
+
+        await testPool.query("UPDATE hub_users SET plan=NULL,status='expired' WHERE id=$1", [direct.id]);
+        const reInvite = await createMagicToken(directEmail, { tenantId: owner.tenantId, role: "technician", invitedBy: owner.id });
+        expect(await redeemInviteToken(reInvite)).toMatchObject({ id: direct.id, status: "approved", plan: "plant_team" });
+    });
+    it("refuses outstanding Plant Team invitations when the owner is inactive", async () => {
+        vi.stubEnv("MIRA_FREE_TECHNICIANS", "false");
+        vi.stubEnv("MIRA_PILOT_APPROVAL_REQUIRED", "0");
+        const owner = await ensureUserAndTenant({ email: email() });
+        await testPool.query("UPDATE hub_users SET plan='plant_team',status='approved' WHERE id=$1", [owner.id]);
+        const invitedEmail = email();
+        const token = await createMagicToken(invitedEmail, { tenantId: owner.tenantId, role: "technician", invitedBy: owner.id });
+        await testPool.query("UPDATE hub_users SET status='expired' WHERE id=$1", [owner.id]);
+
+        await expect(ensureInvitedUser({ email: invitedEmail, tenantId: owner.tenantId, role: "technician" })).rejects.toThrow(/active Plant Team subscription/);
+        await expect(redeemInviteToken(token)).rejects.toThrow(/active Plant Team subscription/);
+        expect(await findUserByEmail(invitedEmail)).toBeNull();
+        const result = await testPool.query("SELECT used_at FROM hub_magic_tokens WHERE token=$1", [token]);
+        expect(result.rows[0]?.used_at).toBeNull();
+    });
     it("active pilot members retain their cap and organization deadline", async () => {
         vi.stubEnv("MIRA_FREE_TECHNICIANS", "false");
         const pilot = await ensureUserAndTenant({ email: email(), signupIntent: "pilot" });

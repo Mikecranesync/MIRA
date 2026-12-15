@@ -44,6 +44,12 @@ async function handleBillingPortal(req: Request, allowHtmlRedirect: boolean) {
   const ctx = await sessionOr401({ requireCurrentUser: true, allowExpired: true });
   if (ctx instanceof NextResponse) return ctx;
 
+  if (req.method === "GET" && new URL(req.url).searchParams.get("view") === "status") {
+    return NextResponse.json({ status: ctx.status, plan: ctx.plan }, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
+  }
+
   const userEmail = (ctx.email ?? "").trim();
   if (!userEmail) {
     return NextResponse.json(

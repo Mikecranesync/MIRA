@@ -1562,7 +1562,11 @@ app.post("/api/stripe/webhook", async (c) => {
         recordProvisioningAttempt,
         deriveAtlasPassword,
       });
-      console.log("[stripe-webhook] Activation result for %s:", tenantId, result);
+      console.log("[stripe-webhook] Activation result for %s:", tenantId, {
+        atlas: result.atlas,
+        demo: result.demo,
+        email: result.email,
+      });
 
       if (result.atlas === "ok" || result.email === "sent") {
         captureServerEvent({
@@ -1799,7 +1803,11 @@ app.post("/api/activation/retry", requireActive, async (c) => {
     recordProvisioningAttempt,
     deriveAtlasPassword,
   });
-  console.log("[activation-retry] %s:", user.sub, result);
+  console.log("[activation-retry] %s:", user.sub, {
+    atlas: result.atlas,
+    demo: result.demo,
+    email: result.email,
+  });
   return c.json({ result });
 });
 

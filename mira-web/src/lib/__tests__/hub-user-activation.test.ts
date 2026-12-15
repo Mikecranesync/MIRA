@@ -71,17 +71,40 @@ describe("activateHubUserByEmail", () => {
 });
 
 describe("expireHubUserByEmail", () => {
-  test("issues an UPDATE that sets status to expired, bumps credential_epoch, and revokes owner teammates", async () => {
+  test("keeps a verified original paid owner on Free Tech Pocket and expires their teammates in one statement", async () => {
     scriptedReturns = [[{ id: "user-456" }, { id: "teammate-789" }]];
+    const { expireHubUserByEmail } = await import("../hub-user-activation");
+    const out = await expireHubUserByEmail(" paid@x.com ");
+    expect(out.matched).toBe(2);
+    expect(capturedQueries).toHaveLength(1);
+    expect(capturedQueries[0].values).toEqual(["paid@x.com"]);
+    const sql = capturedQueries[0].strings.join("?");
+    expect(sql).toContain("FOR UPDATE OF u");
+    expect(sql).toContain("u.email_verified_at IS NOT NULL");
+    expect(sql).toContain("u.terms_accepted_at IS NOT NULL");
+    expect(sql).toContain("t.owner_user_id IS NOT DISTINCT FROM u.id");
+    expect(sql).toContain("COALESCE(t.owner_user_id = u.id, LOWER(COALESCE(u.role, '')) = 'owner') AS is_owner");
+    expect(sql).toContain("t.signup_offer IS NOT DISTINCT FROM 'technician_free'");
+    expect(sql).toContain("buyer.is_owner AND u.tenant_id = buyer.tenant_id");
+    expect(sql).toContain("UPDATE hub_users");
+    expect(sql).toContain("u.status = 'approved'");
+    expect(sql).toContain("u.plan IN ('solo_tech', 'plant_team')");
+    expect(sql).toContain("SET status = 'expired'");
+    expect(sql).toContain("SET plan = 'technician_free'");
+    expect(sql).toContain("credential_epoch = COALESCE(u.credential_epoch, 0) + 1");
+  });
+
+  test("reports already revoked users as matched without expiring the free owner or bumping epochs again", async () => {
+    scriptedReturns = [[{ id: "free-owner" }, { id: "expired-member" }]];
     const { expireHubUserByEmail } = await import("../hub-user-activation");
     const out = await expireHubUserByEmail("paid@x.com");
     expect(out.matched).toBe(2);
     const sql = capturedQueries[0].strings.join("?");
-    expect(sql).toContain("UPDATE hub_users");
-    expect(sql).toContain("status = 'expired'");
-    expect(sql).toContain("credential_epoch = COALESCE(credential_epoch, 0) + 1");
-    expect(sql).toContain("tenant_id IN");
-    expect(sql).not.toContain("trial_expires_at"); // intentionally untouched
+    expect(sql).toContain("LOWER(COALESCE(u.status, '')) <> 'admin'");
+    expect(sql).toContain("u.status IN ('pending', 'trial', 'approved')");
+    expect(sql).toContain("AND NOT (affected.keep_free_workspace AND u.status = 'approved'");
+    expect(sql).toContain("COALESCE(u.plan, '') IN ('technician_free', 'solo_tech', 'plant_team')");
+    expect(sql).toContain("SELECT id FROM affected");
   });
 
   test("returns matched=0 for empty email", async () => {

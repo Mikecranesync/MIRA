@@ -161,8 +161,14 @@ describe("assertTeamInvitesAllowed — seat enforcement across free, Solo Tech, 
 
   it("allows team invites when a formerly free tech upgrades to Plant Team ($499/mo)", async () => {
     await expect(
-      assertTeamInvitesAllowed(fakeDb({ signup_offer: "technician_free", owner_plan: "plant_team" }) as never, "t-upgraded"),
-    ).resolves.toBeUndefined();
+      assertTeamInvitesAllowed(fakeDb({ signup_offer: "technician_free", owner_plan: "plant-team", owner_status: "approved" }) as never, "t-upgraded"),
+    ).resolves.toBe("plant_team");
+  });
+
+  it.each(["pending", "trial", "expired", null])("rejects Plant Team invitations when owner status is %s", async (ownerStatus) => {
+    await expect(
+      assertTeamInvitesAllowed(fakeDb({ signup_offer: null, owner_plan: "plant_team", owner_status: ownerStatus }) as never, "t-inactive"),
+    ).rejects.toThrow(/active Plant Team subscription/);
   });
 
   it("allows team invites for enterprise workspaces", async () => {

@@ -2,7 +2,7 @@
 
 import { useState, Suspense } from "react";
 import { CreateAccountLink, signInLinkFailure } from "@/factorylm-ui/CreateAccountLink";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { signIn } from "next-auth/react";
 import { Factory, Loader2, Eye, EyeOff, Mail, ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,6 @@ function friendlyAuthError(code: string | null | undefined): string {
 }
 
 function LoginFormInner() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const callbackUrl = loginReturnPath(searchParams.get("callbackUrl"));
   const initialError = searchParams.get("error");
@@ -131,8 +130,10 @@ function LoginFormInner() {
         setError("Your session could not be verified. Please sign in again.");
         return;
       }
-      router.push(callbackUrl);
-      router.refresh();
+      // The direct credentials callback does not update the mounted NextAuth
+      // provider. Remount it so the workspace has the account before composing.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- This transition must reload the document.
+      window.location.assign(`${process.env.NEXT_PUBLIC_BASE_PATH ?? "/hub"}${callbackUrl}`);
     } catch {
       setError("Network error. Please try again.");
     } finally {

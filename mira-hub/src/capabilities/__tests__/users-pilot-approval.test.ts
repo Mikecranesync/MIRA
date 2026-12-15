@@ -100,7 +100,7 @@ describe("ensureInvitedUser — #4878 crew follow the organization", () => {
 
     const insert = queryMock.mock.calls.find((a) => /INSERT INTO hub_users/.test(String(a[0])));
     expect(String(insert?.[0])).toMatch(/'approved'/);
-    expect(insert?.[1]).toEqual(["new@example.com", "tenant-1", "technician"]);
+    expect(insert?.[1]).toEqual(["new@example.com", "tenant-1", "technician", null]);
     expect(admitPilotInviteMock).not.toHaveBeenCalled();
     expect(connectMock).not.toHaveBeenCalled();
   });

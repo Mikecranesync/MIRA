@@ -367,12 +367,9 @@ export async function ensureInvitedUser(input: {
   await ensureSchema();
   const email = input.email.trim().toLowerCase();
   const role = input.role.trim() || "technician";
-  await assertTeamInvitesAllowed(pool, input.tenantId);
-
-  // Flag off: the exact pre-#4878 code path — no transaction, no pilot_*
-  // query, zero overhead, and safe in any environment migration 107 hasn't
-  // reached yet.
+  // Flag off: keep the legacy non-transactional path and avoid pilot_* queries.
   if (!isPilotApprovalRequired()) {
+    const invitedPlan = await assertTeamInvitesAllowed(pool, input.tenantId);
     const existing = await findUserByEmail(email);
     if (existing) {
       if (existing.tenantId !== input.tenantId) {
@@ -385,17 +382,18 @@ export async function ensureInvitedUser(input: {
         `UPDATE hub_users
          SET role = $1,
              status = CASE WHEN status = 'admin' THEN status ELSE 'approved' END,
+             plan = CASE WHEN status = 'admin' THEN plan ELSE COALESCE($3, plan) END,
              updated_at = NOW()
          WHERE id = $2`,
-        [role, existing.id],
+        [role, existing.id, invitedPlan ?? null],
       );
       return { id: existing.id, tenantId: existing.tenantId, email: existing.email };
     }
     const { rows } = await pool.query(
-      `INSERT INTO hub_users (email, tenant_id, name, role, status)
-       VALUES ($1, $2, NULL, $3, 'approved')
+      `INSERT INTO hub_users (email, tenant_id, name, role, status, plan)
+       VALUES ($1, $2, NULL, $3, 'approved', $4)
        RETURNING id, email, tenant_id`,
-      [email, input.tenantId, role],
+      [email, input.tenantId, role, invitedPlan ?? null],
     );
     return {
       id: String(rows[0].id),
@@ -436,6 +434,7 @@ async function applyInviteOnClient(
   role: string,
   pilotMode: boolean,
 ): Promise<{ id: string; tenantId: string; email: string }> {
+  const invitedPlan = await assertTeamInvitesAllowed(client, tenantId);
   const admission = pilotMode ? await admitPilotInvite(client, tenantId, email) : null;
   const pilotActive = Boolean(admission?.isPilotTenant);
 
@@ -463,9 +462,10 @@ async function applyInviteOnClient(
         : `UPDATE hub_users
          SET role = $1,
              status = CASE WHEN status = 'admin' THEN status ELSE 'approved' END,
+             plan = CASE WHEN status = 'admin' THEN plan ELSE COALESCE($3, plan) END,
              updated_at = NOW()
          WHERE id = $2`,
-      pilotActive ? [role, existing.id, admission!.pilotExpiresAt] : [role, existing.id],
+      [role, existing.id, pilotActive ? admission!.pilotExpiresAt : invitedPlan ?? null],
     );
     return { id: String(existing.id), tenantId: String(existing.tenant_id), email: String(existing.email) };
   }
@@ -475,10 +475,10 @@ async function applyInviteOnClient(
       ? `INSERT INTO hub_users (email, tenant_id, name, role, status, trial_expires_at)
        VALUES ($1, $2, NULL, $3, 'trial', $4)
        RETURNING id, email, tenant_id`
-      : `INSERT INTO hub_users (email, tenant_id, name, role, status)
-       VALUES ($1, $2, NULL, $3, 'approved')
+      : `INSERT INTO hub_users (email, tenant_id, name, role, status, plan)
+       VALUES ($1, $2, NULL, $3, 'approved', $4)
        RETURNING id, email, tenant_id`,
-    pilotActive ? [email, tenantId, role, admission!.pilotExpiresAt] : [email, tenantId, role],
+    [email, tenantId, role, pilotActive ? admission!.pilotExpiresAt : invitedPlan ?? null],
   );
   if (pilotActive) {
     // Inlined (not the pool-based redeemPilotSeat helper): this MUST run
@@ -603,7 +603,6 @@ export async function redeemInviteToken(token: string): Promise<SessionSnapshot 
     }
     const tenantId = String(rows[0].tenant_id);
     const role = String(rows[0].role ?? "").trim() || "technician";
-    await assertTeamInvitesAllowed(client, tenantId);
     const account = await applyInviteOnClient(
       client,
       String(rows[0].email).trim().toLowerCase(),

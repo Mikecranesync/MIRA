@@ -70,6 +70,19 @@ describe("stripePortalModeAttestation", () => {
 });
 
 describe("Hub /api/billing/portal", () => {
+  it("returns account status for an expired verified session without contacting Stripe", async () => {
+    vi.mocked(sessionOr401).mockResolvedValue({ status: "expired", plan: "solo_tech" } as never);
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const res = await GET(new Request("https://app-staging.factorylm.com/api/billing/portal/?view=status"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "expired", plan: "solo_tech" });
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(sessionOr401).toHaveBeenCalledWith({ requireCurrentUser: true, allowExpired: true });
+    expect(queryMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("rejects unauthenticated callers with 401", async () => {
     vi.mocked(sessionOr401).mockResolvedValue(
       NextResponse.json({ error: "Unauthorized" }, { status: 401 }),

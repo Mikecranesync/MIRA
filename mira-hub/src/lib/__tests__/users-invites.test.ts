@@ -141,9 +141,9 @@ describe("ensureInvitedUser", () => {
     });
 
     const insert = callMatching(/INSERT INTO hub_users/);
-    expect(insert.sql).toMatch(/status\)/);
+    expect(insert.sql).toMatch(/status, plan\)/);
     expect(insert.sql).toMatch(/'approved'/);
-    expect(insert.params).toEqual(["new@example.com", "tenant-1", "technician"]);
+    expect(insert.params).toEqual(["new@example.com", "tenant-1", "technician", null]);
   });
 
   it("rejects an invite for an email that already belongs to another tenant", async () => {

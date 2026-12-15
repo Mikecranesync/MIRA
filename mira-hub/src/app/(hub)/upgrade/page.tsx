@@ -7,13 +7,15 @@
 //   - Plant Team:       $499/mo per plant (multi-seat crew + CMMS & shared history)
 //   - Connected Pilot:  $2,500+ (guided line rollout & read-only edge integration)
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Factory, Wrench, Users, FlaskConical, Check, LogOut } from "lucide-react";
 import { signOut } from "next-auth/react";
 import { API_BASE } from "@/lib/config";
 
 const PROD_MARKETING_ORIGIN = "https://factorylm.com";
 const STAGING_MARKETING_ORIGIN = "https://staging.factorylm.com";
+const BILLING_PORTAL_PATH = `${API_BASE}/api/billing/portal/`;
+type BillingAction = "checkout" | "portal" | "unavailable";
 
 const subscribeNoop = () => () => {};
 
@@ -32,6 +34,32 @@ function getClientMarketingOrigin(): string | null {
       return PROD_MARKETING_ORIGIN;
     default:
       return null;
+  }
+}
+
+async function readBillingAction(signal?: AbortSignal): Promise<BillingAction> {
+  try {
+    const response = await fetch(`${BILLING_PORTAL_PATH}?view=status`, {
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) return "unavailable";
+    const billing = await response.json() as { status?: unknown; plan?: unknown } | null;
+    if (!billing || (billing.plan !== null && typeof billing.plan !== "string")) return "unavailable";
+
+    const plan = billing.plan?.trim().toLowerCase();
+    const isPaid = plan === "solo_tech" || plan === "solo-tech" || plan === "plant_team" || plan === "plant-team";
+    if (billing.status === "approved" && isPaid) return "portal";
+
+    const isFree = plan === "technician_free" || plan === "free";
+    if (billing.status === "expired" ||
+        (billing.status === "approved" && isFree) ||
+        (billing.status === "trial" && (!plan || isFree))) return "checkout";
+    return "unavailable";
+  } catch {
+    return "unavailable";
   }
 }
 
@@ -107,15 +135,26 @@ export default function UpgradePage() {
     getClientMarketingOrigin,
     getServerMarketingOrigin,
   );
-  const [portalBusy, setPortalBusy] = useState(false);
+  const [billingAction, setBillingAction] = useState<BillingAction | "loading">("loading");
+  const [pendingAction, setPendingAction] = useState<"plan" | "portal" | null>(null);
   const [portalError, setPortalError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void readBillingAction(controller.signal).then((action) => {
+      if (!controller.signal.aborted) setBillingAction(action);
+    });
+    return () => controller.abort();
+  }, []);
+
   async function openBillingPortal() {
-    setPortalBusy(true);
+    setPendingAction("portal");
     setPortalError(null);
     try {
-      const res = await fetch(`${API_BASE}/api/billing/portal/`, {
+      const res = await fetch(BILLING_PORTAL_PATH, {
         method: "POST",
+        credentials: "same-origin",
+        redirect: "error",
         headers: { Accept: "application/json" },
       });
       const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
@@ -127,7 +166,24 @@ export default function UpgradePage() {
     } catch {
       setPortalError("Could not reach billing portal. Please try again.");
     } finally {
-      setPortalBusy(false);
+      setPendingAction(null);
+    }
+  }
+
+  async function selectPaidPlan(checkoutPath: string) {
+    setPendingAction("plan");
+    setPortalError(null);
+    // The account can become paid in another tab while this page stays open.
+    const action = await readBillingAction();
+    setBillingAction(action);
+    try {
+      if (action === "portal") {
+        await openBillingPortal();
+      } else if (action === "checkout" && origin) {
+        window.location.assign(new URL(checkoutPath, origin).href);
+      }
+    } finally {
+      setPendingAction(null);
     }
   }
 
@@ -153,6 +209,9 @@ export default function UpgradePage() {
         <div className="grid md:grid-cols-3 gap-6 mb-8">
           {PLANS.map(plan => {
             const Icon = plan.icon;
+            const actionClass = "w-full h-11 rounded-lg font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60 flex items-center justify-center";
+            const actionStyle = { background: `linear-gradient(135deg, ${plan.color}, ${plan.color === "#2563EB" ? "#0891B2" : "#2563EB"})` };
+            const actionId = `hub-upgrade-${plan.id}`;
             return (
               <div
                 key={plan.id}
@@ -190,31 +249,50 @@ export default function UpgradePage() {
                   ))}
                 </ul>
 
-                <a
-                  href={origin ? `${origin}${plan.path}` : undefined}
-                  aria-disabled={!origin}
-                  className="w-full h-11 rounded-lg font-semibold text-white transition-opacity hover:opacity-90 flex items-center justify-center"
-                  style={{ background: `linear-gradient(135deg, ${plan.color}, ${plan.color === "#2563EB" ? "#0891B2" : "#2563EB"})` }}
-                  data-cta={`hub-upgrade-${plan.id}`}
-                >
-                  {plan.cta} →
-                </a>
+                {plan.id === "connected-pilot" ? (
+                  <a
+                    href={origin ? `${origin}${plan.path}` : undefined}
+                    aria-disabled={!origin}
+                    className={actionClass}
+                    style={actionStyle}
+                    data-cta={actionId}
+                  >
+                    {plan.cta} →
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => selectPaidPlan(plan.path)}
+                    disabled={!origin || pendingAction !== null || billingAction === "loading" || billingAction === "unavailable"}
+                    className={actionClass}
+                    style={actionStyle}
+                    data-cta={actionId}
+                  >
+                    {billingAction === "portal" ? `${plan.name} in billing portal` : plan.cta} →
+                  </button>
+                )}
               </div>
             );
           })}
         </div>
 
         <div className="text-center">
+          {billingAction === "loading" && (
+            <p role="status" className="text-slate-400 text-sm mb-3">Checking your billing status…</p>
+          )}
+          {billingAction === "unavailable" && (
+            <p role="status" className="text-amber-400 text-sm mb-3">Billing status could not be verified. Refresh the page to try again.</p>
+          )}
           <p className="text-slate-500 text-sm mb-3">
             Already subscribed?{" "}
             <button
               type="button"
               onClick={openBillingPortal}
-              disabled={portalBusy}
+              disabled={pendingAction !== null}
               data-cta="hub-billing-portal"
               className="text-blue-400 hover:text-blue-300 font-medium underline disabled:opacity-60"
             >
-              {portalBusy ? "Opening billing portal…" : "Manage subscription & billing"}
+              {pendingAction === "portal" ? "Opening billing portal…" : "Manage subscription & billing"}
             </button>
             {" · "}
             <a href={origin ? `${origin}/pricing` : undefined} aria-disabled={!origin} className="text-blue-400 hover:text-blue-300">See full pricing</a>
