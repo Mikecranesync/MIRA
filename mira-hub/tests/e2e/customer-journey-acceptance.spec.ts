@@ -290,11 +290,36 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     page.on("pageerror", (e) => pageErrors.push(e.message));
 
     // 2) Staging aliases MUST remain on staging origin (never 301 to production)
-    for (const [aliasPath, canonicalPath] of [["/api/health/", "/api/health"], ["/fault-sheet/", "/fault-sheet"], ["/buy", "/pricing"]]) {
+    for (const [aliasPath, canonicalPath, expectedStatus] of [
+      ["/api/health/", "/api/health", 200],
+      ["/fault-sheet/", "/fault-sheet", 200],
+      ["/buy", "/pricing", 200],
+      ["/start/", "/start", 200],
+      ["/m/", "/m", 404], // A machine tag is required on this route.
+    ] as const) {
       const redirect = await request.get(`${cfg.webUrl}${aliasPath}`, NO_REDIRECTS);
       const target = resolveStagingAlias(cfg.webUrl, aliasPath, canonicalPath, redirect.status(), redirect.headers().location);
       const terminal = await request.get(target.href, NO_REDIRECTS);
-      expect(terminal.status(), `${aliasPath} must resolve to a working staging endpoint`).toBe(200);
+      expect(terminal.status(), `${aliasPath} must reach the expected staging response`).toBe(expectedStatus);
+    }
+    for (const route of ["/login", "/signup"]) {
+      for (const entry of [route, `${route}/`]) {
+        let current = new URL(entry, cfg.webUrl);
+        const hubTargets = new Set([new URL(route, cfg.hubUrl).href, new URL(`${route}/`, cfg.hubUrl).href]);
+        const remaining = new Set([new URL(route, cfg.webUrl).href, ...hubTargets]);
+        remaining.delete(current.href);
+        let response = await request.get(current.href, NO_REDIRECTS);
+        while ([301, 302, 303, 307, 308].includes(response.status())) {
+          const location = response.headers().location;
+          expect(location, `${entry} redirect must have a location`).toBeTruthy();
+          const next = new URL(location, current);
+          expect(remaining.delete(next.href), `${entry} must use a known staging hop without looping`).toBe(true);
+          current = next;
+          response = await request.get(current.href, NO_REDIRECTS);
+        }
+        expect(hubTargets.has(current.href), `${entry} must end on staging Hub`).toBe(true);
+        expect(response.status(), `${entry} must render the staged authentication page`).toBe(200);
+      }
     }
 
     // 3) Public discovery: /, /mira, /pricing
