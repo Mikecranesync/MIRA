@@ -217,6 +217,8 @@ describe("paid-before-signup checkout completion routing", () => {
     const nextCaseIdx = serverSrc.indexOf('case "customer.subscription.deleted":', invoiceIdx);
     const invoiceSlice = serverSrc.slice(invoiceIdx, nextCaseIdx);
     expect(invoiceSlice).toContain("isBoundPartnerApiSubscription(invoiceSubId)");
-    expect(invoiceSlice).toContain('invoiceProduct === "drive-commander-pro"');
+    const exactHubBinding = invoiceSlice.indexOf("hubTenantMatchesSubscription(tenant, invoiceSubId, signal.customerId)");
+    expect(exactHubBinding).toBeGreaterThan(0);
+    expect(invoiceSlice.indexOf("currentBillingSubscription(invoiceSubId, signal.customerId)")).toBeGreaterThan(exactHubBinding);
   });
 });
