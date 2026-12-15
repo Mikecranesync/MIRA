@@ -1,0 +1,16 @@
+[
+  {
+    "vp": "desktop",
+    "magicConfirm": "FactoryLM Sign in to your maintenance workspace Faults, work orders, assets, manuals, and shift handoffs — grounded in your factory namespace. Continue with Google or Check your inbox If an account exists for synthetic-nonexistent-qa-20261215@example.invalid, a sign-in link is on its way. Send again",
+    "pwdText": "FactoryLM Sign in to your maintenance workspace Faults, work orders, assets, manuals, and shift handoffs — grounded in your factory namespace. Continue with Google or Email magic link Send link or Sign in with password Email Password Sign in Email or password is incorrect. Don't have an account? Create account",
+    "signupBtnDisabledWithoutCheckbox": true,
+    "signupText": "FactoryLM Start your free MIRA workspace Free for technicians. One personal workspace for you, with no trial deadline or credit card. Work email I agree to the FactoryLM Terms of Service and free-access policy and Privacy Policy. Email me a setup link Planning for a crew? Apply for a plant pilot. Personal workspaces do not include team invitations."
+  },
+  {
+    "vp": "mobile",
+    "magicConfirm": "FactoryLM Sign in to your maintenance workspace Faults, work orders, assets, manuals, and shift handoffs — grounded in your factory namespace. Continue with Google or Check your inbox If an account exists for synthetic-nonexistent-qa-20261215@example.invalid, a sign-in link is on its way. Send again",
+    "pwdText": "FactoryLM Sign in to your maintenance workspace Faults, work orders, assets, manuals, and shift handoffs — grounded in your factory namespace. Continue with Google or Email magic link Send link or Sign in with password Email Password Sign in Email or password is incorrect. Don't have an account? Create account",
+    "signupBtnDisabledWithoutCheckbox": true,
+    "signupText": "FactoryLM Start your free MIRA workspace Free for technicians. One personal workspace for you, with no trial deadline or credit card. Work email I agree to the FactoryLM Terms of Service and free-access policy and Privacy Policy. Email me a setup link Planning for a crew? Apply for a plant pilot. Personal workspaces do not include team invitations."
+  }
+]
