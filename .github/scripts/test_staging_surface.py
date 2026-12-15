@@ -387,6 +387,31 @@ class SurfaceTest(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             gate.deployment("11", "1" if mutation == "attempt" else "2")
 
+    def test_browser_preflight_blocks_an_older_spec_or_different_configuration(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td)
+            for name in (gate.SPEC, gate.CONFIG):
+                path = source / "mira-hub" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((gate.TRUSTED_HUB / name).read_bytes())
+            gate.verify_browser_sources(source)
+            for name in (gate.SPEC, gate.CONFIG):
+                path = source / "mira-hub" / name
+                trusted = gate.TRUSTED_HUB / name
+                with self.subTest(name=name):
+                    path.write_bytes(trusted.read_bytes() + b"// previous revision")
+                    with self.assertRaisesRegex(ValueError, "differs"):
+                        gate.verify_browser_sources(source)
+                    path.unlink()
+                    with self.assertRaisesRegex(ValueError, "missing"):
+                        gate.verify_browser_sources(source)
+                    path.symlink_to(trusted)
+                    with self.assertRaisesRegex(ValueError, "invalid"):
+                        gate.verify_browser_sources(source)
+                    path.unlink()
+                    path.write_bytes(trusted.read_bytes())
+            gate.verify_browser_sources(source)
+
     def test_full_offline_receipt_is_bounded_by_checkout_and_both_observations(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -409,13 +434,12 @@ class SurfaceTest(unittest.TestCase):
                 ).strip()
 
             git("init", "-q")
-            for f in (
-                "mira-mobile/native.test.mjs",
-                "mira-hub/" + gate.SPEC,
-                "mira-hub/playwright.vv-acceptance.config.ts",
-            ):
-                (source / f).parent.mkdir(parents=True, exist_ok=True)
-                (source / f).write_text("// offline fixture only")
+            (source / "mira-mobile").mkdir()
+            (source / "mira-mobile/native.test.mjs").write_text("// offline fixture only")
+            for name in (gate.SPEC, gate.CONFIG):
+                path = source / "mira-hub" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes((gate.TRUSTED_HUB / name).read_bytes())
             git("add", ".")
             git(
                 "-c",

@@ -33,6 +33,8 @@ CASES = {
 }
 SHA = re.compile("[0-9a-f]{40}")
 SPEC = "tests/e2e/vv-surface-acceptance.spec.ts"
+CONFIG = "playwright.vv-acceptance.config.ts"
+TRUSTED_HUB = Path(__file__).resolve().parents[2] / "mira-hub"
 
 
 def require(condition, message):
@@ -337,7 +339,25 @@ def check_mobile(report, files, start, end, discovered):
     return count
 
 
+def verify_browser_sources(source):
+    """An older spec can have identical case names and lack the staging origin guard."""
+    hub = source / "mira-hub"
+    for name in (SPEC, CONFIG):
+        files = (hub / name, TRUSTED_HUB / name)
+        for path in files:
+            require(
+                path.is_file() and not path.is_symlink() and path.stat().st_size > 0,
+                "missing or invalid browser source: " + name,
+            )
+        require(
+            files[0].read_bytes() == files[1].read_bytes(),
+            "browser source differs from trusted workflow revision: " + name,
+        )
+
+
 def verify_reports(folder, source, start, end):
+    verify_browser_sources(source)
+
     def git(*args):
         return subprocess.check_output(["git", "-C", source, *args], text=True).strip()
 
@@ -365,9 +385,7 @@ def verify_reports(folder, source, start, end):
         )
         results[name] = {"passed": n, "skipped": 0, "sha256": digest(raw)}
     results["browser"]["spec_sha256"] = digest((source / "mira-hub" / SPEC).read_bytes())
-    results["browser"]["config_sha256"] = digest(
-        (source / "mira-hub/playwright.vv-acceptance.config.ts").read_bytes()
-    )
+    results["browser"]["config_sha256"] = digest((source / "mira-hub" / CONFIG).read_bytes())
     results["mobile"]["inventory_sha256"] = digest(manifest)
     results["mobile"]["files"] = len(files)
     return results
@@ -440,10 +458,14 @@ def run(action, folder, source, evidence=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("begin", "finish", "discovery"))
+    parser.add_argument("action", choices=("begin", "finish", "discovery", "preflight"))
     parser.add_argument("folder", type=Path)
     parser.add_argument("--source", type=Path, default=Path.cwd())
     args = parser.parse_args()
+    if args.action == "preflight":
+        verify_browser_sources(args.folder)
+        print("Browser spec and configuration match the trusted workflow revision.")
+        sys.exit(0)
     if args.action == "discovery":
         cases = browser_cases(json.loads(args.folder.read_bytes()))
         print(f"Discovered {len(cases)} browser cases. No acceptance tests executed.")

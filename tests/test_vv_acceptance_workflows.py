@@ -37,6 +37,19 @@ def test_staging_vv_acceptance_triggers_on_staging_deploy_and_pins_actions():
             assert re.search(r"@[a-f0-9]{40}$", step["uses"])
         assert not step.get("continue-on-error")
     by_id = {s.get("id"): s for s in steps if s.get("id")}
+    inputs = next(step["with"] for step in steps if step.get("with", {}).get("path") == "verifier")
+    assert inputs["ref"] == "${{ github.sha }}"
+    assert "mira-hub/playwright.vv-acceptance.config.ts" in inputs["sparse-checkout"]
+    assert "mira-hub/tests/e2e/vv-surface-acceptance.spec.ts" in inputs["sparse-checkout"]
+    checkout = next(s for s in steps if s.get("with", {}).get("path") == "candidate")
+    preflight = by_id["browser_preflight"]
+    assert (
+        preflight["run"]
+        == "python3 verifier/.github/scripts/staging_surface.py preflight candidate"
+    )
+    assert steps.index(checkout) < steps.index(preflight) < steps.index(by_id["mobile_unit"])
+    assert steps.index(preflight) < steps.index(by_id["surface"])
+    assert "if" not in preflight
     assert "--retries=0" in by_id["surface"]["run"]
     assert "PLAYWRIGHT_JSON_OUTPUT_FILE" in by_id["surface"]["env"]
     assert "mobile-collected.json" in by_id["mobile_unit"]["run"]

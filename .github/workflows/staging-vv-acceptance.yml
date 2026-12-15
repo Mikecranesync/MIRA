@@ -88,6 +88,8 @@ jobs:
           sparse-checkout: |
             .github/scripts
             tools/staging_receipt.py
+            mira-hub/playwright.vv-acceptance.config.ts
+            mira-hub/tests/e2e/vv-surface-acceptance.spec.ts
           sparse-checkout-cone-mode: false
 
       - name: Bind the expected SHA and both staging services to the successful deploy
@@ -113,6 +115,10 @@ jobs:
           ref: ${{ steps.deployed.outputs.sha }}
           path: candidate
           persist-credentials: false
+
+      - name: Check the deployed browser sources before executing candidate tests
+        id: browser_preflight
+        run: python3 verifier/.github/scripts/staging_surface.py preflight candidate
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -143,7 +149,7 @@ jobs:
         env:
           EXPECT_GIT_SHA: ${{ steps.deployed.outputs.sha }}
           PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ env.EVIDENCE }}/browser.json
-        run: node_modules/.bin/playwright test --config playwright.vv-acceptance.config.ts --retries=0 --reporter=list,json
+        run: node_modules/.bin/playwright test --config playwright.vv-acceptance.config.ts --retries=0 --reporter=list,json 'tests/e2e/vv-surface-acceptance\.spec\.ts$'
 
       - name: Verify both identities again and check every result
         if: always() && steps.deployed.outputs.sha != ''
