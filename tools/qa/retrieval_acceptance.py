@@ -95,12 +95,17 @@ class _NoRedirect(urlreq.HTTPRedirectHandler):
         return None
 
 
+def direct_http_opener() -> urlreq.OpenerDirector:
+    """Use canonical routes without forwarding cookies or bodies on redirects."""
+    return urlreq.build_opener(_NoRedirect())
+
+
 class Hub:
     def __init__(self, base: str, cookie: str, timeout: int = 180):
         self.base = base.rstrip("/")
         self.cookie = cookie
         self.timeout = timeout
-        self.opener = urlreq.build_opener(_NoRedirect())
+        self.opener = direct_http_opener()
 
     def _req(
         self,

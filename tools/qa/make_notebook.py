@@ -9,7 +9,13 @@ import os
 import sys
 import urllib.request
 
-base = os.environ.get("ACCEPT_BASE", "https://app-staging.factorylm.com")
+if __package__:
+    from .retrieval_acceptance import direct_http_opener
+else:
+    from retrieval_acceptance import direct_http_opener
+
+
+base = os.environ.get("ACCEPT_BASE", "https://app-staging.factorylm.com").rstrip("/")
 cookie = os.environ.get("ACCEPT_COOKIE") or os.environ.get("BETA_GATE_COOKIE") or ""
 if "app.factorylm.com" in base:
     print("refusing production", file=sys.stderr)
@@ -24,6 +30,6 @@ req = urllib.request.Request(
     method="POST",
     headers={"Content-Type": "application/json", "Cookie": cookie},
 )
-with urllib.request.urlopen(req, timeout=60) as r:
+with direct_http_opener().open(req, timeout=60) as r:
     d = json.loads(r.read())
 print(f"notebook={(d.get('notebook') or d)['id']}")

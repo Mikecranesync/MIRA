@@ -45,6 +45,11 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+if __package__:
+    from .retrieval_acceptance import direct_http_opener
+else:
+    from retrieval_acceptance import direct_http_opener
+
 PROD_HOSTS = ("app.factorylm.com", "factorylm.com")
 
 
@@ -87,6 +92,7 @@ class Harness:
         self.cookie = cookie
         self.notebook = notebook
         self.ledger: list[Attempt] = []
+        self.opener = direct_http_opener()
 
     # ---- the local ledger -------------------------------------------------
     def register(self, scenario: str, expectation: str) -> Attempt:
@@ -114,7 +120,7 @@ class Harness:
         req = urllib.request.Request(self.base + path, data=body, method="POST", headers=h)
         attempt.sent_at = time.time()
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with self.opener.open(req, timeout=120) as r:
                 attempt.http_status = r.status
                 attempt.trace_id = r.headers.get("x-mira-trace-id")
                 raw = r.read(read_bytes) if read_bytes else r.read()
@@ -127,6 +133,8 @@ class Harness:
         except urllib.error.HTTPError as e:
             attempt.http_status = e.code
             attempt.trace_id = e.headers.get("x-mira-trace-id")
+            if 300 <= e.code < 400:
+                raise
             return e.read()
         except Exception as e:  # noqa: BLE001 — a transport failure is DATA here
             # This is the case a reconstructed count cannot distinguish: the
@@ -174,7 +182,7 @@ class Harness:
                 f"{self.base}/api/equipment-notebooks/{self.notebook}/turns/diagnostics/?limit=25",
                 headers={"Cookie": self.cookie},
             )
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with self.opener.open(req, timeout=60) as r:
                 rows = json.loads(r.read()).get("turns", [])
             hit = next((t for t in rows if t.get("traceId") == trace_id), None)
             if not hit:
@@ -183,9 +191,11 @@ class Harness:
                 f"{self.base}/api/equipment-notebooks/{self.notebook}/turns/{hit['turnId']}/diagnostics/",
                 headers={"Cookie": self.cookie},
             )
-            with urllib.request.urlopen(req2, timeout=60) as r:
+            with self.opener.open(req2, timeout=60) as r:
                 return json.loads(r.read())
-        except Exception:  # noqa: BLE001 — a read failure is "unknown", not "absent"
+        except Exception as e:  # noqa: BLE001 — a read failure is "unknown", not "absent"
+            if isinstance(e, urllib.error.HTTPError) and 300 <= e.code < 400:
+                raise
             return None
 
     def reconcile(self) -> None:
@@ -206,9 +216,11 @@ class Harness:
                 f"{self.base}/api/observability/coverage/?window_min=60&attempts=100",
                 headers={"Cookie": self.cookie},
             )
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with self.opener.open(req, timeout=60) as r:
                 rows = json.loads(r.read()).get("attempts") or []
         except Exception as e:  # noqa: BLE001
+            if isinstance(e, urllib.error.HTTPError) and 300 <= e.code < 400:
+                raise
             print(f"  (per-attempt lookup unavailable: {e}); states stay unknown")
             rows = []
         by_crid = {r.get("client_request_id"): r for r in rows if r.get("client_request_id")}
@@ -240,7 +252,7 @@ class Harness:
             f"{self.base}/api/observability/coverage/?window_min={window_min}&stale_min=5",
             headers={"Cookie": self.cookie},
         )
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with self.opener.open(req, timeout=60) as r:
             return json.loads(r.read())
 
 
