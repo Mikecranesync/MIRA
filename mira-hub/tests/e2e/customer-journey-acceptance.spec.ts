@@ -22,7 +22,6 @@ import type { EvidenceCitation } from "../../src/lib/notebook-chat-types";
 import {
   ALLOWED_STAGING_HUB_ORIGINS,
   ALLOWED_STAGING_WEB_ORIGINS,
-  assertDeployedIdentity,
   assertIngestionAndCitationGrounding,
   assertLogoutAndWorkRecovery,
   assertNoSecretsInArtifact,
@@ -38,6 +37,9 @@ import {
   type PlanEntitlementSnapshot,
 } from "./customer-journey-guards";
 import { journeyChromiumArgs, startJourneyEgress, type JourneyEgress } from "./customer-journey-egress";
+import {
+  DEPLOYMENT_END, DEPLOYMENT_START, JOURNEY_CASES, loadStagingJourneyDeployment, observeJourneyDeployment,
+} from "./customer-journey-deployment";
 
 const test = base.extend<object, { journeyEgress: JourneyEgress }>({
   journeyEgress: [async ({}, provide) => {
@@ -105,14 +107,20 @@ async function assertNoOverflow(page: Page): Promise<void> {
   ).toBeLessThanOrEqual(layout.innerWidth + 2);
 }
 
-async function requireDeployedIdentity(request: APIRequestContext): Promise<void> {
+async function requireDeployedIdentity(request: APIRequestContext) {
   const cfg = requireMandatoryJourneyConfig();
-  const web = await request.get(`${cfg.webUrl}/api/health`, NO_REDIRECTS);
-  const hub = await request.get(`${cfg.hubUrl}/api/health/`, NO_REDIRECTS);
+  if (!cfg.proofDir || !process.env.PROOF_JSON_OUT?.trim()) {
+    throw new Error("An output directory and run receipt are required. Use run-customer-journey.sh.");
+  }
+  const deploy = loadStagingJourneyDeployment(cfg);
+  const options = { ...NO_REDIRECTS, headers: { "cache-control": "no-cache" } };
+  const [web, hub] = await Promise.all([
+    request.get(cfg.webUrl + "/api/health", options),
+    request.get(cfg.hubUrl + "/api/health/", options),
+  ]);
   expect(web.status(), "Web version endpoint").toBe(200);
   expect(hub.status(), "Hub version endpoint").toBe(200);
-  assertDeployedIdentity(await web.json() as HealthIdentity, await hub.json() as HealthIdentity,
-    cfg.expectWebGitSha, cfg.expectHubGitSha);
+  return observeJourneyDeployment(deploy, await web.json() as HealthIdentity, await hub.json() as HealthIdentity);
 }
 
 /**
@@ -378,10 +386,19 @@ async function readOpenedCitation(
 }
 
 test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, staging-only)", () => {
-  test.beforeEach(({ request }) => requireDeployedIdentity(request));
-  test.afterEach(({ request }) => requireDeployedIdentity(request));
+  test.beforeEach(async ({ request }, testInfo) => {
+    const start = await requireDeployedIdentity(request);
+    testInfo.annotations.push({ type: DEPLOYMENT_START, description: JSON.stringify(start) });
+  });
+  test.afterEach(async ({ request }, testInfo) => {
+    const start = testInfo.annotations.find((entry) => entry.type === DEPLOYMENT_START)?.description;
+    if (!start) return;
+    const end = JSON.stringify(await requireDeployedIdentity(request));
+    testInfo.annotations.push({ type: DEPLOYMENT_END, description: end });
+    expect(end, "staging deployment identity stayed unchanged throughout the case").toBe(start);
+  });
 
-  test("mandatory Web & Hub deployed revisions, strict staging isolation, discovery & self-serve checkout readiness", async ({
+  test(JOURNEY_CASES.discovery, async ({
     page,
     request,
   }, testInfo) => {
@@ -458,7 +475,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     expect(pageErrors).toEqual([]);
   });
 
-  test("genuine Google OAuth authentication reaches staging workspace without redirect_uri_mismatch", async ({
+  test(JOURNEY_CASES.oauth, async ({
     browser,
   }, testInfo) => {
     const cfg = requireMandatoryJourneyConfig();
@@ -503,7 +520,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     }
   });
 
-  test("complete fresh customer journey: signup, email verification, magic-link single-use, wizard, PDF+photo ingestion, cited troubleshooting, Stripe sandbox lifecycle, logout & saved-work recovery", async ({
+  test(JOURNEY_CASES.customer, async ({
     page,
     request,
     browser,
