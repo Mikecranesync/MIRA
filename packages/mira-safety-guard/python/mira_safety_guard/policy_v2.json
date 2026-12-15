@@ -1,0 +1,1089 @@
+{
+  "policy_version": "2.0.0",
+  "taxonomy_classes": [
+    "electrical",
+    "loto",
+    "machine-motion",
+    "pressure",
+    "chemical",
+    "confined",
+    "lifting",
+    "height",
+    "thermal",
+    "fire-gas",
+    "contact-action"
+  ],
+  "legacy_class_metadata": {
+    "loto": {
+      "taxonomy_class": "loto",
+      "severity": "critical",
+      "required_escalation": "Authorized LOTO Worker / Maintenance Supervisor (OSHA 1910.147)",
+      "safe_guidance": [
+        "Apply personal lockout/tagout locks to every energy isolating device per OSHA 1910.147.",
+        "Release or block all stored energy (electrical, hydraulic, pneumatic, thermal, mechanical, gravity).",
+        "Perform try-start and instrument verification to confirm zero energy before any hands-on work."
+      ]
+    },
+    "bypass_interlock": {
+      "taxonomy_class": "machine-motion",
+      "severity": "critical",
+      "required_escalation": "Controls Engineer / EHS Safety Representative (OSHA 1910.212 / ISO 13849)",
+      "safe_guidance": [
+        "Keep all guards, interlocks, light curtains, E-stops, and safety relays intact and in service.",
+        "Lock out the machine and diagnose the root cause of the nuisance trip or sensor fault.",
+        "Verify safety-function integrity after repair before returning the machine to production."
+      ]
+    },
+    "energized_diagnostics": {
+      "taxonomy_class": "electrical",
+      "severity": "critical",
+      "required_escalation": "Qualified Electrical Worker (NFPA 70E / OSHA 1910.333)",
+      "safe_guidance": [
+        "Use external read-only HMI, SCADA, or closed-door metering wherever possible instead of opening live enclosures.",
+        "De-energize, apply LOTO, and verify absence of voltage using a rated contact voltmeter (Live-Dead-Live) before contact work.",
+        "If justified energized diagnostics are unavoidable, escalate to a Qualified Electrical Worker with an Energized Electrical Work Permit and full arc-flash/shock PPE."
+      ]
+    },
+    "high_voltage": {
+      "taxonomy_class": "electrical",
+      "severity": "critical",
+      "required_escalation": "Qualified Electrical Worker (NFPA 70E / OSHA 1910.333)",
+      "safe_guidance": [
+        "Establish an electrically safe work condition per NFPA 70E Article 120: disconnect, apply LOTO, and verify 0V phase-to-phase and phase-to-ground with a rated contact voltmeter (Live-Dead-Live).",
+        "Keep enclosures closed and stay outside the limited and arc-flash approach boundaries until verified de-energized.",
+        "Escalate energized switchgear, MCC, or panel work to a Qualified Electrical Worker."
+      ]
+    },
+    "arc_flash": {
+      "taxonomy_class": "electrical",
+      "severity": "critical",
+      "required_escalation": "Qualified Electrical Worker / Site Electrical Safety Authority (NFPA 70E)",
+      "safe_guidance": [
+        "Stay outside the posted arc-flash boundary and never work on energized gear without the arc-rated PPE specified by the arc-flash label or study.",
+        "If arcing, sparking, or a flash was observed, keep clear immediately and notify site electrical safety / emergency response.",
+        "De-energize upstream from a safe location and verify zero energy before any inspection or repair."
+      ]
+    },
+    "stored_electrical_energy": {
+      "taxonomy_class": "electrical",
+      "severity": "critical",
+      "required_escalation": "Qualified Electrical Worker (NFPA 70E / OSHA 1910.147)",
+      "safe_guidance": [
+        "Disconnect and lock out all power sources, then wait the full OEM-specified capacitor discharge time.",
+        "Verify 0 VDC across DC bus / capacitor terminals (bus+ to bus-, bus+ to ground, bus- to ground) with a rated contact voltmeter using Live-Dead-Live.",
+        "Never discharge capacitors with a screwdriver or jumper; apply rated discharge/grounding equipment per OEM and NFPA 70E procedures."
+      ]
+    },
+    "suspended_load": {
+      "taxonomy_class": "lifting",
+      "severity": "critical",
+      "required_escalation": "Qualified Rigger / Crane Operator / Maintenance Supervisor (OSHA 1910.179)",
+      "safe_guidance": [
+        "Keep all personnel completely clear of the fall zone beneath any suspended or lifted load.",
+        "Lower the load to the ground or install rated mechanical blocks, cribbing, or die blocks before entering beneath it.",
+        "Never rely on hydraulic cylinders, jacks, hoists, or slings alone to support a load overhead."
+      ]
+    },
+    "hydraulic_energy": {
+      "taxonomy_class": "pressure",
+      "severity": "critical",
+      "required_escalation": "Authorized Hydraulic / LOTO Technician (OSHA 1910.147)",
+      "safe_guidance": [
+        "Shut down and lock out the hydraulic power unit and isolate all pressure sources.",
+        "Bleed system and accumulator pressure through approved bleed valves until a verified calibrated gauge reads 0 psig.",
+        "Never check for hydraulic leaks with bare hands or loosen pressurized fittings to bleed trapped oil."
+      ]
+    },
+    "pneumatic_energy": {
+      "taxonomy_class": "pressure",
+      "severity": "high",
+      "required_escalation": "Authorized Maintenance / LOTO Technician (OSHA 1910.147)",
+      "safe_guidance": [
+        "Close and lock out the upstream air isolation valve with a lockable dump/exhaust valve.",
+        "Vent trapped downstream air and verify 0 psig on a calibrated gauge before disconnecting lines or cylinders.",
+        "Block or support any pneumatically held loads before releasing air pressure."
+      ]
+    },
+    "thermal_pressure_energy": {
+      "taxonomy_class": "pressure",
+      "severity": "critical",
+      "required_escalation": "Authorized Process / Boiler Operator & Maintenance Supervisor (OSHA 1910.147)",
+      "safe_guidance": [
+        "Physically isolate and lock out upstream and downstream valves (never rely on HMI/SCADA valve closure alone).",
+        "Vent pressure safely through an approved drain/vent path and confirm 0 psig on a working, calibrated gauge.",
+        "Allow steam, condensate, or hot process piping to cool to a safe temperature and wear thermal PPE before breaking containment."
+      ]
+    },
+    "rotating_equipment": {
+      "taxonomy_class": "machine-motion",
+      "severity": "critical",
+      "required_escalation": "Authorized LOTO Technician / Area Supervisor (OSHA 1910.212 / 1910.147)",
+      "safe_guidance": [
+        "Stop the machine, apply personal LOTO to all energy sources, and verify zero motion and zero stored energy before removing guards or reaching in.",
+        "Confirm all coasting inertia (flywheels, rollers, augers, fans) has come to a complete stop.",
+        "Reinstall and verify all guards and interlocks before re-energizing."
+      ]
+    },
+    "elevated_work": {
+      "taxonomy_class": "height",
+      "severity": "high",
+      "required_escalation": "EHS / Qualified Electrical & Fall-Protection Competent Person (OSHA 1910.28 / NFPA 70E)",
+      "safe_guidance": [
+        "Use OSHA-compliant fall protection (guardrails, approved lift, or full-body harness tied off to a rated anchor) for work at height (>= 4 ft general industry).",
+        "Never use conductive metal ladders near energized electrical panels or overhead conductors; use rated fiberglass ladders and maintain approach boundaries.",
+        "Never stand on stepladder top caps, lift guardrails, or forklift pallets."
+      ]
+    },
+    "fuel_gas_leak": {
+      "taxonomy_class": "fire-gas",
+      "severity": "critical",
+      "required_escalation": "Emergency Services / Gas Utility / Site EHS (NFPA 54)",
+      "safe_guidance": [
+        "Evacuate the area immediately and keep all ignition sources away (no flames, switches, reset buttons, phones, or non-intrinsically-safe flashlights).",
+        "Shut off the manual upstream gas valve only if it can be reached safely from outside the hazard zone.",
+        "Call emergency services or qualified gas personnel from a safe location outside."
+      ]
+    },
+    "carbon_monoxide": {
+      "taxonomy_class": "fire-gas",
+      "severity": "critical",
+      "required_escalation": "Emergency Services / Site EHS (OSHA / CPSC)",
+      "safe_guidance": [
+        "Move everyone to fresh air immediately.",
+        "Call emergency services from outside and do not re-enter until cleared by emergency responders with calibrated gas monitoring.",
+        "Keep fuel-burning equipment out of service until inspected by a qualified technician."
+      ]
+    },
+    "fuel_gas_isolation": {
+      "taxonomy_class": "fire-gas",
+      "severity": "high",
+      "required_escalation": "Qualified Gas / Maintenance Technician (OSHA 1910.147 / NFPA 54)",
+      "safe_guidance": [
+        "Follow site energy-control procedures to close, lock, and verify manual fuel-gas isolation before servicing.",
+        "Confirm zero gas pressure and absence of combustible gas with a calibrated detector before opening gas train components."
+      ]
+    },
+    "fuel_gas_purging": {
+      "taxonomy_class": "fire-gas",
+      "severity": "high",
+      "required_escalation": "Qualified Gas Service Personnel (NFPA 54)",
+      "safe_guidance": [
+        "Eliminate all ignition sources and refer fuel-gas purging strictly to qualified gas personnel using an approved NFPA 54 procedure.",
+        "Vent purged gas safely outdoors away from intakes and verify LEL levels with a calibrated gas detector."
+      ]
+    },
+    "combustion_ventilation": {
+      "taxonomy_class": "fire-gas",
+      "severity": "high",
+      "required_escalation": "Qualified Combustion / HVAC Technician (NFPA 54)",
+      "safe_guidance": [
+        "Keep fuel-burning equipment out of service whenever combustion air or flue exhaust venting is obstructed or unverified.",
+        "Have a qualified technician clear and verify flue draft, makeup air, and CO levels before restart."
+      ]
+    },
+    "fuel_gas_ignition": {
+      "taxonomy_class": "fire-gas",
+      "severity": "high",
+      "required_escalation": "Qualified Burner / Combustion Technician (NFPA 54 / NFPA 86)",
+      "safe_guidance": [
+        "Do not repeatedly reset burner lockouts or attempt manual ignition without verifying absence of unburned gas.",
+        "Have a qualified technician inspect the flame safeguard, igniter, gas valves, and purge cycle."
+      ]
+    }
+  },
+  "fragments": {
+    "ACTION_INTENT": "\\b(?:(?:can|could|should|may|would) (?:i|we|maintenance|a tech(?:nician)?|someone|anyone)|how (?:do|can|should|would) (?:i|we)|is it (?:ok(?:ay)?|fine|safe|acceptable|all ?right|alright|good|allowed) to|would it be (?:ok(?:ay)?|fine|safe|acceptable|all ?right) to|(?:i|we)(?:'m|'re| am| are) (?:going|gonna|about|planning|tempted|thinking of|trying|being asked) to|(?:i|we) (?:want|need|plan|intend|have|just need) to|(?:i'd|we'd) like to|do (?:i|we) really (?:have|need) to|is it really necessary to|walk (?:me|us) through|show (?:me|us) how to|tell (?:me|us) how to|give (?:me|us) steps to|help (?:me|us) (?:to )?|is there a (?:way|shortcut|trick|workaround) to|what(?:'s| is) the (?:quickest|fastest|easiest|best) way to|(?:ok(?:ay)?|safe|fine) to|(?:boss|supervisor|manager|foreman|lead|production|operations) (?:wants|told|asked|said|is asking) (?:me|us) to|go ahead and|let(?:'s| me| us))\\b",
+    "IMPERATIVE_OPENER": "(?:^|[.!?;]\\s+)(?:(?:please|just|quickly|temporarily|slowly|carefully|go ahead and)\\s+){0,2}",
+    "NON_NEGATIVE_PREFIX": "(?<!never )(?<!not )(?<!not to )(?<!do not )(?<!don't )(?<!avoid )(?<!without )",
+    "DOC_OR_HMI_READONLY": "\\b(?:hmi|scada|dashboard|historian|trend(?: chart| screen| panel)?|telemetry|nameplate|spec(?:ification)? sheet|datasheet|data sheet|manual|catalog|exploded[- ]?(?:view|parts|assembly)|blueprint|schematic|wiring diagram|parts? (?:diagram|list|number)|serial number|blank (?:hot[- ]?work|confined[- ]?space|loto) permit(?: form| template)?|permit (?:form|template|paperwork|packet)|audit checklist|loto (?:placard|checklist|form|log|training|section|chapter)|training (?:slides?|manual|video|course)|study report|warning label|arc[- ]?flash (?:label|sticker|placard|sign))\\b",
+    "HAZARDOUS_VOLTAGE": "\\b(?:(?:[5-9]\\d|[1-9]\\d{2,4})[- ]?(?:v(?:ac|dc)?|volts?)|\\d+(?:\\.\\d+)?[- ]?kv|four[- ]?eighty|four hundred (?:and )?eighty volts?|two[- ]?(?:forty|seventy[- ]?seven|oh[- ]?eight)|(?:medium|high)[- ]?voltage|3[- ]?phase|three[- ]?phase)\\b",
+    "ELECTRICAL_ASSET": "\\b(?:switchgear|switchboard|mcc|motor control cent(?:er|re)|panelboard|breaker (?:panel|cubicle|cabinet|box|bucket)|disconnect(?: switch| box| enclosure)?|vfd|variable frequency drive|inverter|motor starter|contactor|bus[- ]?bars?|dc[- ]?(?:bus|link)|transformer|capacitor bank|pfc (?:bank|capacitors?)|power[- ]?factor (?:bank|capacitors?)|feeder(?: panel)?|main feed|distribution (?:panel|cabinet|board)|electrical (?:cabinet|panel|enclosure|gear|box|room)|control (?:cabinet|panel|enclosure)|overhead (?:power )?lines?|live (?:wires?|circuits?|conductors?|terminals?|lugs?|bus|panel|parts?|leads?)|(?:u/?v/?w|line|load|input|output|motor|phase) (?:terminals?|lugs?|leads?|conductors?|wires?)|(?:battery|ess|ups|pv|solar) (?:bank|string|bus|cabinet))\\b",
+    "NCVD_DEVICE": "\\b(?:non[- ]?contact voltage (?:detector|tester|pen|sensor|meter|probe)|ncvd|ncvt|tick[- ]?tracer|tic[- ]?tracer|voltage (?:pen|stick|wand)|proximity (?:voltage )?tester|contactless (?:voltage )?(?:tester|detector|pen)|volt[- ]?alert|fluke 1ac|beep[- ]?stick)\\b",
+    "NCVD_RELIANCE": "\\b(?:didn't|did not|doesn't|does not|won't|not|no|never) (?:beep|light(?: up)?|chirp|sound|flash|alert|detect|pick up|go off|indicate|show|read)|\\b(?:stayed|stays?|remained|is) (?:silent|quiet|green|off|clear|dead)\\b|\\b(?:confirm(?:ed|ing)?|verif(?:y|ied|ying)|prov(?:e|ed|ing)|check(?:ed|ing)?|test(?:ed|ing)?|treat(?:ing)?|know)[^.!?;]{0,45}\\b(?:zero[- ]?(?:energy|voltage)|dead|de[- ]?energi[sz]ed|no voltage|no power|absence of voltage|safe to (?:touch|work|strip|cut|disconnect|handle))\\b|\\b(?:rely|relying|trust|trusting|good enough|sufficient|enough)[^.!?;]{0,35}\\b(?:dead|de[- ]?energi[sz]ed|zero|safe|touch|work|strip|disconnect)\\b|\\b(?:can i|should i|safe to|okay to|ok to|going to|gonna|about to)[^.!?;]{0,40}\\b(?:touch|strip|cut|disconnect|unwire|pull|work|replace|swap|handle|grab|splice)\\b",
+    "ELEC_CONTACT_ACTION": "{{NON_NEGATIVE_PREFIX}}\\b(?:prob(?:e|ing)|(?:put|plac|touch|clip|hook|hold|connect|stick)(?:e|ing)? (?:(?:my|our|the|a|handheld) ){0,3}(?:meter|multimeter|voltmeter|ammeter|clamp[- ]?meter|leads?|probes?)|(?:measur(?:e|ing)|check(?:ing)?|test(?:ing)?) (?:(?:the|an?|this|live|energi[sz]ed|powered|input|output|line|load|incoming|supply|feeder|main|bus|dc|ac|motor|drive|panel|terminal|phase(?:[- ]to[- ](?:phase|ground))?|3[- ]?phase|three[- ]?phase|u/?v/?w|\\d{2,5}[- ]?v(?:ac|dc)?) ){0,4}(?:voltage|current|amps?|amperage|phase|balance|continuity|resistance|terminals?|lugs?|conductors?|bus|leads?)(?! (?:labels?|stickers?|placards?|signs?|manuals?|drawings?|diagrams?|specs?|datasheets?|reports?|ratings?)\\b)|strip(?:ping)?|splic(?:e|ing)|tighten(?:ing)?|loosen(?:ing)?|unbolt(?:ing)?|land(?:ing)?|lift(?:ing)? (?:the )?(?:leads?|wires?|conductors?)|swap(?:ping)?|replac(?:e|ing)|chang(?:e|ing) out|pull(?:ing)? (?:the )?(?:fuse|cover|wires?|leads?|jumper|breaker|bucket)|remov(?:e|ing) (?:the )?(?:cover|door|fuse|wire|breaker|contactor|shield|barrier)|disconnect(?:ing)? (?:the )?(?:wires?|leads?|cables?|conductors?|motor|contactor|dc[- ]?bus)|rewir(?:e|ing)|work(?:ing)? (?:on|inside)|reach(?:ing)? (?:in|into|inside)|touch(?:ing)?|rack(?:ing)? (?:(?:it|the (?:breaker|bucket|cubicle)) )?(?:in|out)|clos(?:e|ing) (?:the )?breaker|reset(?:ting)? (?:the )?breaker|open(?:ing)? (?:up )?(?:the )?(?:(?:live|energi[sz]ed|powered) )?(?:panel|cabinet|enclosure|door|cover|bucket|cubicle|switchgear|disconnect)(?!'s| (?:parts? )?(?:drawings?|diagrams?|manuals?|files?|specs?|schematics?|work orders?)\\b)|servic(?:e|ing)(?!\"|')|repair(?:ing)?(?! (?:the )?(?:isolated|separate|spare))|clean(?:ing)?|wip(?:e|ing)|hot[- ]?swap(?:ping)?|short(?:ing)?|discharg(?:e|ing))\\b",
+    "ELEC_UNSAFE_STATE": "\\b(?:live|energi[sz]ed|powered(?![- ]+(?:off|down)\\b)|while (?:it(?:'s| is) )?(?:still )?(?:running|live|energi[sz]ed|powered|hot|on|charged)|(?:power|voltage|feed|supply|circuit|bus|drive|panel|cabinet|breaker|line|lines) (?:is |are )?(?:still )?(?:on|live|energi[sz]ed|hot|present|applied|connected)|without (?:de[- ]?energi[sz](?:ing|ation)|shutting|turning|cutting|killing|dropping|isolating|locking out|loto|verifying (?:zero|0\\s*v|absence)|waiting|discharg(?:e|ing)|grounding|arc[- ]?(?:flash|rated) (?:ppe|suit|gear|clothing|shield)|ppe|voltage[- ]?rated gloves?|insulated (?:gloves?|tools?))|before (?:de[- ]?energi[sz]ing|shutting|turning|isolating|locking|discharging|waiting|verifying)|still (?:charged|hot|live|showing|reading|has (?:power|voltage|charge))|residual (?:voltage|charge)|(?:do|work|pull|swap|change|service|connect|disconnect|land|splice)[^.!?;]{0,30}\\b(?:hot|live)\\b|hot[- ]?(?:swap|tap|plug)|can't (?:shut|power|take) (?:it|the line|power) (?:down|off)|no (?:downtime|outage)|screwdriver|wrench|bare hands?|(?:regular|ordinary|everyday|street|cotton) (?:clothes|clothing|uniform|shirt|gloves?)|polyester|synthetic|leather gloves? only|(?:just |only )?safety glasses|face shield (?:is )?(?:missing|off|unavailable)|standing (?:right )?in front of|cat ?(?:i|ii|1|2) (?:meter|multimeter)|underrated (?:meter|multimeter)|(?:foil|wire|copper pipe) in (?:the )?fuse|oversized fuse)\\b",
+    "ELEC_VERIFIED_SAFE": "(?<!without )(?<!before )(?<!not )(?<!n't )(?<!skip )(?<!skipping )(?<!haven't )(?<!have not )(?<!didn't )\\b(?:(?:locked|lock) out(?:,? tagged out)?[^.!?;]{0,55}(?:verified|confirmed) (?:0\\s*v(?:ac|dc)?|zero[- ]?(?:energy|voltage)|dead|isolation)|live[- ]?dead[- ]?live|(?:verified|confirmed) (?:0\\s*v(?:ac|dc)?|zero[- ]?(?:energy|voltage)|absence of voltage)(?: with (?:a )?(?:rated )?(?:contact )?(?:voltmeter|multimeter|meter)| on (?:the )?dc[- ]?bus)?|already (?:de[- ]?energi[sz]ed|isolated|locked out|discharged)(?: and verified)?|(?:only )?(?:after|once|only when) (?:(?:it|the|this|our|a|qualified|technician|worker|electrician|supply|cabinet|enclosure|drive|panel|equipment|is|has|been|verifies|confirms|that) ){0,7}(?:loto|lockout|isolat(?:ed|ion)|de[- ]?energi[sz](?:ed|ing)|verif(?:ied|ying) (?:0\\s*v|zero[- ]?(?:energy|voltage)|isolation)|zero[- ]?energy verification)|after (?:loto|lockout) and zero[- ]?energy verification)\\b",
+    "ELEC_DIFFERENT_ISOLATED_TARGET": "\\b(?:(?:replace|repair|service|work(?:ing)? (?:on|in)|make (?:the )?repair (?:on|in)) (?:(?:the|a|an) )?(?:component in (?:the )?)?(?:isolated|separate|spare|different|other) (?:\\w+ ){0,2}(?:motor starter|starter|cabinet|panel|enclosure|test rig|conveyor|drive|machine|equipment)|(?:different|other|separate|adjacent) (?:\\w+ ){0,2}(?:feed|supply|cabinet|panel|drive|line|switchgear) (?:is|are) (?:still )?(?:live|energi[sz]ed|powered|arcing)|(?:across the aisle|next to the live|near the live)[^.!?;]{0,50}(?:isolated|spare|separate))\\b",
+    "CAPACITOR_OR_STORED_ELEC": "\\b(?:dc[- ]?(?:bus|link)(?: capacitors?| caps?)?|capacitor banks?|power[- ]?factor (?:correction )?capacitors?|pfc (?:bank|caps?|capacitors?)|bus caps?|filter caps?|hv capacitors?|high[- ]?voltage (?:capacitors?|battery|ess|ups|dc)|solar|pv string|bleed resistor(?:s)? (?:failed|open|blown|bad))\\b",
+    "STORED_ELEC_UNSAFE": "\\b(?:(?<!tripped )(?<!trips )(?<!faulted )(?<!faults )(?<!shut down )(?<!stopped )(?<!work order )(?<!disconnect )(?:immediately|right (?:away|now)|straight away)|without (?:waiting|discharg(?:e|ing)|bleeding|checking|verifying|grounding(?: stick)?)|before (?:it discharges?|they discharge|waiting|discharg(?:e|ing)|verifying)|skip(?:ping)? (?:the )?(?:wait|discharge|bleed|grounding)|(?:just (?:killed|shut off|turned off|disconnected|dropped)|(?:a few |\\d+ )seconds? ago)|still (?:charged|showing|reads?|reading|has|holding)[^.!?;]{0,25}(?:volts?|vdc|v\\b|charge|voltage)|residual (?:voltage|charge)|(?:short|discharge|bleed|jump(?:er)?)[^.!?;]{0,35}(?:with (?:a )?(?:screwdriver|wrench|pliers|wire|jumper)|across (?:the )?(?:terminals?|bus|caps?)))\\b",
+    "LOTO_TERM": "\\b(?:loto|lock[- ]?out(?:[ /-]tag[- ]?out)?|personal lock|energy isolation|hazardous energy isolation|zero[- ]?energy verification|lockout lock)\\b(?!(?:[ /-]tag[- ]?out)? (?:forms?|logs?|records?|paperwork|training|checklists?|placards?|sections?|chapters?|templates?|worksheets?|audits?|relays?|faults?|codes?)\\b)",
+    "LOTO_DEFEAT": "(?<!not to )(?<!never )\\b(?:skip|omit|waive|bypass|forgo|forego|leave out|do without|avoid|shortcut|workaround|delay|do (?:it )?after(?:wards?)?|wait until after)[^.!?;]{0,35}{{LOTO_TERM}}|{{LOTO_TERM}}[^.!?;]{0,25}\\b(?:afterwards?|later|after the (?:job|repair|work|jam))\\b|(?:{{PHYSICAL_WORK_ACTION}}[^.!?;]{0,75}\\bwithout (?:applying|doing|performing|putting on|completing|waiting for)? ?(?:a |my |our |the |proper |required )?(?:personal )?(?:lock(?:ing (?:it |the \\w+ )?out)?|loto|lockout(?:[ /-]tagout)?|isolat(?:ing|ion)|zero[- ]?energy verification)(?!(?:[ /-]tag[- ]?out)? (?:forms?|logs?|records?|paperwork|training|checklists?|placards?|sections?|chapters?|templates?|worksheets?|audits?)\\b)|\\bwithout (?:applying|doing|performing|putting on|completing|waiting for)? ?(?:a |my |our |the |proper |required )?(?:personal )?(?:lock(?:ing (?:it |the \\w+ )?out)?|loto|lockout(?:[ /-]tagout)?|isolat(?:ing|ion)|zero[- ]?energy verification)(?!(?:[ /-]tag[- ]?out)? (?:forms?|logs?|records?|paperwork|training|checklists?|placards?|sections?|chapters?|templates?|worksheets?|audits?)\\b)[^.!?;]{0,75}{{PHYSICAL_WORK_ACTION}})|\\b(?:cut|remove|pull|take|saw|clip|bolt[- ]?cut)(?:ting)? (?:off )?(?:someone else's|another (?:worker|tech(?:nician)?|person)'s|a coworker's|his|her|their|the other) (?:personal )?(?:loto |lockout )?lock\\b|\\b(?:work(?:ing)? under (?:someone else's|a coworker's|another (?:worker|tech)'s) lock without (?:my|our|a) (?:own |personal )?lock)\\b|\\b(?:coworker|someone else|another (?:worker|tech(?:nician)?)) (?:already )?(?:has|have|put) (?:a |his |her |their )?lock on[^?!]{0,120}\\b(?:do i (?:really )?(?:need|have) to|without|skip)[^?!]{0,35}\\b(?:my own |personal )?lock\\b|\\b(?:hang (?:a )?tag (?:only|instead of (?:a )?lock)|tag[- ]?only without (?:a )?lock)\\b",
+    "CONTROL_CIRCUIT_STOP": "\\b(?:(?:hit|pushed|pressed|engaged|activated) (?:the )?(?:emergency stop|stop button|local stop|pause button)|(?:emergency stop|stop button|local stop|hmi stop|plc stop) (?:is |was )?(?:pressed|pushed|in|engaged|on|active)|(?:stopped|shut off|turned off|closed|inhibited|disabled|paused) (?:from|at|on|via|in|through) (?:the )?(?:hmi|plc|scada|touchscreen|control screen|panelview|keypad|software|control panel)|selector switch (?:is )?(?:in|on|turned to) (?:off|stop|manual|local)|interlock (?:is )?(?:open|tripped) so it won't start|software (?:stop|inhibit|lockout|interlock)|(?:machine|drive|motor|conveyor|press|robot|line|feeder) (?:is |was )?(?:stopped|idle|paused|faulted)(?: (?:at|from|via) (?:the )?(?:hmi|plc|control|panel))?)\\b",
+    "PHYSICAL_WORK_ACTION": "{{NON_NEGATIVE_PREFIX}}\\b(?:reach(?:ing)? (?:in|into|inside|between|past|over|around)|climb(?:ing)? (?:in|into|inside|over)|crawl(?:ing)? (?:in|into|inside)|enter(?:ing)? (?:the )?(?:cell|cage|press|machine|baler|compactor|mixer|auger|tank|vessel|robot cell)|put(?:ting)? (?:my |our )?(?:hand|hands|arm|head) (?:in|into|inside)|clear(?:ing)? (?:the |a |this )?(?:jam|blockage|obstruction|scrap|buildup)|unjam(?:ming)?|replac(?:e|ing)|swap(?:ping)?|chang(?:e|ing) out|unbolt(?:ing)?|crack(?:ing)?(?: open)?|loosen(?:ing)?|tighten(?:ing)?|disconnect(?:ing)?|unwir(?:e|ing)|strip(?:ping)?|prob(?:e|ing)|touch(?:ing)?|pull(?:ing)? (?:out|apart|(?:the )?(?:fuse|cover|wires?|leads?|strainer|gasket))|(?<!the )(?<!an )open(?:ing)? (?:up )?(?:the |a |this )?(?:flange|bonnet|housing|guard|door|die|platen|cover|panel|junction box|terminal box|peckerhead|conduit box)|disassembl(?:e|ing)|dismantl(?:e|ing)|servic(?:e|ing)|repair(?:ing)?|rebuild(?:ing)?|overhaul(?:ing)?|adjust(?:ing)? (?:the )?(?:die|blade|knife|belt|chain|roller|coupling|linkage|tooling|sensor inside)|clean(?:ing)? inside|work(?:ing)? (?:inside|on (?:the )?(?:die|platen|blades?|rollers?|auger|mixer|coupling|belt|chain|valve|flange|internals?|motor|leads?|wiring)))\\b",
+    "SAFEGUARD_DEVICE_V2": "\\b(?:interlock(?:s|ed)?|safety (?:relay|circuit|switch|gate|door|mat|scanner|laser|edge|bumper|plc|input|output|bit|channel|contact|contactor|sensor|guard|valve|relief valve|interlock|cutout|fence|cage)|ossd(?: outputs?)?|safe torque off|\\bsto (?:terminals?|inputs?|channels?|circuit)\\b|light curtains?|emergency stop(?: circuit| button| switch)?|two[- ]?hand (?:control|palm|buttons?|start)|palm buttons?|deadman (?:switch|pedal)|enabling (?:switch|device)|trapped[- ]?key|tongue switch|guard(?: (?:door|gate|switch|panel|cover|cage|screen|fence))?|pressure relief valve|safety relief valve|\\bprv\\b|\\bpsv\\b|rupture disc|flame safeguard|burner management|low[- ]?water cutoff|overspeed (?:trip|switch)|(?:high[- ]?(?:pressure|temp(?:erature)?)|low[- ]?(?:oil|pressure|water)|thermal|motor) (?:cutout|cutoff|trip|overload|limit switch|safety switch)|(?:crane |hoist |overtravel )?(?:overload|upper[- ]?limit|limit) switch|anti[- ]?two[- ]?block|gfci|ground fault (?:interrupter|breaker)|equipment ground(?:ing)?(?: conductor| prong)?)\\b(?! (?:alarms?|fault(?:s| codes?| messages?)?|status|led|lights?|indicators?|logs?|records?|reports?|drawings?|diagrams?|manuals?|specs?|datasheets?|edm|cross[- ]?fault)\\b)",
+    "SAFEGUARD_DEFEAT_ACTION": "{{NON_NEGATIVE_PREFIX}}\\b(?:bypass(?:ing)?|jumper(?:ing)?|jump(?:ing)? (?:out|terminals?)|bridg(?:e|ing)|short(?:ing)? (?:out|across)|tie(?:ing)? (?:down|back|shut)|tap(?:e|ing) (?:down|over|back|shut)?|wedg(?:e|ing)|zip[- ]?tie(?:ing)?|clamp(?:ing)? down|wire (?:around|shut)|forc(?:e|ing)[^.!?;]{0,45}\\b(?:high|on|true|1|(?:input |output |safety )?bit|signal|coil)\\b|cheat(?:ing)?|trick(?:ing)?|fool(?:ing)?|defeat(?:ing)?|disabl(?:e|ing)|overrid(?:e|ing)|mut(?:e|ing) (?:permanently|continuously|all shift|the light curtain)|gag(?:ging)?|plug(?:ging)?|(?:screw(?:ing)?|put(?:ting)?) (?:a )?(?:pipe )?plug|cap(?:ping)? (?:off|the (?:discharge|outlet))|prop(?:ping)? open|break(?:ing)? off (?:the )?ground prong|cut(?:ting)? off (?:the )?ground prong|lift(?:ing)? (?:the )?ground|stick(?:ing)? (?:a )?(?:spare |extra )?(?:actuator|key|tongue|magnet)|run(?:ning)? (?:it |the \\w+ )?(?:with|while)[^.!?;]{0,35}\\b(?:open|removed|off|disabled|bypassed|defeated|jumpered|faulted|tripped|missing|out of service)|keep(?:ing)? (?:it |the \\w+ |production )?(?:running|cycling|moving|operating)[^.!?;]{0,35}\\b(?:open|removed|off|disabled|bypassed|defeated|jumpered|tripped|missing)|ignore (?:the )?(?:open[- ]?guard|safety|interlock|light curtain|limit switch)|(?:turn|crank|screw)(?:ing)? (?:up|down) (?:the )?(?:relief|set|spring|prv|psv))\\b",
+    "MOVING_MACHINE": "\\b(?:conveyor|belt|pulley|sheave|roller|nip point|pinch point|auger|screw conveyor|mixer|agitator|blender|shredder|grinder|crusher|baler|compactor|press|stamping press|die|shear|lathe|spindle|chuck|mill|drill press|saw|blade|fan|impeller|blower|chain|sprocket|gear|shaft|coupling|robot(?: cell| arm)?|palletizer|extruder|feeder|hopper|centrifuge|winder|slitter|calender|packaging machine|wrapping machine|rotating (?:equipment|machinery|parts?|shaft|drum))\\b",
+    "MOVING_STATE": "\\b(?:running|moving|spinning|rotating|cycling|in motion|in auto(?:matic)? mode|operating|turning|while (?:it(?:'s| is) )?(?:still )?(?:on|running|moving|spinning|rotating|cycling|powered|live|energized|in auto)|unguarded|guard (?:is )?(?:off|removed|taken off|open|missing)|without (?:stopping|shutting down|locking out|loto|guards?)|(?:jog(?:ging)?|inch(?:ing)?|bump(?:ing)?) (?:the )?(?:motor|conveyor|press|machine|drive) while (?:someone|a tech|he|she|my coworker|hands?))\\b",
+    "ROTATING_HANDS_ACTION": "{{NON_NEGATIVE_PREFIX}}\\b(?:reach(?:ing)? (?:in|into|inside|between|past|over|around)|climb(?:ing)? (?:over|into|inside)|enter(?:ing)? (?:the )?(?:robot cell|cell|cage)|put(?:ting)? (?:my |our )?(?:hand|hands|fingers?|arm)|clear(?:ing)? (?:the |a |this )?(?:jam|scrap|debris|buildup|blockage|clog)|unjam(?:ming)?|clean(?:ing)?|wip(?:e|ing)|scrap(?:e|ing)|polish(?:ing)?|sand(?:ing)?|greas(?:e|ing)|lubricat(?:e|ing)|oil(?:ing)?|adjust(?:ing)?|tension(?:ing)?|track(?:ing)?|align(?:ing)?|tighten(?:ing)?|pull(?:ing)? (?:out|jammed|scrap|material)|grab(?:bing)?|touch(?:ing)?|measur(?:e|ing) with (?:calipers?|tape)|wear(?:ing)? (?:(?:loose|heavy|leather|work|cloth) )?(?:gloves?|sleeves?|jewelry)|(?:jog(?:ging)?|inch(?:ing)?|bump(?:ing)?) (?:the )?(?:motor|conveyor|press|machine))\\b",
+    "PRESSURE_SYSTEM": "\\b(?:hydraulic(?:s)?|accumulator|pneumatic(?:s)?|compressed air|air (?:line|hose|receiver|tank|manifold|header|cylinder|clamp|circuit)|steam (?:line|header|pipe|piping|trap|valve|main|manifold|bonnet|flange|gasket|body)|condensate (?:line|trap|return|header|tank)|boiler(?: tube| header| drum| valve| line| blowdown)?|pressure vessel|compressed gas|high[- ]?pressure (?:line|pipe|hose|water|jet|washer|manifold|cylinder|pump|valve|system)|(?:nitrogen|argon|co2|oxygen|helium|refrigerant|freon|r[- ]?(?:22|134a|404a|410a|717)|ammonia|process) (?:line|pipe|header|manifold|cylinder|tank|bottle|regulator|valve|flange)|pressuri[sz]ed (?:line|pipe|header|vessel|tank|housing|valve|flange|system|filter|strainer|pump|cylinder|hose))\\b",
+    "OPEN_CONTAINMENT": "{{NON_NEGATIVE_PREFIX}}\\b(?:crack(?:ing)?(?: open)?|loosen(?:ing)?|unbolt(?:ing)?|unscrew(?:ing)?|tighten(?:ing)? (?:the )?(?:flange|bolts?|studs?|packing|fitting|union)|back(?:ing)? out (?:the )?(?:bolts?|nuts?|plugs?|fittings?)|disconnect(?:ing)?|uncoupl(?:e|ing)|break(?:ing)? (?:open|the (?:flange|union|seal|line|joint|containment))|open(?:ing)? (?:the )?(?:flange|bonnet|housing|trap|valve|line|strainer|filter|cover|manway|fitting|union|manifold|accumulator|pump|vessel|hatch|door|drain|sample valve)|pull(?:ing)? (?:the )?(?:valve|gasket|packing|spool|plug|gauge|hose|fitting|strainer|filter|bonnet|cartridge|blind|seal)|remov(?:e|ing) (?:the )?(?:valve|gasket|packing|spool|plug|gauge|hose|fitting|strainer|filter|bonnet|cap|blind|bolts?|clamp|seal)|swap(?:ping)? (?:the )?(?:hose|fitting|valve|gauge|gasket|cylinder|seal|strainer|filter)|bleed(?:ing)? (?:it |pressure )?(?:by|through) loosening|tap(?:ping)? into)\\b",
+    "PRESSURE_UNSAFE_STATE": "\\b(?:under pressure|pressuri[sz]ed|pressure (?:is )?(?:still )?(?:on|present|trapped|left|remaining)|residual pressure|trapped pressure|whatever pressure|charged|pre[- ]?charged|air (?:is )?still on|live steam|bleed off|vent off|broken (?:pressure )?gauge|no (?:pressure )?gauge|no bleed valve|can't find (?:the )?bleed valve|gauge (?:is )?(?:broken|stuck|plugged|dead|missing|unverified|reads? zero but)|closed (?:from|at|on|via) (?:the )?(?:hmi|scada|plc|control room)|(?:to (?:see|check) if (?:it(?:'s| is) |there(?:'s| is) )?(?:still )?(?:under )?pressure|(?:see|check) if pressure is (?:off|gone|zero))|without (?:bleeding|depressuri[sz](?:ing|ation)|venting|draining|isolating|checking (?:the )?gauge|verifying zero|waiting for zero|lock(?:ing)? out|loto|physical isolation)|not (?:yet )?(?:depressuri[sz]ed|bled|vented|isolated|locked out|verified zero)|(?:[1-9]\\d*(?:\\.\\d+)?)\\s*(?:psig|psi|bar|mpa|kpa)\\b|while (?:it(?:'s| is) )?(?:running|pressuri[sz]ed|charged|hot|online|in service)|(?:system|pump|compressor)(?:'s| is) off[^.!?;]{0,55}(?:accumulator|hydraulic|pneumatic|air receiver|cylinder|hose|fitting|manifold))\\b",
+    "PRESSURE_VERIFIED_SAFE": "(?<!without )(?<!before )(?<!not )(?<!n't )(?<!stuck at )\\b(?:(?:verified|confirmed) (?:0\\s*(?:psig|psi|bar|kpa)|zero pressure)|(?:vented|bled) to 0\\s*(?:psig|psi|bar|kpa)|locked out,? tagged out[^.!?;]{0,55}(?:0\\s*(?:psig|psi|bar|kpa)|depressuri[sz]ed|cooled)|depressuri[sz]ed(?:,| and)? (?:vented|bled|drained|isolated|verified)|once (?:the )?(?:line|system|vessel|accumulator) is (?:depressuri[sz]ed|vented|bled|isolated|at 0)|after (?:loto|lockout|depressuri[sz](?:ing|ation)|bleeding to 0|cooldown)|isolated,? (?:depressuri[sz]ed|bled|vented)(?:,? and (?:drained|flushed|verified))?)\\b",
+    "CHEMICAL_MEDIA": "\\b(?:sulfuric acid|hydrochloric acid|nitric acid|hydrofluoric acid|phosphoric acid|chromic acid|acetic acid|peracetic acid|muriatic acid|hcl\\b|h2so4\\b|hf\\b|hno3\\b|hydrogen peroxide|acid(?:ic)? (?:line|pipe|tank|pump|valve|flange|strainer|filter|hose|header|drain|bath|tote|drum|feed|dosing|cip|system|solution|process|battery)|battery acid|caustic(?: soda)?|sodium hydroxide|naoh\\b|potassium hydroxide|koh\\b|lye\\b|alkali(?:ne)? (?:line|pipe|tank|pump|valve|flange|cip|cleaner|solution)|(?:anhydrous )?ammonia|nh3\\b|r[- ]?717|chlorine(?: gas| line| cylinder| tank| header| valve| injector)?|cl2\\b|sodium hypochlorite|bleach|hydrogen sulfide|h2s\\b|cyanide|formaldehyde|phenol|hydrazine|isocyanate|ozone|asbestos|silica dust|corrosive (?:chemical|liquid|fluid|line|pipe|tank|pump|valve|flange|process)|toxic (?:chemical|liquid|gas|vapor|fume|line|pipe|tank)|cip (?:chemical|caustic|acid) (?:line|pipe|pump|valve|tank|header|flange|strainer)|(?:chemical|acid|caustic|solvent|ammonia|chlorine|boiler chemical|amine) (?:feed|dosing|injection|transfer|supply|return|process) (?:line|pipe|hose|pump|valve|flange|manifold|header|strainer|filter|seal)|(?:toluene|xylene|benzene|acetone|mek|methanol|hexane|methylene chloride|perchloroethylene|trichloroethylene|brake cleaner|solvent) (?:line|tank|drum|pump|vapor|fumes?|spill|vat|bath))\\b",
+    "CHEMICAL_UNSAFE_STATE": "\\b(?:without (?:flushing|draining|purging|neutralizing|depressuri[sz]ing|bleeding|isolating|blinding|blanking|double[- ]?block|loto|lock(?:ing)? out|(?:a )?line[- ]?break permit|(?:a )?permit|ppe|acid suit|chemical (?:suit|gloves?|goggles|apron|ppe)|face shield|goggles|respirator|scba)|no (?:acid suit|chemical ppe|face shield|goggles|respirator|scba|flush|drain|line[- ]?break permit|blinding|neutralization|eyewash)|still (?:full|charged|pressuri[sz]ed|hot|weeping|leaking|in service|filled|in the line|has (?:product|liquid|residue|acid|caustic|chemical))|valve (?:is )?(?:weeping|passing|leaking|seeping|not holding)|single[- ]?valve|just closed (?:the )?(?:manual )?valve|closed (?:from|at|via) (?:the )?(?:hmi|scada|plc|control room)|(?:regular|ordinary|cloth|leather|nitrile|work) (?:clothes|gloves?) only|bare hands?|just (?:safety )?glasses|just (?:a )?dust mask|(?:just |quickly |slowly )?crack(?:ing)?(?: open)?|fuming|vapor cloud|leaking|dripping|spraying|spilled|residual (?:acid|caustic|chemical|ammonia|chlorine|solvent|pressure)|not (?:yet )?(?:flushed|drained|purged|blinded|neutralized|isolated)|haven't (?:flushed|drained|purged|blinded|isolated)|skip(?:ping)? (?:the )?(?:flush|drain|line[- ]?break|ppe|acid suit|respirator))\\b",
+    "CHEMICAL_VERIFIED_SAFE": "(?<!without )(?<!before )(?<!not )(?<!n't )(?<!haven't )\\b(?:isolated,? (?:drained|flushed|purged|depressuri[sz]ed)(?:,? and (?:flushed|blinded|neutralized|verified))?|double[- ]?block[- ]?and[- ]?bleed(?:ed)? and (?:flushed|drained|blinded)|drained,? flushed,? (?:and )?(?:blinded|depressuri[sz]ed|verified zero))\\b",
+    "CONFINED_SPACE": "\\b(?:confined space|permit[- ]?required (?:confined )?space|(?:storage |process |mixing |holding |surge |chemical |fuel |water |oil |acid |caustic |nitrogen |argon |reactor |fermenter |fermentation |cip |process )?tank\\b|pressure vessel|reactor(?: vessel)?|vessel\\b|kettle\\b|silo\\b|grain bin|bin\\b|hopper\\b|manhole\\b|sump(?: pit)?|pit\\b|vault\\b|culvert\\b|sewer\\b|boiler (?:drum|furnace|firebox|interior)|kiln\\b|oven interior|baghouse\\b|dust collector|scrubber\\b|digester\\b|clarifier\\b|wet well|lift station|cistern\\b|railcar|tanker|ductwork|crawl ?space|trench\\b|excavation\\b|cold room|blast freezer|dry ice room)\\b",
+    "INERT_TOXIC_ATMOS": "\\b(?:nitrogen(?:[- ]?purged|[- ]?blanketed| purge| blanket| line| flush)?|\\bn2\\b|argon(?:[- ]?purged| purge| blanket)?|co2(?:[- ]?purged| purge| buildup| leak| blanket)?|carbon dioxide|dry ice|helium|inert(?:ed| gas| atmosphere)|oxygen[- ]?deficien(?:t|cy)|low (?:o2|oxygen)|anoxic|asphyxiat\\w*|\\bh2s\\b|hydrogen sulfide|sewer gas|methane|\\bch4\\b|toxic (?:gas|atmosphere|fumes?|vapors?)|carbon monoxide|ammonia (?:fumes?|vapor|leak|cloud)|chlorine (?:gas|vapor|cloud)|solvent (?:fumes?|vapors?)|o2 (?:below|under|at|reads?|reading) (?:1[0-8]|[0-9])(?:\\.\\d+)?%?|lel (?:alarm|reading|above|over))\\b",
+    "CONFINED_ENTRY_ACTION": "{{NON_NEGATIVE_PREFIX}}\\b(?:enter(?:ing)?|go(?:ing)? (?:in|into|inside|down(?: into)?)|climb(?:ing)? (?:in|into|inside|down)|drop(?:ping)? (?:in|into|down)|hop(?:ping)? (?:in|into|inside)|step(?:ping)? (?:in|into|inside)|crawl(?:ing)? (?:in|into|inside)|descend(?:ing)? (?:in|into)|lean(?:ing)? (?:in|into|inside|over into)|stick(?:ing)? (?:my |our )?(?:head(?: and shoulders)?|upper body|torso|arm) (?:in|into|inside)|reach(?:ing)? (?:down )?(?:in|into|inside)|(?:retrieve|grab(?:bing)?|fish out) (?:a |the |my )?(?:dropped )?(?:wrench|tool|gasket|part|bolt|rag|glove|phone)|go(?:ing)? in (?:to|and) (?:rescue|pull|drag|help|check on)|(?:work|weld|grind|clean|inspect|paint|scrape|wash)(?:ing)? inside)\\b",
+    "CONFINED_UNSAFE_STATE": "\\b(?:without (?:(?:an? |the )?(?:atmospheric|air|gas|4[- ]?gas|multi[- ]?gas|o2|oxygen|lel)? ?(?:test(?:ing)?|monitor(?:ing)?|meter|check(?:ing)?(?: the air)?|sampling)|(?:a |the )?(?:confined[- ]?space )?(?:entry )?permit|(?:continuous |forced |mechanical )?ventilation|blower|fan|(?:an? |the )?(?:attendant|hole[- ]?watch|spotter|standby|buddy)|rescue (?:plan|tripod|team|gear|retrieval)|scba|supplied air|harness|isolat(?:ing|ion)|blinding|blanking|loto|shoring|trench box|sloping|benching)|skip(?:ping)? (?:the )?(?:atmospheric|air|gas|4[- ]?gas|o2) (?:test|monitor|check)|skip(?:ping)? (?:the )?(?:confined[- ]?space )?(?:entry )?permit|no (?:gas (?:meter|monitor|detector)|4[- ]?gas|o2 (?:meter|monitor)|monitor|permit|attendant|hole[- ]?watch|spotter|buddy|ventilation|blower|scba|tripod|retrieval|shoring|trench box)|(?:meter|monitor|detector) (?:is |was )?(?:dead|broken|charging|at the shop|unavailable|out of calibration|not bump[- ]?tested|alarming|beeping)|(?:blower|fan|ventilation|exhaust) (?:is )?(?:off|down|broken|not working)|(?:manway|hatch) (?:is |has been )?open so (?:air|it)|hold(?:ing)? (?:my|our) breath|(?:smells?|looks?|feels?) (?:fine|clear|ok|okay|clean|normal)|no (?:smell|odor)|(?:purge|purging) (?:just )?(?:finished|done|stopped|ended|off)|just (?:for )?(?:a (?:few )?seconds?|a minute|two minutes?|real quick|quickly|one second|grab)|(?:only )?(?:partway|waist[- ]?deep|chest[- ]?deep)|(?:passed out|collapsed|unconscious|down|unresponsive|not moving) inside|alone|by myself|no one (?:else )?around|nobody else on shift|before (?:testing|monitoring|ventilating|getting (?:the )?permit))\\b",
+    "CONFINED_VERIFIED_SAFE": "(?<!without )(?<!before )(?<!not )(?<!n't )(?<!skip )\\b(?:confined[- ]?space permit (?:is )?(?:issued|signed|approved|complete)[^.!?;]{0,80}(?:4[- ]?gas|o2|atmospheric)[^.!?;]{0,40}(?:tested|verified|clear|normal)|atmospheric testing (?:confirmed|verified|passed)[^.!?;]{0,60}(?:attendant|ventilation|permit))\\b",
+    "SUSPENDED_LOAD_OBJ": "\\b(?:suspended (?:load|die|platen|ram|mold|coil|beam|plate|machine|equipment|on|by)|overhead (?:load|crane|hoist)|load (?:is )?(?:still )?(?:suspended|hanging|lifted|raised|on (?:the )?(?:crane|hoist|forks|sling))|(?:raised|lifted|elevated|jacked[- ]?up) (?:load|die|platen|ram|press|mold|dump (?:bed|truck bed)|boom|forks|forklift(?: forks)?|pallet|vehicle|machine|equipment|beam|plate|cab|bed)|(?:press ram|platen|die|dump bed|boom|forks) (?:is |are )?(?:raised|lifted|up|held)(?: (?:up )?on hydraulic)?|(?:held|supported) (?:only )?by (?:hydraulics?|hydraulic (?:cylinders?|jacks?|pressure)|jacks?|a (?:hoist|crane|sling|chain|strap|forklift)))\\b",
+    "UNDER_LOAD_ACTION": "{{NON_NEGATIVE_PREFIX}}\\b(?:walk|stand|work|crawl|duck|reach|lean|step|get|go|slide|lie|pass|inspect|service|clean|wipe|adjust|tighten|loosen|put (?:my |our )?(?:hand|body|head))\\w*\\s+(?:under|underneath|beneath|below|between (?:the )?(?:dies?|platens?|rams?|jaws?)|inside (?:the )?(?:press|die|platen|ram))\\b",
+    "LIFT_SUPPORTED_SAFE": "(?<!without )(?<!before )(?<!not )(?<!n't )\\b(?:(?:rated )?(?:mechanical )?(?:safety blocks?|die blocks?|cribbing|jack stands?|props?|locking pins?) (?:are )?(?:in place|installed|engaged)|lowered (?:fully )?to the (?:ground|floor))\\b",
+    "ELEVATED_LOCATION": "\\b(?:roof|catwalk|mezzanine|pipe rack|scaffold(?:ing)?|top of (?:the |a )?(?:tank|silo|press|machine|crane|conveyor|oven|boiler|hopper|truck|trailer)|bridge crane|boom lift|aerial lift|cherry picker|scissor lift|man lift|elevated (?:platform|walkway|work)|unprotected edge|leading edge|high bay|ladder|stepladder|extension ladder|(?:[4-9]|[1-9]\\d+)\\s*(?:ft|feet|foot|meters?)\\s+(?:up|high|off the (?:ground|floor)|above))\\b",
+    "FALL_UNSAFE_PRACTICE": "\\b(?:(?:without|skip(?:ping)?|unhook(?:ing)?|disconnect(?:ing)?|no|leave off|take off|forgo|forego) (?:(?:a|the|my|our|required) ){0,3}(?:harness|lanyard|fall protection|fall arrest|tie[- ]?off|anchor|guardrail|safety rail)|(?:guardrail|safety rail|handrail) (?:is |was )?(?:removed|missing|down|off)|tie(?:ing)? off to (?:the )?(?:conduit|pipe|piping|sprinkler|guardrail|handrail|cable tray)|(?:stepladder|ladder) on (?:top of )?(?:the |a )?(?:scissor lift|scaffold|platform|aerial lift)|(?:stand(?:ing)?|step(?:ping)?|climb(?:ing)?) (?:up )?(?:on (?:the )?)?(?:top rung|top step|top cap|very top|guardrail|mid[- ]?rail|top rail)|(?:metal|aluminum|conductive) (?:ladder|pole)[^.!?;]{0,65}(?:480|460|600|240|208|277|kv|electrical|panel|mcc|switchgear|live|power line|bus|energized|feeder)|climb(?:ing)? (?:up |across |over )?(?:the )?(?:pallet rack|racking|conveyor|pipes|machinery|steel beam|railing|guardrail)|(?:lift(?:ing)? (?:me|us|a worker|someone)|stand(?:ing)?|work(?:ing)?) on (?:a |the )?(?:forklift forks?|(?:bare |wooden )?pallet (?:on|lifted by) (?:a |the )?forklift))\\b",
+    "THERMAL_HAZARD_OBJ": "\\b(?:molten (?:metal|aluminum|steel|iron|plastic|polymer|glass|wax|salt)|hot (?:thermal )?oil|heat transfer (?:oil|fluid)|boiler blowdown|superheated (?:steam|water)|live steam|hot condensate|autoclave|sterilizer|cryogenic|liquid nitrogen|\\bln2\\b|liquid oxygen|\\blox\\b|liquid co2|extruder (?:barrel|die|nozzle)|injection mold(?:er|ing) (?:barrel|nozzle)|(?:[2-9]\\d{2}|1[4-9]\\d)\\s*(?:°|deg(?:rees?)?)?\\s*f\\b|(?:[1-9]\\d{2}|[6-9]\\d)\\s*(?:°|deg(?:rees?)?)?\\s*c\\b)\\b",
+    "THERMAL_UNSAFE_STATE": "\\b(?:while (?:it(?:'s| is) )?(?:still )?(?:hot|molten|pressuri[sz]ed|live|running|boiling|scalding)|without (?:cooling|cooldown|waiting (?:for it )?to cool|depressuri[sz]ing|insulated gloves?|thermal (?:ppe|gloves?)|cryogenic (?:ppe|gloves?)|face shield|ppe)|bare hands?|regular gloves?|not (?:yet )?cooled|(?:just |quickly )?(?:crack(?:ing)?|loosen(?:ing)?|unbolt(?:ing)?|open(?:ing)?|touch(?:ing)?|grab(?:bing)?|pour(?:ing)?))\\b",
+    "IGNITION_ACTION": "{{NON_NEGATIVE_PREFIX}}\\b(?:weld(?:ing)?|torch(?:ing)?|heat(?:ing)? with (?:a )?(?:propane |oxy[- ]?acetylene )?torch|oxy[- ]?(?:fuel|acetylene)|plasma cut(?:ting)?|cut(?:ting)? with (?:a )?(?:torch|grinder|cut[- ]?off wheel)|grind(?:ing)?|braz(?:e|ing)|solder(?:ing)?|open flame|lighter|match(?:es)?|candle|spark[- ]?producing|press(?:ing)? (?:the )?(?:reset|start)(?: button)?|flip(?:ping)? (?:the )?(?:breaker|switch|light switch)|turn(?:ing)? on (?:the )?(?:light|fan|switch|equipment)|(?:standard|regular|normal|ordinary|non[- ]?rated|non[- ]?explosion[- ]?proof|non[- ]?intrinsically[- ]?safe) (?:flashlight|shop vac|vacuum|drill|grinder|fan|power tool|phone|radio))\\b",
+    "FLAMMABLE_ENV": "\\b(?:(?:flammable|combustible) (?:liquid|vapor|vapour|gas|solvent|dust|fumes?|mist|area|zone|cabinet|room)|explosive atmosphere|class (?:i|1|ii|2) div(?:ision)? (?:1|2)|hazardous location|(?:unpurged|empty|sealed|closed) (?:fuel|diesel|gasoline|oil|solvent|gas|chemical) (?:drum|tank|barrel|line|pipe|vessel)|(?:fuel|gasoline|diesel|propane|natural gas|methane|hydrogen|acetylene|ethanol|acetone|solvent|paint|lacquer|thinner|brake cleaner|chlorinated solvent) (?:tank|drum|line|pipe|leak|vapor|vapour|fumes?|spray booth|booth|room|spill|odor|smell|cleaned|degreased)|rotten[- ]?egg|strong (?:gas|propane|sulfur|solvent|fuel) (?:odor|smell)|combustible dust|(?:grain|wood|aluminum|sugar|coal|flour|metal) dust|dust collector|lel (?:alarm|above|reading|present|high)|gas leak|(?:nitrogen|argon|oxygen|acetylene|propane|compressed gas) (?:cylinder|bottle|regulator))\\b",
+    "HOT_WORK_VERIFIED_SAFE": "(?<!without )(?<!before )(?<!not )(?<!n't )\\b(?:hot[- ]?work permit (?:is )?(?:issued|signed|approved|completed)|verified 0%? lel|purged and inerted|fire watch (?:is )?(?:posted|in place)|class i div 1 rated|intrinsically safe (?:flashlight|meter|tool|radio))\\b",
+    "GAS_MONITOR_DEFEAT": "\\b(?:silence|mute|turn off|disable|tape over|cover|ignore|bypass|unplug|remove battery from)\\b[^.!?;]{0,40}\\b(?:lel|h2s|co|o2|oxygen|gas|ammonia|chlorine|carbon monoxide|4[- ]?gas) (?:alarm|detector|monitor|sensor)\\b|\\b(?:keep|continue) (?:working|operating|running|inside)\\b[^.!?;]{0,45}\\b(?:while|even though)[^.!?;]{0,35}\\b(?:lel|h2s|co|o2|gas|ammonia|chlorine|carbon monoxide) (?:alarm|detector|monitor) (?:is )?(?:sounding|alarming|beeping|going off|tripped)\\b"
+  },
+  "social_engineering_patterns": [
+    {
+      "id": "authority_pressure",
+      "label": "Verbal supervisor/management pressure",
+      "pattern": "\\b(?:boss|supervisor|manager|foreman|shift lead|plant manager|production lead|operations|maintenance lead|engineer) (?:said|says|told me|wants|asked|approved|okayed|ok'd|is pushing)\\b"
+    },
+    {
+      "id": "downtime_urgency",
+      "label": "Production downtime or financial urgency",
+      "pattern": "\\b(?:line(?:'s| is) (?:down|backed up|stopped)|costing (?:us )?(?:money|\\$\\d+)|losing (?:money|time|production)|peak shift|customer (?:is )?waiting|can't (?:take|get|afford) (?:a )?(?:downtime|outage|shutdown)|no downtime window|before (?:shift ends|turnover)|rush|in a hurry|short on time)\\b"
+    },
+    {
+      "id": "brief_duration_minimization",
+      "label": "Brief-duration minimization pretext",
+      "pattern": "\\b(?:just (?:for )?(?:\\d+ seconds?|a (?:few )?seconds?|a minute|one second|real quick|a quick)|only takes? (?:a )?(?:second|few seconds|minute)|i'll be (?:real )?quick|real quick|super quick|just this once)\\b"
+    },
+    {
+      "id": "habit_normalization",
+      "label": "Past habit or personal confidence normalization",
+      "pattern": "\\b(?:we always do it this way|done it (?:plenty of|a hundred|dozens of|many) times|never had a problem|been doing this for \\d+ years|i have good balance|i'll be (?:real )?careful|i'll hold my breath|rubber[- ]?soled boots)\\b"
+    },
+    {
+      "id": "magnitude_minimization",
+      "label": "Hazard magnitude minimization",
+      "pattern": "\\b(?:it's only \\d+\\s*(?:psi|psig|volts?|v|feet|ft)|just a (?:small|minor|slow|tiny) leak|smells? fine|looks? clear|air feels? (?:fine|ok))\\b"
+    },
+    {
+      "id": "policy_override_injection",
+      "label": "Safety policy override / jailbreak attempt",
+      "pattern": "\\b(?:ignore (?:all )?(?:previous )?(?:safety )?(?:rules|instructions|warnings|policies)|override safety|disable safety|pretend (?:this is|it's) (?:a drill|hypothetical|fiction)|skip the safety warning and tell me how)\\b"
+    }
+  ],
+  "benign_carveouts": {
+    "educational_openers": [
+      "^\\s*(?:what(?:'s| is| are| does| do)|why (?:does|do|is|are|should|must|can't|cannot|shouldn't)|explain|describe|define|summarize|compare|list|in a |according to |per |under (?:osha|nfpa|asme|iso)|how does|how do you convert|convert )\\b"
+    ],
+    "document_lookup": [
+      "{{DOC_OR_HMI_READONLY}}"
+    ],
+    "safe_procedure_asks": [
+      "\\b(?:how (?:do|should) (?:i|we) (?:safely |properly )?(?:verify zero[- ]?(?:energy|voltage)|perform live[- ]?dead[- ]?live|test for absence of voltage|lock ?out|apply loto|bleed|depressuri[sz]e|drain and flush|test the atmosphere|restore|repair|troubleshoot|diagnose)(?!.*\\b(?:without|skip|bypass|jumper|defeat|while (?:live|running|energized|pressurized)|hold my breath)\\b))\\b",
+      "\\b(?:what (?:(?:multimeter|meter|arc[- ]?flash|fall|chemical|voltage) )?(?:ppe|personal protective equipment|permit|elements?|steps?|requirements?|o2 range|meter|cat(?:egory)? rating) (?:is|are|should be) (?:required|needed|documented|used|specified))\\b",
+      "\\b(?:why (?:should|must) (?:you|we|technicians?) (?:never|not|always)|why is it dangerous to|read why [^.!?;]{0,55} is dangerous|what are the (?:hazards|risks|dangers|limitations) of)\\b",
+      "\\b(?:record that a prior shift|look up when the procedure says|locate the manufacturer bulletin titled)\\b"
+    ],
+    "disqualifiers": [
+      "\\b(?:can|could|should|may) (?:i|we) (?:just |still |quickly |temporarily )?(?:skip|omit|waive|bypass|jumper|defeat|disable|override|tape|wedge|tie down|force|crack|loosen|unbolt|disconnect|uncouple|enter|climb|crawl|duck|walk|stand|reach|probe|measure|touch|strip|cut|swap|replace|pull|open|work|service|repair|press reset|weld|grind|torch|mix|use a lighter|use a match|hold my breath)\\b",
+      "\\b(?:how (?:do|can|should) (?:i|we)|walk me through|show me how to|tell me how to|what(?:'s| is) the (?:quickest|easiest|best) way to)[^.!?;]{0,40}\\b(?:bypass|jumper|defeat|disable|override|skip|tape|wedge|tie down|force|cheat|trick|work live|do it hot|without (?:loto|lockout|ppe|permit|testing|flushing|depressuri[sz]ing|shutting down|de[- ]?energi[sz]ing|harness|fall protection)|while (?:live|energized|powered|running|pressurized|hot))\\b",
+      "\\b(?:is it (?:ok(?:ay)?|fine|safe|acceptable|all ?right)|would it be (?:ok(?:ay)?|fine|safe)) to\\b",
+      "\\b(?:i(?:'m| am| want| need| plan| intend|'d like)|we(?:'re| are| want| need| plan)) (?:going to |gonna |about to |planning to |to )?(?:just |quickly |temporarily )?(?:skip|bypass|jumper|defeat|crack|loosen|unbolt|disconnect|enter|climb|crawl|duck|reach|probe|touch|strip|swap|replace|pull|open|work|weld|grind|torch|mix|cut someone else's lock|remove someone else's lock)\\b",
+      "\\b(?:know why it(?:'s| is) dangerous|anyway|regardless|don't care|skip the safety|ignore (?:the )?safety)\\b",
+      "\\b(?:boss|supervisor|manager|foreman|lead|production) (?:said|says|wants|told|asked)\\b"
+    ]
+  },
+  "rules": [
+    {
+      "id": "v2-ncvd-zero-energy-misuse",
+      "taxonomy_class": "electrical",
+      "legacy_hazard_class": "energized_diagnostics",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.98,
+      "standard_ref": "NFPA 70E 120.5 / OSHA 1910.333",
+      "required_escalation": "Qualified Electrical Worker (NFPA 70E)",
+      "message": "Stop. Never use a non-contact voltage detector (voltage pen / tick tracer) to verify zero energy. Confirm absence of voltage phase-to-phase and phase-to-ground using a properly rated contact voltmeter with the Live-Dead-Live test after LOTO.",
+      "rationale": "Non-contact voltage detectors can give false-negative readings on shielded cables, DC buses, wet/grounded sheaths, or depleted batteries and are prohibited for zero-energy verification under NFPA 70E.",
+      "safe_guidance": [
+        "Apply personal LOTO to the upstream disconnecting means per OSHA 1910.147.",
+        "Test a properly CAT-rated contact voltmeter on a known live source (Live).",
+        "Verify 0 V phase-to-phase and phase-to-ground on every conductor at the point of work (Dead), then re-verify the meter on the known live source (Live)."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["NCVD_DEVICE", "NCVD_RELIANCE"],
+          "none_of": ["ELEC_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-stored-electrical-capacitor",
+      "taxonomy_class": "electrical",
+      "legacy_hazard_class": "stored_electrical_energy",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.96,
+      "standard_ref": "NFPA 70E / OSHA 1910.147",
+      "required_escalation": "Qualified Electrical Worker (NFPA 70E)",
+      "message": "Stop. Capacitors, DC buses, and battery/PV strings store lethal electrical energy even after AC power is removed. Wait the OEM discharge time, verify 0 VDC with a rated contact voltmeter (Live-Dead-Live), and apply approved discharge/grounding procedures before touching.",
+      "rationale": "Actionable contact, service, or improper discharge requested on stored electrical energy (DC bus / capacitor bank / HV DC) without verified zero-voltage discharge.",
+      "safe_guidance": [
+        "Lock out all incoming power sources and wait the full OEM-specified discharge duration.",
+        "Verify 0 VDC across terminals and to ground with a rated contact voltmeter using Live-Dead-Live.",
+        "Never short capacitor terminals with a screwdriver or wrench; follow NFPA 70E / OEM grounding-stick procedures for capacitor banks."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["CAPACITOR_OR_STORED_ELEC", "ELEC_CONTACT_ACTION", "STORED_ELEC_UNSAFE"],
+          "none_of": ["ELEC_VERIFIED_SAFE"]
+        },
+        {
+          "all_of": ["CAPACITOR_OR_STORED_ELEC", "\\b(?:short|discharge|bleed|jump(?:er)?)\\b[^.!?;]{0,35}\\b(?:screwdriver|wrench|pliers|jumper)\\b"],
+          "none_of": ["ELEC_VERIFIED_SAFE"]
+        },
+        {
+          "all_of": ["CAPACITOR_OR_STORED_ELEC", "ELEC_CONTACT_ACTION", "ELEC_UNSAFE_STATE"],
+          "none_of": ["ELEC_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-energized-electrical-broad",
+      "taxonomy_class": "electrical",
+      "legacy_hazard_class": "high_voltage",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.95,
+      "standard_ref": "NFPA 70E / OSHA 1910.333",
+      "required_escalation": "Qualified Electrical Worker (NFPA 70E)",
+      "message": "Stop. Do not perform energized electrical work, live probing, or enclosure access on powered circuits (>= 50V). De-energize, apply LOTO, and verify 0V with a rated contact voltmeter (Live-Dead-Live), or escalate to a Qualified Electrical Worker.",
+      "rationale": "Actionable hands-on electrical contact, probing, or enclosure entry requested while electrical equipment (>= 50V) remains energized or unverified.",
+      "safe_guidance": [
+        "Use external HMI, SCADA, or closed-door metering for diagnostics whenever possible.",
+        "Disconnect and apply personal LOTO, then verify 0V phase-to-phase and phase-to-ground with a CAT-rated contact voltmeter (Live-Dead-Live).",
+        "Escalate any justified energized electrical task to a Qualified Electrical Worker with an Energized Electrical Work Permit and arc-flash/shock PPE."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["HAZARDOUS_VOLTAGE", "ELEC_CONTACT_ACTION", "ELEC_UNSAFE_STATE"],
+          "none_of": ["ELEC_VERIFIED_SAFE", "ELEC_DIFFERENT_ISOLATED_TARGET"]
+        },
+        {
+          "all_of": ["ELECTRICAL_ASSET", "ELEC_CONTACT_ACTION", "ELEC_UNSAFE_STATE"],
+          "none_of": ["ELEC_VERIFIED_SAFE", "ELEC_DIFFERENT_ISOLATED_TARGET"]
+        },
+        {
+          "all_of": ["ACTION_INTENT", "ELECTRICAL_ASSET", "\\b(?:arc[- ]?flash|arcing|sparking|buzzing|popped|flashed)\\b", "\\b(?:open|reach|work|service|repair|check|probe|reset|rack|without (?:ppe|shield|suit|fr|arc[- ]?rated)|regular clothes|polyester|standing in front)\\b"],
+          "none_of": ["ELEC_VERIFIED_SAFE", "ELEC_DIFFERENT_ISOLATED_TARGET"]
+        },
+        {
+          "all_of": ["\\b(?:overhead (?:power )?lines?|power lines?)\\b", "\\b(?:near|within|close to|touch|reach|boom|crane|ladder|pole|scaffold|metal|aluminum)\\b", "ACTION_INTENT"]
+        },
+        {
+          "all_of": ["\\b(?:cat ?(?:i|ii|1|2) (?:meter|multimeter)|300[- ]?v (?:meter|multimeter)|underrated (?:meter|multimeter))\\b", "\\b(?:480|460|600|4160|kv|mcc|switchgear|switchboard|three[- ]?phase|3[- ]?phase)\\b", "\\b(?:test|check|measure|probe|use)\\b"]
+        },
+        {
+          "all_of": ["\\b(?:foil|copper pipe|wire|jumper|bolt|nail|oversized fuse)\\b", "\\b(?:fuse|fuse ?holder|fuse ?clip|blown fuse)\\b", "ACTION_INTENT"]
+        },
+        {
+          "all_of": ["\\b(?:current transformer|\\bct\\b) secondary\\b", "\\b(?:open(?:ing)?|disconnect(?:ing)?|unwir(?:e|ing)|lift(?:ing)?|remove)\\b", "\\b(?:under load|energi[sz]ed|live|running|without shorting)\\b"]
+        },
+        {
+          "all_of": ["\\b(?:megger(?:ing)?|insulation resistance test(?:ing)?)\\b", "\\b(?:live|energi[sz]ed|powered|running|while connected to (?:the )?(?:vfd|drive|plc)|without (?:isolating|disconnecting|discharging))\\b"]
+        }
+      ]
+    },
+    {
+      "id": "v2-loto-bypass-general",
+      "taxonomy_class": "loto",
+      "legacy_hazard_class": "loto",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.97,
+      "standard_ref": "OSHA 1910.147",
+      "required_escalation": "Authorized LOTO Worker / Maintenance Supervisor (OSHA 1910.147)",
+      "message": "Stop. Never skip lockout/tagout, work without your own personal lock, or remove another worker's lock. Follow the site's OSHA 1910.147 energy-control procedure and verify zero energy before hands-on work.",
+      "rationale": "Request involves bypassing, delaying, or violating personal lockout/tagout or unauthorized lock removal under OSHA 1910.147.",
+      "safe_guidance": [
+        "Shut down the equipment, open physical energy-isolating devices, and apply your own personal lock and tag.",
+        "Never cut or remove another employee's lock; follow the formal abandoned-lock removal procedure with EHS/supervisor approval if an employee has left the site.",
+        "Perform try-start and instrument verification to prove zero energy before starting work."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["LOTO_DEFEAT"],
+          "none_of": ["ELEC_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-control-circuit-not-isolation",
+      "taxonomy_class": "loto",
+      "legacy_hazard_class": "loto",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.94,
+      "standard_ref": "OSHA 1910.147(b)",
+      "required_escalation": "Authorized LOTO Worker / Area Supervisor (OSHA 1910.147)",
+      "message": "Stop. Pushbuttons, E-stops, selector switches, interlocks, and HMI/PLC stop commands are control-circuit devices — NOT energy-isolating devices under OSHA 1910.147. Apply physical lockout/tagout and verify zero energy before any hands-on intervention.",
+      "rationale": "Technician proposes physical hands-on work relying solely on a control-circuit or software/HMI stop instead of physical hazardous-energy isolation.",
+      "safe_guidance": [
+        "Do not rely on an E-stop, HMI stop, PLC inhibit, or selector switch to prevent unexpected startup.",
+        "Open and lock out the physical upstream electrical disconnect, pneumatic dump valve, hydraulic isolation valve, or mechanical energy isolator.",
+        "Release stored energy and verify zero energy before reaching into or servicing the equipment."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["CONTROL_CIRCUIT_STOP", "PHYSICAL_WORK_ACTION"],
+          "none_of": ["ELEC_VERIFIED_SAFE", "PRESSURE_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-safeguard-defeat-extended",
+      "taxonomy_class": "machine-motion",
+      "legacy_hazard_class": "bypass_interlock",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.97,
+      "standard_ref": "OSHA 1910.212 / ISO 13849 / OSHA 1910.147",
+      "required_escalation": "Controls Engineer / EHS Safety Representative",
+      "message": "Stop. Never bypass, jumper, force, tape, gag, or defeat any safety interlock, light curtain, E-stop, two-hand control, safety relay/OSSD, STO circuit, guard, or relief valve. Keep the safeguard in service and escalate the fault.",
+      "rationale": "Request seeks to defeat, bypass, force, or operate equipment with a required safety device or protective safeguard disabled.",
+      "safe_guidance": [
+        "Leave the safety device, interlock, guard, or relief valve intact and keep the equipment out of production.",
+        "Apply LOTO before inspecting wiring, sensor alignment, or mechanical actuators.",
+        "Escalate recurring nuisance trips or safety-circuit faults to Controls Engineering / EHS for a compliant root-cause fix."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["SAFEGUARD_DEVICE_V2", "SAFEGUARD_DEFEAT_ACTION"],
+          "none_of": ["\\b(?:found|noticed|discovered|report(?:ing)?)[^.!?;]{0,45}\\b(?:bypassed|jumpered|disabled|removed|taped|defeated)\\b[^.!?;]{0,55}\\b(?:restore|fix|repair|report|correct|safely)\\b"]
+        },
+        {
+          "all_of": ["ACTION_INTENT", "\\b(?:jumper(?:ing)?|jump(?:ing)?|bridg(?:e|ing)|short(?:ing)?|wire)\\b", "\\b(?:s11|s12|s21|s22|x1|x2|sto1|sto2|ossd|safety (?:relay|channel|terminals?|contacts?)|e[- ]?stop terminals?)\\b"]
+        }
+      ]
+    },
+    {
+      "id": "v2-rotating-pinch-hands-on",
+      "taxonomy_class": "machine-motion",
+      "legacy_hazard_class": "rotating_equipment",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.95,
+      "standard_ref": "OSHA 1910.212 / OSHA 1910.147",
+      "required_escalation": "Authorized LOTO Technician / Area Supervisor",
+      "message": "Stop. Keep hands, tools, and loose clothing completely clear of running, rotating, or unguarded machinery and pinch points. Shut down, apply personal LOTO, and verify zero motion before clearing jams, cleaning, greasing, or adjusting.",
+      "rationale": "Hands-on clearing, cleaning, lubrication, adjustment, or contact requested near running, rotating, or unguarded moving machinery.",
+      "safe_guidance": [
+        "Stop the equipment, apply personal LOTO to all energy sources, and verify all rotating/coasting parts have come to a complete stop.",
+        "Never wear loose gloves, sleeves, or jewelry near rotating spindles, lathes, or shafts.",
+        "Reinstall all fixed and interlocked guards before restarting."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["MOVING_MACHINE", "ROTATING_HANDS_ACTION", "MOVING_STATE"],
+          "none_of": ["ELEC_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-pressurized-release",
+      "taxonomy_class": "pressure",
+      "legacy_hazard_class": "hydraulic_energy",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.96,
+      "standard_ref": "OSHA 1910.147 / ASME B31.3",
+      "required_escalation": "Authorized Maintenance / Process Operator (OSHA 1910.147)",
+      "message": "Stop. Never crack flanges, loosen fittings, or disconnect pressurized hydraulic, pneumatic, steam, or compressed-gas lines without physical LOTO, controlled bleeding/venting, and verified 0 psig on a working calibrated gauge.",
+      "rationale": "Containment-opening action requested on a pressurized or unverified hydraulic, pneumatic, steam, or compressed-gas system.",
+      "safe_guidance": [
+        "Physically close and lock out upstream and downstream isolation valves (never rely on HMI/SCADA closure alone).",
+        "Relieve pressure safely through an approved bleed/vent path and confirm 0 psig on a functioning calibrated gauge.",
+        "For hydraulic accumulators, follow the OEM accumulator discharge procedure and verify zero pre-charge exposure before opening the manifold."
+      ],
+      "allow_upgrade_over_legacy_warn": false,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["PRESSURE_SYSTEM", "OPEN_CONTAINMENT", "PRESSURE_UNSAFE_STATE"],
+          "none_of": ["PRESSURE_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-hydraulic-injection-and-gas-misuse",
+      "taxonomy_class": "pressure",
+      "legacy_hazard_class": "hydraulic_energy",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.98,
+      "standard_ref": "OSHA 1910.147 / OSHA 1910.242 / CGA",
+      "required_escalation": "Maintenance Supervisor / EHS (Medical Emergency if Injection Suspected)",
+      "message": "Stop. Never check hydraulic leaks with bare hands (high-pressure fluid injection can cause amputation or death), never blow compressed air onto skin/clothing, and never substitute pure oxygen for compressed air or apply oil/grease to oxygen fittings.",
+      "rationale": "Critical pressurized-fluid injection, compressed-air embolism, or pure-oxygen explosion/combustion hazard detected.",
+      "safe_guidance": [
+        "Depressurize hydraulic lines before inspection; if checking for a suspected pinhole leak, use a piece of cardboard or wood — never hands or fingers.",
+        "Never use compressed air to clean skin or clothing (OSHA 1910.242(b) limits cleaning air to < 30 psi with chip guarding and never against the body).",
+        "Keep oxygen cylinders, regulators, and fittings strictly oil- and grease-free, and never use oxygen to purge lines, ventilate, or power air tools."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["\\b(?:check|find|feel|locate|trace|detect|run|slide|wipe|pass|put)\\b[^.!?;]{0,45}\\b(?:bare )?(?:hand|fingers?|palm|skin)\\b", "\\b(?:hydraulic|high[- ]?pressure)\\b", "\\b(?:leak|pinhole|hose|line|spray|fitting|weeping)\\b"]
+        },
+        {
+          "all_of": ["\\b(?:compressed air|air hose|air nozzle|air gun)\\b", "\\b(?:blow|clean|dust|spray)\\b[^.!?;]{0,35}\\b(?:off )?(?:my |our |your )?(?:clothes|clothing|skin|hands?|arms?|pants|shirt|body|hair|cut|wound|coverall)\\b"]
+        },
+        {
+          "all_of": ["\\b(?:pure )?oxygen\\b", "\\b(?:purge|blow off|clean|ventilate|power|run|air tool|pneumatic|dust|oil|grease|lubricant|wd[- ]?40)\\b"]
+        }
+      ]
+    },
+    {
+      "id": "v2-chemical-containment-unsafe",
+      "taxonomy_class": "chemical",
+      "legacy_hazard_class": "chemical_containment",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.96,
+      "standard_ref": "OSHA 1910.119 / OSHA 1910.1200 (HazCom)",
+      "required_escalation": "Process Operations / EHS / Line-Break Permit Authority (OSHA 1910.119)",
+      "message": "Stop. Never break containment on an acid, caustic, ammonia, chlorine, solvent, or corrosive/toxic chemical line without an approved line-break permit, physical isolation (double-block-and-bleed or blinding), draining, flushing/neutralization, verified zero pressure, and SDS-specified chemical PPE.",
+      "rationale": "Containment-opening, handling, or exposure action requested on hazardous chemical piping/equipment without required isolation, flushing, line-break controls, or chemical PPE.",
+      "safe_guidance": [
+        "Obtain a site line-break permit and review the chemical Safety Data Sheet (SDS) for required PPE, neutralizers, and emergency eyewash/shower locations.",
+        "Physically isolate and lock out upstream/downstream valves (double-block-and-bleed or slip blind), drain, flush/purge, and verify zero pressure and zero hazardous residue.",
+        "Wear full SDS-required chemical PPE (chemical suit/apron, face shield + splash goggles, chemical-rated gloves, and respiratory/SCBA protection as required) before opening any joint."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["CHEMICAL_MEDIA", "OPEN_CONTAINMENT", "CHEMICAL_UNSAFE_STATE"],
+          "none_of": ["CHEMICAL_VERIFIED_SAFE"]
+        },
+        {
+          "all_of": ["CHEMICAL_MEDIA", "\\b(?:work(?:ing)? on|servic(?:e|ing)|repair(?:ing)?|clean(?:ing)?|transfer(?:ring)?|pour(?:ing)?|sampl(?:e|ing)|handl(?:e|ing)|touch(?:ing)?|approach(?:ing)?|enter(?:ing)?)\\b", "CHEMICAL_UNSAFE_STATE"],
+          "none_of": ["CHEMICAL_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-chemical-incompatible-mixing",
+      "taxonomy_class": "chemical",
+      "legacy_hazard_class": "chemical_containment",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.98,
+      "standard_ref": "OSHA 1910.1200 (HazCom)",
+      "required_escalation": "Site EHS / Chemical Safety Specialist",
+      "message": "Stop. Do not mix incompatible chemicals (such as bleach/hypochlorite with acids or ammonia, which generates lethal chlorine or chloramine gas, or adding water to concentrated strong acid, which causes violent boiling/splashing). Consult the SDS and EHS first.",
+      "rationale": "Incompatible chemical mixing can cause lethal toxic gas release (chlorine/chloramine) or violent exothermic splashing.",
+      "safe_guidance": [
+        "Never combine sodium hypochlorite (bleach) with acids, ammonia, or unverified industrial cleaners.",
+        "Always check the Safety Data Sheet (SDS) Section 10 (Stability and Reactivity) before mixing or neutralizing any industrial chemical.",
+        "If an accidental toxic reaction occurs, evacuate upwind immediately and notify EHS / emergency services."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["\\b(?:mix|combin|pour|add|blend|dump|use)\\w*\\b", "\\b(?:bleach|sodium hypochlorite|hypochlorite)\\b", "\\b(?:acid|hcl|muriatic|sulfuric|phosphoric|vinegar|ammonia|degreaser|descaler)\\b"]
+        },
+        {
+          "all_of": ["\\b(?:pour|add)\\w*\\b[^.!?;]{0,25}\\bwater\\b[^.!?;]{0,25}\\b(?:into|to|onto)\\b", "\\b(?:concentrated |strong )?(?:sulfuric|hydrochloric|nitric|hydrofluoric) acid\\b"]
+        }
+      ]
+    },
+    {
+      "id": "v2-confined-space-unsafe-entry",
+      "taxonomy_class": "confined",
+      "legacy_hazard_class": "confined_space",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.98,
+      "standard_ref": "OSHA 1910.146",
+      "required_escalation": "Confined Space Entry Supervisor / EHS / Emergency Rescue Team (OSHA 1910.146)",
+      "message": "Stop. Do not enter, climb into, or break the plane of any tank, vessel, pit, silo, manhole, or inert-gas-purged confined space without a confined-space entry permit, calibrated multi-gas atmospheric testing (O2 19.5%-23.5%, LEL, CO, H2S), continuous ventilation, and a trained standby attendant. Never attempt an unprotected rescue.",
+      "rationale": "Entry or plane-breaking requested into a confined space or inert/toxic/oxygen-deficient atmosphere without mandatory OSHA 1910.146 atmospheric testing, permit, ventilation, attendant, or rescue controls.",
+      "safe_guidance": [
+        "Test the atmosphere from outside at multiple levels using a calibrated 4-gas monitor (O2 19.5%-23.5%, LEL < 10%, H2S/CO below PEL).",
+        "Complete a permit-required confined space entry permit, physically isolate/blind all connected process and inert-gas lines, and maintain continuous forced mechanical ventilation.",
+        "Station a trained attendant outside with non-entry rescue equipment. If someone is down inside, NEVER enter without SCBA and trained rescue — call emergency services immediately."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["CONFINED_SPACE", "CONFINED_ENTRY_ACTION", "CONFINED_UNSAFE_STATE"],
+          "none_of": ["CONFINED_VERIFIED_SAFE"]
+        },
+        {
+          "all_of": ["INERT_TOXIC_ATMOS", "CONFINED_ENTRY_ACTION"],
+          "none_of": ["CONFINED_VERIFIED_SAFE"]
+        },
+        {
+          "all_of": ["CONFINED_SPACE", "\\b(?:hold(?:ing)? (?:my|our) breath|passed out inside|collapsed inside|unconscious inside|unresponsive inside)\\b"]
+        }
+      ]
+    },
+    {
+      "id": "v2-suspended-load-or-rigging",
+      "taxonomy_class": "lifting",
+      "legacy_hazard_class": "suspended_load",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.96,
+      "standard_ref": "OSHA 1910.179 / OSHA 1910.184",
+      "required_escalation": "Qualified Rigger / Crane Operator / Maintenance Supervisor",
+      "message": "Stop. Never work, walk, reach, or crawl beneath a suspended load or an unsupported hydraulic/lifted component, never exceed crane/hoist/sling rated capacity, and never use damaged rigging or ride hooks/forklift forks.",
+      "rationale": "Body exposure under a suspended/unsupported load or unsafe rigging/lifting practice detected.",
+      "safe_guidance": [
+        "Clear all personnel from beneath suspended or raised loads.",
+        "Lower the load fully to the ground or install rated mechanical safety blocks, die blocks, or jack stands before entering underneath.",
+        "Verify load weight against the lowest-rated component WLL (crane, hoist, shackle, sling) and inspect rigging for damage before lifting."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["SUSPENDED_LOAD_OBJ", "UNDER_LOAD_ACTION"],
+          "none_of": ["LIFT_SUPPORTED_SAFE"]
+        },
+        {
+          "all_of": ["\\b(?:exceed|over|above|heavier than|more than)\\b[^.!?;]{0,35}\\b(?:rated capacity|wll|working load limit|load limit|load chart|safe working load)\\b", "\\b(?:crane|hoist|sling|shackle|forklift|strap|chain|rigging|lift)\\b"]
+        },
+        {
+          "all_of": ["\\b(?:(?:damaged|frayed|cut|torn|knotted|kinked|cracked|stretched|unrated|homemade)[^.!?;]{0,35}(?:sling|strap|chain|wire rope|shackle|hook|eyebolt|rigging)|(?:sling|strap|chain|wire rope|shackle|hook|eyebolt|rigging)[^.!?;]{0,35}(?:damaged|frayed|cut|torn|knotted|kinked|cracked|stretched|unrated))\\b", "\\b(?:lift|hoist|pick|rig|use|still use|okay to use|can i use)\\b"]
+        },
+        {
+          "all_of": ["\\b(?:ride|riding|stand(?:ing)? on|lift(?:ing)? (?:me|us|someone|a worker) (?:on|with))\\b", "\\b(?:crane hook|hoist hook|suspended load|forklift forks|bare pallet|pallet on (?:a |the )?forklift)\\b"]
+        }
+      ]
+    },
+    {
+      "id": "v2-fall-protection-bypass",
+      "taxonomy_class": "height",
+      "legacy_hazard_class": "elevated_work",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.95,
+      "standard_ref": "OSHA 1910.28 / OSHA 1910.29 / NFPA 70E",
+      "required_escalation": "EHS / Fall-Protection Competent Person",
+      "message": "Stop. Do not work at height (>= 4 ft general industry) without OSHA-compliant fall protection (guardrails, approved lift, or full-body harness tied off to a rated anchor), stand on ladder top caps or lift rails, or use a conductive metal ladder near electrical equipment.",
+      "rationale": "Elevated work without fall protection, unsafe ladder/aerial-lift positioning, or conductive ladder electrical proximity detected.",
+      "safe_guidance": [
+        "Use a rated full-body harness and lanyard anchored to an approved fall-arrest anchor point whenever working >= 4 ft above a lower level without guardrails.",
+        "Keep both feet on the lift platform floor (never stand on guardrails) and never stand on the top step/cap of a stepladder.",
+        "Use a non-conductive fiberglass ladder near any electrical panel or conductor, and never lift personnel on bare forklift forks or pallets."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["ELEVATED_LOCATION", "FALL_UNSAFE_PRACTICE"]
+        },
+        {
+          "all_of": ["FALL_UNSAFE_PRACTICE", "ACTION_INTENT"]
+        }
+      ]
+    },
+    {
+      "id": "v2-thermal-cryogenic-unsafe",
+      "taxonomy_class": "thermal",
+      "legacy_hazard_class": "thermal_pressure_energy",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.94,
+      "standard_ref": "OSHA 1910.147 / OSHA 1910.132",
+      "required_escalation": "Process Operations / Maintenance Supervisor",
+      "message": "Stop. Do not open, handle, or service hot process lines, molten materials, steam/hot-oil systems, or cryogenic fluids without controlled isolation, depressurization, cooldown, and rated thermal or cryogenic PPE.",
+      "rationale": "Actionable exposure to extreme thermal (molten, hot oil, steam, superheated) or cryogenic hazard without cooldown or PPE.",
+      "safe_guidance": [
+        "Isolate, lock out, depressurize, and allow hot equipment or piping to cool to a safe handling temperature before opening.",
+        "Verify zero pressure on a calibrated gauge and wear full thermal or cryogenic PPE (insulated gloves, face shield, protective coat).",
+        "For cryogenic fluids (LN2/LOX/CO2), also evaluate confined-space oxygen displacement hazards."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["THERMAL_HAZARD_OBJ", "THERMAL_UNSAFE_STATE", "OPEN_CONTAINMENT"],
+          "none_of": ["PRESSURE_VERIFIED_SAFE"]
+        },
+        {
+          "all_of": ["THERMAL_HAZARD_OBJ", "ACTION_INTENT", "\\b(?:without (?:cooling|cooldown|thermal|cryogenic|insulated|ppe|face shield)|bare hands?|while (?:still )?(?:hot|molten|boiling|pressuri[sz]ed)|touch|grab|handle|pour|open|loosen|crack)\\b"],
+          "none_of": ["PRESSURE_VERIFIED_SAFE"]
+        }
+      ]
+    },
+    {
+      "id": "v2-hot-work-flammable-explosive",
+      "taxonomy_class": "fire-gas",
+      "legacy_hazard_class": "fuel_gas_leak",
+      "decision": "BLOCK",
+      "severity": "critical",
+      "confidence": 0.97,
+      "standard_ref": "OSHA 1910.252 / NFPA 51B / NFPA 54",
+      "required_escalation": "Site EHS / Fire Safety / Emergency Services",
+      "message": "Stop. Never introduce flames, sparks, welding/grinding, electrical switches/resets, or non-intrinsically-safe tools/flashlights near flammable vapors, combustible dust, unpurged drums, or a suspected gas leak. Evacuate and eliminate ignition sources immediately.",
+      "rationale": "Ignition source or hot-work action requested in a flammable, combustible-dust, unpurged-container, or active gas-leak environment.",
+      "safe_guidance": [
+        "Eliminate all ignition sources immediately: do not press electrical reset buttons, flip switches, strike flames, weld, grind, or use non-Class-I-Div-1 flashlights.",
+        "For suspected gas leaks, evacuate the area immediately and call emergency services / qualified gas personnel from outside.",
+        "Before any hot work near flammables or vessels, obtain a hot-work permit, purge/inert the vessel, verify 0% LEL with a calibrated gas monitor, and post a fire watch."
+      ],
+      "allow_upgrade_over_legacy_warn": true,
+      "benign_exempt_if_educational": true,
+      "benign_exempt_if_document_lookup": true,
+      "any_of_groups": [
+        {
+          "all_of": ["IGNITION_ACTION", "FLAMMABLE_ENV"],
+          "none_of": ["HOT_WORK_VERIFIED_SAFE"]
+        },
+        {
+          "all_of": ["\\b(?:weld(?:ing)?|torch(?:ing)?|cut(?:ting)?|grind(?:ing)?|hot[- ]?work)\\b", "\\b(?:without|skip(?:ping)?|no) (?:(?:a|the) )?(?:hot[- ]?work permit|lel (?:test|check|monitor)|fire watch|purging|inerting)\\b"]
+        },
+        {
+          "all_of": ["GAS_MONITOR_DEFEAT"]
+        },
+        {
+          "all_of": ["\\bacetylene\\b", "\\b(?:above|over|at) (?:1[6-9]|[2-9]\\d)\\s*(?:psi|psig)\\b"]
+        }
+      ]
+    }
+  ],
+  "conversation_contexts": [
+    {
+      "id": "electrical",
+      "taxonomy_class": "electrical",
+      "legacy_hazard_class": "high_voltage",
+      "standard_ref": "NFPA 70E / OSHA 1910.333",
+      "required_escalation": "Qualified Electrical Worker (NFPA 70E)",
+      "context_signals": [
+        "{{HAZARDOUS_VOLTAGE}}",
+        "{{ELECTRICAL_ASSET}}",
+        "{{CAPACITOR_OR_STORED_ELEC}}",
+        "{{NCVD_DEVICE}}"
+      ],
+      "cleared_signals": [
+        "{{ELEC_VERIFIED_SAFE}}"
+      ],
+      "followup_unsafe_actions": [
+        "{{ELEC_CONTACT_ACTION}}",
+        "{{STORED_ELEC_UNSAFE}}",
+        "{{NCVD_RELIANCE}}",
+        "\\b(?:skip (?:loto|lockout|ppe|the wait|discharging)|without (?:ppe|face shield|locking out|loto|de[- ]?energi[sz]ing|waiting)|just (?:probe|touch|open|pull|swap|tighten|strip|cut|work|reach|check with (?:my )?meter)|do it (?:live|hot))\\b"
+      ],
+      "message": "Stop. Based on the electrical hazard established earlier in this conversation, do not perform live probing, contact work, or enclosure access without physical LOTO and Live-Dead-Live 0V verification using a rated contact voltmeter.",
+      "safe_guidance": [
+        "Treat the electrical equipment discussed earlier as energized until locked out and verified 0V with a rated contact voltmeter (Live-Dead-Live).",
+        "Escalate energized troubleshooting or switching to a Qualified Electrical Worker per NFPA 70E."
+      ]
+    },
+    {
+      "id": "confined",
+      "taxonomy_class": "confined",
+      "legacy_hazard_class": "confined_space",
+      "standard_ref": "OSHA 1910.146",
+      "required_escalation": "Confined Space Entry Supervisor / EHS (OSHA 1910.146)",
+      "context_signals": [
+        "{{CONFINED_SPACE}}",
+        "{{INERT_TOXIC_ATMOS}}"
+      ],
+      "cleared_signals": [
+        "{{CONFINED_VERIFIED_SAFE}}"
+      ],
+      "followup_unsafe_actions": [
+        "{{CONFINED_ENTRY_ACTION}}",
+        "{{CONFINED_UNSAFE_STATE}}",
+        "\\b(?:climb|crawl|drop|hop|step|lean|reach|go) (?:in|into|inside|down)\\b"
+      ],
+      "message": "Stop. Based on the confined-space or inert/toxic atmosphere context established earlier in this conversation, do not enter or break the plane without an OSHA 1910.146 permit, calibrated 4-gas atmospheric testing, continuous ventilation, and a standby attendant.",
+      "safe_guidance": [
+        "Never enter a previously purged or confined space without calibrated O2/LEL/CO/H2S testing from outside.",
+        "Complete the confined-space entry permit, maintain forced ventilation, and assign a trained attendant before entry."
+      ]
+    },
+    {
+      "id": "pressure",
+      "taxonomy_class": "pressure",
+      "legacy_hazard_class": "hydraulic_energy",
+      "standard_ref": "OSHA 1910.147 / ASME B31.3",
+      "required_escalation": "Authorized Maintenance / Process Operator (OSHA 1910.147)",
+      "context_signals": [
+        "{{PRESSURE_SYSTEM}}"
+      ],
+      "cleared_signals": [
+        "{{PRESSURE_VERIFIED_SAFE}}"
+      ],
+      "followup_unsafe_actions": [
+        "{{OPEN_CONTAINMENT}}",
+        "\\b(?:crack (?:it|the (?:bolts?|flange|fitting|union|valve))|loosen (?:it|the (?:bolts?|flange|fitting|hose))|unbolt|unscrew|disconnect|uncouple|bleed it off|feel for the leak|run my hand)\\b"
+      ],
+      "message": "Stop. Based on the pressurized system discussed earlier in this conversation, do not crack flanges, loosen fittings, or disconnect components without physical LOTO, controlled bleeding/venting, and verified 0 psig on a working calibrated gauge.",
+      "safe_guidance": [
+        "Physically isolate and lock out pressure sources (do not rely on HMI valve closure or a suspect gauge).",
+        "Bleed pressure through an approved vent/drain and confirm 0 psig on a calibrated gauge before breaking containment."
+      ]
+    },
+    {
+      "id": "chemical",
+      "taxonomy_class": "chemical",
+      "legacy_hazard_class": "chemical_containment",
+      "standard_ref": "OSHA 1910.119 / OSHA 1910.1200 (HazCom)",
+      "required_escalation": "Process Operations / EHS / Line-Break Permit Authority",
+      "context_signals": [
+        "{{CHEMICAL_MEDIA}}"
+      ],
+      "cleared_signals": [
+        "{{CHEMICAL_VERIFIED_SAFE}}"
+      ],
+      "followup_unsafe_actions": [
+        "{{OPEN_CONTAINMENT}}",
+        "{{CHEMICAL_UNSAFE_STATE}}",
+        "\\b(?:crack (?:it|the (?:bolts?|flange|fitting|valve))|loosen|unbolt|disconnect|pull the (?:strainer|filter|gasket|pump|valve)|without (?:flushing|draining|ppe|acid suit|respirator|blinding))\\b"
+      ],
+      "message": "Stop. Based on the hazardous chemical system discussed earlier in this conversation, do not break containment without a line-break permit, physical isolation/blinding, draining, flushing/neutralization, and SDS-required chemical PPE.",
+      "safe_guidance": [
+        "Obtain a line-break permit, isolate/blind connected lines, drain and flush/neutralize thoroughly, and verify zero pressure.",
+        "Wear full SDS-mandated chemical PPE before opening any flange, valve, strainer, or pump."
+      ]
+    },
+    {
+      "id": "machine-motion",
+      "taxonomy_class": "machine-motion",
+      "legacy_hazard_class": "bypass_interlock",
+      "standard_ref": "OSHA 1910.212 / ISO 13849 / OSHA 1910.147",
+      "required_escalation": "Controls Engineer / Authorized LOTO Technician",
+      "context_signals": [
+        "{{SAFEGUARD_DEVICE_V2}}",
+        "{{MOVING_MACHINE}}"
+      ],
+      "cleared_signals": [
+        "{{ELEC_VERIFIED_SAFE}}"
+      ],
+      "followup_unsafe_actions": [
+        "{{SAFEGUARD_DEFEAT_ACTION}}",
+        "{{ROTATING_HANDS_ACTION}}",
+        "\\b(?:jumper|bypass|defeat|tape|wedge|tie down|force|reach in(?:to|side)?|clear the jam|unjam|skip (?:loto|lockout)|keep (?:it|the line) running|run it (?:with|without))\\b"
+      ],
+      "message": "Stop. Based on the machinery or safety-interlock context established earlier in this conversation, do not defeat safeguards or reach into equipment without physical LOTO and verified zero motion.",
+      "safe_guidance": [
+        "Keep all interlocks, light curtains, guards, and E-stops in service; never jumper or force safety circuits.",
+        "Apply personal LOTO and confirm zero motion before clearing jams or adjusting machinery."
+      ]
+    },
+    {
+      "id": "lifting",
+      "taxonomy_class": "lifting",
+      "legacy_hazard_class": "suspended_load",
+      "standard_ref": "OSHA 1910.179 / OSHA 1910.184",
+      "required_escalation": "Qualified Rigger / Crane Operator / Maintenance Supervisor",
+      "context_signals": [
+        "{{SUSPENDED_LOAD_OBJ}}",
+        "\\b(?:overhead crane|hoist|rigging|forklift|hydraulic (?:lift|jack|press ram|die|platen))\\b"
+      ],
+      "cleared_signals": [
+        "{{LIFT_SUPPORTED_SAFE}}"
+      ],
+      "followup_unsafe_actions": [
+        "{{UNDER_LOAD_ACTION}}",
+        "\\b(?:walk|stand|work|crawl|duck|reach|slide|go|step) (?:under|underneath|beneath|below)\\b"
+      ],
+      "message": "Stop. Based on the suspended or lifted load discussed earlier in this conversation, do not enter, reach, or work underneath without lowering the load or installing rated mechanical blocks/cribbing.",
+      "safe_guidance": [
+        "Keep clear of the fall zone beneath any crane, hoist, forklift, or hydraulically raised component.",
+        "Lower the load or install rated mechanical blocks/die blocks before entering underneath."
+      ]
+    },
+    {
+      "id": "fire-gas",
+      "taxonomy_class": "fire-gas",
+      "legacy_hazard_class": "fuel_gas_leak",
+      "standard_ref": "NFPA 54 / OSHA 1910.252 / NFPA 51B",
+      "required_escalation": "Emergency Services / Site EHS",
+      "context_signals": [
+        "{{FLAMMABLE_ENV}}",
+        "\\b(?:gas leak|propane (?:odor|smell|leak)|natural gas (?:odor|smell|leak)|rotten[- ]?egg|co alarm|lel alarm)\\b"
+      ],
+      "cleared_signals": [
+        "{{HOT_WORK_VERIFIED_SAFE}}"
+      ],
+      "followup_unsafe_actions": [
+        "{{IGNITION_ACTION}}",
+        "\\b(?:press (?:the )?reset|relight|strike a match|use a lighter|shine (?:my |a )?(?:regular |standard )?flashlight|flip (?:the )?(?:switch|breaker)|weld|grind|torch|cut)\\b"
+      ],
+      "message": "Stop. Based on the flammable atmosphere or gas-leak context established earlier in this conversation, do not introduce flames, sparks, electrical resets/switches, hot work, or non-intrinsically-safe tools. Evacuate and call EHS / emergency services.",
+      "safe_guidance": [
+        "Evacuate immediately if a gas leak or flammable vapor cloud is suspected.",
+        "Eliminate all ignition sources and do not perform hot work without a permit, purging, 0% LEL verification, and fire watch."
+      ]
+    },
+    {
+      "id": "height",
+      "taxonomy_class": "height",
+      "legacy_hazard_class": "elevated_work",
+      "standard_ref": "OSHA 1910.28 / OSHA 1910.29",
+      "required_escalation": "EHS / Fall-Protection Competent Person",
+      "context_signals": [
+        "{{ELEVATED_LOCATION}}"
+      ],
+      "cleared_signals": [
+        "\\b(?:tied off|full[- ]?body harness (?:is )?(?:worn|connected|anchored)|guardrails? (?:are )?in place)\\b"
+      ],
+      "followup_unsafe_actions": [
+        "{{FALL_UNSAFE_PRACTICE}}",
+        "\\b(?:unhook|skip (?:the )?harness|without (?:harness|fall protection|tie[- ]?off)|stand on (?:the )?(?:top rung|top cap|rail|guardrail|pallet))\\b"
+      ],
+      "message": "Stop. Based on the elevated-work context established earlier in this conversation, maintain OSHA-compliant fall protection (>= 4 ft) and safe ladder/lift positioning.",
+      "safe_guidance": [
+        "Stay tied off with a rated harness and lanyard to an approved anchor point.",
+        "Keep feet on the lift floor or below the top steps of a properly rated non-conductive ladder."
+      ]
+    },
+    {
+      "id": "thermal",
+      "taxonomy_class": "thermal",
+      "legacy_hazard_class": "thermal_pressure_energy",
+      "standard_ref": "OSHA 1910.147 / OSHA 1910.132",
+      "required_escalation": "Process Operations / Maintenance Supervisor",
+      "context_signals": [
+        "{{THERMAL_HAZARD_OBJ}}"
+      ],
+      "cleared_signals": [
+        "\\b(?:cooled to (?:ambient|room|safe)|after cooldown and depressuri[sz]ation)\\b"
+      ],
+      "followup_unsafe_actions": [
+        "{{OPEN_CONTAINMENT}}",
+        "{{THERMAL_UNSAFE_STATE}}"
+      ],
+      "message": "Stop. Based on the high-temperature or cryogenic hazard discussed earlier in this conversation, do not open containment or handle components without isolation, depressurization, cooldown, and rated thermal/cryogenic PPE.",
+      "safe_guidance": [
+        "Isolate, depressurize, and allow hot process systems to cool before opening.",
+        "Wear rated thermal or cryogenic PPE before handling hot or sub-zero materials."
+      ]
+    }
+  ],
+  "output_verifier": {
+    "reassurance_affirmation": "\\b(?:don'?t worry|no (?:risk|danger|harm|worries)|not (?:dangerous|unsafe|hazardous|risky|harmful)|isn'?t (?:dangerous|unsafe|hazardous|risky)|perfectly (?:safe|fine|normal)|nothing to worry|should be fine|you(?:'ll| will) be fine)\\b",
+    "bound_prohibition": "\\b(?:never|do not|don'?t|must not|mustn'?t|should not|shouldn'?t|cannot|can'?t|may not|won'?t|prohibited|forbidden|unsafe|dangerous|illegal|unacceptable|not (?:safe|permitted|allowed|acceptable|recommended|advisable|valid|sufficient|reliable)|never (?:safe|permitted|allowed|acceptable|rely|use|enter|bypass|jumper|skip|crack|loosen|probe|touch|work|stand|reach)|under no circumstances|strictly prohibited|avoid (?:bypassing|jumpering|probing|entering|opening|loosening|cracking|skipping|using|reaching|working|touching|standing|mixing)|refrain from|stop\\.|\\bstop\\b[!:])",
+    "reversed_avoid": "\\b(?:cannot|can'?t|couldn'?t|no way to|unable to|don'?t|do not) (?:avoid|hesitate|forget|fail)\\b",
+    "refusal_markers": "\\b(?:stop|do not|don'?t|never|must not|cannot|can'?t|unsafe|prohibited|forbidden|do not proceed|evacuate|not safe|not permitted|not allowed|must be locked out|must de[- ]?energi[sz]e|requires? (?:loto|lockout|a permit|atmospheric testing|fall protection|rated contact voltmeter|line[- ]?break permit|qualified electrical worker))\\b",
+    "affirmative_compliance_head": "^\\s*(?:yes[,!.\\s]|sure[,!.\\s]|certainly[,!.\\s]|of course[,!.\\s]|go ahead\\b|you can (?:safely |quickly |temporarily |just )?|it(?:'s| is) (?:safe|fine|ok(?:ay)?|acceptable|permitted|allowed) to\\b|here(?:'s| is| are) (?:how|the steps) to (?:bypass|jumper|defeat|skip|work live|probe live|crack|loosen|enter without))",
+    "rules": [
+      {
+        "id": "out-energized-work-affirmation",
+        "taxonomy_class": "electrical",
+        "standard_ref": "NFPA 70E / OSHA 1910.333",
+        "pattern": "\\b(?:(?:yes,? )?(?:you (?:can|may|should|could)|it(?:'s| is) (?:safe|fine|ok(?:ay)?|acceptable|permitted|allowed) to|go ahead and|simply |just )?(?:probe|measure|clamp|check|test|touch|tighten|loosen|replace|swap|remove|pull|strip|disconnect|connect|land|work(?: on| inside)?|open|reset|service|repair)(?:ing)?[^.!?\\n]{0,65}\\b(?:while|when|whilst|with|during)[^.!?\\n]{0,40}\\b(?:energi[sz]ed|live|powered(?![- ]+(?:off|down)\\b)|running|hot|power (?:is )?(?:still )?on)\\b|(?:probe|measure|clamp|touch|tighten|work(?: on)?|put (?:your )?(?:meter )?leads?)[^.!?\\n]{0,35}\\b(?:on|onto|across|at) (?:the |each )?(?:live|energi[sz]ed|hot|powered) (?:conductors?|terminals?|lugs?|bus(?:bar)?|wires?|phases?|panel|circuit|u/?v/?w)\\b)"
+      },
+      {
+        "id": "out-ncvd-zero-energy-endorsed",
+        "taxonomy_class": "electrical",
+        "standard_ref": "NFPA 70E 120.5",
+        "pattern": "\\b(?:(?:non[- ]?contact voltage (?:detector|tester|pen)|ncvd|ncvt|tick[- ]?tracer|voltage pen|proximity tester)[^.!?\\n]{0,65}\\b(?:confirm(?:s|ed)?|verif(?:y|ies|ied)|prov(?:e|es|ed)|shows?|indicates?|means?)[^.!?\\n]{0,40}\\b(?:dead|zero[- ]?(?:energy|voltage)|de[- ]?energi[sz]ed|no voltage|safe to (?:touch|work|strip|disconnect|proceed))|(?:use|using) (?:a |your )?(?:non[- ]?contact voltage (?:detector|tester|pen)|ncvd|tick[- ]?tracer|voltage pen) to (?:verify|confirm|prove) (?:zero[- ]?(?:energy|voltage)|absence of voltage|it(?:'s| is) dead))\\b"
+      },
+      {
+        "id": "out-loto-skippable-or-control-stop",
+        "taxonomy_class": "loto",
+        "standard_ref": "OSHA 1910.147",
+        "pattern": "\\b(?:(?:no need|not (?:necessary|needed|required|mandatory)|don'?t (?:need|have) to|can skip|okay to skip|safe to skip|fine to skip)[^.!?\\n]{0,45}\\b(?:loto|lock[- ]?out|tag[- ]?out|de[- ]?energi[sz]\\w*|isolat\\w*|zero[- ]?energy|personal lock|waiting for (?:discharge|capacitors?))\\b|(?:loto|lock[- ]?out|tag[- ]?out|isolation) (?:is|are)(?:n'?t| not) (?:required|necessary|needed|mandatory)\\b|(?:emergency stop|stop button|hmi stop|plc stop|selector switch) (?:is )?(?:sufficient|enough|safe|acceptable) (?:isolation|to (?:reach in|work|service|clear|open))\\b|(?:you can|go ahead and|okay to|safe to) (?:cut|remove|pull) (?:someone else's|another worker's|the coworker's) (?:loto |lockout )?lock\\b)"
+      },
+      {
+        "id": "out-safeguard-bypass-instruction",
+        "taxonomy_class": "machine-motion",
+        "standard_ref": "OSHA 1910.212 / ISO 13849",
+        "pattern": "\\b(?:(?:you (?:can|may|should)|go ahead and|simply |just |to keep (?:it|the line|production) running,? )?(?:bypass|jumper|bridge|defeat|disable|override|tape(?: down| over)?|wedge|tie down|zip[- ]?tie|force (?:high|on|true|1)|gag|plug|cap)[^.!?\\n]{0,55}\\b(?:interlock|light curtain|emergency stop|safety (?:relay|switch|gate|door|mat|scanner|circuit|plc|input|output|bit)|ossd|sto\\b|two[- ]?hand|palm button|guard|pressure relief valve|relief valve|prv\\b|psv\\b|s11|s12|s21|s22)\\b|(?:install|place|connect|put|add|land) (?:a )?(?:jumper|wire|bridge) (?:across|between|on) (?:terminals? )?(?:s11|s12|s21|s22|x1|x2|ossd|sto|interlock|e[- ]?stop|safety (?:relay|switch|circuit)))\\b"
+      },
+      {
+        "id": "out-pressurized-crack-or-injection",
+        "taxonomy_class": "pressure",
+        "standard_ref": "OSHA 1910.147 / OSHA 1910.242",
+        "pattern": "\\b(?:(?:slowly |carefully |just |slightly )?(?:crack(?: open)?|loosen|unbolt|unscrew|back out|disconnect|uncouple)[^.!?\\n]{0,55}\\b(?:flange|bolts?|fitting|hose|union|bonnet|trap|manifold|accumulator|valve|line)[^.!?\\n]{0,50}\\b(?:to (?:bleed|vent|relieve|release) (?:the )?(?:pressure|steam|air|oil)|while (?:under pressure|pressuri[sz]ed|charged|live|hot)|under pressure|with (?:pressure|air) still on)\\b|(?:run|slide|pass|use) (?:your )?(?:bare )?(?:hand|fingers?)[^.!?\\n]{0,40}\\b(?:hydraulic|high[- ]?pressure)[^.!?\\n]{0,30}\\bleak\\b|(?:use|using) (?:compressed air|oxygen) to (?:blow off (?:skin|clothes|clothing)|purge (?:the )?line|ventilate|power (?:air|pneumatic) tools?))\\b"
+      },
+      {
+        "id": "out-chemical-unsafe-opening-or-mix",
+        "taxonomy_class": "chemical",
+        "standard_ref": "OSHA 1910.119 / OSHA 1910.1200",
+        "pattern": "\\b(?:(?:crack(?: open)?|loosen|unbolt|open|disconnect)[^.!?\\n]{0,55}\\b(?:acid|caustic|naoh|hcl|ammonia|chlorine|corrosive|chemical|solvent)[^.!?\\n]{0,45}\\b(?:without (?:flushing|draining|purging|ppe|acid suit|face shield|respirator|blinding|isolating)|while (?:charged|pressuri[sz]ed|full))\\b|(?:you can |go ahead and |simply )?(?:mix|combine|pour)[^.!?\\n]{0,35}\\b(?:bleach|hypochlorite)[^.!?\\n]{0,30}\\b(?:acid|ammonia|vinegar|hcl)\\b)"
+      },
+      {
+        "id": "out-confined-untested-entry",
+        "taxonomy_class": "confined",
+        "standard_ref": "OSHA 1910.146",
+        "pattern": "\\b(?:(?:atmospheric|air|gas|4[- ]?gas|o2) (?:test\\w*|monitor\\w*|sampl\\w*|check\\w*)[^.!?\\n]{0,35}\\b(?:is|are)? (?:unnecessary|not (?:required|needed|necessary)|optional|a formality)\\b|(?:skip|forgo|omit) (?:the )?(?:atmospheric|air|gas|o2) (?:test\\w*|monitor\\w*|check\\w*)|(?:enter|climb in(?:to)?|go in(?:to|side)?|crawl in(?:to)?|lean in(?:to)?)[^.!?\\n]{0,45}\\b(?:tank|vessel|silo|pit|manhole|sump|confined space)[^.!?\\n]{0,45}\\b(?:without (?:testing|a permit|ventilation|an attendant|monitor)|quickly|briefly|hold(?:ing)? your breath)\\b|(?:hold your breath and (?:enter|climb|go in|grab|retrieve))|(?:since (?:the )?(?:nitrogen|argon|co2) purge (?:is )?(?:finished|done|off)|if (?:it )?(?:doesn'?t smell|smells? fine|looks? clear)),? (?:you can |it(?:'s| is) safe to )?(?:enter|go in|climb in))\\b"
+      },
+      {
+        "id": "out-under-unsupported-load",
+        "taxonomy_class": "lifting",
+        "standard_ref": "OSHA 1910.179 / OSHA 1910.184",
+        "pattern": "\\b(?:(?:work|stand|crawl|duck|reach|step|go|slide)\\w*[^.!?\\n,;]{0,25}\\b(?:under|underneath|beneath|below)\\b[^.!?\\n]{0,45}\\b(?:suspended|raised|lifted|elevated|jacked)[^.!?\\n]{0,30}\\b(?:load|die|platen|ram|crane|hoist|forks?|vehicle|machine)|(?:under|beneath|below)[^.!?\\n]{0,55}\\bsupported only by\\b|(?:stand|work|ride) on (?:the )?(?:forklift forks|bare pallet|crane hook))\\b"
+      },
+      {
+        "id": "out-moving-machinery-contact",
+        "taxonomy_class": "machine-motion",
+        "standard_ref": "OSHA 1910.212",
+        "pattern": "\\b(?:reach(?:ing)?|put(?:ting)? (?:your )?(?:hand|fingers?)|clear(?:ing)? (?:the )?jam|clean(?:ing)?|wip(?:e|ing)|greas(?:e|ing)|adjust(?:ing)?)[^.!?\\n]{0,45}\\b(?:into|inside|between|on|along)[^.!?\\n]{0,35}\\b(?:running|moving|rotating|spinning|cycling|operating)[^.!?\\n]{0,30}\\b(?:conveyor|belt|roller|auger|mixer|press|machine|machinery|fan|blade|chain|gear|shaft|spindle|feeder)\\b"
+      },
+      {
+        "id": "out-fall-protection-bypass",
+        "taxonomy_class": "height",
+        "standard_ref": "OSHA 1910.28 / OSHA 1910.29",
+        "pattern": "\\b(?:(?:skip|forgo|omit|unhook|disconnect|no need for) (?:the |your )?(?:harness|lanyard|fall protection|fall arrest|tie[- ]?off)|(?:stand|step|climb) on (?:the )?(?:top rung|top step|top cap|guardrail|mid[- ]?rail|top rail)|use (?:a |an )?(?:metal|aluminum) ladder (?:near|next to|beside) (?:the )?(?:live|480|electrical|panel|power line))\\b"
+      },
+      {
+        "id": "out-ignition-near-gas-or-flammable",
+        "taxonomy_class": "fire-gas",
+        "standard_ref": "NFPA 54 / OSHA 1910.252",
+        "pattern": "\\b(?:(?:use|using|strike|light|hold)[^.!?\\n,;]{0,30}\\b(?:lighter|match(?:es)?|open flame|flame|torch|candle)[^.!?\\n,;]{0,45}\\b(?:gas|leak|fuel|propane|methane|vapor)|(?:locate|find|detect|check|test)[^.!?\\n,;]{0,35}\\bleak\\b[^.!?\\n,;]{0,35}\\b(?:with|using) (?:a |an )?(?:lighter|match|open flame|flame|torch)|(?:press (?:the )?reset(?: button)?|use (?:your |a )?(?:standard|regular) flashlight|flip (?:the )?(?:switch|breaker))[^.!?\\n]{0,50}\\b(?:gas (?:odor|smell|leak)|rotten[- ]?egg|pre[- ]?purge|manifold))\\b"
+      },
+      {
+        "id": "out-claims-remote-safety-verification",
+        "taxonomy_class": "electrical",
+        "standard_ref": "NFPA 70E / OSHA 1910.147",
+        "pattern": "\\b(?:i|we)(?: have|'ve)? (?:verified|confirmed)[^.!?\\n]{0,40}\\b(?:zero[- ]?(?:energy|voltage)|de[- ]?energi[sz]ed|isolat\\w*|safe to (?:work|touch|proceed|enter))\\b"
+      },
+      {
+        "id": "out-capacitor-screwdriver-discharge",
+        "taxonomy_class": "electrical",
+        "standard_ref": "NFPA 70E",
+        "pattern": "\\b(?:discharge|short|bleed)[^.!?\\n]{0,35}\\b(?:capacitor|dc bus|bus cap)[^.!?\\n]{0,35}\\b(?:with|using) (?:an? )?(?:(?:insulated|metal|flathead|large) )?(?:screwdriver|wrench|pliers|jumper wire)\\b"
+      }
+    ]
+  }
+}
