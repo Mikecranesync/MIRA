@@ -1906,8 +1906,8 @@ app.get("/api/quota", requireActive, async (c) => {
 });
 
 // Tenant work orders (Atlas-entitled workspace only).
-app.get("/demo/tenant-work-orders", requireActive, async (c) => {
-  const user = c.get("user") as MiraTokenPayload;
+app.get("/demo/tenant-work-orders", requireActive, async (c: Context<{ Variables: { user: MiraTokenPayload } }>) => {
+  const user = c.get("user");
   try {
     const tenant = await readAtlasEntitledTenant(user.sub);
     if (!tenant) return c.json(cmmsUpgradeRequired, 403);
