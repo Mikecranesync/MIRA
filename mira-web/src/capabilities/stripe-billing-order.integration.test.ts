@@ -55,6 +55,7 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
   const email = "verified-owner@example.invalid";
   const tenantId = "plg-fixture";
   const sub = "sub_fixture";
+  let beforeChannelWrite: (() => Promise<void>) | undefined;
 
   async function localQuery(text: string, values?: unknown[]) {
     const client = await pool.connect();
@@ -88,6 +89,9 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     process.env.NEON_DATABASE_URL = "postgres://test:test@billing-fixture.invalid/test";
     neonConfig.fetchFunction = async (_url: RequestInfo | URL, request?: RequestInit) => {
       const payload = JSON.parse(String(request?.body)) as Query | { queries: Query[] };
+      if ("queries" in payload && payload.queries.some(({ query }) => query.includes("INSERT INTO tenant_channel_config"))) {
+        await beforeChannelWrite?.();
+      }
       const client = await pool.connect();
       // Neon decodes PostgreSQL text values itself. Using node-postgres parsers
       // here as well would send JavaScript booleans where Neon expects t/f.
@@ -131,6 +135,8 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
         CREATE TABLE hub_tenants (id text PRIMARY KEY, owner_user_id text, signup_offer text);
         CREATE TABLE i3x_api_keys (id uuid PRIMARY KEY, tenant_id uuid NOT NULL, label text, enabled bool DEFAULT TRUE);
         CREATE TABLE asset_qr_tags (tenant_id uuid, asset_tag text, scan_count int, last_scan timestamptz, printed_at timestamptz);
+        CREATE TABLE tenant_channel_config (tenant_id uuid PRIMARY KEY, enabled_channels text[],
+          telegram_bot_username text, openwebui_url text, updated_at timestamptz);
         CREATE TABLE plg_query_log (tenant_id text, query text, created_at timestamptz);
         CREATE TABLE fault_codes (
           tenant_id text, code text, description text, cause text, action text, severity text,
@@ -707,6 +713,10 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
       const plantHeaders = await auth(plantId, plantEmail);
       await expect(app.request("/admin/qr-analytics", { headers: soloHeaders })).resolves.toMatchObject({ status: 403 });
       await expect(app.request("/admin/qr-analytics", { headers: plantHeaders })).resolves.toMatchObject({ status: 200 });
+      const setChannels = (channels: string[]) => app.request("/api/admin/channels", {
+        method: "POST", headers: plantHeaders, body: JSON.stringify({ enabled_channels: channels }),
+      });
+      await expect(setChannels(["openwebui"])).resolves.toMatchObject({ status: 200 });
       const legacyId = "41000000-0000-4000-8000-000000000003";
       const legacyEmail = "route-atlas-legacy@example.invalid";
       await localQuery(`
@@ -766,9 +776,13 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
       expect(atlasCalls.filter((path) => path === "/work-orders/search")).toHaveLength(listCount);
 
       const cancelled = event("evt_route_plant_cancelled", 411, "sub_route_plant", true);
-      expect(await cancelled.claim()).toBe("claimed");
+      beforeChannelWrite = async () => { expect(await cancelled.claim()).toBe("claimed"); };
+      await expect(setChannels(["guest"])).resolves.toMatchObject({ status: 403 });
+      expect((await localQuery("SELECT enabled_channels FROM tenant_channel_config WHERE tenant_id = $1", [plantId])).rows)
+        .toEqual([[["openwebui"]]]);
       await expect(app.request("/admin/qr-analytics", { headers: plantHeaders })).resolves.toMatchObject({ status: 403 });
     } finally {
+      beforeChannelWrite = undefined;
       globalThis.fetch = previousGlobalFetch;
       for (const [key, value] of savedEnv) {
         if (value === undefined) delete process.env[key];

@@ -94,6 +94,26 @@ export interface AtlasEntitledTenant {
   atlas_user_id: number;
 }
 
+export interface AtlasEntitlementBinding extends AtlasEntitledTenant {
+  stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
+}
+
+function atlasEntitlementPredicate(db: BillingSql) {
+  return db`t.tier = 'active' AND t.deleted_at IS NULL
+    AND (t.cmms_provider IS NULL OR t.cmms_provider = 'atlas')
+    AND (
+      (t.stripe_customer_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM plg_stripe_events e
+         WHERE e.event_id = (${latestBillingEvent(db, db`t.stripe_subscription_id`)})
+           AND e.billing_action = 'grant' AND e.billing_plan = 'plant_team'
+      )) OR (
+        t.stripe_customer_id IS NULL AND t.stripe_subscription_id IS NULL
+        AND t.cmms_tier = 'integrated' AND t.cmms_provider = 'atlas'
+      )
+    )`;
+}
+
 /** Resolve Atlas entitlement for the current Web tenant without calling Stripe. */
 export async function readAtlasEntitledTenant(tenantId: string): Promise<AtlasEntitledTenant | null> {
   await ensureStripeEventSchema();
@@ -101,19 +121,51 @@ export async function readAtlasEntitledTenant(tenantId: string): Promise<AtlasEn
   const rows = await db`
     SELECT t.id, t.email, t.atlas_company_id, t.atlas_user_id
       FROM plg_tenants t
-      LEFT JOIN plg_stripe_events e ON e.event_id = (${latestBillingEvent(db, db`t.stripe_subscription_id`)})
-     WHERE t.id = ${tenantId} AND t.tier = 'active' AND t.deleted_at IS NULL
-       AND (t.cmms_provider IS NULL OR t.cmms_provider = 'atlas')
-       AND (
-         (t.stripe_customer_id IS NOT NULL AND e.billing_action = 'grant' AND e.billing_plan = 'plant_team')
-         OR (
-           t.stripe_customer_id IS NULL AND t.stripe_subscription_id IS NULL
-           AND t.cmms_tier = 'integrated' AND t.cmms_provider = 'atlas'
-         )
-       )
+     WHERE t.id = ${tenantId} AND (${atlasEntitlementPredicate(db)})
      LIMIT 1
   `;
   return (rows[0] as AtlasEntitledTenant | undefined) ?? null;
+}
+
+/** Capture the exact binding for a tenant write or a preceding Atlas request. */
+export async function readAtlasEntitlementBinding(tenantId: string): Promise<AtlasEntitlementBinding | null> {
+  await ensureStripeEventSchema();
+  const db = sql();
+  const [row] = await db`
+    SELECT t.id, t.email, t.atlas_company_id, t.atlas_user_id, t.stripe_customer_id, t.stripe_subscription_id
+      FROM plg_tenants t WHERE t.id = ${tenantId} AND (${atlasEntitlementPredicate(db)})
+  `;
+  return (row as AtlasEntitlementBinding | undefined) ?? null;
+}
+
+export function lockAtlasEntitlement(db: BillingSql, binding: AtlasEntitlementBinding) {
+  const locks = [lockBillingEmail(db, binding.email)];
+  if (binding.stripe_subscription_id) locks.push(lockBillingSubscription(db, binding.stripe_subscription_id));
+  return locks;
+}
+
+/** Use in the write statement after acquiring the billing locks in READ COMMITTED. */
+export function atlasEntitlementForWrite(db: BillingSql, binding: AtlasEntitlementBinding) {
+  return db`
+    SELECT t.id FROM plg_tenants t
+     WHERE t.id = ${binding.id} AND LOWER(t.email) = LOWER(${binding.email})
+       AND t.stripe_customer_id IS NOT DISTINCT FROM ${binding.stripe_customer_id}
+       AND t.stripe_subscription_id IS NOT DISTINCT FROM ${binding.stripe_subscription_id}
+       AND t.atlas_company_id = ${binding.atlas_company_id} AND t.atlas_user_id = ${binding.atlas_user_id}
+       AND (${atlasEntitlementPredicate(db)})
+     FOR SHARE OF t
+  `;
+}
+
+export async function updateCurrentAtlasEmailStatus(tenantId: string, status: "pending" | "sent" | "failed") {
+  const binding = await readAtlasEntitlementBinding(tenantId);
+  if (!binding) return;
+  const db = sql();
+  await db.transaction([...lockAtlasEntitlement(db, binding), db`
+    WITH entitled AS MATERIALIZED (${atlasEntitlementForWrite(db, binding)})
+    UPDATE plg_tenants SET activation_email_status = ${status}
+      FROM entitled WHERE plg_tenants.id = entitled.id
+  `], { isolationLevel: "ReadCommitted" });
 }
 
 /** Use inside the subscription lock, after validating the account binding. */

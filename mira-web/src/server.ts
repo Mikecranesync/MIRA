@@ -83,7 +83,6 @@ import {
   logQuery,
   hasQuotaRemaining,
   updateTenantAtlas,
-  updateTenantEmailStatus,
   updateTenantSeedStatus,
   recordProvisioningAttempt,
   findTenantByStripeCustomerId,
@@ -134,6 +133,7 @@ import {
   releaseStripeEvent,
   restoreBoundHubCheckout,
   stripeBillingOrder,
+  updateCurrentAtlasEmailStatus,
   updatePaidCheckoutEmailStatus,
 } from "./capabilities/stripe-events.js";
 import {
@@ -1838,7 +1838,7 @@ app.post("/api/activation/retry", requireActive, async (c) => {
     updateTenantSeedStatus,
     signToken,
     sendActivatedEmail,
-    updateTenantEmailStatus,
+    updateTenantEmailStatus: updateCurrentAtlasEmailStatus,
     recordProvisioningAttempt,
   });
   console.log("[activation-retry] %s:", user.sub, {

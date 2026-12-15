@@ -7,7 +7,8 @@
  * Manages the tenant_channel_config row for the signed-in tenant.
  */
 import { Hono } from "hono";
-import { Client, neon } from "@neondatabase/serverless";
+import { neon } from "@neondatabase/serverless";
+import { atlasEntitlementForWrite, lockAtlasEntitlement, readAtlasEntitlementBinding } from "../../capabilities/stripe-events.js";
 import { requireAdmin } from "../../lib/auth.js";
 import type { MiraTokenPayload } from "../../lib/auth.js";
 import { hubOrigin } from "../../capabilities/hub-origin.js";
@@ -148,28 +149,29 @@ adminChannelApi.post("/api/admin/channels", requireAdmin, async (c) => {
       ? body.openwebui_url.trim() || null
       : null;
 
-  const pg = new Client(process.env.NEON_DATABASE_URL!);
-  await pg.connect();
   try {
-    await pg.query("BEGIN");
-    await pg.query(
-      `INSERT INTO tenant_channel_config
+    const binding = await readAtlasEntitlementBinding(user.sub);
+    if (!binding) return c.json({ error: "Current Atlas entitlement required" }, 403);
+
+    const db = neon(process.env.NEON_DATABASE_URL!);
+    const locks = lockAtlasEntitlement(db, binding);
+    const results = await db.transaction([...locks, db`
+      WITH entitled AS MATERIALIZED (${atlasEntitlementForWrite(db, binding)})
+      INSERT INTO tenant_channel_config
          (tenant_id, enabled_channels, telegram_bot_username, openwebui_url, updated_at)
-       VALUES ($1, $2, $3, COALESCE($4, $5), NOW())
+       SELECT id::uuid, ${enabled}::text[], ${telegramBotUsername}, COALESCE(${openwebuiUrl}, ${hubOrigin()}), NOW()
+       FROM entitled
        ON CONFLICT (tenant_id) DO UPDATE SET
          enabled_channels      = EXCLUDED.enabled_channels,
          telegram_bot_username = EXCLUDED.telegram_bot_username,
-         openwebui_url         = COALESCE(EXCLUDED.openwebui_url, $5),
-         updated_at            = NOW()`,
-      [user.sub, enabled, telegramBotUsername, openwebuiUrl, hubOrigin()],
-    );
-    await pg.query("COMMIT");
+         openwebui_url         = COALESCE(EXCLUDED.openwebui_url, ${hubOrigin()}),
+         updated_at            = NOW()
+       RETURNING tenant_id
+    `], { isolationLevel: "ReadCommitted" });
+    if (!results[locks.length].length) return c.json({ error: "Current Atlas entitlement required" }, 403);
   } catch (err) {
-    await pg.query("ROLLBACK");
     console.error("[admin/channels] DB upsert failed:", err);
     return c.json({ error: "Failed to save config" }, 500);
-  } finally {
-    await pg.end();
   }
 
   return c.json({ ok: true });
