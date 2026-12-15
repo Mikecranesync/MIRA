@@ -88,7 +88,8 @@ function undefinedTable(): { rows: unknown[] } {
   e.code = "42P01";
   throw e;
 }
-const CHUNK = { content: "P042 sets decel [1]", title: "gs10.pdf", sourceUrl: "u", sourcePage: 3, docId: DOC_A, verified: true };
+const MANUAL_ANSWER = "Parameter P01.12 sets the acceleration time [1].";
+const CHUNK = { content: "Parameter P01.12 sets the acceleration time.", title: "gs10.pdf", sourceUrl: "https://example.invalid/gs10.pdf", sourcePage: 139, docId: DOC_A, verified: true };
 
 function providerStream(text: string) {
   const enc = new TextEncoder();
@@ -120,7 +121,7 @@ beforeEach(() => {
   nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "node-1" });
   nbMock.getNotebook.mockResolvedValue({ id: NB, displayName: "CV-101", manufacturer: null, model: null });
   ragMock.retrieveNodeChunks.mockResolvedValue([CHUNK]);
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream("P042 [1]"), { status: 200 })));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(providerStream(MANUAL_ANSWER), { status: 200 })));
 });
 
 describe("empty / unavailable replay asks are refused at the seam (§9.2)", () => {
@@ -177,18 +178,44 @@ describe("empty / unavailable replay asks are refused at the seam (§9.2)", () =
 
   it("a NON-empty window is unchanged: 200, answered, machine_history basis, provider called, turn persisted", async () => {
     dbMock.handlers = [KG_HIT, EVENTS, [/FROM tag_event_diffs/, { rows: [] }], STALE];
+    const machineAnswer = "The recorded conveyor fault alarm was active in this window.";
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response(providerStream(machineAnswer), { status: 200 }));
     const res = await POST(req({ message: "what happened?", sourceDocIds: [DOC_A], machineEvidence: ME }), params);
     expect(res.status).toBe(200);
     const raw = await res.text();
     expect(raw).toContain('"basis":"machine_history"');
     expect(raw).toContain('"status":"answered"');
+    expect(raw).toContain(machineAnswer);
+    expect(raw).toContain('"kind":"sources","citations":[]');
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+    expect(nbMock.recordTurn).toHaveBeenCalledTimes(1);
+    expect(nbMock.recordTurn).toHaveBeenCalledWith(TENANT, NB, expect.objectContaining({
+      answerStatus: "answered", answerText: machineAnswer, basis: "machine_history",
+      evidence: expect.arrayContaining([expect.objectContaining({ kind: "machine_evidence" })]),
+    }));
+  });
+
+  it("a real replay window never validates an unsupported manual citation", async () => {
+    dbMock.handlers = [KG_HIT, EVENTS, [/FROM tag_event_diffs/, { rows: [] }], STALE];
+    const unsupported = "Parameter P01.12 is the fault code [1].";
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response(providerStream(unsupported), { status: 200 }));
+    const res = await POST(req({ message: "what happened?", sourceDocIds: [DOC_A], machineEvidence: ME }), params);
+    expect(res.status).toBe(200);
+    const raw = await res.text();
+    expect(raw).toContain('"status":"insufficient_evidence"');
+    expect(raw).toContain('"kind":"sources","citations":[]');
+    expect(raw).not.toContain(unsupported);
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
     expect(nbMock.recordTurn).toHaveBeenCalledTimes(1);
   });
 
   it("without machineEvidence the document lane is byte-identical (no machine SQL, 200)", async () => {
-    const res = await POST(req({ message: "what is P042?", sourceDocIds: [DOC_A] }), params);
+    const res = await POST(req({ message: "what is P01.12?", sourceDocIds: [DOC_A] }), params);
     expect(res.status).toBe(200);
+    const raw = await res.text();
+    expect(raw).toContain('"status":"answered"');
+    expect(raw).toContain('"basis":"oem_documentation"');
+    expect(raw).toContain('"page":139');
     expect(dbMock.calls.filter((c) => /tag_events|kg_entities/.test(c.sql))).toHaveLength(0);
   });
 });

@@ -5,7 +5,8 @@
  *   comments in chat/route.ts and notebook-chat-types.ts cannot drift again.
  * - STRM-2: the client stops generation mid-stream → the provider read is
  *   cancelled, NO further provider is tried, and the turn is persisted as
- *   `answer_status='error'` with the partial text, no citations, no basis.
+ *   `answer_status='error'` with only previously released text, no citations,
+ *   and no basis. Documentary answers are held until their claims are verified.
  *
  * Run: npx vitest run src/app/api/equipment-notebooks/__tests__/chat-stop-persist.test.ts
  */
@@ -33,28 +34,32 @@ const domainMock = vi.hoisted(() => ({
   abandonNotebookTurnRequest: vi.fn(async () => undefined),
   recordTurn: vi.fn(async () => undefined),
   resolveBoundAsset: vi.fn(async () => ({ state: "unbound" })),
-  getNotebook: vi.fn(async () => ({
-    id: "22222222-2222-4222-8222-222222222222",
-    displayName: "PF525 — Line 1",
-    manufacturer: "Allen-Bradley",
-    model: "PowerFlex 525",
-  })),
+  getNotebook: vi.fn(),
   listSources: vi.fn(async () => [{ filename: "PF525.pdf", docId: "33333333-3333-4333-8333-333333333333" }]),
+  listTurns: vi.fn(async () => []),
   originFileIdsByDoc: vi.fn(async () => new Map<string, string>()),
 }));
 vi.mock("@/lib/equipment-notebooks", () => domainMock);
 
 const ragMock = vi.hoisted(() => ({
   retrieveNodeChunks: vi.fn(async () => [] as unknown[]),
+  retrieveCitedPageChunks: vi.fn(async () => []),
+  approvalGateEnabled: vi.fn(() => false),
   appendManualContext: vi.fn((base: string) => base),
   buildManualUserContent: vi.fn((q: string) => q),
 }));
-vi.mock("@/lib/manual-rag", () => ragMock);
+vi.mock("@/lib/manual-rag", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/manual-rag")>(),
+  ...ragMock,
+}));
 
 vi.mock("@/lib/tenant-context", () => ({
-  withTenantContext: vi.fn(async (_t: string, fn: (c: unknown) => unknown) => fn({ query: vi.fn() })),
+  withTenantContext: vi.fn(async (_t: string, fn: (c: unknown) => unknown) => fn({ query: vi.fn(async () => ({ rows: [] })) })),
 }));
-const poolMock = vi.hoisted(() => ({ query: vi.fn(async () => ({ rows: [] })) }));
+const poolMock = vi.hoisted(() => ({
+  query: vi.fn(async () => ({ rows: [] })),
+  connect: vi.fn(async () => ({ query: vi.fn(async () => ({ rows: [] })), release: vi.fn() })),
+}));
 vi.mock("@/lib/db", () => ({ default: poolMock }));
 
 const persistMock = vi.hoisted(() => ({
@@ -87,6 +92,14 @@ const chatReq = (body: unknown, init: { signal?: AbortSignal } = {}) =>
     ...(init.signal ? { signal: init.signal } : {}),
   });
 const params = { params: Promise.resolve({ id: NB }) };
+const GENERAL_QUESTION = "drive trips";
+
+function generalChatRequest() {
+  domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "Unknown machine" });
+  domainMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
+  ragMock.retrieveNodeChunks.mockResolvedValue([]);
+  return chatReq({ mode: "general", message: GENERAL_QUESTION });
+}
 
 function parseFrames(text: string): Record<string, unknown>[] {
   return text
@@ -118,24 +131,29 @@ function completingProvider(text: string): Response {
 }
 
 /**
- * A provider stream that emits `head` deltas and then HANGS (never closes),
- * like a slow model mid-answer. Exposes whether the route cancelled it.
+ * A provider stream that emits its initial deltas and then waits. The next
+ * read establishes that the route consumed those deltas before the stop.
  */
 function hangingProvider(head: string[]) {
   const state = { cancelled: false };
+  let index = 0;
+  let consumed!: () => void;
+  const readHead = new Promise<void>((resolve) => { consumed = resolve; });
   const body = new ReadableStream<Uint8Array>({
-    start(c) {
-      for (const w of head) c.enqueue(enc.encode(delta(w)));
+    pull(c) {
+      if (index === head.length) consumed();
+      else c.enqueue(enc.encode(delta(head[index++])));
     },
     cancel() {
       state.cancelled = true;
     },
-  });
-  return { res: new Response(body, { status: 200 }), state };
+  }, { highWaterMark: 0 });
+  return { res: new Response(body, { status: 200 }), state, readHead };
 }
 
+const GROUNDED_ANSWER = "Fault F004 indicates DC bus undervoltage [1].";
 const groundedChunks = [
-  { docId: DOC_A, filename: "PF525.pdf", page: 87, content: "Fault F004 indicates DC bus undervoltage." },
+  { docId: DOC_A, title: "PF525.pdf", sourceUrl: "https://example.invalid/pf525.pdf", sourcePage: 87, content: "Fault F004 indicates DC bus undervoltage." },
 ];
 
 const ENV = { ...process.env };
@@ -145,12 +163,12 @@ beforeEach(() => {
   process.env.CEREBRAS_API_KEY = "k2";
   process.env.TOGETHERAI_API_KEY = "k3";
   delete process.env.MIRA_CANONICAL_SEAM;
-  // This file pins the UNBUFFERED wire contract — the kill-switch path of the
-  // B2 pre-display gate (#3790, PR #3791). The gate-ON contract (buffered
-  // release, no partial persisted on stop) is pinned in chat-answer-gate.test.ts.
+  // Disable the general-answer gate so this suite independently exercises the
+  // unbuffered general path and the documentary claim buffer.
   process.env.NOTEBOOK_ANSWER_GATE = "0";
   sessionMock.sessionOr401.mockResolvedValue({ tenantId: TENANT_A, userId: "u1" } as never);
   domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [DOC_A], nodeId: "n1" } as never);
+  domainMock.getNotebook.mockResolvedValue({ id: NB, displayName: "PF525 — Line 1", manufacturer: "Allen-Bradley", model: "PowerFlex 525" });
   ragMock.retrieveNodeChunks.mockResolvedValue(groundedChunks as never);
 });
 afterEach(async () => {
@@ -163,7 +181,7 @@ afterEach(async () => {
 
 describe("PLAT-5 — real wire order of an answered turn", () => {
   it("streams content* → sources → evidence → status → [followups] → [DONE] (legacy path, no usage)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("DC bus undervoltage [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(GROUNDED_ANSWER)));
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
     const text = await res.text();
     const kinds = parseFrames(text).map((f) => f.kind as string);
@@ -182,7 +200,7 @@ describe("PLAT-5 — real wire order of an answered turn", () => {
 
   it("inserts usage between evidence and status when the seam is on", async () => {
     process.env.MIRA_CANONICAL_SEAM = "1";
-    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("DC bus undervoltage [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(GROUNDED_ANSWER)));
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
     const kinds = parseFrames(await res.text()).map((f) => f.kind as string);
     const nonContent = kinds.filter((k) => k !== "content");
@@ -191,7 +209,7 @@ describe("PLAT-5 — real wire order of an answered turn", () => {
 });
 
 describe("STRM-2 — client stops generation mid-stream", () => {
-  it("cancelling the response persists an error turn with the partial text, no citations, no basis", async () => {
+  it("cancelling the response persists a stopped document turn without unreleased text, citations or basis", async () => {
     const provider = hangingProvider(["DC bus ", "undervoltage ", "[1] means "]);
     const fetchMock = vi.fn(async () => provider.res);
     vi.stubGlobal("fetch", fetchMock);
@@ -201,14 +219,8 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     }), params);
     expect(res.headers.get("x-mira-turn-attempt")).toBeTruthy();
     const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let received = "";
-    // The first citation and its suffix are held until the turn can ship sources.
-    while (!received.includes("undervoltage")) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      received += dec.decode(value, { stream: true });
-    }
+    const firstRead = reader.read();
+    await provider.readHead;
     await reader.cancel();
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
@@ -216,7 +228,7 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     expect(turn).toMatchObject({
       question: "what is F004",
       answerStatus: "error",
-      answerText: "DC bus undervoltage",
+      answerText: null,
       evidence: [{ kind: "stopped_attempt", attemptId: res.headers.get("x-mira-turn-attempt") }],
       basis: null,
       enabledSourceDocIds: [DOC_A],
@@ -226,10 +238,7 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     // Provider read was stopped and NO fallback provider was tried.
     await vi.waitFor(() => expect(provider.state.cancelled).toBe(true));
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    // Only content frames ever reached the client — no sources/evidence/status.
-    const frames = parseFrames(received);
-    expect(frames.every((f) => f.kind === "content")).toBe(true);
-    expect(frames.map((f) => f.content).join("")).toBe("DC bus undervoltage");
+    expect(await firstRead).toEqual({ done: true, value: undefined });
     // Legacy path: the Turn Flight Recorder still writes ONE ledger row for
     // the stopped turn (design §4: every completed path persists a packet),
     // with UNKNOWN spend — null tokens/cost, routeReason 'legacy_cascade' —
@@ -244,10 +253,35 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     expect(record?.packet?.answer_gate?.decision).toBe("error");
   });
 
+  it("keeps only the text already released when an unbuffered general answer is stopped", async () => {
+    const provider = hangingProvider(["Check the ", "log. "]);
+    const fetchMock = vi.fn(async () => provider.res);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await POST(generalChatRequest(), params);
+    const reader = res.body!.getReader();
+    await provider.readHead;
+    const decoded = new TextDecoder();
+    const sent = [await reader.read(), await reader.read()]
+      .flatMap(({ value }) => parseFrames(decoded.decode(value)));
+    expect(sent.map((f) => f.kind)).toEqual(["content", "content"]);
+    expect(sent.map((f) => f.content).join("").trim()).toBe("Check the log.");
+
+    const nextFrame = reader.read();
+    await reader.cancel();
+    expect(await nextFrame).toEqual({ done: true, value: undefined });
+    await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
+    const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
+    expect(turn).toMatchObject({ answerStatus: "error", answerText: "Check the log.", evidence: [], basis: null });
+    expect(provider.state.cancelled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("releases a keyed request claim when persistence of the stopped turn fails", async () => {
     const clientRequestId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const provider = hangingProvider(["DC bus "]);
-    vi.stubGlobal("fetch", vi.fn(async () => provider.res));
+    const fetchMock = vi.fn(async () => provider.res);
+    vi.stubGlobal("fetch", fetchMock);
     domainMock.recordTurn.mockRejectedValueOnce(new Error("write unavailable"));
 
     const res = await POST(
@@ -255,7 +289,8 @@ describe("STRM-2 — client stops generation mid-stream", () => {
       params,
     );
     const reader = res.body!.getReader();
-    await reader.read();
+    const firstRead = reader.read();
+    await provider.readHead;
     await reader.cancel();
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
@@ -268,37 +303,36 @@ describe("STRM-2 — client stops generation mid-stream", () => {
         "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
       ),
     );
+    expect(await firstRead).toEqual({ done: true, value: undefined });
+    expect(provider.state.cancelled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("an aborted request signal stops the turn the same way and records spend when the seam is on", async () => {
     process.env.MIRA_CANONICAL_SEAM = "1";
     const provider = hangingProvider(["Check ", "the "]);
-    vi.stubGlobal("fetch", vi.fn(async () => provider.res));
+    const fetchMock = vi.fn(async () => provider.res);
+    vi.stubGlobal("fetch", fetchMock);
 
     const ac = new AbortController();
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }, { signal: ac.signal }), params);
-    const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let received = "";
-    while (!received.includes("the")) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      received += dec.decode(value, { stream: true });
-    }
+    await provider.readHead;
     ac.abort();
+    expect(await res.text()).toBe("");
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
-    expect(turn).toMatchObject({ answerStatus: "error", answerText: "Check the", evidence: [], basis: null });
+    expect(turn).toMatchObject({ answerStatus: "error", answerText: null, evidence: [], basis: null });
 
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     const [scope, usage] = persistMock.persistTurnUsage.mock.calls[0] as unknown as [
       Record<string, unknown>,
       Record<string, unknown>,
     ];
-    expect(scope).toMatchObject({ answerText: "Check the", citationsPresent: false });
+    expect(scope).toMatchObject({ answerText: null, citationsPresent: false });
     expect(usage).toMatchObject({ provider: "Groq", status: "error", routeReason: "primary" });
     await vi.waitFor(() => expect(provider.state.cancelled).toBe(true));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("a stop during the connect phase never falls through to the next provider (non-throwing continue path)", async () => {
@@ -342,11 +376,9 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     expect(second.state.cancelled).toBe(false);
   });
 
-  it("provider failure AFTER partial streaming persists answer_text NULL (contrast: a client stop keeps the partial)", async () => {
-    // STOPPED-TURN CONTRACT: only a CLIENT stop may persist partial text. When
-    // the provider dies mid-answer and the cascade is exhausted, the client has
-    // already received content frames, but the row must say answer_text=NULL
-    // so the client's `error && answer_text` rule cannot mistake it for a stop.
+  it.each(["document", "general"])("provider failure after partial %s deltas persists answer_text NULL", async (mode) => {
+    // A failed cascade stores no answer text. General rollback streaming can
+    // display partial text, while the document path must never release it.
     // pull-driven so the two deltas are READ by the route before the stream
     // errors (an errored stream discards anything still queued).
     const dyingProvider = () => {
@@ -366,13 +398,15 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     const fetchMock = vi.fn(async () => dyingProvider());
     vi.stubGlobal("fetch", fetchMock);
 
-    const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
+    const general = mode === "general";
+    const message = general ? GENERAL_QUESTION : "what is F004";
+    const req = general ? generalChatRequest() : chatReq({ message, sourceDocIds: [DOC_A] });
+    const res = await POST(req, params);
     const text = await res.text();
     const frames = parseFrames(text);
     const kinds = frames.map((f) => f.kind as string);
-    // The partial DID reach the client before the failure...
-    expect(kinds.slice(0, 2)).toEqual(["content", "content"]);
-    // ...and the turn still closed honestly as a provider failure.
+    if (general) expect(kinds.slice(0, 2)).toEqual(["content", "content"]);
+    else expect(kinds).not.toContain("content");
     const status = frames.find((f) => f.kind === "status") as { status: string; message?: string };
     expect(status).toMatchObject({ status: "error", message: "No answer provider available." });
     expect(text.trimEnd().endsWith("data: [DONE]")).toBe(true);
@@ -383,7 +417,7 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
     expect(turn).toMatchObject({
-      question: "what is F004",
+      question: message,
       answerStatus: "error",
       answerText: null,
       evidence: [],
@@ -396,25 +430,25 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     const PHOTO = "55555555-5555-4555-8555-555555555555";
     filesMock.photoLinkedToTarget.mockResolvedValueOnce({ fileId: PHOTO, capturedAt: "2026-10-05T20:00:00.000Z" });
     const provider = hangingProvider(["The plate ", "reads "]);
-    vi.stubGlobal("fetch", vi.fn(async () => provider.res));
+    const fetchMock = vi.fn(async () => provider.res);
+    vi.stubGlobal("fetch", fetchMock);
 
-    const res = await POST(chatReq({ message: "what is this?", sourceDocIds: [DOC_A], visualEvidence: { fileId: PHOTO } }), params);
+    const res = await POST(chatReq({ message: "What does the manual say about fault F004?", sourceDocIds: [DOC_A], visualEvidence: { fileId: PHOTO } }), params);
     const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let received = "";
-    while (!received.includes("reads")) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      received += dec.decode(value, { stream: true });
-    }
+    const firstRead = reader.read();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await provider.readHead;
     await reader.cancel();
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
-    expect(turn).toMatchObject({ answerStatus: "error", answerText: "The plate reads", basis: null });
+    expect(turn).toMatchObject({ answerStatus: "error", answerText: null, basis: null });
     expect(turn.evidence).toEqual([
       { kind: "visual_observation", fileId: PHOTO, capturedAt: "2026-10-05T20:00:00.000Z", provenance: "phone_photo" },
     ]);
+    expect(await firstRead).toEqual({ done: true, value: undefined });
+    expect(provider.state.cancelled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("a photo question whose providers all fail keeps its photo on the saved row (#4289 F4) — no partial, no basis", async () => {
@@ -438,13 +472,13 @@ describe("STRM-2 — client stops generation mid-stream", () => {
     vi.stubGlobal("fetch", vi.fn(async () => provider.res));
 
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
-    // Give the route a tick to open the provider stream before stopping.
-    await new Promise((r) => setTimeout(r, 20));
+    await provider.readHead;
     await res.body!.cancel();
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
     expect(turn).toMatchObject({ answerStatus: "error", answerText: null, evidence: [] });
+    expect(provider.state.cancelled).toBe(true);
   });
 });
 
@@ -471,7 +505,7 @@ describe("STRM-2 — Stop vs normal completion (race) and stopped-turn spend", (
         c.enqueue(enc.encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`));
         c.close();
       },
-    });
+    }, { highWaterMark: 0 });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200 })));
 
     const res = await POST(
@@ -488,11 +522,10 @@ describe("STRM-2 — Stop vs normal completion (race) and stopped-turn spend", (
     expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1);
 
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [string, string, Record<string, unknown>];
-    expect(turn).toMatchObject({ answerStatus: "error", evidence: [], basis: null });
-    expect(String(turn.answerText)).toContain("DC bus");
-    // A stopped turn never ships citations, however complete the answer was.
-    expect(parseFrames(text).some((f) => f.kind === "sources")).toBe(false);
-    expect(parseFrames(text).some((f) => f.kind === "status")).toBe(false);
+    expect(pulls).toBe(2);
+    expect(turn).toMatchObject({ answerStatus: "error", answerText: null, evidence: [], basis: null });
+    // The buffer never ships any candidate bytes or a finished-turn frame.
+    expect(parseFrames(text)).toEqual([]);
   });
 
   it("a stopped turn whose provider never reported usage persists cost NULL, not a fabricated 0", async () => {
@@ -512,15 +545,11 @@ describe("STRM-2 — Stop vs normal completion (race) and stopped-turn spend", (
       chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }, { signal: ac.signal }),
       params,
     );
-    const reader = res.body!.getReader();
-    const dec = new TextDecoder();
-    let received = "";
-    while (!received.includes("terminal 07")) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      received += dec.decode(value, { stream: true });
-    }
+    await provider.readHead;
     ac.abort();
+    expect(await res.text()).toBe("");
+    expect(domainMock.recordTurn).toHaveBeenCalledTimes(1);
+    expect(provider.state.cancelled).toBe(true);
 
     await vi.waitFor(() => expect(persistMock.persistTurnUsage).toHaveBeenCalledTimes(1));
     const [, usage] = persistMock.persistTurnUsage.mock.calls[0] as unknown as [
@@ -579,7 +608,7 @@ describe("ADR-0038 rule 7 — a disconnect after the commit point cannot reclass
   }
 
   it("the client disconnects right after `status` — the answered turn is persisted UNCHANGED", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("DC bus undervoltage [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(GROUNDED_ANSWER)));
 
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
     const { reader, seen } = await readUntil(res, (s) => s.includes('"kind":"status"'));
@@ -611,7 +640,7 @@ describe("ADR-0038 rule 7 — a disconnect after the commit point cannot reclass
     // Wire and database are two views of one decision. If a disconnect could
     // reclassify, these two would disagree and the answer would change on
     // reload — the exact §9.3/§10.8 reconciliation failure rule 7 forbids.
-    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("DC bus undervoltage [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(GROUNDED_ANSWER)));
 
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
     const { reader, seen } = await readUntil(res, (s) => s.includes('"kind":"status"'));
@@ -638,7 +667,7 @@ describe("ADR-0038 rule 7 — a disconnect after the commit point cannot reclass
       await held;
       return undefined;
     });
-    vi.stubGlobal("fetch", vi.fn(async () => completingProvider("DC bus undervoltage [1]")));
+    vi.stubGlobal("fetch", vi.fn(async () => completingProvider(GROUNDED_ANSWER)));
 
     const res = await POST(chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }), params);
     const reader = res.body!.getReader();
@@ -670,8 +699,9 @@ describe("ADR-0038 rule 7 — a disconnect after the commit point cannot reclass
       chatReq({ message: "what is F004", sourceDocIds: [DOC_A] }, { signal: ac.signal }),
       params,
     );
-    await readUntil(res, (s) => s.includes("undervoltage"));
+    await provider.readHead;
     ac.abort(); // the cascade is still reading — this is BEFORE the commit point
+    expect(await res.text()).toBe("");
 
     await vi.waitFor(() => expect(domainMock.recordTurn).toHaveBeenCalledTimes(1));
     const [, , turn] = domainMock.recordTurn.mock.calls[0] as unknown as [
@@ -680,6 +710,7 @@ describe("ADR-0038 rule 7 — a disconnect after the commit point cannot reclass
       Record<string, unknown>,
     ];
     expect(turn.answerStatus).toBe("error");
+    expect(turn.answerText).toBeNull();
     expect(turn.evidence).toEqual([]);
     expect(turn.basis).toBeNull();
     expect(provider.state.cancelled).toBe(true);
