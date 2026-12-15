@@ -24,6 +24,7 @@
 
 import { neon } from "@neondatabase/serverless";
 import type Stripe from "stripe";
+import { isCurrentBillingReceipt, lockBillingEmail, lockBillingSubscription, type BillingPlan, type BillingReceipt } from "../capabilities/stripe-events.js";
 
 function sql() {
   const url = process.env.NEON_DATABASE_URL;
@@ -33,6 +34,30 @@ function sql() {
 
 function lockBillingBuyer(db: ReturnType<typeof sql>, email: string) {
   return db`SELECT id FROM hub_users WHERE email_lower = LOWER(${email}) FOR UPDATE`;
+}
+
+export type BoundBillingReceipt = BillingReceipt & { tenantId: string };
+
+function billingMutationLocks(db: ReturnType<typeof sql>, email: string, receipt?: BoundBillingReceipt) {
+  return receipt
+    ? [lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), lockBillingBuyer(db, email)]
+    : [lockBillingBuyer(db, email)];
+}
+
+function canApplyBillingReceipt(
+  db: ReturnType<typeof sql>,
+  email: string,
+  receipt: BoundBillingReceipt,
+  action: "grant" | "revoke",
+  plan?: BillingPlan,
+) {
+  return db`
+    SELECT (${isCurrentBillingReceipt(db, receipt, action, plan)}) AND EXISTS (
+      SELECT 1 FROM plg_tenants
+       WHERE id = ${receipt.tenantId} AND stripe_subscription_id = ${receipt.subscriptionId}
+         AND LOWER(email) = LOWER(${email})
+    )
+  `;
 }
 
 export type HubPlan = "technician_free" | "solo_tech" | "plant_team";
@@ -161,15 +186,20 @@ export async function activateHubUserByEmail(
 export async function syncHubUserPlanByEmail(
   email: string,
   plan: HubPlan,
+  receipt?: BoundBillingReceipt,
 ): Promise<HubActivationResult> {
   const trimmed = email.trim();
   if (!trimmed) return { matched: 0 };
+  if (receipt && plan === "technician_free") throw new Error("Paid grant requires a paid Hub plan");
   const db = sql();
+  const locks = billingMutationLocks(db, trimmed, receipt);
+  const paidPlan = plan === "technician_free" ? undefined : plan;
+  const current = receipt ? canApplyBillingReceipt(db, trimmed, receipt, "grant", paidPlan) : true;
 
   if (plan === "solo_tech") {
     // One statement prevents a successful downgrade leaving paid seats active
     // after a crash between two UPDATEs. Suspended or unaccepted seats stay closed.
-    const [, buyerRows] = await db.transaction([lockBillingBuyer(db, trimmed), db`
+    const results = await db.transaction([...locks, db`
       WITH buyer AS (
         UPDATE hub_users
            SET status = 'approved',
@@ -178,6 +208,7 @@ export async function syncHubUserPlanByEmail(
                updated_at = NOW()
          WHERE email_lower = LOWER(${trimmed})
            AND LOWER(COALESCE(status, '')) <> 'admin'
+           AND (${current})
          RETURNING id, tenant_id, role
       ), revoked AS (
         UPDATE hub_users
@@ -196,16 +227,17 @@ export async function syncHubUserPlanByEmail(
       )
       SELECT id FROM buyer
     `], { isolationLevel: "ReadCommitted" });
-    return { matched: buyerRows.length };
+    return { matched: results[locks.length].length };
   }
 
-  const [, rows] = await db.transaction([lockBillingBuyer(db, trimmed), db`
+  const results = await db.transaction([...locks, db`
     UPDATE hub_users
        SET status = 'approved',
            plan = ${plan},
            trial_expires_at = NULL,
            updated_at = NOW()
      WHERE LOWER(COALESCE(status, '')) <> 'admin'
+       AND (${current})
        AND (
          email_lower = LOWER(${trimmed})
          OR (
@@ -222,7 +254,7 @@ export async function syncHubUserPlanByEmail(
        )
      RETURNING id
   `], { isolationLevel: "ReadCommitted" });
-  return { matched: rows.length };
+  return { matched: results[locks.length].length };
 }
 
 /**
@@ -233,14 +265,17 @@ export async function syncHubUserPlanByEmail(
  */
 export async function expireHubUserByEmail(
   email: string,
+  receipt?: BoundBillingReceipt,
 ): Promise<HubActivationResult> {
   const trimmed = email.trim();
   if (!trimmed) return { matched: 0 };
   const db = sql();
+  const locks = billingMutationLocks(db, trimmed, receipt);
+  const current = receipt ? canApplyBillingReceipt(db, trimmed, receipt, "revoke") : true;
   // Acquire the owner row in a separate statement before scanning teammates.
   // A redemption that already holds this row can commit a new member while
   // we wait. Read Committed makes that member visible to the following UPDATE.
-  const [, rows] = await db.transaction([lockBillingBuyer(db, trimmed), db`
+  const results = await db.transaction([...locks, db`
     WITH buyer AS MATERIALIZED (
       SELECT u.id, u.tenant_id,
              COALESCE(t.owner_user_id = u.id, LOWER(COALESCE(u.role, '')) = 'owner') AS is_owner,
@@ -253,6 +288,7 @@ export async function expireHubUserByEmail(
         LEFT JOIN hub_tenants t ON t.id = u.tenant_id
        WHERE u.email_lower = LOWER(${trimmed})
          AND LOWER(COALESCE(u.status, '')) <> 'admin'
+         AND (${current})
        FOR UPDATE OF u
     ), affected AS (
       SELECT u.id,
@@ -283,5 +319,5 @@ export async function expireHubUserByEmail(
     )
     SELECT id FROM affected
   `], { isolationLevel: "ReadCommitted" });
-  return { matched: rows.length };
+  return { matched: results[locks.length].length };
 }

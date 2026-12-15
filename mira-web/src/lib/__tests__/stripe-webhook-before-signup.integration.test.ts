@@ -19,7 +19,8 @@ let scriptedReturns: Array<unknown[]>;
 mockNeon(() => ({
   neon: () => {
     const query = (strings: TemplateStringsArray, ...values: unknown[]) => {
-      if (strings.join("?").startsWith("SELECT id FROM hub_users WHERE email_lower = LOWER(")) {
+      const statement = strings.join("?").trim();
+      if (/^(?:SELECT id FROM hub_users WHERE email_lower|SELECT pg_advisory_xact_lock|SELECT \(\?|SELECT EXISTS|SELECT event_id FROM plg_stripe_events|CREATE TABLE IF NOT EXISTS plg_stripe_events|ALTER TABLE plg_stripe_events|CREATE INDEX IF NOT EXISTS idx_plg_stripe_events_billing_order)/.test(statement)) {
         return Promise.resolve([]);
       }
       capturedQueries.push({ strings, values });
@@ -84,6 +85,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
           stripe_event_id: stripeEventId,
           email: testEmail,
           tenant_id: testTenantId,
+          billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -175,7 +177,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
         {
           stripe_event_id: evt1,
           email: email1,
-          tenant_id: "tenant-1",
+          tenant_id: "tenant-1", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -185,7 +187,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
         {
           stripe_event_id: evt2,
           email: email2,
-          tenant_id: "tenant-2",
+          tenant_id: "tenant-2", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -264,7 +266,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
         {
           stripe_event_id: stripeEventId,
           email: queuedEmail,
-          tenant_id: null,
+          tenant_id: "t-terminal", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -309,7 +311,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
         {
           stripe_event_id: evt1,
           email: targetEmail,
-          tenant_id: "t-scope-1",
+          tenant_id: "t-scope-1", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -331,7 +333,7 @@ describe("Stripe webhook before Hub signup race condition (#2438)", () => {
     expect(result.completed).toBe(1);
 
     // Verify the SELECT used LOWER() comparison and filtered to targetEmail only
-    expect(joinedSql(0)).toContain("LOWER(email) = LOWER(");
+    expect(joinedSql(0)).toContain("LOWER(q.email) = LOWER(");
     expect(capturedQueries[0].values).toContain(targetEmail);
     // Confirm otherEmail (evt2) is not in the scan results — scoping enforced
     expect(capturedQueries[0].values).not.toContain(otherEmail);

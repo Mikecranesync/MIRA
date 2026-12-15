@@ -19,7 +19,8 @@ mockNeon(() => ({
   neon: () => {
     const query = (strings: TemplateStringsArray, ...values: unknown[]) => {
       // Keep the queue assertions indexed by business queries rather than row locks.
-      if (strings.join("?").startsWith("SELECT id FROM hub_users WHERE email_lower = LOWER(")) {
+      const statement = strings.join("?").trim();
+      if (/^(?:SELECT id FROM hub_users WHERE email_lower|SELECT pg_advisory_xact_lock|SELECT \(\?|SELECT EXISTS|SELECT event_id FROM plg_stripe_events|CREATE TABLE IF NOT EXISTS plg_stripe_events|ALTER TABLE plg_stripe_events|CREATE INDEX IF NOT EXISTS idx_plg_stripe_events_billing_order)/.test(statement)) {
         return Promise.resolve([]);
       }
       capturedQueries.push({ strings, values });
@@ -120,6 +121,7 @@ describe("markHubProvisioningDoneByEmail", () => {
     const closed = await markHubProvisioningDoneByEmail(
       "Payer@Example.com",
       "activate",
+      "evt_1",
     );
     expect(closed).toBe(1);
     const sql = joinedSql(0);
@@ -127,6 +129,7 @@ describe("markHubProvisioningDoneByEmail", () => {
     expect(sql).toContain("status = 'done'");
     expect(sql).toContain("status = 'pending'");
     expect(sql).toContain("LOWER(email) = LOWER(");
+    expect(sql).toContain("stripe_event_id = ?");
     expect(capturedQueries[0].values).toContain("activate");
   });
 
@@ -134,7 +137,7 @@ describe("markHubProvisioningDoneByEmail", () => {
     const { markHubProvisioningDoneByEmail } = await import(
       "../hub-provisioning-queue"
     );
-    expect(await markHubProvisioningDoneByEmail("  ", "activate")).toBe(0);
+    expect(await markHubProvisioningDoneByEmail("  ", "activate", "evt_1")).toBe(0);
     expect(capturedQueries.length).toBe(0);
   });
 });
@@ -142,7 +145,7 @@ describe("markHubProvisioningDoneByEmail", () => {
 describe("reconcilePendingHubProvisioning", () => {
   test("a pending row without a verified plan cannot grant access", async () => {
     scriptedReturns = [[{
-      stripe_event_id: "evt_unknown", email: "payer@example.com", tenant_id: "t-5",
+      stripe_event_id: "evt_unknown", email: "payer@example.com", tenant_id: "t-5", billing_subscription_id: "sub_ordered_fixture",
       kind: "activate", plan: null, status: "pending", attempts: 0, last_error: null,
     }]];
     const { reconcilePendingHubProvisioning } = await import("../hub-provisioning-queue");
@@ -151,7 +154,7 @@ describe("reconcilePendingHubProvisioning", () => {
     });
     expect(capturedQueries).toHaveLength(2);
     expect(joinedSql(1)).toContain("UPDATE plg_pending_hub_provisioning");
-    expect(capturedQueries[1].values).toContain("Pending activation requires a verified paid plan");
+    expect(capturedQueries[1].values).toContain("Pending Hub provisioning requires a verified subscription receipt");
   });
 
   test("completes matched rows and keeps unmatched rows pending", async () => {
@@ -161,7 +164,7 @@ describe("reconcilePendingHubProvisioning", () => {
         {
           stripe_event_id: "evt_a",
           email: "landed@example.com",
-          tenant_id: "t-1",
+          tenant_id: "t-1", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -171,7 +174,7 @@ describe("reconcilePendingHubProvisioning", () => {
         {
           stripe_event_id: "evt_b",
           email: "not-yet@example.com",
-          tenant_id: "t-2",
+          tenant_id: "t-2", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -200,8 +203,8 @@ describe("reconcilePendingHubProvisioning", () => {
     });
     expect(capturedQueries.length).toBe(5);
     expect(joinedSql(0)).toContain("FROM plg_pending_hub_provisioning");
-    expect(joinedSql(0)).toContain("DISTINCT ON (LOWER(email))");
-    expect(joinedSql(0).indexOf("created_at DESC")).toBeLessThan(joinedSql(0).indexOf("WHERE status = 'pending'"));
+    expect(joinedSql(0)).toContain("JOIN LATERAL");
+    expect(joinedSql(0).indexOf("billing_event_created DESC")).toBeLessThan(joinedSql(0).indexOf("WHERE q.status = 'pending'"));
     expect(joinedSql(0)).toContain("status = 'pending'");
     expect(joinedSql(1)).toContain("UPDATE hub_users");
     expect(joinedSql(1)).toContain("status = 'approved'");
@@ -216,7 +219,7 @@ describe("reconcilePendingHubProvisioning", () => {
         {
           stripe_event_id: "evt_c",
           email: "churned@example.com",
-          tenant_id: null,
+          tenant_id: "t-terminal", billing_subscription_id: "sub_ordered_fixture",
           kind: "expire",
           status: "pending",
           attempts: 0,
@@ -249,7 +252,7 @@ describe("reconcilePendingHubProvisioning", () => {
       errors: 0,
     });
     expect(capturedQueries.length).toBe(1);
-    expect(joinedSql(0)).toContain("LOWER(email) = LOWER(");
+    expect(joinedSql(0)).toContain("LOWER(q.email) = LOWER(");
     expect(capturedQueries[0].values).toContain("Payer@Example.com");
   });
 
@@ -262,7 +265,7 @@ describe("reconcilePendingHubProvisioning", () => {
         {
           stripe_event_id: "evt_d",
           email: "blip@example.com",
-          tenant_id: "t-3",
+          tenant_id: "t-3", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "solo_tech",
           status: "pending",
@@ -295,7 +298,7 @@ describe("reconcilePendingHubProvisioning", () => {
         {
           stripe_event_id: "evt_plan_1",
           email: "plant@example.com",
-          tenant_id: "t-plant",
+          tenant_id: "t-plant", billing_subscription_id: "sub_ordered_fixture",
           kind: "activate",
           plan: "plant_team",
           status: "pending",
@@ -313,6 +316,7 @@ describe("reconcilePendingHubProvisioning", () => {
     expect(result).toEqual({ scanned: 1, completed: 1, stillPending: 0, errors: 0 });
     expect(joinedSql(1)).toContain("UPDATE hub_users");
     expect(joinedSql(1)).toContain("plan = ?");
-    expect(capturedQueries[1].values).toEqual(["plant_team", "plant@example.com", "plant@example.com"]);
+    expect(capturedQueries[1].values).toContain("plant_team");
+    expect(capturedQueries[1].values.filter((value) => value === "plant@example.com")).toHaveLength(2);
   });
 });

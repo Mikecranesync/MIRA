@@ -59,25 +59,42 @@ export async function redeemVerifiedOnboarding(token: string, agreementVersion: 
         const user = await client.query("INSERT INTO hub_users (email,tenant_id,status,trial_expires_at,plan,terms_version,terms_sha256,terms_accepted_at,email_verified_at,password_provenance) VALUES ($1,$2,$3,NULL,$4,$5,$6,NOW(),NOW(),'none') RETURNING id", [address, tenantId, free ? "approved" : "pending", free ? "technician_free" : null, ONBOARDING_VERSION, ONBOARDING_SHA256]);
         const id = String(user.rows[0].id);
         await client.query("UPDATE hub_tenants SET owner_user_id=$1 WHERE id=$2", [id, tenantId]);
-        // Pay-first reconciliation: if Stripe checkout.session.completed arrived before
-        // the buyer signed up on Hub, promote the newly created account atomically inside
-        // this transaction before minting the session snapshot — UNLESS a newer pending
-        // `expire` row supersedes it (buyer paid then canceled before signing up).
-        // Guarded by a SAVEPOINT so minimal test DBs without plg_pending_hub_provisioning stay clean.
+        // Onboarding already holds the same email lock as Web billing. Lock the
+        // bound subscription before reading its latest signed billing decision.
+        // Legacy pending events without source order cannot promote an account.
         await client.query("SAVEPOINT sp_pending_hub_prov");
         try {
-            const pendingProv = await client.query(
-                `SELECT stripe_event_id, kind, plan
-                   FROM plg_pending_hub_provisioning
-                  WHERE LOWER(email) = LOWER($1)
-                    AND kind IN ('activate', 'expire')
-                    AND status = 'pending'
-                  ORDER BY created_at DESC, (kind = 'expire') DESC, stripe_event_id DESC
-                  LIMIT 1
-                  FOR UPDATE`,
+            const binding = await client.query(
+                `SELECT id, stripe_subscription_id FROM plg_tenants
+                  WHERE LOWER(email) = LOWER($1) AND stripe_subscription_id IS NOT NULL
+                  LIMIT 2`,
                 [address],
             );
-            const pendingRow = pendingProv.rows[0] as { stripe_event_id?: string; kind?: string; plan?: string | null } | undefined;
+            const bound = binding.rows.length === 1 ? binding.rows[0] as { id: string; stripe_subscription_id: string } : null;
+            if (bound) {
+                await client.query(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('stripe-hub-subscription:' || $1, 0))",
+                    [bound.stripe_subscription_id],
+                );
+            }
+            const pendingProv = bound ? await client.query(
+                `SELECT q.stripe_event_id, q.kind, e.billing_plan AS plan
+                   FROM (
+                     SELECT event_id, billing_action, billing_plan
+                       FROM plg_stripe_events
+                      WHERE billing_subscription_id = $3 AND billing_action IS NOT NULL
+                      ORDER BY billing_event_created DESC, (billing_action = 'revoke') DESC,
+                               (billing_plan = 'solo_tech') DESC NULLS LAST, event_id DESC
+                      LIMIT 1
+                   ) e
+                   JOIN plg_pending_hub_provisioning q ON q.stripe_event_id = e.event_id
+                  WHERE LOWER(q.email) = LOWER($1) AND q.tenant_id = $2 AND q.status = 'pending'
+                    AND ((q.kind = 'activate' AND e.billing_action = 'grant' AND q.plan = e.billing_plan)
+                         OR (q.kind = 'expire' AND e.billing_action = 'revoke'))
+                  FOR UPDATE OF q`,
+                [address, bound.id, bound.stripe_subscription_id],
+            ) : null;
+            const pendingRow = pendingProv?.rows[0] as { stripe_event_id: string; kind: string; plan: string | null } | undefined;
             const paidPlan = pendingRow?.kind === "activate" &&
                 (pendingRow.plan === "solo_tech" || pendingRow.plan === "plant_team") ? pendingRow.plan : null;
             if (paidPlan) {
@@ -91,7 +108,7 @@ export async function redeemVerifiedOnboarding(token: string, agreementVersion: 
                     [id, paidPlan],
                 );
             }
-            if (pendingRow?.kind === "expire" || paidPlan) {
+            if (pendingRow && (pendingRow.kind === "expire" || paidPlan)) {
                 await client.query(
                     `UPDATE plg_pending_hub_provisioning
                         SET status = 'done',
@@ -99,10 +116,8 @@ export async function redeemVerifiedOnboarding(token: string, agreementVersion: 
                             last_error = NULL,
                             completed_at = NOW(),
                             updated_at = NOW()
-                      WHERE LOWER(email) = LOWER($1)
-                        AND kind IN ('activate', 'expire')
-                        AND status = 'pending'`,
-                    [address],
+                      WHERE stripe_event_id = $1 AND status = 'pending'`,
+                    [pendingRow.stripe_event_id],
                 );
             }
             await client.query("RELEASE SAVEPOINT sp_pending_hub_prov");

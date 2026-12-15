@@ -929,8 +929,8 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
         revocationDeps: makeRevocationDeps,
       },
     );
-    expect(updateTenantTier).toHaveBeenCalledWith(plgTenantId, "churned");
-    expect(expireHubUserByEmail).toHaveBeenCalledWith("plant-lead@acme.example");
+    expect(updateTenantTier).toHaveBeenCalledWith(plgTenantId, "churned", "plant-lead@acme.example");
+    expect(expireHubUserByEmail).toHaveBeenCalledWith("plant-lead@acme.example", plgTenantId);
     expect(currentWebhookRes.revocationOutcome?.revokedCount).toBe(1);
     const audit = dbState.auditEvents.find((row) => row.action === "billing.partner_api_keys_revoked");
     expect(audit?.tenant_id).toBe(plgTenantId);

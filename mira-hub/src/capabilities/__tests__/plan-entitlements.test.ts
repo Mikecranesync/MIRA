@@ -202,7 +202,8 @@ describe("refreshEntitlementClaims — live session plan & cancellation propagat
     const src = readFileSync(resolve(__dirname, "../verified-onboarding.ts"), "utf8");
     expect(src).toContain("SAVEPOINT sp_pending_hub_prov");
     expect(src).toContain("plg_pending_hub_provisioning");
-    expect(src).toContain("kind IN ('activate', 'expire')");
+    expect(src).toContain("ORDER BY billing_event_created DESC, (billing_action = 'revoke') DESC");
+    expect(src).toContain("WHERE stripe_event_id = $1 AND status = 'pending'");
     expect(src).toContain('pendingRow.plan === "solo_tech" || pendingRow.plan === "plant_team"');
     expect(src).toContain("plan = $2,");
     expect(src).not.toContain("plan = COALESCE($2, plan)");

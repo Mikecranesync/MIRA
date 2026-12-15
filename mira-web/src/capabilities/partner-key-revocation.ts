@@ -673,11 +673,12 @@ export interface SubscriptionUpdatedWebhookDeps {
   applyBillingSignal: typeof applyBillingSignal;
   billingDeps: () => ReturnType<typeof defaultBillingDeps>;
   revocationDeps: () => PartnerKeyRevocationDeps;
-  syncHubUserPlanByEmail?: (email: string, plan: HubPlan) => Promise<{ matched: number }>;
-  expireHubUserByEmail?: (email: string) => Promise<{ matched: number }>;
+  syncHubUserPlanByEmail?: (email: string, plan: HubPlan, tenantId: string) => Promise<{ matched: number }>;
+  expireHubUserByEmail?: (email: string, tenantId: string) => Promise<{ matched: number }>;
   markHubProvisioningDoneByEmail?: (
     email: string,
     kind: "activate" | "expire",
+    eventId: string,
   ) => Promise<unknown>;
   recordPendingHubProvisioning?: (params: {
     stripeEventId: string;
@@ -698,7 +699,7 @@ export interface SubscriptionDeletedWebhookDeps {
   findTenantByStripeCustomerId: (
     customerId: string,
   ) => Promise<SubscriptionWebhookTenantRecord | null>;
-  updateTenantTier: (tenantId: string, tier: string) => Promise<void>;
+  updateTenantTier: (tenantId: string, tier: string, email: string) => Promise<void>;
   recordAuditEvent: (ev: {
     tenantId: string;
     actorType: "system";
@@ -707,10 +708,11 @@ export interface SubscriptionDeletedWebhookDeps {
     resource?: string;
     metadata?: Record<string, unknown>;
   }) => Promise<unknown>;
-  expireHubUserByEmail: (email: string) => Promise<{ matched: number }>;
+  expireHubUserByEmail: (email: string, tenantId: string) => Promise<{ matched: number }>;
   markHubProvisioningDoneByEmail: (
     email: string,
     kind: "activate" | "expire",
+    eventId: string,
   ) => Promise<unknown>;
   recordPendingHubProvisioning: (params: {
     stripeEventId: string;
@@ -812,10 +814,10 @@ export async function handleSubscriptionUpdatedWebhook(
     if (REVOKING_SUBSCRIPTION_STATUSES.has(subStatus)) {
       if (deps.expireHubUserByEmail) {
         try {
-          const res = await deps.expireHubUserByEmail(matchedHubTenant.email);
+          const res = await deps.expireHubUserByEmail(matchedHubTenant.email, matchedHubTenant.id);
           if (res.matched > 0) {
             planSyncOutcome = { action: "expired", matched: res.matched };
-            await deps.markHubProvisioningDoneByEmail?.(matchedHubTenant.email, "expire").catch(() => {});
+            await deps.markHubProvisioningDoneByEmail?.(matchedHubTenant.email, "expire", event.id).catch(() => {});
           } else if (deps.recordPendingHubProvisioning) {
             await deps.recordPendingHubProvisioning({
               stripeEventId: event.id,
@@ -844,7 +846,7 @@ export async function handleSubscriptionUpdatedWebhook(
       const nextPlan = hubPlanFromStripeSubscription(sub, deps.env);
       if (nextPlan && deps.syncHubUserPlanByEmail) {
         try {
-          const res = await deps.syncHubUserPlanByEmail(matchedHubTenant.email, nextPlan);
+          const res = await deps.syncHubUserPlanByEmail(matchedHubTenant.email, nextPlan, matchedHubTenant.id);
           if (res.matched === 0 && deps.recordPendingHubProvisioning) {
             // A plan change may arrive after payment but before verified signup.
             await deps.recordPendingHubProvisioning({
@@ -857,7 +859,7 @@ export async function handleSubscriptionUpdatedWebhook(
             });
             planSyncOutcome = { action: "queued", plan: nextPlan, matched: 0 };
           } else {
-            await deps.markHubProvisioningDoneByEmail?.(matchedHubTenant.email, "activate");
+            await deps.markHubProvisioningDoneByEmail?.(matchedHubTenant.email, "activate", event.id);
             planSyncOutcome = { action: "synced", plan: nextPlan, matched: res.matched };
           }
         } catch (err) {
@@ -921,7 +923,7 @@ export async function handleSubscriptionDeletedWebhook(
     if (metadataTenantId) {
       const tenant = await deps.findTenantById(metadataTenantId);
       if (hubTenantMatchesSubscription(tenant, subscriptionId)) {
-        await deps.updateTenantTier(metadataTenantId, "churned");
+        await deps.updateTenantTier(metadataTenantId, "churned", tenant!.email);
         churnedTenantId = metadataTenantId;
         churnedTenantEmail = tenant?.email ?? null;
         console.log("[stripe-webhook] Tenant churned:", metadataTenantId);
@@ -938,7 +940,7 @@ export async function handleSubscriptionDeletedWebhook(
       if (customerId) {
         const tenant = await deps.findTenantByStripeCustomerId(customerId);
         if (hubTenantMatchesSubscription(tenant, subscriptionId)) {
-          await deps.updateTenantTier(tenant!.id, "churned");
+          await deps.updateTenantTier(tenant!.id, "churned", tenant!.email);
           churnedTenantId = tenant!.id;
           churnedTenantEmail = tenant!.email;
           console.log("[stripe-webhook] Tenant churned (by customer):", tenant!.id);
@@ -955,16 +957,16 @@ export async function handleSubscriptionDeletedWebhook(
     }
 
     // Mirror churn into mira-hub so middleware redirects them to /upgrade.
-    if (churnedTenantEmail) {
+    if (churnedTenantEmail && churnedTenantId) {
       try {
-        const result = await deps.expireHubUserByEmail(churnedTenantEmail);
+        const result = await deps.expireHubUserByEmail(churnedTenantEmail, churnedTenantId);
         console.log(
           "[stripe-webhook] Hub user expired: matched=%d email=%s",
           result.matched,
           churnedTenantEmail,
         );
         if (result.matched > 0) {
-          await deps.markHubProvisioningDoneByEmail(churnedTenantEmail, "expire");
+          await deps.markHubProvisioningDoneByEmail(churnedTenantEmail, "expire", event.id);
         } else {
           await deps.recordPendingHubProvisioning({
             stripeEventId: event.id,

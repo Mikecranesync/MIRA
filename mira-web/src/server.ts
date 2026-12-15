@@ -81,8 +81,6 @@ import {
   getQuota,
   logQuery,
   hasQuotaRemaining,
-  updateTenantTier,
-  updateTenantStripe,
   updateTenantAtlas,
   updateTenantEmailStatus,
   updateTenantSeedStatus,
@@ -120,9 +118,13 @@ import {
   stripeModeAttestation,
 } from "./lib/stripe.js";
 import {
+  bindPaidHubCheckout,
   claimStripeEvent,
+  churnHubCheckout,
   markStripeEventDone,
+  recordHubBillingGrant,
   releaseStripeEvent,
+  stripeBillingOrder,
 } from "./capabilities/stripe-events.js";
 import {
   applyBillingSignal,
@@ -142,6 +144,7 @@ import {
   hubPlanFromStripeCheckout,
   paidHubPlan,
   syncHubUserPlanByEmail,
+  type HubPlan,
 } from "./lib/hub-user-activation.js";
 import {
   recordPendingHubProvisioning,
@@ -1329,8 +1332,6 @@ const subscriptionUpdateDeps = {
   applyBillingSignal,
   billingDeps: defaultBillingDeps,
   revocationDeps: defaultPartnerKeyRevocationDeps,
-  syncHubUserPlanByEmail,
-  expireHubUserByEmail,
   markHubProvisioningDoneByEmail,
   recordPendingHubProvisioning,
 };
@@ -1359,7 +1360,8 @@ app.post("/api/stripe/webhook", async (c) => {
 
   // Stripe delivers at-least-once. A redelivered event must not re-run
   // activation (which re-sends the welcome email with a fresh login token).
-  const claim = await claimStripeEvent(event.id, event.type);
+  const billingOrder = stripeBillingOrder(event);
+  const claim = await claimStripeEvent(event.id, event.type, billingOrder);
   if (claim === "duplicate") {
     console.log("[stripe-webhook] Duplicate event ignored:", event.id);
     return c.json({ received: true, duplicate: true });
@@ -1368,6 +1370,20 @@ app.post("/api/stripe/webhook", async (c) => {
     // Another delivery of this event is mid-flight; non-2xx makes Stripe retry later.
     return c.json({ received: false, status: "in_progress" }, 409);
   }
+
+  const billingDeps = {
+    ...subscriptionUpdateDeps,
+    syncHubUserPlanByEmail: async (email: string, plan: HubPlan, tenantId: string) => {
+      if (!billingOrder || plan === "technician_free") throw new Error("Paid Hub grant lacks an ordered receipt");
+      await recordHubBillingGrant(billingOrder, plan);
+      await recordPendingHubProvisioning({ stripeEventId: event.id, email, tenantId, kind: "activate", plan });
+      return syncHubUserPlanByEmail(email, plan, { ...billingOrder, tenantId });
+    },
+    expireHubUserByEmail: (email: string, tenantId: string) => {
+      if (!billingOrder?.revoke) throw new Error("Hub expiry lacks an ordered terminal receipt");
+      return expireHubUserByEmail(email, { ...billingOrder, tenantId });
+    },
+  };
 
   try {
   switch (event.type) {
@@ -1426,6 +1442,7 @@ app.post("/api/stripe/webhook", async (c) => {
         : session.subscription?.id || "";
 
       if (session.mode !== "subscription" || !customerId || !subscriptionId || !session.id) break;
+      if (!billingOrder) throw new Error("Hub checkout lacks an ordered receipt");
       const prices = await listCheckoutSessionPriceIds(session.id);
       if (!hubPlanFromStripeCheckout(prices)) {
         if (session.metadata?.mira_plan === "solo-tech" || session.metadata?.mira_plan === "plant-team") {
@@ -1478,8 +1495,9 @@ app.post("/api/stripe/webhook", async (c) => {
           existingTenant.stripe_subscription_id && existingTenant.stripe_subscription_id !== subscriptionId)) {
         throw new Error("Cannot replace another active Hub subscription");
       }
-      await updateTenantStripe(tenantId, customerId, subscriptionId);
-      await updateTenantTier(tenantId, "active");
+      if (hubPlan === "technician_free") throw new Error("Paid checkout requires a paid Hub plan");
+      await recordHubBillingGrant(billingOrder, hubPlan);
+      if (!await bindPaidHubCheckout(tenantId, existingTenant.email, customerId, billingOrder, hubPlan)) break;
       console.log("[stripe-webhook] Tenant activated:", tenantId, "plan=", hubPlan ?? "unspecified");
 
       captureServerEvent({
@@ -1508,7 +1526,8 @@ app.post("/api/stripe/webhook", async (c) => {
       // paying customers to /pending-approval or /upgrade and enforces exact
       // Solo Tech vs Plant Team tier entitlements.
       try {
-        const result = await syncHubUserPlanByEmail(tenant.email, hubPlan);
+        await recordPendingHubProvisioning({ stripeEventId: event.id, email: tenant.email, tenantId, kind: "activate", plan: hubPlan });
+        const result = await syncHubUserPlanByEmail(tenant.email, hubPlan, { ...billingOrder, tenantId });
         console.log(
           "[stripe-webhook] Hub user activation: matched=%d email=%s plan=%s",
           result.matched,
@@ -1518,7 +1537,7 @@ app.post("/api/stripe/webhook", async (c) => {
         if (result.matched > 0) {
           // A prior delivery of this event may have queued a pending
           // record — this pass landed, so close it out.
-          await markHubProvisioningDoneByEmail(tenant.email, "activate");
+          await markHubProvisioningDoneByEmail(tenant.email, "activate", event.id);
         } else {
           // Paid before registering on the Hub. Queue a durable retry;
           // idempotent on the Stripe event id, so redeliveries no-op.
@@ -1597,7 +1616,7 @@ app.post("/api/stripe/webhook", async (c) => {
         if (!paidHubPlan(current)) break;
         event.data.object = current;
       }
-      const outcome = await handleSubscriptionUpdatedWebhook(event, subscriptionUpdateDeps);
+      const outcome = await handleSubscriptionUpdatedWebhook(event, billingDeps);
       if (outcome.planSyncOutcome.action === "error") {
         throw new Error("Subscription sync failed and must be retried");
       }
@@ -1659,7 +1678,7 @@ app.post("/api/stripe/webhook", async (c) => {
       } else if (paidHubPlan(current)) {
         // A price-change event may have arrived while the invoice was open.
         // Reconcile its current paid price even if Stripe sends no further update.
-        const outcome = await handleSubscriptionUpdatedWebhook(event, subscriptionUpdateDeps, current);
+        const outcome = await handleSubscriptionUpdatedWebhook(event, billingDeps, current);
         if (outcome.planSyncOutcome.action === "error") {
           throw new Error("Paid invoice sync failed and must be retried");
         }
@@ -1672,9 +1691,12 @@ app.post("/api/stripe/webhook", async (c) => {
         isBoundPartnerApiSubscription,
         findTenantById,
         findTenantByStripeCustomerId,
-        updateTenantTier,
+        updateTenantTier: (tenantId, _tier, email) => {
+          if (!billingOrder?.revoke) throw new Error("Hub churn lacks an ordered terminal receipt");
+          return churnHubCheckout(tenantId, email, billingOrder);
+        },
         recordAuditEvent,
-        expireHubUserByEmail,
+        expireHubUserByEmail: billingDeps.expireHubUserByEmail,
         markHubProvisioningDoneByEmail,
         recordPendingHubProvisioning,
         revocationDeps: defaultPartnerKeyRevocationDeps,
@@ -1686,7 +1708,7 @@ app.post("/api/stripe/webhook", async (c) => {
 
   } catch (err) {
     // Give the claim back so Stripe's retry of this event is processed.
-    await releaseStripeEvent(event.id).catch((releaseErr) =>
+    await releaseStripeEvent(event.id, billingOrder !== null).catch((releaseErr) =>
       console.error("[stripe-webhook] Failed to release event claim:", releaseErr),
     );
     throw err;

@@ -18,6 +18,7 @@
  */
 
 import { neon } from "@neondatabase/serverless";
+import type Stripe from "stripe";
 
 function sql() {
   const url = process.env.NEON_DATABASE_URL;
@@ -26,6 +27,119 @@ function sql() {
 }
 
 export type EventClaim = "claimed" | "duplicate" | "in_progress";
+export type BillingPlan = "solo_tech" | "plant_team";
+export type BillingReceipt = { eventId: string; subscriptionId: string };
+type BillingOrder = BillingReceipt & { created: number; revoke: boolean };
+type BillingSql = ReturnType<typeof sql>;
+
+function stripeId(value: string | { id?: string | null } | null | undefined): string {
+  return (typeof value === "string" ? value : value?.id ?? "").trim();
+}
+
+/** Only signed Stripe event fields establish the source order. */
+export function stripeBillingOrder(event: Stripe.Event): BillingOrder | null {
+  let subscriptionId = "";
+  let revoke = false;
+  switch (event.type) {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
+      subscriptionId = stripeId(event.data.object.subscription);
+      break;
+    case "customer.subscription.updated":
+    case "customer.subscription.deleted":
+      subscriptionId = stripeId(event.data.object.id);
+      revoke = event.type === "customer.subscription.deleted" ||
+        ["canceled", "unpaid", "incomplete_expired"].includes(event.data.object.status);
+      break;
+    case "invoice.paid":
+    case "invoice.payment_succeeded":
+      subscriptionId = stripeId(
+        (event.data.object as Stripe.Invoice & { subscription?: string | { id?: string } | null }).subscription ??
+        event.data.object.parent?.subscription_details?.subscription,
+      );
+      break;
+  }
+  if (!subscriptionId || !event.id || !Number.isSafeInteger(event.created) || event.created < 1) return null;
+  return { eventId: event.id, subscriptionId, created: event.created, revoke };
+}
+
+export function lockBillingSubscription(db: BillingSql, subscriptionId: string) {
+  return db`SELECT pg_advisory_xact_lock(hashtextextended('stripe-hub-subscription:' || ${subscriptionId}, 0))`;
+}
+
+/** Matches the lock that Hub holds during verified email onboarding. */
+export function lockBillingEmail(db: BillingSql, email: string) {
+  return db`SELECT pg_advisory_xact_lock(71234011, hashtext(LOWER(${email})))`;
+}
+
+function latestBillingEvent(db: BillingSql, subscriptionId: string) {
+  // Stripe timestamps have one-second resolution. In that second, prefer
+  // revocation and then the less permissive paid tier over a wider grant.
+  return db`
+    SELECT event_id FROM plg_stripe_events
+     WHERE billing_subscription_id = ${subscriptionId}
+       AND billing_action IS NOT NULL
+     ORDER BY billing_event_created DESC, (billing_action = 'revoke') DESC,
+              (billing_plan = 'solo_tech') DESC NULLS LAST, event_id DESC
+     LIMIT 1
+  `;
+}
+
+/** Use inside the subscription lock, after validating the account binding. */
+export function isCurrentBillingReceipt(db: BillingSql, receipt: BillingReceipt, action: "grant" | "revoke", plan?: BillingPlan) {
+  return db`
+    SELECT EXISTS (
+      SELECT 1 FROM plg_stripe_events
+       WHERE event_id = (${latestBillingEvent(db, receipt.subscriptionId)})
+         AND event_id = ${receipt.eventId}
+         AND billing_action = ${action}
+         AND billing_plan IS NOT DISTINCT FROM ${plan ?? null}
+    )
+  `;
+}
+
+/** Persist a successful paid observation before writing any entitlement. */
+export async function recordHubBillingGrant(receipt: BillingReceipt, plan: BillingPlan): Promise<void> {
+  const db = sql();
+  await db.transaction([lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_stripe_events
+       SET billing_action = 'grant', billing_plan = ${plan}
+     WHERE event_id = ${receipt.eventId}
+       AND billing_subscription_id = ${receipt.subscriptionId}
+       AND billing_event_created IS NOT NULL
+       AND billing_action IS DISTINCT FROM 'revoke'
+  `], { isolationLevel: "ReadCommitted" });
+}
+
+/** Atomically fence initial/replacement Checkout binding with its paid receipt. */
+export async function bindPaidHubCheckout(tenantId: string, email: string, customerId: string, receipt: BillingReceipt, plan: BillingPlan): Promise<boolean> {
+  const db = sql();
+  const [, , rows, state] = await db.transaction([lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants
+       SET stripe_customer_id = ${customerId}, stripe_subscription_id = ${receipt.subscriptionId}, tier = 'active'
+     WHERE id = ${tenantId}
+       AND LOWER(email) = LOWER(${email})
+       AND (tier <> 'active' OR stripe_subscription_id IS NULL OR stripe_subscription_id = ${receipt.subscriptionId})
+       AND (${isCurrentBillingReceipt(db, receipt, "grant", plan)})
+     RETURNING id
+  `, db`
+    SELECT (${isCurrentBillingReceipt(db, receipt, "grant", plan)}) AS current
+  `], { isolationLevel: "ReadCommitted" });
+  if (!rows.length && state[0]?.current === true) {
+    throw new Error("Current paid Hub checkout could not bind the billing account");
+  }
+  return rows.length > 0;
+}
+
+export async function churnHubCheckout(tenantId: string, email: string, receipt: BillingReceipt): Promise<void> {
+  const db = sql();
+  await db.transaction([lockBillingEmail(db, email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants SET tier = 'churned'
+     WHERE id = ${tenantId} AND stripe_subscription_id = ${receipt.subscriptionId}
+       AND LOWER(email) = LOWER(${email})
+       AND (${isCurrentBillingReceipt(db, receipt, "revoke")})
+  `], { isolationLevel: "ReadCommitted" });
+}
 
 export const STALE_AFTER_MINUTES = 5;
 
@@ -44,6 +158,18 @@ export function ensureStripeEventSchema(): Promise<void> {
           received_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           completed_at TIMESTAMPTZ
         )`;
+      await db`
+        ALTER TABLE plg_stripe_events
+          ADD COLUMN IF NOT EXISTS billing_subscription_id TEXT,
+          ADD COLUMN IF NOT EXISTS billing_event_created BIGINT,
+          ADD COLUMN IF NOT EXISTS billing_action TEXT,
+          ADD COLUMN IF NOT EXISTS billing_plan TEXT
+      `;
+      await db`
+        CREATE INDEX IF NOT EXISTS idx_plg_stripe_events_billing_order
+          ON plg_stripe_events (billing_subscription_id, billing_event_created DESC)
+          WHERE billing_action IS NOT NULL
+      `;
     })().catch((err) => {
       schemaReady = null; // let the next delivery retry instead of caching a failure
       throw err;
@@ -55,11 +181,18 @@ export function ensureStripeEventSchema(): Promise<void> {
 export async function claimStripeEvent(
   eventId: string,
   eventType: string,
+  order?: BillingOrder | null,
 ): Promise<EventClaim> {
   await ensureStripeEventSchema();
   const db = sql();
 
-  const inserted = (await db`
+  const inserted = order ? (await db.transaction([lockBillingSubscription(db, order.subscriptionId), db`
+    INSERT INTO plg_stripe_events
+      (event_id, event_type, billing_subscription_id, billing_event_created, billing_action)
+    VALUES (${eventId}, ${eventType}, ${order.subscriptionId}, ${order.created}, ${order.revoke ? "revoke" : null})
+    ON CONFLICT (event_id) DO NOTHING
+    RETURNING event_id
+  `], { isolationLevel: "ReadCommitted" }))[1] : (await db`
     INSERT INTO plg_stripe_events (event_id, event_type)
     VALUES (${eventId}, ${eventType})
     ON CONFLICT (event_id) DO NOTHING
@@ -94,8 +227,16 @@ export async function markStripeEventDone(eventId: string): Promise<void> {
 }
 
 /** Give the claim back after a failure so Stripe's retry is processed. */
-export async function releaseStripeEvent(eventId: string): Promise<void> {
+export async function releaseStripeEvent(eventId: string, retainBillingReceipt = false): Promise<void> {
   const db = sql();
+  if (retainBillingReceipt) {
+    // Keep source order even if fulfillment fails. A retry can reclaim now.
+    await db`
+      UPDATE plg_stripe_events SET received_at = 'epoch'::timestamptz
+       WHERE event_id = ${eventId} AND status = 'processing'
+    `;
+    return;
+  }
   await db`
     DELETE FROM plg_stripe_events
      WHERE event_id = ${eventId} AND status = 'processing'
