@@ -909,12 +909,13 @@ describe("Commercial Stripe onboarding -> active API key -> cancellation revocat
     expect(staleWebhookRes.revocationOutcome?.revokedCount).toBe(0);
     expect(authenticateBearerAgainstDb(keyHubTarget).status).toBe(200);
 
-    // Deleting the CURRENT subscription churns Hub and revokes target Hub tenant's keys without touching other tenant
+    // Stale metadata cannot hide deletion of the exact current customer subscription.
     const currentWebhookRes = await handleSubscriptionDeletedWebhook(
       makeSubEvent("customer.subscription.deleted", {
         id: "sub_plant_current",
         customer: "cus_plant_1",
         status: "canceled",
+        metadata: { tenant_id: "obsolete-tenant" },
       }),
       {
         isBoundPartnerApiSubscription: (subId) => isBoundPartnerApiSubscription(subId, fakeDb),

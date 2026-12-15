@@ -149,6 +149,7 @@ export async function bindPaidHubCheckout(tenantId: string, email: string, custo
        SET stripe_customer_id = ${customerId}, stripe_subscription_id = ${receipt.subscriptionId}, tier = 'active'
      WHERE id = ${tenantId}
        AND LOWER(email) = LOWER(${email})
+       AND deleted_at IS NULL
        AND (tier <> 'active' OR stripe_subscription_id IS NULL OR stripe_subscription_id = ${receipt.subscriptionId})
        AND (${isCurrentBillingReceipt(db, receipt, "grant", plan)})
      RETURNING id
@@ -159,6 +160,19 @@ export async function bindPaidHubCheckout(tenantId: string, email: string, custo
     throw new Error("Current paid Hub checkout could not bind the billing account");
   }
   return rows.length > 0;
+}
+
+export async function hubCheckoutStillCurrent(tenantId: string, receipt: BillingReceipt, plan: BillingPlan): Promise<boolean> {
+  const db = sql();
+  const [row] = await db`
+    SELECT EXISTS (
+      SELECT 1 FROM plg_tenants
+       WHERE id = ${tenantId} AND stripe_subscription_id = ${receipt.subscriptionId}
+         AND tier = 'active' AND deleted_at IS NULL
+         AND (${isCurrentBillingReceipt(db, receipt, "grant", plan)})
+    ) AS current
+  `;
+  return row?.current === true;
 }
 
 export async function churnHubCheckout(tenantId: string, email: string, receipt: BillingReceipt): Promise<void> {

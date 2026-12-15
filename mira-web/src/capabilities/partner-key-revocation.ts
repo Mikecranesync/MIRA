@@ -920,40 +920,23 @@ export async function handleSubscriptionDeletedWebhook(
 
   if (!isNonHub) {
     const metadataTenantId = sub.metadata?.tenant_id?.trim() || "";
-    if (metadataTenantId) {
-      const tenant = await deps.findTenantById(metadataTenantId);
-      if (hubTenantMatchesSubscription(tenant, subscriptionId)) {
-        await deps.updateTenantTier(metadataTenantId, "churned", tenant!.email);
-        churnedTenantId = metadataTenantId;
-        churnedTenantEmail = tenant?.email ?? null;
-        console.log("[stripe-webhook] Tenant churned:", metadataTenantId);
-        void deps.recordAuditEvent({
-          tenantId: metadataTenantId,
-          actorType: "system",
-          actorId: "stripe.webhook",
-          action: "tenant.churned",
-          resource: subscriptionId,
-        });
-      }
-    } else {
-      const customerId = extractCustomerId(sub.customer);
-      if (customerId) {
-        const tenant = await deps.findTenantByStripeCustomerId(customerId);
-        if (hubTenantMatchesSubscription(tenant, subscriptionId)) {
-          await deps.updateTenantTier(tenant!.id, "churned", tenant!.email);
-          churnedTenantId = tenant!.id;
-          churnedTenantEmail = tenant!.email;
-          console.log("[stripe-webhook] Tenant churned (by customer):", tenant!.id);
-          void deps.recordAuditEvent({
-            tenantId: tenant!.id,
-            actorType: "system",
-            actorId: "stripe.webhook",
-            action: "tenant.churned",
-            resource: subscriptionId,
-            metadata: { matched_via: "customer_id" },
-          });
-        }
-      }
+    const metadataTenant = metadataTenantId ? await deps.findTenantById(metadataTenantId) : null;
+    const matchedByMetadata = metadataTenant !== null && hubTenantMatchesSubscription(metadataTenant, subscriptionId);
+    const customerId = extractCustomerId(sub.customer);
+    const tenant = matchedByMetadata ? metadataTenant : customerId ? await deps.findTenantByStripeCustomerId(customerId) : null;
+    if (tenant && hubTenantMatchesSubscription(tenant, subscriptionId)) {
+      await deps.updateTenantTier(tenant.id, "churned", tenant.email);
+      churnedTenantId = tenant.id;
+      churnedTenantEmail = tenant.email;
+      console.log("[stripe-webhook] Tenant churned:", tenant.id);
+      void deps.recordAuditEvent({
+        tenantId: tenant.id,
+        actorType: "system",
+        actorId: "stripe.webhook",
+        action: "tenant.churned",
+        resource: subscriptionId,
+        ...(matchedByMetadata ? {} : { metadata: { matched_via: "customer_id" } }),
+      });
     }
 
     // Mirror churn into mira-hub so middleware redirects them to /upgrade.

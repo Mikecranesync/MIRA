@@ -7,6 +7,7 @@ import {
   bindPaidHubCheckout,
   claimStripeEvent,
   churnHubCheckout,
+  hubCheckoutStillCurrent,
   readAtlasEntitledTenant,
   recordHubBillingGrant,
   releaseStripeEvent,
@@ -184,6 +185,7 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     expect(await paid.claim()).toBe("claimed");
     await recordHubBillingGrant(paid.receipt, "plant_team");
     expect(await bindPaidHubCheckout(tenantId, email, "cus_fixture", paid.receipt, "plant_team")).toBe(true);
+    expect(await hubCheckoutStillCurrent(tenantId, paid.receipt, "plant_team")).toBe(true);
     await recordPendingHubProvisioning({
       stripeEventId: paid.receipt.eventId, email, tenantId, kind: "activate", plan: "plant_team",
     });
@@ -203,6 +205,7 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     await recordHubBillingGrant(delayed.receipt, "plant_team");
     const cancellation = event("evt_cancel", 202, sub, true);
     expect(await cancellation.claim()).toBe("claimed");
+    expect(await hubCheckoutStillCurrent(tenantId, delayed.receipt, "plant_team")).toBe(false);
     await churnHubCheckout(tenantId, email, cancellation.receipt);
     expect((await expireHubUserByEmail(email, { ...cancellation.receipt, tenantId })).matched).toBe(2);
     expect((await syncHubUserPlanByEmail(email, "plant_team", { ...delayed.receipt, tenantId })).matched).toBe(0);

@@ -122,6 +122,7 @@ import {
   claimStripeEvent,
   churnHubCheckout,
   markStripeEventDone,
+  hubCheckoutStillCurrent,
   readAtlasEntitledTenant,
   recordHubBillingGrant,
   releaseStripeEvent,
@@ -1577,6 +1578,7 @@ app.post("/api/stripe/webhook", async (c) => {
         }
       }
 
+      if (!await hubCheckoutStillCurrent(tenant.id, billingOrder, hubPlan)) break;
       const result = await finalizeActivation(tenant, {
         canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
         signinTenantAtlas,
