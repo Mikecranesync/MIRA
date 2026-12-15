@@ -481,7 +481,9 @@ def generate_swap_catalog(
                 if title.casefold() == "undervoltage":
                     title = "Undervoltage"
                 code = _REVIEWED_POWERFLEX_700.get((code, cid, title, page_ref), "")
-            if not code or not page_ref or not supports_oem_concept(cid, r["title"]):
+            if not code or not page_ref or not supports_oem_concept(
+                cid, r["title"], model_slug=meta.slug, code=code
+            ):
                 continue
             models_meta[meta.slug] = meta
             slot = model_mappings.setdefault(meta.slug, {})

@@ -258,6 +258,68 @@ def test_swap_equipment_crosswalk_returns_cited_pairs(tmp_path):
     assert pair["target_page"] == "p.4-20"
 
 
+
+@pytest.mark.parametrize(
+    ("gs_model", "gs_doc", "acceleration", "deceleration", "false_accel", "false_decel"),
+    [
+        pytest.param(
+            "GS10", "AUTOMATIONDIRECT-GS10-FULL", "P01.12", "P01.13",
+            ("P01.44", "P06.00"), ("P01.19", "P01.44", "P06.00", "P01.12–P01.19"),
+            id="gs10-full",
+        ),
+        pytest.param(
+            "GS2", "AUTOMATIONDIRECT_GS2_DIRECT", "P 1.01", "P 1.02",
+            ("P1.05", "P 1.02"), ("P1.06",),
+            id="gs2-direct",
+        ),
+        pytest.param(
+            "GS2", "AUTOMATIONDIRECT-GS2", "P 1.01", "P 1.02",
+            ("P1.05", "P 1.02"), ("P1.06",),
+            id="gs2-legacy",
+        ),
+    ],
+)
+def test_swap_limits_first_ramp_equivalence_for_audited_packs(
+    tmp_path, gs_model, gs_doc, acceleration, deceleration, false_accel, false_decel,
+):
+    db = _build_fixture_db(tmp_path / "packs.db")
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO canonical_concepts VALUES ('param:accel_time_1', 'parameter', 'Accelerate')"
+        )
+        # These rows sort ahead of the valid equivalence. A post-LIMIT
+        # filter would let the stale candidates crowd out the cited result.
+        rows = [
+            ("param:accel_time_1", gs_doc, gs_model, code)
+            for code in (*false_accel, *(f"BAD{i:02}" for i in range(51)), acceleration)
+        ]
+        rows += [
+            ("param:decel_time_1", gs_doc, gs_model, code)
+            for code in (*false_decel, deceleration)
+        ]
+        rows += [
+            ("param:accel_time_1", "powerflex_525", "PowerFlex 525", "P041"),
+            ("param:accel_time_1", "AUTOMATIONDIRECT_GS20", "GS20", "P01.12"),
+        ]
+        conn.executemany(
+            """INSERT INTO concept_mappings
+               (concept_id, doc_id, series, code, item_id, title, page_ref)
+               VALUES (?, ?, ?, ?, 4, 'Test ramp', 'p. 4-69')""",
+            rows,
+        )
+
+    expected = {(acceleration, "P041"), (deceleration, "P042")}
+    forward = store.swap_equipment_crosswalk(gs_model, "PowerFlex 525", db_path=db)
+    reverse = store.swap_equipment_crosswalk("PowerFlex 525", gs_model, db_path=db)
+    assert {(p["source_code"], p["target_code"]) for p in forward["pairs"]} == expected
+    assert {(p["target_code"], p["source_code"]) for p in reverse["pairs"]} == expected
+    assert store.swap_equipment_crosswalk(gs_model, "PowerFlex 525", code=false_accel[0], db_path=db)[
+        "status"
+    ] == "not_found"
+    gs20 = store.swap_equipment_crosswalk("GS20", "PowerFlex 525", db_path=db)
+    assert [(p["source_code"], p["target_code"]) for p in gs20["pairs"]] == [("P01.12", "P041")]
+
+
 def test_unknown_code_returns_not_found_without_hallucination(tmp_path):
     db = _build_fixture_db(tmp_path / "packs.db")
     res = store.lookup_oem_fault("PowerFlex 400 F99999", db_path=db)

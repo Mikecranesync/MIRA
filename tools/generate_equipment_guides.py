@@ -25,6 +25,11 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .generate_oem_mapping_checks import reviewed_first_ramp_concept, supports_oem_concept
+else:
+    from generate_oem_mapping_checks import reviewed_first_ramp_concept, supports_oem_concept
+
 DEFAULT_DB = Path("/Users/charlienode/factorylm/tools/colab/results/mira_offline_packs.db")
 DEFAULT_OUT = (
     Path(__file__).resolve().parents[1]
@@ -621,6 +626,9 @@ def generate_guides(
                 code_val = raw_code[:32].strip()
                 code_key = code_val.upper()
                 if not code_val or code_key in seen_codes:
+                    continue
+                ramp = reviewed_first_ramp_concept(meta.slug, code_val) if kind == "parameter" else None
+                if ramp and not supports_oem_concept(ramp, r["title"], model_slug=meta.slug, code=code_val):
                     continue
                 title = _entry_label(r["title"], kind, code_val)
                 seen_codes.add(code_key)

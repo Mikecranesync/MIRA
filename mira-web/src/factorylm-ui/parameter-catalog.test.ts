@@ -8,6 +8,8 @@ import {
   type ParameterGuide,
 } from "./parameter-catalog";
 import { createFactorylmMarketingRouter } from "./marketing-next";
+import { EQUIPMENT_GUIDE_BY_PATH } from "./equipment-guides-data";
+import { SWAP_MODEL_BY_SLUG } from "./swap-catalog";
 
 function extractJsonLdGraph(html: string): Record<string, unknown>[] {
   const matches = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
@@ -76,6 +78,36 @@ describe("Universal Parameter Lookup catalog & SEO gates (PR 5B-1)", () => {
       }
     }
     expect(equivCount).toBeGreaterThanOrEqual(100);
+  });
+
+  test("serves the cited GS2 first ramps and links only the proper GS10 ramp registers", async () => {
+    const gs2 = "automationdirect-gs2";
+    const gs10 = "durapulse-gs10";
+    const app = new Hono().route("/", createFactorylmMarketingRouter());
+    const response = await app.request(`/parameters/${gs2}`);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    for (const [code, name, setting, anchor, concept, target] of [
+      ["P1.01", "Acceleration Time 1", "10.0 sec", "param-p-1-01", "param:accel_time_1", "P01.12"],
+      ["P1.02", "Deceleration Time 1", "30.0 sec", "param-p-1-02", "param:decel_time_1", "P01.13"],
+    ]) {
+      const row = html.match(new RegExp(`<tr id="${anchor}"[^>]*>([\\s\\S]*?)</tr>`));
+      const rowText = visibleText(row?.[1] ?? "");
+      expect(rowText).toContain(`${code} ${name}`);
+      expect(rowText).toContain(`Range: 0.1 to 600.0 sec Default: ${setting}`);
+      expect(rowText).toContain("p. 4-2");
+      const guideRow = EQUIPMENT_GUIDE_BY_PATH.get("/automationdirect-gs2-fault-codes")
+        ?.faults.find((entry) => entry.code === code);
+      expect(guideRow).toMatchObject({ name, pageRef: "p. 4-2" });
+      const param = PARAMETER_GUIDE_BY_PATH.get(`/parameters/${gs2}`)?.parameters.find((entry) => entry.code === code);
+      expect(param?.equivalents?.find((entry) => entry.slug === gs10)?.code).toBe(target);
+      expect(SWAP_MODEL_BY_SLUG.get(gs2)?.mappings[concept]?.code).toBe(code);
+      expect(SWAP_MODEL_BY_SLUG.get(gs10)?.mappings[concept]?.code).toBe(target);
+    }
+    const fourthRamp = PARAMETER_GUIDE_BY_PATH.get(`/parameters/${gs10}`)?.parameters.find((row) => row.code === "P01.19");
+    expect(fourthRamp?.name).toBe("Deceleration Time 4");
+    expect(fourthRamp?.conceptId).toBeUndefined();
+    expect(fourthRamp?.equivalents).toBeUndefined();
   });
 
   test("escapes XSS payloads safely in rendered parameter HTML and JSON-LD", () => {

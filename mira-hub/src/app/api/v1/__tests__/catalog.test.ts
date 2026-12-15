@@ -395,6 +395,30 @@ describe("partner catalog lookups", () => {
     expect(targetSql).toContain("lower(trim(t.code)) = lower($3)");
   });
 
+  it("constrains audited first-ramp mappings in the shared candidate relation before the result limit", async () => {
+    mocks.query.mockResolvedValue({ rows: [] });
+
+    for (const [fromSeries, toSeries] of [["GS2", "PowerFlex 525"], ["PowerFlex 525", "GS10"]]) {
+      await lookupPartnerCrosswalk(TENANT, { fromSeries, toSeries, limit: 1 });
+    }
+
+    for (const [sql, params] of mocks.query.mock.calls) {
+      assertContiguousParams(sql, params);
+      expect(sql).toContain("('automationdirect_gs2_direct', 'param:accel_time_1', 'p1.01')");
+      expect(sql).toContain("('automationdirect_gs2_direct', 'param:decel_time_1', 'p1.02')");
+      expect(sql).toContain("('automationdirect-gs2', 'param:accel_time_1', 'p1.01')");
+      expect(sql).toContain("('automationdirect-gs2', 'param:decel_time_1', 'p1.02')");
+      expect(sql).toContain("('automationdirect-gs10-full', 'param:accel_time_1', 'p01.12')");
+      expect(sql).toContain("('automationdirect-gs10-full', 'param:decel_time_1', 'p01.13')");
+      expect(sql).toContain("audited_ramp.doc_id = lower(trim(i.doc_id))");
+      expect(sql).toContain("audited_ramp.concept_id = c.concept_id");
+      expect(sql).toContain("audited_ramp.code IS NULL OR replace(lower(trim(i.code)), ' ', '') = audited_ramp.code");
+      expect(sql).toContain("JOIN candidates s ON s.concept_id = c.concept_id");
+      expect(sql).toContain("JOIN candidates t ON t.concept_id = c.concept_id");
+      expect(sql).not.toContain("automationdirect_gs20");
+    }
+  });
+
   it("supports two-series-only crosswalk lookups (fromSeries + toSeries) while returning empty for single-series or zero criteria", async () => {
     const pair = {
       concept_id: "fault:overcurrent",
