@@ -12,6 +12,7 @@
 #   MLR_PORT           Hub port (3953)
 #   MLR_SUITE=journey  app-backed signup and save/recovery on desktop and phone
 #   MLR_EVIDENCE_DIR   optional directory for journey screenshots
+#   MLR_CITATION_FIXTURE=1  add real citation/rejection checks with stubbed drafts
 #
 # Isolation (#5795 review):
 #   - The database listens on no TCP port at all, only on a Unix socket inside
@@ -52,6 +53,9 @@ SUITE=magic-link-return
 if [ "${MLR_SUITE:-}" = "journey" ]; then
   SUITE=customer-journey
   EXPECTED_TESTS=2
+fi
+if [ "${MLR_CITATION_FIXTURE:-0}" = 1 ] && [ "$SUITE" != customer-journey ]; then
+  echo 'MLR_CITATION_FIXTURE=1 requires MLR_SUITE=journey' >&2; exit 2
 fi
 umask 077
 TMP_ROOT="${TMPDIR:-/tmp}"
@@ -152,8 +156,15 @@ SOCK_Q="$(node -p 'encodeURIComponent(process.argv[1])' "$WORK")"
 ADMIN_URL="postgresql://mlr:$(cat "$WORK/su.pw")@localhost:$PG_PORT/postgres?host=$SOCK_Q&sslmode=disable"
 DB_URL="postgresql://mlr_hub:$HUB_DB_PASSWORD@localhost:$PG_PORT/mlr_e2e?host=$SOCK_Q&sslmode=disable"
 
+CITATION_PDF=""
+CITATION_CAPTURE=""
+if [ "${MLR_CITATION_FIXTURE:-0}" = 1 ]; then
+  CITATION_PDF="$WORK/synthetic-gs10-training-fixture.pdf"
+  CITATION_CAPTURE="$WORK/citations.jsonl"
+  : > "$CITATION_CAPTURE"
+fi
 MIRA_TEST_DB_CONFIRM=DISPOSABLE MLR_ADMIN_DATABASE_URL="$ADMIN_URL" MLR_DATABASE_URL="$DB_URL" \
-  MLR_HUB_DB_PASSWORD="$HUB_DB_PASSWORD" node "$HERE/seed.mjs"
+  MLR_HUB_DB_PASSWORD="$HUB_DB_PASSWORD" MLR_CITATION_PDF="$CITATION_PDF" node "$HERE/seed.mjs"
 unset ADMIN_URL
 
 BUILD_ENV=(
@@ -187,6 +198,11 @@ env_file "$WORK/server.env" "${BUILD_ENV[@]}" \
 if [ "${MLR_SUITE:-}" = "journey" ]; then
   env_file "$WORK/journey.env" MIRA_FREE_TECHNICIANS true NODE_EMBED_ON_WRITE 0 MIRA_OBSERVATION_STATE 1
   cat "$WORK/journey.env" >> "$WORK/server.env"
+fi
+if [ -n "$CITATION_CAPTURE" ]; then
+  env_file "$WORK/citation.env" GROQ_API_KEY gsk_fixture_only_no_network \
+    NOTEBOOK_ANSWER_GATE 1 NOTEBOOK_SEMANTIC_CHECK 0 MLR_CITATION_CAPTURE "$CITATION_CAPTURE"
+  cat "$WORK/citation.env" >> "$WORK/server.env"
 fi
 unset DB_URL HUB_DB_PASSWORD
 refuse_dotenv
@@ -230,6 +246,7 @@ echo "server identity: this run's marker answered on the private socket; the Hub
 
 status=0
 MLR_HUB_URL="http://127.0.0.1:$PORT" MLR_HUB_SOCKET="$HUB_SOCKET" MLR_MAIL_CAPTURE="$MAIL" \
+  MLR_CITATION_PDF="$CITATION_PDF" MLR_CITATION_CAPTURE="$CITATION_CAPTURE" \
   PLAYWRIGHT_JSON_OUTPUT_NAME="$WORK/report.json" \
   npx playwright test --config tests/local-fixtures/magic-link-return/playwright.config.ts --reporter=list,json || status=$?
 

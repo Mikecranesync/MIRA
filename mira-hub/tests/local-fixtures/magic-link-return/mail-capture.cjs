@@ -9,7 +9,8 @@
  *    api.resend.com is written to MLR_MAIL_CAPTURE (one JSON line per email)
  *    and answered locally. It NEVER reaches Resend, so no real mail can be
  *    sent, whatever key the server holds. Any other fetch to a non-loopback
- *    host is refused.
+ *    host is refused. The optional citation fixture synthesizes the Groq
+ *    SSE reply for one of its three exact questions and never dials Groq.
  *
  * 2. Transport allowlist (#5795 review F2). Code that opens sockets directly
  *    (database drivers, SDK clients) never goes through fetch, so the socket
@@ -45,6 +46,8 @@ const dns = require("node:dns");
 const dgram = require("node:dgram");
 
 const capturePath = process.env.MLR_MAIL_CAPTURE;
+const citationCapture = process.env.MLR_CITATION_CAPTURE;
+const citationCases = citationCapture ? require("./citation-fixture.json").cases : [];
 const hubPort = Number(process.env.MLR_ALLOW_HUB_PORT || 0);
 const dbSocket = process.env.MLR_ALLOW_DB_SOCKET || "";
 const readyToken = process.env.MLR_READY_TOKEN || "";
@@ -136,6 +139,33 @@ globalThis.fetch = async function captureFetch(input, init) {
       status: 200,
       headers: { "content-type": "application/json" },
     });
+  }
+  if (citationCapture && url.href === "https://api.groq.com/openai/v1/chat/completions" &&
+    init?.method === "POST" && typeof init.body === "string") {
+    const body = JSON.parse(init.body);
+    const prompt = body.messages?.at(-1)?.content;
+    if (body.stream === true && typeof prompt === "string") {
+      const fixture = citationCases.find(({ question }) => prompt.includes("\nUSER QUESTION:\n" + question));
+      if (fixture) {
+        const citations = [...prompt.matchAll(/^\[(\d+)\] .*?, p\.(\d+)$/gm)];
+        const marker = citations.find(([, , page]) => Number(page) === fixture.page)?.[1];
+        if (!marker || ![1, 2].every((page) => citations.some(([, , value]) => Number(value) === page))) {
+          process.stderr.write("[local citations] expected both indexed pages, found " +
+            citations.map(([, , page]) => page).join(",") + "\n");
+          throw new Error("Citation fixture requires both indexed pages in the provider context");
+        }
+        fs.appendFileSync(citationCapture, JSON.stringify({ name: fixture.name, marker, page: fixture.page }) + "\n");
+        const content = fixture.draft.replace(/\.$/, "") + " [" + marker + "].";
+        const frames = [
+          { choices: [{ delta: { content } }] },
+          { choices: [{ delta: {}, finish_reason: "stop" }] },
+        ];
+        return new Response(frames.map((frame) => "data: " + JSON.stringify(frame) + "\n\n").join("") + "data: [DONE]\n\n", {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+    }
   }
   if (!LOOPBACK.has(url.hostname)) throw new TypeError(refusal("fetch", url.hostname).message);
   return realFetch.call(this, input, init);

@@ -2,13 +2,20 @@ import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { getDocumentProxy } from "unpdf";
+import type { EvidenceCitation } from "../../../src/lib/notebook-chat-types";
 import { offOrigin, withIsolatedContext } from "./browser-isolation";
 
 const hub = process.env.MLR_HUB_URL ?? "";
 const socket = process.env.MLR_HUB_SOCKET ?? "";
 const capture = process.env.MLR_MAIL_CAPTURE ?? "";
 const evidenceDir = process.env.MLR_EVIDENCE_DIR;
-const pdf = path.resolve(__dirname, "../../e2e/fixtures/zephyr-zx9000-service-manual.pdf");
+const citationPdf = process.env.MLR_CITATION_PDF;
+const citationCapture = process.env.MLR_CITATION_CAPTURE;
+const pdf = citationPdf || path.resolve(__dirname, "../../e2e/fixtures/zephyr-zx9000-service-manual.pdf");
+if (Boolean(citationPdf) !== Boolean(citationCapture)) {
+  throw new Error("The citation fixture requires both a generated PDF and a provider receipt");
+}
 if (!hub || new URL(hub).hostname !== "127.0.0.1" || !socket || !capture) {
   throw new Error("Run this test through the local magic-link fixture launcher");
 }
@@ -54,10 +61,12 @@ test("fresh account creates and later recovers its project and original PDF", as
   const observation = `Synthetic run ${run}: abnormal noise during test observation.`;
   let notebookId = "";
   let fileId = "";
+  let docId = "";
   let photoFileId = "";
   let photoBytes = Buffer.alloc(0);
   let observationId = "";
   let userId = "";
+  const citationTurns: Array<{ id: string; answerStatus: string; answerText: string; evidence: EvidenceCitation[] }> = [];
 
   async function screenshot(page: Page, name: string) {
     if (!evidenceDir) return;
@@ -155,7 +164,8 @@ test("fresh account creates and later recovers its project and original PDF", as
       expect(upload.ok(), "wizard PDF upload").toBe(true);
       const uploaded = await upload.json();
       expect(uploaded.indexed, "the provider-free PDF produced an indexed document").toBe(true);
-      expect(uploaded.uploadId).toBeTruthy();
+      docId = uploaded.uploadId;
+      expect(docId).toBeTruthy();
       fileId = uploaded.fileId;
       expect(fileId).toBeTruthy();
       await dialog.getByRole("button", { name: "Continue", exact: true }).click();
@@ -167,10 +177,105 @@ test("fresh account creates and later recovers its project and original PDF", as
       expect(notebook.data.notebook.asset.entityId).toBe(registered.id);
       expect(Date.parse(notebook.data.notebook.asset.confirmedAt)).not.toBeNaN();
       expect(notebook.data.sources).toEqual(expect.arrayContaining([
-        expect.objectContaining({ docId: uploaded.uploadId, fileId, readiness: expect.objectContaining({ canChat: true }) }),
+        expect.objectContaining({ docId, fileId, readiness: expect.objectContaining({ canChat: true }) }),
       ]));
       await screenshot(page, "project-open");
     });
+
+    if (citationPdf && citationCapture) {
+      await test.step("actual notebook chat keeps the exact supported page and refuses wrong drafts", async () => {
+        const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "citation-fixture.json"), "utf8")) as {
+          cases: Array<{ name: string; question: string; draft: string; page: number; expected: string }>;
+        };
+        const readReceipts = () => fs.readFileSync(citationCapture, "utf8").trim().split("\n").filter(Boolean)
+          .map((line) => JSON.parse(line) as { name: string; marker: string; page: number });
+        const initialReceipts = readReceipts().length;
+        const notebookUrl = `${hub}/api/equipment-notebooks/${notebookId}/`;
+        const fileUrl = `${hub}/api/namespace/files/${fileId}/`;
+        const bytes = fs.readFileSync(pdf);
+        const manual = await getDocumentProxy(new Uint8Array(bytes));
+        const textOnPage = async (number: number) => (await (await manual.getPage(number)).getTextContent())
+          .items.map((item) => "str" in item ? item.str : "").join(" ").replace(/\s+/g, " ");
+        try {
+          expect(manual.numPages).toBe(2);
+          for (const row of fixture.cases) {
+            const input = page.locator(".fl-composer textarea");
+            const send = page.getByRole("button", { name: "Send", exact: true });
+            await input.fill(row.question);
+            const [response] = await Promise.all([
+              page.waitForResponse((res) => res.url() === `${notebookUrl}chat/` && res.request().method() === "POST"),
+              send.click(),
+            ]);
+            expect(response.status(), row.name).toBe(200);
+            const { clientRequestId, sourceDocIds } = response.request().postDataJSON() as {
+              clientRequestId: string; sourceDocIds: string[];
+            };
+            expect(clientRequestId).toBeTruthy();
+            expect(sourceDocIds).toEqual([docId]);
+            const payload = await response.text();
+            const frames = payload.split("\n\n")
+              .filter((frame) => frame.startsWith("data: {")).map((frame) => JSON.parse(frame.slice(6)));
+            const receipt = readReceipts().slice(initialReceipts).find((entry) => entry.name === row.name);
+            const completion = frames.find((frame) => frame.kind === "status");
+            expect(receipt, `deterministic stream for ${row.name}: ${JSON.stringify(completion)}`).toMatchObject({ page: row.page });
+            const answerText = frames.filter((frame) => frame.kind === "content")
+              .map((frame) => frame.content).join("").trim();
+            const citations = frames.find((frame) => frame.kind === "sources")?.citations as EvidenceCitation[];
+            const status = completion?.status;
+            expect(status, `live status for ${row.name}`).toBe(row.expected);
+
+            async function persistedTurn() {
+              const notebook = await browserRead(page, notebookUrl);
+              expect(notebook.status).toBe(200);
+              return notebook.data.turns.find((turn: { clientRequestId: string }) => turn.clientRequestId === clientRequestId);
+            }
+            await expect.poll(async () => (await persistedTurn())?.answerStatus).toBe(row.expected);
+            const saved = await persistedTurn();
+            expect(saved).toMatchObject({ question: row.question, answerText, answerStatus: row.expected });
+            citationTurns.push({ id: saved.id, answerStatus: row.expected, answerText, evidence: citations });
+            const rendered = page.locator(`[data-turn-id="${saved.id}-a"]`);
+
+            if (row.expected === "answered") {
+              expect(saved.basis).toBe("oem_documentation");
+              expect(answerText).toBe(row.draft.replace(/\.$/, "") + ` [${receipt?.marker}].`);
+              expect(citations).toEqual([expect.objectContaining({ citationId: receipt?.marker, docId, fileId, page: row.page })]);
+              expect(saved.evidence).toEqual(citations);
+              const quote = citations[0].quote;
+              expect(quote, "persisted quote gives the complete synthetic condition").toBe(row.draft);
+              expect(await textOnPage(row.page)).toContain(quote);
+              expect(await textOnPage(1)).not.toContain(quote);
+              const cite = rendered.getByRole("button", { name: `Open citation ${receipt?.marker}:` });
+              const [download] = await Promise.all([
+                page.waitForResponse((res) => {
+                  if (res.url() !== fileUrl || res.request().resourceType() !== "fetch") return false;
+                  const open = new URL(res.frame().url());
+                  return open.origin === hub && open.pathname === "/v3/source/" &&
+                    open.searchParams.get("file") === fileId && open.searchParams.get("page") === String(row.page);
+                }),
+                cite.click(),
+              ]);
+              expect(download.status()).toBe(200);
+              expect((await download.body()).equals(bytes), "citation viewer uses the exact uploaded bytes").toBe(true);
+              const viewer = page.getByRole("dialog", { name: "Source viewer", exact: true });
+              await expect(viewer.frameLocator("iframe").locator(`canvas[data-rendered-page="${row.page}"]`)).toBeVisible();
+              await screenshot(page, "supported-citation");
+              await viewer.getByRole("button", { name: "Close source viewer" }).click();
+            } else {
+              expect(answerText).toContain("couldn't verify the proposed answer");
+              expect(answerText).not.toContain(row.draft.replace(/\.$/, ""));
+              expect(citations).toEqual([]);
+              expect(saved.evidence).toEqual([]);
+              await expect(rendered).toContainText("couldn't verify the proposed answer");
+              await expect(rendered.getByRole("button", { name: /open citation/i })).toHaveCount(0);
+              await screenshot(page, row.name);
+            }
+          }
+          expect(readReceipts().slice(initialReceipts).map(({ name }) => name)).toEqual(fixture.cases.map(({ name }) => name));
+        } finally {
+          await manual.destroy();
+        }
+      });
+    }
 
     await test.step("retain a synthetic attachment when photo analysis is unavailable", async () => {
       const encoded = await page.evaluate(() => {
@@ -280,6 +385,9 @@ test("fresh account creates and later recovers its project and original PDF", as
 
       const reloaded = await browserRead(page, `/api/equipment-notebooks/${notebookId}/`);
       expect(reloaded.status).toBe(200);
+      for (const turn of citationTurns) {
+        expect(reloaded.data.turns.find(({ id }: { id: string }) => id === turn.id)).toMatchObject(turn);
+      }
       expect(reloaded.data.photos).toEqual(expect.arrayContaining([
         expect.objectContaining({ fileId: photoFileId, filename: "synthetic-test-label.png", mimeType: "image/png", sizeBytes: photoBytes.byteLength }),
       ]));
@@ -301,7 +409,7 @@ test("fresh account creates and later recovers its project and original PDF", as
       ]);
       expect(viewerDownload.status()).toBe(200);
       expect((await viewerDownload.body()).equals(fs.readFileSync(pdf)), "the viewer must fetch the same bytes as the original upload").toBe(true);
-      await expect(page.getByTestId("viewer-caption")).toContainText(`${path.basename(pdf)} · page 1 of 1`);
+      await expect(page.getByTestId("viewer-caption")).toContainText(`${path.basename(pdf)} · page 1 of ${citationPdf ? 2 : 1}`);
       await expect(page.locator('canvas[data-rendered-page="1"]')).toBeVisible();
       await screenshot(page, "pdf-recovered");
     });

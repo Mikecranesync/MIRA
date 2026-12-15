@@ -1,0 +1,29 @@
+{
+  "pages": [
+    "The amber pulse indicator stays steady unless the demo sensor is connected.",
+    "The amber pulse indicator blinks only while the demo sensor is disconnected."
+  ],
+  "cases": [
+    {
+      "name": "correct-page",
+      "question": "When does the amber pulse indicator blink in the uploaded manual? Local citation case one.",
+      "draft": "The amber pulse indicator blinks only while the demo sensor is disconnected.",
+      "page": 2,
+      "expected": "answered"
+    },
+    {
+      "name": "wrong-page",
+      "question": "When does the amber pulse indicator blink in the uploaded manual? Local citation case two.",
+      "draft": "The amber pulse indicator blinks only while the demo sensor is disconnected.",
+      "page": 1,
+      "expected": "insufficient_evidence"
+    },
+    {
+      "name": "wrong-condition",
+      "question": "When does the amber pulse indicator blink in the uploaded manual? Local citation case three.",
+      "draft": "The amber pulse indicator blinks only while the demo sensor is connected.",
+      "page": 2,
+      "expected": "insufficient_evidence"
+    }
+  ]
+}

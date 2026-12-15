@@ -32,6 +32,7 @@ const hubRoot = path.resolve(here, "..", "..", "..");
 const repoRoot = path.resolve(hubRoot, "..");
 const seed = JSON.parse(fs.readFileSync(path.join(here, "seed.json"), "utf8"));
 const journey = process.env.MLR_SUITE === "journey";
+const citationPdfPath = process.env.MLR_CITATION_PDF;
 
 if (process.env.MIRA_TEST_DB_CONFIRM !== "DISPOSABLE") {
   throw new Error("Set MIRA_TEST_DB_CONFIRM=DISPOSABLE to confirm this database is throwaway");
@@ -91,11 +92,14 @@ if (journey) {
        ADD COLUMN parent_asset_id uuid, ADD COLUMN manufacturer_part_number text;
      ALTER TABLE knowledge_entries ADD COLUMN embedding double precision[] CHECK (embedding IS NULL);
      CREATE TABLE troubleshooting_sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid());`,
+    // The disposable database has no traffic to keep live while this index is created.
+    fs.readFileSync(path.join(repoRoot, "mira-core/mira-ingest/db/migrations/006_knowledge_tsvector.sql"), "utf8")
+      .replace("CREATE INDEX CONCURRENTLY IF NOT EXISTS", "CREATE INDEX IF NOT EXISTS"),
     ...["003_kb_hardening.sql", "004_asset_enrichment.sql", "010_kg_uns_path.sql", "011_grant_app_kb_access.sql", "012_qr_permanent_binding.sql",
       "015_equipment_uns_path.sql", "018_relationship_proposals.sql", "026_kg_entities_dedupe_and_constraint.sql",
       "029_kg_approval_state.sql", "032_decision_traces.sql", "045_knowledge_entries_chunk_anchors.sql",
       "049_grant_app_knowledge_entries_insert.sql", "055_decision_trace_confidence_and_feedback.sql",
-      "061_grant_app_asset_enrichment_reports.sql", "068_hub_uploads.sql", "070_decision_traces_tenant_text.sql",
+      "061_grant_app_asset_enrichment_reports.sql", "063_visual_sessions.sql", "068_hub_uploads.sql", "069_visual_tenant_text.sql", "070_decision_traces_tenant_text.sql",
       "071_decision_traces_context_manifest.sql",
       "072_hub_uploads_content_sha256.sql", "073_equipment_notebooks.sql", "075_workspace_file_links.sql",
       "077_ingest_claim.sql", "079_grant_app_knowledge_entries_update.sql", "080_decision_traces_provider_usage.sql",
@@ -116,7 +120,7 @@ if (journey) {
   );
 }
 
-function manualPdf(pages) {
+function manualPdf(pages, citationPages) {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ autoFirstPage: false, size: "LETTER" });
     const chunks = [];
@@ -125,12 +129,21 @@ function manualPdf(pages) {
     doc.on("error", reject);
     for (let n = 1; n <= pages; n += 1) {
       doc.addPage();
-      doc.fontSize(28).text(`Synthetic drive manual`, 72, 72);
-      doc.fontSize(48).text(`Page ${n}`, 72, 160);
-      doc.fontSize(12).text("Generated for the FactoryLM magic-link return browser test. Not a real manual.", 72, 260);
+      if (citationPages) {
+        doc.fontSize(12).text(citationPages[n - 1], 72, 120, { lineBreak: false });
+      } else {
+        doc.fontSize(28).text("Synthetic drive manual", 72, 72);
+        doc.fontSize(48).text(`Page ${n}`, 72, 160);
+        doc.fontSize(12).text("Generated for the FactoryLM magic-link return browser test. Not a real manual.", 72, 260);
+      }
     }
     doc.end();
   });
+}
+
+if (citationPdfPath) {
+  const { pages } = JSON.parse(fs.readFileSync(path.join(here, "citation-fixture.json"), "utf8"));
+  fs.writeFileSync(citationPdfPath, await manualPdf(pages.length, pages), { flag: "wx" });
 }
 
 // ---- bootstrap, as the superuser: roles, database, extensions only ----------
