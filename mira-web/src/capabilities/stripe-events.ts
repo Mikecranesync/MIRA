@@ -51,6 +51,7 @@ export function stripeBillingOrder(event: Stripe.Event): BillingOrder | null {
       revoke = event.type === "customer.subscription.deleted" ||
         ["canceled", "unpaid", "incomplete_expired"].includes(event.data.object.status);
       break;
+    case "invoice.payment_failed":
     case "invoice.paid":
     case "invoice.payment_succeeded":
       subscriptionId = stripeId(
@@ -192,12 +193,18 @@ export function ensureStripeEventSchema(): Promise<void> {
           ADD COLUMN IF NOT EXISTS billing_subscription_id TEXT,
           ADD COLUMN IF NOT EXISTS billing_event_created BIGINT,
           ADD COLUMN IF NOT EXISTS billing_action TEXT,
-          ADD COLUMN IF NOT EXISTS billing_plan TEXT
+          ADD COLUMN IF NOT EXISTS billing_plan TEXT,
+          ADD COLUMN IF NOT EXISTS billing_payment_status TEXT
       `;
       await db`
         CREATE INDEX IF NOT EXISTS idx_plg_stripe_events_billing_order
           ON plg_stripe_events (billing_subscription_id, billing_event_created DESC)
           WHERE billing_action IS NOT NULL
+      `;
+      await db`
+        CREATE INDEX IF NOT EXISTS idx_plg_stripe_events_payment_order
+          ON plg_stripe_events (billing_subscription_id, billing_event_created DESC)
+          WHERE billing_payment_status IS NOT NULL
       `;
     })().catch((err) => {
       schemaReady = null; // let the next delivery retry instead of caching a failure

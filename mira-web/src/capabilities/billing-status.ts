@@ -17,6 +17,7 @@ import { neon } from "@neondatabase/serverless";
 import type Stripe from "stripe";
 import { recordAuditEvent } from "../lib/audit.js";
 import { findTenantByStripeCustomerId } from "../lib/quota.js";
+import { ensureStripeEventSchema, lockBillingSubscription, type BillingReceipt } from "./stripe-events.js";
 
 export type BillingStatus = "ok" | "past_due";
 
@@ -81,7 +82,7 @@ export function billingSignalFromEvent(event: Stripe.Event): BillingSignal | nul
 export interface BillingStatusDeps {
   findTenantIdByCustomer: (customerId: string) => Promise<string | null>;
   /** Returns true only when the stored status actually changed. */
-  setBillingStatus: (tenantId: string, status: BillingStatus) => Promise<boolean>;
+  setBillingStatus: (tenantId: string, status: BillingStatus, customerId: string) => Promise<boolean>;
   audit: (ev: {
     tenantId: string;
     action: string;
@@ -112,20 +113,48 @@ export function ensureBillingStatusColumn(): Promise<void> {
 }
 
 /** Real wiring for the webhook; tests pass fakes to applyBillingSignal instead. */
-export function defaultBillingDeps(): BillingStatusDeps {
+export function defaultBillingDeps(receipt: BillingReceipt | null): BillingStatusDeps {
   return {
     findTenantIdByCustomer: async (customerId) =>
       (await findTenantByStripeCustomerId(customerId))?.id ?? null,
-    setBillingStatus: async (tenantId, status) => {
-      await ensureBillingStatusColumn();
-      const rows = (await sql()`
+    setBillingStatus: async (tenantId, status, customerId) => {
+      if (!receipt) return false;
+      await Promise.all([ensureBillingStatusColumn(), ensureStripeEventSchema()]);
+      const db = sql();
+      // Equal signed timestamps cannot establish which observation came last.
+      // Retain past_due until a later paid observation resolves that ambiguity.
+      const [, , changed] = await db.transaction([lockBillingSubscription(db, receipt.subscriptionId), db`
+        UPDATE plg_stripe_events
+           SET billing_payment_status = ${status}
+         WHERE event_id = ${receipt.eventId}
+           AND billing_subscription_id = ${receipt.subscriptionId}
+           AND billing_event_created IS NOT NULL
+           AND billing_payment_status IS NULL
+           AND EXISTS (
+             SELECT 1 FROM plg_tenants
+              WHERE id = ${tenantId} AND stripe_customer_id = ${customerId}
+                AND stripe_subscription_id = ${receipt.subscriptionId} AND deleted_at IS NULL
+           )
+      `, db`
         UPDATE plg_tenants
            SET billing_status = ${status}
          WHERE id = ${tenantId}
+           AND stripe_customer_id = ${customerId}
+           AND stripe_subscription_id = ${receipt.subscriptionId}
+           AND deleted_at IS NULL
            AND billing_status IS DISTINCT FROM ${status}
+           AND EXISTS (
+             SELECT 1 FROM (
+               SELECT event_id, billing_payment_status FROM plg_stripe_events
+                WHERE billing_subscription_id = ${receipt.subscriptionId} AND billing_payment_status IS NOT NULL
+                ORDER BY billing_event_created DESC, (billing_payment_status = 'past_due') DESC, event_id DESC
+                LIMIT 1
+             ) AS latest
+             WHERE latest.event_id = ${receipt.eventId} AND latest.billing_payment_status = ${status}
+           )
         RETURNING id
-      `) as Array<{ id: string }>;
-      return rows.length > 0;
+      `], { isolationLevel: "ReadCommitted" });
+      return changed.length > 0;
     },
     audit: (ev) =>
       recordAuditEvent({ ...ev, actorType: "system", actorId: "stripe.webhook" }),
@@ -143,7 +172,7 @@ export async function applyBillingSignal(
   const tenantId = await deps.findTenantIdByCustomer(signal.customerId);
   if (!tenantId) return { applied: false, why: "no_tenant" };
 
-  const changed = await deps.setBillingStatus(tenantId, signal.status);
+  const changed = await deps.setBillingStatus(tenantId, signal.status, signal.customerId);
   if (!changed) return { applied: false, why: "unchanged" };
 
   await deps.audit({

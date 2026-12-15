@@ -1331,7 +1331,6 @@ const subscriptionUpdateDeps = {
   findTenantById,
   findTenantByStripeCustomerId,
   applyBillingSignal,
-  billingDeps: defaultBillingDeps,
   revocationDeps: defaultPartnerKeyRevocationDeps,
   markHubProvisioningDoneByEmail,
   recordPendingHubProvisioning,
@@ -1374,6 +1373,7 @@ app.post("/api/stripe/webhook", async (c) => {
 
   const billingDeps = {
     ...subscriptionUpdateDeps,
+    billingDeps: () => defaultBillingDeps(billingOrder),
     syncHubUserPlanByEmail: async (email: string, plan: HubPlan, tenantId: string) => {
       if (!billingOrder || plan === "technician_free") throw new Error("Paid Hub grant lacks an ordered receipt");
       await recordHubBillingGrant(billingOrder, plan);
@@ -1499,6 +1499,10 @@ app.post("/api/stripe/webhook", async (c) => {
       if (hubPlan === "technician_free") throw new Error("Paid checkout requires a paid Hub plan");
       await recordHubBillingGrant(billingOrder, hubPlan);
       if (!await bindPaidHubCheckout(tenantId, existingTenant.email, customerId, billingOrder, hubPlan)) break;
+      await applyBillingSignal({ customerId, status: "ok", reference: session.id, reason: event.type }, {
+        ...defaultBillingDeps(billingOrder),
+        findTenantIdByCustomer: async () => tenantId,
+      });
       console.log("[stripe-webhook] Tenant activated:", tenantId, "plan=", hubPlan ?? "unspecified");
 
       captureServerEvent({
@@ -1677,7 +1681,12 @@ app.post("/api/stripe/webhook", async (c) => {
 
       if (event.type === "invoice.payment_failed") {
         // A delayed failure cannot mark a recovered account past due.
-        if (invoice.status === "open") await applyBillingSignal(signal, defaultBillingDeps());
+        if (invoice.status === "open") {
+          await applyBillingSignal(signal, {
+            ...defaultBillingDeps(billingOrder),
+            findTenantIdByCustomer: async () => tenant.id,
+          });
+        }
       } else if (paidHubPlan(current)) {
         // A price-change event may have arrived while the invoice was open.
         // Reconcile its current paid price even if Stripe sends no further update.

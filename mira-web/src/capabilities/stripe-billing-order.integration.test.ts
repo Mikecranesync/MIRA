@@ -15,6 +15,7 @@ import {
 import { expireHubUserByEmail, syncHubUserPlanByEmail } from "../lib/hub-user-activation.js";
 import { reconcilePendingHubProvisioning, recordPendingHubProvisioning } from "../lib/hub-provisioning-queue.js";
 import { signToken } from "../lib/auth.js";
+import { applyBillingSignal, billingSignalFromEvent, defaultBillingDeps } from "./billing-status.js";
 
 const socket = process.env.MIRA_BILLING_ORDER_TEST_SOCKET;
 const port = Number(process.env.MIRA_BILLING_ORDER_TEST_PORT);
@@ -243,6 +244,54 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
     expect((await expireHubUserByEmail(fixtureEmail, { ...staleCancellation.receipt, tenantId: fixtureTenantId })).matched).toBe(0);
     expect((await localQuery("SELECT tier, stripe_subscription_id FROM plg_tenants WHERE id = $1", [fixtureTenantId])).rows).toEqual([["active", replacement]]);
     expect((await localQuery("SELECT status, plan FROM hub_users WHERE id = 'replacement-owner'")).rows).toEqual([["approved", "solo_tech"]]);
+  });
+
+  test("payment status follows the signed current-subscription order without changing access", async () => {
+    const fixtureTenantId = "plg-payment-status";
+    const fixtureSub = "sub_payment_status";
+    const fixtureCustomer = "cus_payment_status";
+    const audit: string[] = [];
+    await localQuery(`
+      INSERT INTO plg_tenants (id, email, tier, stripe_customer_id, stripe_subscription_id)
+      VALUES ($1, 'payment-status@example.invalid', 'active', $2, $3)
+    `, [fixtureTenantId, fixtureCustomer, fixtureSub]);
+
+    async function observation(id: string, created: number, type: "invoice.paid" | "invoice.payment_failed", subscription = fixtureSub) {
+      const ev = { id, created, type, data: { object: {
+        id: `in_${id}`, customer: fixtureCustomer,
+        parent: { subscription_details: { subscription } },
+      } } } as Stripe.Event;
+      const order = stripeBillingOrder(ev);
+      const signal = billingSignalFromEvent(ev);
+      if (!order || !signal) throw new Error("Fixture requires an ordered payment observation");
+      expect(await claimStripeEvent(id, type, order)).toBe("claimed");
+      return () => applyBillingSignal(signal, {
+        ...defaultBillingDeps(order),
+        findTenantIdByCustomer: async () => fixtureTenantId,
+        audit: async (ev) => void audit.push(ev.action),
+      });
+    }
+
+    const staleFailure = await observation("evt_failure_older", 500, "invoice.payment_failed");
+    const confirmedPaid = await observation("evt_paid_current", 501, "invoice.paid");
+    await expect(confirmedPaid()).resolves.toEqual({ applied: false, why: "unchanged" });
+    await expect(staleFailure()).resolves.toEqual({ applied: false, why: "unchanged" });
+    expect(audit).toEqual([]);
+
+    const renewalFailure = await observation("evt_renewal_failure", 502, "invoice.payment_failed");
+    const tiedPaid = await observation("evt_tied_paid", 502, "invoice.paid");
+    const replacementFailure = await observation("evt_other_subscription_failure", 503, "invoice.payment_failed", "sub_unbound");
+    await expect(renewalFailure()).resolves.toMatchObject({ applied: true, status: "past_due" });
+    await expect(tiedPaid()).resolves.toEqual({ applied: false, why: "unchanged" });
+    await expect(replacementFailure()).resolves.toEqual({ applied: false, why: "unchanged" });
+    expect((await localQuery("SELECT tier, billing_status FROM plg_tenants WHERE id = $1", [fixtureTenantId])).rows).toEqual([[
+      "active", "past_due",
+    ]]);
+
+    const recovered = await observation("evt_renewal_paid", 504, "invoice.paid");
+    await expect(recovered()).resolves.toMatchObject({ applied: true, status: "ok" });
+    await expect(renewalFailure()).resolves.toEqual({ applied: false, why: "unchanged" });
+    expect(audit).toEqual(["billing.payment_failed", "billing.payment_recovered"]);
   });
 
   test("Atlas requires a current Plant grant or explicit non-Stripe Atlas integration", async () => {
