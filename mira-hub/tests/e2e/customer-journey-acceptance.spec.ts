@@ -180,6 +180,10 @@ type PersistedTurn = {
   evidence: Array<Partial<EvidenceCitation>>;
 };
 
+function normalizeEvidenceText(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 async function askAndReadTurn(page: Page, notebookUrl: string, question: string): Promise<PersistedTurn> {
   const input = page.locator(".fl-composer textarea");
   await input.fill(question);
@@ -211,15 +215,16 @@ async function readOpenedCitation(
   fileId: string,
   manualBytes: Buffer,
   capture?: () => Promise<unknown>,
-): Promise<{ firstPage: number; pages: number[]; pageText: string }> {
+): Promise<{ firstPage: number; pages: number[]; pageTexts: string[] }> {
   const ids = new Set([...turn.answerText.matchAll(/\[(\d+)\]/g)].map((match) => match[1]));
   const citations = turn.evidence.filter((entry) => entry.citationId && ids.has(entry.citationId));
   expect(citations.length, "every answer citation marker must have persisted evidence").toBe(ids.size);
   expect(citations.length, "the newly answered turn must have an actual citation").toBeGreaterThan(0);
   const pages: number[] = [];
-  let pageText = "";
+  const pageTexts: string[] = [];
+  const origin = new URL(page.url()).origin;
+  const manualDownload = `${origin}/api/namespace/files/${fileId}/`;
   const pdf = await getDocumentProxy(new Uint8Array(manualBytes));
-  const normalize = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
   try {
     for (const citation of citations) {
       expect(citation.docId).toBe(docId);
@@ -231,7 +236,17 @@ async function readOpenedCitation(
       expect(turn.id).toMatch(/^[a-z0-9-]+$/i);
       const answer = page.locator(`[data-turn-id="${turn.id}-a"]`);
       const control = answer.getByRole("button", { name: `Open citation ${citation.citationId}:`, exact: false });
-      await control.click();
+      const [download] = await Promise.all([
+        page.waitForResponse((response) => {
+          if (response.url() !== manualDownload || response.request().resourceType() !== "fetch") return false;
+          const frame = new URL(response.frame().url());
+          return frame.origin === origin && frame.pathname === "/v3/source/" &&
+            frame.searchParams.get("file") === fileId && frame.searchParams.get("page") === String(citedPage);
+        }),
+        control.click(),
+      ]);
+      expect(download.status(), "citation viewer's actual PDF response").toBe(200);
+      expect((await download.body()).equals(manualBytes), "citation viewer must fetch the exact uploaded PDF bytes").toBe(true);
       const viewer = page.getByRole("dialog", { name: "Source viewer", exact: true });
       const iframe = viewer.locator("iframe");
       await expect(iframe).toBeVisible();
@@ -243,20 +258,18 @@ async function readOpenedCitation(
       await expect(viewer.frameLocator("iframe").locator("canvas[data-rendered-page]")).toHaveAttribute("data-rendered-page", String(citedPage));
       const content = await (await pdf.getPage(citedPage)).getTextContent();
       const text = content.items.map((item) => "str" in item ? item.str : "").join(" ");
-      const quote = normalize(citation.quote ?? "");
+      const quote = normalizeEvidenceText(citation.quote ?? "");
       expect(quote.length, "citation must have inspectable supporting text").toBeGreaterThan(12);
-      expect(normalize(text).includes(quote), "persisted quote must appear on the rendered page of the uploaded PDF").toBe(true);
-      if (pages.length === 0) {
-        pageText = text.replace(/\s+/g, " ");
-        await capture?.();
-      }
+      expect(normalizeEvidenceText(text).includes(quote), "persisted quote must appear on the rendered page of the uploaded PDF").toBe(true);
+      if (pages.length === 0) await capture?.();
       pages.push(citedPage);
+      pageTexts.push(text.replace(/\s+/g, " "));
       await viewer.getByRole("button", { name: "Close source viewer" }).click();
     }
   } finally {
     await pdf.destroy();
   }
-  return { firstPage: pages[0]!, pages, pageText };
+  return { firstPage: pages[0]!, pages, pageTexts };
 }
 
 test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, staging-only)", () => {
@@ -579,6 +592,10 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
     const metadataTurn = await askAndReadTurn(page, notebookUrl, "What is the exact manual title and publication number? Cite the page.");
     const metadataCitation = await readOpenedCitation(page, metadataTurn, manualDocId!, manualFileId!, manualBytes,
       () => sanitizedShot(page, cfg, testInfo.project.name, "09-citation-viewer-exact-page"));
+    for (const expected of [cfg.expectedManualTitle, cfg.expectedPubNumber]) {
+      expect(metadataCitation.pageTexts.some((text) => normalizeEvidenceText(text).includes(normalizeEvidenceText(expected))),
+        `metadata must appear on a cited physical page: ${expected}`).toBe(true);
+    }
     await page.getByRole("button", { name: "Add attachment", exact: true }).click();
     const [chooser] = await Promise.all([
       page.waitForEvent("filechooser"),
@@ -596,7 +613,10 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       "nameplate photo must be attached and its observation persisted").toBe(true);
     const troubleshootingCitation = await readOpenedCitation(page, troubleshootingTurn, manualDocId!, manualFileId!, manualBytes,
       () => sanitizedShot(page, cfg, testInfo.project.name, "10-troubleshooting-citation-exact-page"));
-    expect(troubleshootingTurn.answerText.toLowerCase().replace(/\s+/g, " ")).toContain(cfg.expectedTroubleshootingText.toLowerCase());
+    const expectedTroubleshooting = normalizeEvidenceText(cfg.expectedTroubleshootingText);
+    expect(normalizeEvidenceText(troubleshootingTurn.answerText)).toContain(expectedTroubleshooting);
+    expect(troubleshootingCitation.pageTexts.some((text) => normalizeEvidenceText(text).includes(expectedTroubleshooting)),
+      "the expected troubleshooting text must appear on a cited physical page").toBe(true);
     expect(troubleshootingCitation.pages.every((cited) => cfg.expectedTroubleshootingPages.includes(cited)),
       "troubleshooting must cite the independently verified physical pages").toBe(true);
 
@@ -639,7 +659,7 @@ test.describe("FactoryLM Complete Customer Journey Acceptance (zero-skip, stagin
       citedPages: metadataCitation.pages,
       citationViewerOpened: true,
       citationViewerPage: metadataCitation.firstPage,
-      citationViewerText: metadataCitation.pageText,
+      citationViewerText: metadataCitation.pageTexts.join("\n"),
       troubleshootingAnswerText: troubleshootingTurn.answerText,
       troubleshootingCitedPages: troubleshootingCitation.pages,
       equipmentRecordPersisted: obsRes.status() >= 200 && obsRes.status() < 300,

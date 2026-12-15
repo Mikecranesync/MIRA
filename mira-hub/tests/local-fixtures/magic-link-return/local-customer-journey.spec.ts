@@ -37,6 +37,13 @@ async function browserRead(page: Page, url: string) {
   }, url);
 }
 
+async function browserDownload(page: Page, fileId: string) {
+  return page.evaluate(async (url) => {
+    const response = await fetch(url, { cache: "no-store", redirect: "error" });
+    return { status: response.status, mimeType: response.headers.get("content-type"), bytes: [...new Uint8Array(await response.arrayBuffer())] };
+  }, `/api/namespace/files/${fileId}/`);
+}
+
 test("fresh account creates and later recovers its project and original PDF", async ({ browser }, testInfo) => {
   const { viewport, userAgent, isMobile, hasTouch, deviceScaleFactor } = testInfo.project.use;
   const device = { viewport, userAgent, isMobile, hasTouch, deviceScaleFactor };
@@ -47,6 +54,8 @@ test("fresh account creates and later recovers its project and original PDF", as
   const observation = `Synthetic run ${run}: abnormal noise during test observation.`;
   let notebookId = "";
   let fileId = "";
+  let photoFileId = "";
+  let photoBytes = Buffer.alloc(0);
   let observationId = "";
   let userId = "";
 
@@ -163,6 +172,53 @@ test("fresh account creates and later recovers its project and original PDF", as
       await screenshot(page, "project-open");
     });
 
+    await test.step("retain a synthetic attachment when photo analysis is unavailable", async () => {
+      const encoded = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 320;
+        canvas.height = 150;
+        const context = canvas.getContext("2d")!;
+        context.fillStyle = "#d5dbe5";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = "#142032";
+        context.font = "24px sans-serif";
+        context.fillText("Synthetic test label", 24, 60);
+        context.font = "16px sans-serif";
+        context.fillText("No real equipment or serial number", 24, 102);
+        return canvas.toDataURL("image/png").split(",")[1];
+      });
+      photoBytes = Buffer.from(encoded, "base64");
+      const fileName = "synthetic-test-label.png";
+      await page.getByRole("button", { name: "Add attachment", exact: true }).click();
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        page.getByRole("dialog", { name: "Attachment menu" }).getByRole("button", { name: "Photo", exact: true }).click(),
+      ]);
+      await chooser.setFiles({ name: fileName, mimeType: "image/png", buffer: photoBytes });
+      await expect(page.getByRole("list", { name: "Pending attachments" })).toContainText(fileName);
+      const chatPath = `/api/equipment-notebooks/${notebookId}/chat/`;
+      const lookUrl = `${hub}/api/equipment-notebooks/${notebookId}/look/`;
+      const sentChat: string[] = [];
+      page.on("request", (request) => {
+        const pathname = new URL(request.url()).pathname;
+        if (pathname === chatPath && request.method() === "POST") sentChat.push(pathname);
+      });
+      await page.locator(".fl-composer textarea").fill("Retain the synthetic attachment for this local test.");
+      const [look] = await Promise.all([
+        page.waitForResponse((response) => response.url() === lookUrl && response.request().method() === "POST"),
+        page.getByRole("button", { name: "Send", exact: true }).click(),
+      ]);
+      expect(look.status()).toBe(503);
+      const retained = await look.json();
+      expect(retained).toMatchObject({ reason: "recognizer_not_configured", observation: null, attachment: { notebookId } });
+      expect(retained.attachment.linkId).toBeTruthy();
+      photoFileId = retained.fileId;
+      expect(photoFileId).toBeTruthy();
+      await expect(page.getByText("The photo was saved, but MIRA couldn't analyze it.")).toBeVisible();
+      expect(sentChat, "unavailable photo analysis must not submit a chat turn").toEqual([]);
+      await screenshot(page, "photo-retained-analysis-unavailable");
+    });
+
     await test.step("save a technician-confirmed observation", async () => {
       await page.getByTestId("notebook-more").click();
       await page.getByRole("dialog", { name: "Notebook tools" }).getByTestId("notebook-more-item-machine-state").click();
@@ -222,14 +278,29 @@ test("fresh account creates and later recovers its project and original PDF", as
       expect(restored.status).toBe(200);
       expect(restored.data.observation).toMatchObject({ id: observationId, rawReport: observation, factKey: "abnormal_noise" });
 
-      const file = await page.evaluate(async (url) => {
-        const response = await fetch(url, { redirect: "error" });
-        return { status: response.status, mimeType: response.headers.get("content-type"), bytes: [...new Uint8Array(await response.arrayBuffer())] };
-      }, `/api/namespace/files/${fileId}/`);
+      const reloaded = await browserRead(page, `/api/equipment-notebooks/${notebookId}/`);
+      expect(reloaded.status).toBe(200);
+      expect(reloaded.data.photos).toEqual(expect.arrayContaining([
+        expect.objectContaining({ fileId: photoFileId, filename: "synthetic-test-label.png", mimeType: "image/png", sizeBytes: photoBytes.byteLength }),
+      ]));
+      const photo = await browserDownload(page, photoFileId);
+      expect(photo.status).toBe(200);
+      expect(photo.mimeType).toContain("image/png");
+      expect(Buffer.from(photo.bytes).equals(photoBytes), "recovered photo must contain the exact original bytes").toBe(true);
+      await page.goto(`${hub}/api/namespace/files/${photoFileId}/`);
+      await expect(page.locator("img")).toBeVisible();
+      await screenshot(page, "photo-recovered");
+
+      const file = await browserDownload(page, fileId);
       expect(file.status).toBe(200);
       expect(file.mimeType).toContain("application/pdf");
       expect(Buffer.from(file.bytes).equals(fs.readFileSync(pdf)), "download uses the exact uploaded PDF bytes").toBe(true);
-      await page.goto(`${hub}/v3/source/?file=${fileId}&page=1`);
+      const [viewerDownload] = await Promise.all([
+        page.waitForResponse((response) => response.url() === `${hub}/api/namespace/files/${fileId}/` && response.request().resourceType() === "fetch"),
+        page.goto(`${hub}/v3/source/?file=${fileId}&page=1`),
+      ]);
+      expect(viewerDownload.status()).toBe(200);
+      expect((await viewerDownload.body()).equals(fs.readFileSync(pdf)), "the viewer must fetch the same bytes as the original upload").toBe(true);
       await expect(page.getByTestId("viewer-caption")).toContainText(`${path.basename(pdf)} · page 1 of 1`);
       await expect(page.locator('canvas[data-rendered-page="1"]')).toBeVisible();
       await screenshot(page, "pdf-recovered");
