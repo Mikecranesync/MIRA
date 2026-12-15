@@ -32,7 +32,8 @@ function makeDeps(overrides: Partial<ActivationDeps> = {}): ActivationDeps {
     seedDemoData: mock(async () => {}),
     updateTenantSeedStatus: mock(async () => {}),
     signToken: mock(async () => "jwt"),
-    sendActivatedEmail: mock(async () => true),
+    sendActivatedEmail: mock(async (...args: Parameters<ActivationDeps["sendActivatedEmail"]>) =>
+      await args[6]?.() === false ? null : true),
     updateTenantEmailStatus: mock(async () => {}),
     recordProvisioningAttempt: mock(async () => {}),
     deriveAtlasPassword: mock(() => "derived-pw"),
@@ -62,25 +63,28 @@ describe("finalizeActivation", () => {
     const deps = makeDeps({
       seedDemoData: mock(async () => { calls.push("seed"); }),
       signToken: mock(async () => { calls.push("sign"); return "jwt"; }),
-      canSendPaidWelcome: mock(async () => { calls.push("check"); return true; }),
-      sendActivatedEmail: mock(async () => { calls.push("send"); return true; }),
+      canSendWelcome: mock(async () => { calls.push("check"); return true; }),
+      sendActivatedEmail: mock(async (...args: Parameters<ActivationDeps["sendActivatedEmail"]>) => {
+        if (await args[6]?.() === false) return null;
+        calls.push("send");
+        return true;
+      }),
     });
     expect((await finalizeActivation(baseTenant, deps)).email).toBe("sent");
     expect(calls).toEqual(["seed", "sign", "check", "send"]);
-    expect(deps.canSendPaidWelcome).toHaveBeenCalledWith(baseTenant.id);
+    expect(deps.canSendWelcome).toHaveBeenCalledWith(baseTenant.id);
   });
 
   test("superseded paid Checkout skips welcome and email bookkeeping", async () => {
-    const deps = makeDeps({ canSendPaidWelcome: mock(async () => false) });
+    const deps = makeDeps({ canSendWelcome: mock(async () => false) });
     expect(await finalizeActivation(baseTenant, deps)).toEqual({ atlas: "ok", demo: "ok", email: "pending", token: null });
-    expect(deps.sendActivatedEmail).not.toHaveBeenCalled();
+    expect(deps.canSendWelcome).toHaveBeenCalledTimes(1);
     expect(deps.updateTenantEmailStatus).not.toHaveBeenCalled();
   });
 
   test("an unavailable receipt read leaves the webhook free to retry", async () => {
-    const deps = makeDeps({ canSendPaidWelcome: mock(async () => { throw new Error("receipt unavailable"); }) });
+    const deps = makeDeps({ canSendWelcome: mock(async () => { throw new Error("receipt unavailable"); }) });
     await expect(finalizeActivation(baseTenant, deps)).rejects.toThrow("receipt unavailable");
-    expect(deps.sendActivatedEmail).not.toHaveBeenCalled();
     expect(deps.updateTenantEmailStatus).not.toHaveBeenCalled();
   });
 
@@ -96,7 +100,7 @@ describe("finalizeActivation", () => {
     expect(deps.signToken).toHaveBeenCalledWith({
       tenantId: "t_123", email: "mike@example.com", tier: "active", atlasCompanyId: 0, atlasUserId: 0, atlasRole: "USER",
     });
-    expect(deps.sendActivatedEmail).toHaveBeenCalledWith("mike@example.com", "Mike", "ACME", "jwt", null, false);
+    expect(deps.sendActivatedEmail).toHaveBeenCalledWith("mike@example.com", "Mike", "ACME", "jwt", null, false, undefined);
   });
 
   test("an incomplete new Atlas account cannot seed demo records", async () => {

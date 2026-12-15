@@ -29,6 +29,7 @@ function sql() {
 export type EventClaim = "claimed" | "duplicate" | "in_progress";
 export type BillingPlan = "solo_tech" | "plant_team";
 export type BillingReceipt = { eventId: string; subscriptionId: string };
+export type PaidCheckoutReceipt = BillingReceipt & { tenantId: string; email: string; customerId: string; plan: BillingPlan };
 type BillingOrder = BillingReceipt & { created: number; revoke: boolean };
 type BillingSql = ReturnType<typeof sql>;
 
@@ -196,6 +197,50 @@ export async function hubCheckoutStillCurrent(tenantId: string, receipt: Billing
     ) AS current
   `;
   return row?.current === true;
+}
+
+function currentPaidCheckoutTarget(db: BillingSql, receipt: PaidCheckoutReceipt) {
+  return db`id = ${receipt.tenantId} AND LOWER(email) = LOWER(${receipt.email}) AND tier = 'active' AND deleted_at IS NULL
+    AND stripe_customer_id = ${receipt.customerId} AND stripe_subscription_id = ${receipt.subscriptionId}
+    AND (${isCurrentBillingReceipt(db, receipt, "grant", receipt.plan)})`;
+}
+
+export async function paidCheckoutStillCurrent(receipt: PaidCheckoutReceipt): Promise<boolean> {
+  const db = sql();
+  const [row] = await db`SELECT EXISTS (SELECT 1 FROM plg_tenants WHERE (${currentPaidCheckoutTarget(db, receipt)})) AS current`;
+  return row?.current === true;
+}
+
+export async function updatePaidCheckoutEmailStatus(receipt: PaidCheckoutReceipt, status: "pending" | "sent" | "failed") {
+  const db = sql();
+  await db.transaction([lockBillingEmail(db, receipt.email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants SET activation_email_status = ${status}
+     WHERE (${currentPaidCheckoutTarget(db, receipt)})
+  `], { isolationLevel: "ReadCommitted" });
+}
+
+export async function markPaidCheckoutAtlasFailed(receipt: PaidCheckoutReceipt) {
+  if (receipt.plan !== "plant_team") return;
+  const db = sql();
+  await db.transaction([lockBillingEmail(db, receipt.email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants SET atlas_provisioning_status = 'failed'
+     WHERE (${currentPaidCheckoutTarget(db, receipt)})
+       AND (cmms_provider IS NULL OR cmms_provider = 'atlas') AND atlas_provisioning_status IS DISTINCT FROM 'ok'
+  `], { isolationLevel: "ReadCommitted" });
+}
+
+export async function recordPaidCheckoutAtlasAttempt(receipt: PaidCheckoutReceipt, failed: boolean) {
+  if (receipt.plan !== "plant_team") return;
+  const db = sql();
+  await db.transaction([lockBillingEmail(db, receipt.email), lockBillingSubscription(db, receipt.subscriptionId), db`
+    UPDATE plg_tenants
+       SET provisioning_attempts = provisioning_attempts + 1,
+           provisioning_last_attempt_at = NOW(),
+           provisioning_last_error = ${failed ? "Atlas provisioning failed" : null}
+     WHERE (${currentPaidCheckoutTarget(db, receipt)})
+       AND (cmms_provider IS NULL OR cmms_provider = 'atlas')
+       AND (NOT ${failed} OR atlas_provisioning_status IS DISTINCT FROM 'ok')
+  `], { isolationLevel: "ReadCommitted" });
 }
 
 /** Save Atlas identifiers only while the same tenant still has the paid Plant receipt. */

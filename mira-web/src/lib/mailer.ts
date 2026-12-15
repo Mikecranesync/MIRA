@@ -14,6 +14,9 @@ const FROM_EMAIL = () =>
   process.env.RESEND_FROM_EMAIL || "noreply@factorylm.com";
 const FROM_NAME = "Mike at FactoryLM";
 const PUBLIC_URL = () => process.env.PUBLIC_URL || "https://factorylm.com";
+type DeliveryCheck = () => Promise<boolean>;
+
+class DeliveryCheckUnavailable extends Error {}
 
 // ---------------------------------------------------------------------------
 // Resend rate limiter (free tier = 5 req/sec). Pace at one send per 250 ms
@@ -36,9 +39,16 @@ async function _throttle(): Promise<void> {
   return ticket;
 }
 
-async function resendFetch(body: object): Promise<Response> {
+async function resendAttempt(body: object, canDispatch?: DeliveryCheck): Promise<Response | null> {
   await _throttle();
-  let resp = await fetch("https://api.resend.com/emails", {
+  if (canDispatch) {
+    try {
+      if (!await canDispatch()) return null;
+    } catch (cause) {
+      throw new DeliveryCheckUnavailable("Email delivery eligibility could not be verified", { cause });
+    }
+  }
+  return fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${RESEND_API_KEY()}`,
@@ -46,22 +56,20 @@ async function resendFetch(body: object): Promise<Response> {
     },
     body: JSON.stringify(body),
   });
-  if (resp.status === 429) {
+}
+
+function resendFetch(body: object): Promise<Response>;
+function resendFetch(body: object, canDispatch: DeliveryCheck | undefined): Promise<Response | null>;
+async function resendFetch(body: object, canDispatch?: DeliveryCheck): Promise<Response | null> {
+  const resp = await resendAttempt(body, canDispatch);
+  if (resp?.status === 429) {
     // Rate limit hit despite throttle (e.g. someone bypassed the helper or
     // Resend is bursty). Back off once based on Retry-After header.
     const retryAfter = Number(resp.headers.get("retry-after") || "1");
     const backoff = Math.min(Math.max(retryAfter * 1000, 500), 5000);
     console.warn(`[mailer] Resend 429 — backing off ${backoff}ms then retrying`);
     await new Promise((r) => setTimeout(r, backoff));
-    await _throttle();
-    resp = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${RESEND_API_KEY()}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
+    return resendAttempt(body, canDispatch);
   }
   return resp;
 }
@@ -113,7 +121,9 @@ export async function sendRawEmail(opts: {
  * Send a templated email via Resend HTTP API.
  * Falls back gracefully if RESEND_API_KEY is not set.
  */
-export async function sendEmail(opts: SendEmailOpts): Promise<boolean> {
+export function sendEmail(opts: SendEmailOpts): Promise<boolean>;
+export function sendEmail(opts: SendEmailOpts, canDispatch: DeliveryCheck | undefined): Promise<boolean | null>;
+export async function sendEmail(opts: SendEmailOpts, canDispatch?: DeliveryCheck): Promise<boolean | null> {
   const apiKey = RESEND_API_KEY();
   if (!apiKey) {
     console.warn("[mailer] RESEND_API_KEY not set — email skipped:", opts.subject);
@@ -143,8 +153,9 @@ export async function sendEmail(opts: SendEmailOpts): Promise<boolean> {
       to: [opts.to],
       subject: opts.subject,
       html,
-    });
+    }, canDispatch);
 
+    if (resp === null) return null;
     if (!resp.ok) {
       const err = await resp.text();
       console.error("[mailer] Resend API error:", resp.status, err);
@@ -154,6 +165,7 @@ export async function sendEmail(opts: SendEmailOpts): Promise<boolean> {
     console.log("[mailer] Sent:", opts.subject, "→", opts.to);
     return true;
   } catch (err) {
+    if (err instanceof DeliveryCheckUnavailable) throw err;
     console.error("[mailer] Send failed:", err);
     return false;
   }
@@ -210,7 +222,8 @@ export async function sendActivatedEmail(
   token: string,
   inboxAddress: string | null = null,
   atlasEnabled = false,
-): Promise<boolean> {
+  canDispatch?: DeliveryCheck,
+): Promise<boolean | null> {
   return sendEmail({
     to: email,
     subject: `You're in, ${firstName} — upload your first manual`,
@@ -224,7 +237,7 @@ export async function sendActivatedEmail(
       INBOX_ADDRESS: inboxAddress || "",
       INBOX_ADDRESS_URL: inboxAddress ? `mailto:${inboxAddress}` : "#",
     },
-  });
+  }, canDispatch);
 }
 
 // ---------------------------------------------------------------------------

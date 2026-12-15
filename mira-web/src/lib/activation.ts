@@ -29,7 +29,7 @@ export interface AtlasProvisioningDeps {
 
 export interface ActivationDeps extends AtlasProvisioningDeps {
   canProvisionAtlas: (tenantId: string) => Promise<boolean>;
-  canSendPaidWelcome?: (tenantId: string) => Promise<boolean>;
+  canSendWelcome?: (tenantId: string) => Promise<boolean>;
   signinTenantAtlas: (tenant: Tenant) => Promise<{ accessToken: string }>;
   updateTenantAtlas: (
     id: string,
@@ -57,7 +57,8 @@ export interface ActivationDeps extends AtlasProvisioningDeps {
     token: string,
     inboxAddress: string | null,
     atlasEnabled: boolean,
-  ) => Promise<boolean>;
+    canDispatch?: () => Promise<boolean>,
+  ) => Promise<boolean | null>;
   updateTenantEmailStatus: (
     id: string,
     status: "pending" | "sent" | "failed",
@@ -189,16 +190,15 @@ export async function finalizeActivation(
       ? `kb+${tenant.inbox_slug}@${inboxDomain}`
       : null;
 
-    // Provisioning and signing can yield to a terminal or superseding event.
-    // If the lookup fails, let the webhook retry instead of losing the welcome.
-    if (deps.canSendPaidWelcome && !await deps.canSendPaidWelcome(tenant.id)) {
-      return { atlas: atlasStatus, demo: demoStatus, email: "pending", token: null };
-    }
-
+    const check = deps.canSendWelcome;
     try {
-      const sent = await deps.sendActivatedEmail(tenant.email, firstName, tenant.company, token, inboxAddress, atlasEnabled);
+      const sent = await deps.sendActivatedEmail(tenant.email, firstName, tenant.company, token, inboxAddress,
+        atlasEnabled, check && (() => check(tenant.id)));
+      if (sent === null) return { atlas: atlasStatus, demo: demoStatus, email: "pending", token: null };
       emailStatus = sent ? "sent" : "failed";
     } catch (err) {
+      // The mailer handles provider failures. An unavailable entitlement check may be retried.
+      if (check) throw err;
       console.error("[activation] step C (email) failed:", err);
     }
   }

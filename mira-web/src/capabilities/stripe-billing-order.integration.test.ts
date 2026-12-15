@@ -10,11 +10,15 @@ import {
   churnHubCheckout,
   findPaidCheckoutTenantByEmail,
   hubCheckoutStillCurrent,
+  markPaidCheckoutAtlasFailed,
+  paidCheckoutStillCurrent,
   readAtlasEntitledTenant,
+  recordPaidCheckoutAtlasAttempt,
   recordHubBillingGrant,
   releaseStripeEvent,
   restoreBoundHubCheckout,
   stripeBillingOrder,
+  updatePaidCheckoutEmailStatus,
 } from "./stripe-events.js";
 import { expireHubUserByEmail, paidHubPlan, syncHubUserPlanByEmail } from "../lib/hub-user-activation.js";
 import { reconcilePendingHubProvisioning, recordPendingHubProvisioning } from "../lib/hub-provisioning-queue.js";
@@ -468,18 +472,30 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
 
     expect(await plant.claim()).toBe("claimed");
     await recordHubBillingGrant(plant.receipt, "plant_team");
+    const checkout = { ...plant.receipt, tenantId: id, email, customerId: customer, plan: "plant_team" as const };
+    expect(await paidCheckoutStillCurrent(checkout)).toBe(true);
+    expect(await paidCheckoutStillCurrent({ ...checkout, customerId: "cus_other" })).toBe(false);
+    await markPaidCheckoutAtlasFailed(checkout);
+    await recordPaidCheckoutAtlasAttempt(checkout, true);
+    expect((await localQuery("SELECT atlas_provisioning_status FROM plg_tenants WHERE id = $1", [id])).rows).toEqual([["failed"]]);
     expect(await bindPaidPlantAtlas(id, email, "cus_other", plant.receipt, account)).toBe(false);
     expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, account)).toBe(true);
     expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, account)).toBe(true);
     expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, { ...account, companyId: 62 })).toBe(false);
+    await markPaidCheckoutAtlasFailed(checkout);
+    await updatePaidCheckoutEmailStatus(checkout, "sent");
     expect((await localQuery(`
       SELECT atlas_company_id, atlas_user_id, atlas_provisioning_status, activation_email_status, demo_seed_status
         FROM plg_tenants WHERE id = $1
-    `, [id])).rows).toEqual([[61, 9, "ok", null, null]]);
+    `, [id])).rows).toEqual([[61, 9, "ok", "sent", null]]);
 
     const cancelled = event("evt_atlas_upgrade_cancelled", 572, subscription, true);
     expect(await cancelled.claim()).toBe("claimed");
     expect(await bindPaidPlantAtlas(id, email, customer, plant.receipt, account)).toBe(false);
+    await updatePaidCheckoutEmailStatus(checkout, "failed");
+    await recordPaidCheckoutAtlasAttempt(checkout, true);
+    expect((await localQuery("SELECT activation_email_status, provisioning_attempts FROM plg_tenants WHERE id = $1", [id])).rows)
+      .toEqual([["sent", 1]]);
     await expect(readAtlasEntitledTenant(id)).resolves.toBeNull();
   });
 

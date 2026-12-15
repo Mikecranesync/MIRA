@@ -124,13 +124,17 @@ import {
   claimStripeEvent,
   churnHubCheckout,
   findPaidCheckoutTenantByEmail,
+  markPaidCheckoutAtlasFailed,
   markStripeEventDone,
   hubCheckoutStillCurrent,
+  paidCheckoutStillCurrent,
   readAtlasEntitledTenant,
+  recordPaidCheckoutAtlasAttempt,
   recordHubBillingGrant,
   releaseStripeEvent,
   restoreBoundHubCheckout,
   stripeBillingOrder,
+  updatePaidCheckoutEmailStatus,
 } from "./capabilities/stripe-events.js";
 import {
   applyBillingSignal,
@@ -1603,14 +1607,15 @@ app.post("/api/stripe/webhook", async (c) => {
       }
 
       if (!await hubCheckoutStillCurrent(tenant.id, billingOrder, hubPlan)) break;
+      const checkoutReceipt = { ...billingOrder, tenantId: tenant.id, email: tenant.email, customerId, plan: hubPlan };
       const result = await finalizeActivation(tenant, {
         ...atlasProvisioningDeps,
         canProvisionAtlas: async (id) => hubPlan === "plant_team" &&
           Boolean(await readAtlasEntitledTenant(id)) && await hubCheckoutStillCurrent(id, billingOrder, hubPlan),
-        canSendPaidWelcome: (id) => hubCheckoutStillCurrent(id, billingOrder, hubPlan),
+        canSendWelcome: () => paidCheckoutStillCurrent(checkoutReceipt),
         signinTenantAtlas,
         updateTenantAtlas: async (id, companyId, userId, status) => {
-          if (status === "failed") return updateTenantAtlas(id, companyId, userId, status);
+          if (status === "failed") return markPaidCheckoutAtlasFailed(checkoutReceipt);
           if (!await bindPaidPlantAtlas(id, tenant.email, customerId, billingOrder, { companyId, userId })) {
             throw new Error("Current Plant Checkout could not bind the Atlas account");
           }
@@ -1619,8 +1624,8 @@ app.post("/api/stripe/webhook", async (c) => {
         updateTenantSeedStatus,
         signToken,
         sendActivatedEmail,
-        updateTenantEmailStatus,
-        recordProvisioningAttempt,
+        updateTenantEmailStatus: (_id, status) => updatePaidCheckoutEmailStatus(checkoutReceipt, status),
+        recordProvisioningAttempt: (_id, error) => recordPaidCheckoutAtlasAttempt(checkoutReceipt, error !== null),
       });
       console.log("[stripe-webhook] Activation result for %s:", tenantId, {
         atlas: result.atlas,
@@ -1826,6 +1831,7 @@ app.post("/api/activation/retry", requireActive, async (c) => {
   const result = await finalizeActivation(tenant, {
     ...atlasProvisioningDeps,
     canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
+    canSendWelcome: async (id) => Boolean(await readAtlasEntitledTenant(id)),
     signinTenantAtlas,
     updateTenantAtlas,
     seedDemoData,
