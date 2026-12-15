@@ -254,6 +254,14 @@ jobs:
           # Reject a live, unknown or incomplete billing config before changing the stack.
           # No credential is interpolated into the workflow or emitted in the log.
           doppler run --project factorylm --config stg -- sh -eu -c '
+            case "${PUBLIC_URL:-https://staging.factorylm.com}" in
+              https://staging.factorylm.com|https://staging.factorylm.com/) ;;
+              *) echo "::error::Staging Web must use its staging public origin"; exit 1 ;;
+            esac
+            case "${MIRA_BILLING_ENV:-staging}" in
+              staging) ;;
+              *) echo "::error::Staging billing scope is inconsistent"; exit 1 ;;
+            esac
             case "${PLG_HUB_URL:-https://app-staging.factorylm.com}" in
               https://app-staging.factorylm.com|https://app-staging.factorylm.com/) ;;
               *) echo "::error::Checkout must return to staging Hub"; exit 1 ;;

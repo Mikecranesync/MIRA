@@ -18,6 +18,7 @@
 
 import Stripe from "stripe";
 import {
+  checkoutHubMatchesBillingEnvironment,
   checkoutSuccessUrl,
   miraCheckoutPriceId,
   type MiraCheckoutPlan,
@@ -120,6 +121,7 @@ export async function createDirectCheckoutSession(plan: MiraCheckoutPlan): Promi
   const priceId = miraCheckoutPriceId(plan);
   if (!priceId) throw new Error("No recurring Stripe price configured for this checkout");
 
+  if (!checkoutHubMatchesBillingEnvironment()) throw new Error("Checkout return does not match the billing environment");
   const stripe = getStripe();
   const base = BASE_URL();
 

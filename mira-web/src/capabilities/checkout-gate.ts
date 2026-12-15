@@ -15,7 +15,7 @@
  * Side-effect-free module (like deploy-identity.ts / hub-origin.ts) so it is
  * unit-testable without importing server.ts.
  */
-import { hubUrl } from "./hub-origin.js";
+import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "./hub-origin.js";
 import { stripeModeAttestation } from "../lib/stripe-mode.js";
 
 export function isCheckoutEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -23,6 +23,20 @@ export function isCheckoutEnabled(env: NodeJS.ProcessEnv = process.env): boolean
   return raw === "1" || raw === "true";
 }
 
+export function checkoutHubMatchesBillingEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
+  const expected = env.MIRA_BILLING_ENV === "staging" ? "https://app-staging.factorylm.com" : PRODUCTION_HUB_ORIGIN;
+  const configured = hubOrigin(env);
+  if (env.MIRA_BILLING_ENV === "production" || env.MIRA_BILLING_ENV === "staging") {
+    return configured === expected;
+  }
+  try {
+    const url = new URL(configured);
+    return (!env.MIRA_BILLING_ENV || env.MIRA_BILLING_ENV === "local") && configured === url.origin &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) && ["http:", "https:"].includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
 
 /** Readiness and checkout must agree. Missing or ambiguous product IDs can
  * otherwise charge a customer without granting the purchased tier. */
@@ -31,7 +45,7 @@ export function isCheckoutConfigured(env: NodeJS.ProcessEnv = process.env): bool
   const solo = miraCheckoutPriceId("solo-tech", env);
   const plant = miraCheckoutPriceId("plant-team", env);
   const ids = [solo, plant, miraCheckoutPriceId("partner-api", env), env.STRIPE_DRIVE_COMMANDER_PRICE_ID?.trim()].filter(Boolean);
-  return consistent && /^whsec_[a-zA-Z0-9]+$/.test(env.STRIPE_WEBHOOK_SECRET ?? "") &&
+  return consistent && checkoutHubMatchesBillingEnvironment(env) && /^whsec_[a-zA-Z0-9]+$/.test(env.STRIPE_WEBHOOK_SECRET ?? "") &&
     /^price_[a-zA-Z0-9]+$/.test(solo ?? "") && /^price_[a-zA-Z0-9]+$/.test(plant ?? "") &&
     new Set(ids).size === ids.length;
 }

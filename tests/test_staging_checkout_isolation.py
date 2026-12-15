@@ -27,6 +27,8 @@ TEST_CONFIG = dict(
     ({"STRIPE_SECRET_KEY": "rk_live_fixture5", "PLG_CHECKOUT_ENABLED": "0"}, False),
     ({"STRIPE_SECRET_KEY": ""}, False),
     ({"STRIPE_WEBHOOK_SECRET": "invalid"}, False),
+    ({"PUBLIC_URL": "https://factorylm.com"}, False),
+    ({"MIRA_BILLING_ENV": "production"}, False),
     ({"PLG_HUB_URL": "https://app.factorylm.com"}, False),
     ({"NEXTAUTH_URL": "https://app.factorylm.com/api/auth"}, False),
     ({"STRIPE_PRICE_SOLO_MONTHLY": "price_team"}, False),
@@ -52,6 +54,8 @@ def test_staging_containers_pin_their_own_billing_scope():
 
 def test_saas_registration_defaults_exclude_staging_and_local_origins():
     services = yaml.safe_load((ROOT / "docker-compose.saas.yml").read_text())["services"]
+    for name in ("mira-hub", "mira-web"):
+        assert "MIRA_BILLING_ENV=production" in services[name]["environment"]
     origins = [s for s in services["mira-web"]["environment"] if s.startswith("PLG_REGISTER_ALLOWED_ORIGINS=")]
     assert origins == [
         "PLG_REGISTER_ALLOWED_ORIGINS=${PLG_REGISTER_ALLOWED_ORIGINS:-"

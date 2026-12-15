@@ -36,6 +36,7 @@ import { cors } from "hono/cors";
 import { deployIdentity } from "./capabilities/deploy-identity.js";
 import { hubUrl } from "./capabilities/hub-origin.js";
 import {
+  checkoutHubMatchesBillingEnvironment,
   isCheckoutEnabled,
   isCheckoutConfigured,
   isMiraCheckoutPlan,
@@ -1278,6 +1279,8 @@ app.get("/api/checkout/session", async (c) => {
 // users carry their NextAuth session cookie straight to /v3/?checkout=success
 // while first-time buyers land cleanly on /signup/?checkout=success.
 app.get("/api/checkout/complete", (c) => {
+  c.header("Cache-Control", "no-store");
+  if (!checkoutHubMatchesBillingEnvironment()) return c.json({ error: "Checkout return is unavailable." }, 503);
   const rawPlan = c.req.query("plan") ?? "";
   const plan = isMiraCheckoutPlan(rawPlan) ? rawPlan : undefined;
   const cookies = parseCookies(c.req.header("cookie"));
@@ -1285,7 +1288,6 @@ app.get("/api/checkout/complete", (c) => {
     hasHubSession: hubSessionPresent(cookies),
     plan,
   });
-  c.header("Cache-Control", "no-store");
   return c.redirect(target, 303);
 });
 

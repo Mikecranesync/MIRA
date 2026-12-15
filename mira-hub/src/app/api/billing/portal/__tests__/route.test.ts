@@ -15,6 +15,7 @@ const ORIGINAL_ENV = {
   NEON_DATABASE_URL: process.env.NEON_DATABASE_URL,
   STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
   NEXTAUTH_URL: process.env.NEXTAUTH_URL,
+  MIRA_BILLING_ENV: process.env.MIRA_BILLING_ENV,
 };
 
 const originalFetch = globalThis.fetch;
@@ -23,6 +24,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   process.env.NEON_DATABASE_URL = "postgres://staging-test";
   process.env.NEXTAUTH_URL = "https://app-staging.factorylm.com";
+  process.env.MIRA_BILLING_ENV = "staging";
   process.env.STRIPE_SECRET_KEY = "sk_test_fake_staging_key";
   vi.mocked(sessionOr401).mockResolvedValue({
     userId: "u_1",
@@ -61,10 +63,10 @@ describe("stripePortalModeAttestation", () => {
 
   it("accepts test keys on staging and live keys on production", () => {
     expect(
-      stripePortalModeAttestation("sk_test_ok", "https://app-staging.factorylm.com").consistent,
+      stripePortalModeAttestation("sk_test_ok", "https://app-staging.factorylm.com", "staging").consistent,
     ).toBe(true);
     expect(
-      stripePortalModeAttestation("sk_live_ok", "https://app.factorylm.com").consistent,
+      stripePortalModeAttestation("sk_live_ok", "https://app.factorylm.com", "production").consistent,
     ).toBe(true);
   });
 });
@@ -96,6 +98,16 @@ describe("Hub /api/billing/portal", () => {
     const res = await POST(new Request("https://app-staging.factorylm.com/api/billing/portal/", { method: "POST" }));
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ code: "stripe_unavailable" });
+    expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  it("blocks an unpinned deployment before billing lookup even with a matching production URL and key", async () => {
+    delete process.env.MIRA_BILLING_ENV;
+    process.env.NEXTAUTH_URL = "https://app.factorylm.com";
+    process.env.STRIPE_SECRET_KEY = "sk_live_fixture";
+    const res = await POST(new Request("https://app.factorylm.com/api/billing/portal/", { method: "POST" }));
+    expect(res.status).toBe(503);
+    expect(queryMock).not.toHaveBeenCalled();
   });
 
   it("rejects cross-origin POSTs before billing lookup, including sibling sites", async () => {

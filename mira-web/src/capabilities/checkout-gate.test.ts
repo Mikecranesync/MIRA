@@ -102,6 +102,7 @@ describe("checkout readiness", () => {
   const valid = {
     STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: "whsec_fixture",
     PUBLIC_URL: "https://staging.factorylm.com", MIRA_BILLING_ENV: "staging",
+    PLG_HUB_URL: "https://app-staging.factorylm.com",
     STRIPE_PRICE_SOLO_MONTHLY: "price_solo", STRIPE_PRICE_PLANT_MONTHLY: "price_plant",
   };
   test("distinct configured prices, origin and matching billing mode are mandatory", () => {
@@ -109,9 +110,14 @@ describe("checkout readiness", () => {
     for (const bad of [
       { STRIPE_SECRET_KEY: "" }, { STRIPE_SECRET_KEY: "sk_live_fixture" },
       { STRIPE_WEBHOOK_SECRET: "missing" }, { PUBLIC_URL: "https://factorylm.com" },
+      { MIRA_BILLING_ENV: "" }, { MIRA_BILLING_ENV: "production" },
+      { MIRA_BILLING_ENV: "", PUBLIC_URL: "https://factorylm.com", STRIPE_SECRET_KEY: "sk_live_fixture" },
+      { PLG_HUB_URL: "" }, { PLG_HUB_URL: "https://app.factorylm.com" },
       { STRIPE_PRICE_SOLO_MONTHLY: "" }, { STRIPE_PRICE_PLANT_MONTHLY: "price_solo" },
       { STRIPE_PRICE_API_MONTHLY: "price_plant" }, { STRIPE_DRIVE_COMMANDER_PRICE_ID: "price_solo" },
     ]) expect(isCheckoutConfigured({ ...valid, ...bad })).toBe(false);
+    expect(isCheckoutConfigured({ ...valid, MIRA_BILLING_ENV: "production", PUBLIC_URL: "https://factorylm.com",
+      STRIPE_SECRET_KEY: "sk_live_fixture", PLG_HUB_URL: "" })).toBe(true);
   });
 });
 

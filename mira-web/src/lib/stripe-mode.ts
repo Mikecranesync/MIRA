@@ -28,7 +28,8 @@ export function stripeModeAttestation(
     : /^(sk|rk)_test_.+/.test(trimmed) ? "test"
     : /^(sk|rk)_live_.+/.test(trimmed) ? "live"
     : "unknown";
-  const consistent = (!scope || scope === environment) &&
+  const scopeMatches = scope === environment || (environment === "local" && !scope);
+  const consistent = scopeMatches &&
     (environment === "production" ? mode === "live" :
       (environment === "staging" || environment === "local") && mode === "test");
   if (!consistent) {
