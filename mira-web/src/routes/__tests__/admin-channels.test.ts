@@ -1,9 +1,11 @@
-import { describe, test, expect, beforeAll } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { app } from "../../server.js";
 import { signToken } from "../../lib/auth.js";
 import { neon } from "@neondatabase/serverless";
+import { atlasAdminFixture } from "../../lib/__tests__/atlas-admin-fixture.js";
 
-const TEST_TENANT = "00000000-0000-0000-0000-000000000012";
+const fixture = atlasAdminFixture();
+const TEST_TENANT = fixture.tenantId;
 
 function db() {
   const url = process.env.NEON_DATABASE_URL;
@@ -13,14 +15,18 @@ function db() {
 
 beforeAll(async () => {
   process.env.PLG_JWT_SECRET ??= "test-secret-for-channels-tests";
-  const sql = db();
-  await sql`DELETE FROM tenant_channel_config WHERE tenant_id = ${TEST_TENANT}::uuid`;
+  await fixture.setup();
+});
+
+afterAll(async () => {
+  await db()`DELETE FROM tenant_channel_config WHERE tenant_id = ${TEST_TENANT}::uuid`;
+  await fixture.teardown();
 });
 
 async function adminJwt(): Promise<string> {
   return signToken({
     tenantId: TEST_TENANT,
-    email: "admin@example.com",
+    email: fixture.email,
     tier: "active",
     atlasCompanyId: 2,
     atlasUserId: 200,

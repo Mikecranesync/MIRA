@@ -1,16 +1,22 @@
 // mira-web/src/routes/admin/__tests__/qr-analytics.test.ts
-import { describe, test, expect, beforeAll } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { app } from "../../../server.js";
 import { signToken } from "../../../lib/auth.js";
+import { atlasAdminFixture } from "../../../lib/__tests__/atlas-admin-fixture.js";
 
-beforeAll(() => {
+const fixture = atlasAdminFixture();
+
+beforeAll(async () => {
   process.env.PLG_JWT_SECRET ??= "test-secret-for-qr-analytics-tests";
+  await fixture.setup();
 });
+
+afterAll(fixture.teardown);
 
 async function adminToken(): Promise<string> {
   return await signToken({
-    tenantId: "00000000-0000-0000-0000-000000000001",
-    email: "admin@example.com",
+    tenantId: fixture.tenantId,
+    email: fixture.email,
     tier: "active",
     atlasCompanyId: 1,
     atlasUserId: 1,

@@ -125,6 +125,7 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
         );
         CREATE TABLE hub_tenants (id text PRIMARY KEY, owner_user_id text, signup_offer text);
         CREATE TABLE i3x_api_keys (id uuid PRIMARY KEY, tenant_id uuid NOT NULL, label text, enabled bool DEFAULT TRUE);
+        CREATE TABLE asset_qr_tags (tenant_id uuid, asset_tag text, scan_count int, last_scan timestamptz, printed_at timestamptz);
         CREATE TABLE plg_query_log (tenant_id text, query text, created_at timestamptz);
         CREATE TABLE fault_codes (
           tenant_id text, code text, description text, cause text, action text, severity text,
@@ -590,8 +591,8 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
   });
 
   test("Atlas Web routes verify plan and use the bound tenant's Atlas session", async () => {
-    const soloId = "atlas-route-solo";
-    const plantId = "atlas-route-plant";
+    const soloId = "41000000-0000-4000-8000-000000000001";
+    const plantId = "41000000-0000-4000-8000-000000000002";
     const plantEmail = "route-plant@example.invalid";
     await localQuery(`
       INSERT INTO plg_tenants (id, email, tier, stripe_customer_id, stripe_subscription_id,
@@ -656,6 +657,16 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
       })}` });
       const soloHeaders = await auth(soloId, "route-solo@example.invalid");
       const plantHeaders = await auth(plantId, plantEmail);
+      await expect(app.request("/admin/qr-analytics", { headers: soloHeaders })).resolves.toMatchObject({ status: 403 });
+      await expect(app.request("/admin/qr-analytics", { headers: plantHeaders })).resolves.toMatchObject({ status: 200 });
+      const legacyId = "41000000-0000-4000-8000-000000000003";
+      const legacyEmail = "route-atlas-legacy@example.invalid";
+      await localQuery(`
+        INSERT INTO plg_tenants (id, email, tier, cmms_tier, cmms_provider)
+        VALUES ($1, $2, 'active', 'integrated', 'atlas')
+      `, [legacyId, legacyEmail]);
+      await expect(app.request("/admin/qr-analytics", { headers: await auth(legacyId, legacyEmail) }))
+        .resolves.toMatchObject({ status: 200 });
       const routes = [
         { path: "/api/cmms/login", method: "GET" },
         { path: "/api/cmms/import-csv", method: "POST" },
@@ -705,6 +716,10 @@ describe.skipIf(!socket || !port)("ordered billing decisions against disposable 
       const mismatched = await app.request("/demo/tenant-work-orders", { headers: plantHeaders });
       expect(mismatched.status).toBe(500);
       expect(atlasCalls.filter((path) => path === "/work-orders/search")).toHaveLength(listCount);
+
+      const cancelled = event("evt_route_plant_cancelled", 411, "sub_route_plant", true);
+      expect(await cancelled.claim()).toBe("claimed");
+      await expect(app.request("/admin/qr-analytics", { headers: plantHeaders })).resolves.toMatchObject({ status: 403 });
     } finally {
       globalThis.fetch = previousGlobalFetch;
       for (const [key, value] of savedEnv) {

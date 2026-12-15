@@ -56,6 +56,33 @@ describe("finalizeActivation", () => {
     expect(deps.recordProvisioningAttempt).toHaveBeenCalledWith("t_123", null);
   });
 
+  test("a current paid receipt permits welcome dispatch after preparation", async () => {
+    const calls: string[] = [];
+    const deps = makeDeps({
+      seedDemoData: mock(async () => { calls.push("seed"); }),
+      signToken: mock(async () => { calls.push("sign"); return "jwt"; }),
+      canSendPaidWelcome: mock(async () => { calls.push("check"); return true; }),
+      sendActivatedEmail: mock(async () => { calls.push("send"); return true; }),
+    });
+    expect((await finalizeActivation(baseTenant, deps)).email).toBe("sent");
+    expect(calls).toEqual(["seed", "sign", "check", "send"]);
+    expect(deps.canSendPaidWelcome).toHaveBeenCalledWith(baseTenant.id);
+  });
+
+  test("superseded paid Checkout skips welcome and email bookkeeping", async () => {
+    const deps = makeDeps({ canSendPaidWelcome: mock(async () => false) });
+    expect(await finalizeActivation(baseTenant, deps)).toEqual({ atlas: "ok", demo: "ok", email: "pending", token: null });
+    expect(deps.sendActivatedEmail).not.toHaveBeenCalled();
+    expect(deps.updateTenantEmailStatus).not.toHaveBeenCalled();
+  });
+
+  test("an unavailable receipt read leaves the webhook free to retry", async () => {
+    const deps = makeDeps({ canSendPaidWelcome: mock(async () => { throw new Error("receipt unavailable"); }) });
+    await expect(finalizeActivation(baseTenant, deps)).rejects.toThrow("receipt unavailable");
+    expect(deps.sendActivatedEmail).not.toHaveBeenCalled();
+    expect(deps.updateTenantEmailStatus).not.toHaveBeenCalled();
+  });
+
   test("a plan without Atlas sends a Hub welcome without reusing old Atlas credentials", async () => {
     const deps = makeDeps({ canProvisionAtlas: mock(async () => false) });
     const result = await finalizeActivation({

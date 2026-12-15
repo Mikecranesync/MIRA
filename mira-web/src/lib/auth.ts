@@ -9,6 +9,7 @@ import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 import type { Context, Next } from "hono";
 import { findTenantById } from "./quota.js";
 import { parseCookies } from "./cookie-session.js";
+import { readAtlasEntitledTenant } from "../capabilities/stripe-events.js";
 
 export interface MiraTokenPayload extends JWTPayload {
   sub: string; // tenant_id (UUID)
@@ -134,8 +135,7 @@ export async function requireActive(c: Context, next: Next) {
 }
 
 /**
- * Hono middleware — requireActive + check atlasRole === "ADMIN".
- * Returns 403 if the user is authed but not an admin.
+ * Require the admin role and the workspace's current Atlas entitlement.
  */
 export async function requireAdmin(c: Context, next: Next) {
   const header = c.req.header("Authorization");
@@ -151,6 +151,14 @@ export async function requireAdmin(c: Context, next: Next) {
 
   if (payload.atlasRole !== "ADMIN") {
     return c.json({ error: "Admin role required" }, 403);
+  }
+
+  try {
+    if (!await readAtlasEntitledTenant(payload.sub)) {
+      return c.json({ error: "Current Atlas entitlement required" }, 403);
+    }
+  } catch {
+    return c.json({ error: "Atlas entitlement unavailable" }, 503);
   }
 
   c.set("user", payload);

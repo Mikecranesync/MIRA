@@ -3,14 +3,16 @@ import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { neon } from "@neondatabase/serverless";
 import { app } from "../../../server.js";
 import { signToken } from "../../../lib/auth.js";
+import { atlasAdminFixture } from "../../../lib/__tests__/atlas-admin-fixture.js";
 
-// TEST_TENANT for DB-hitting POST test — distinct from ...0001 used by other suites
-const TEST_TENANT = "00000000-0000-0000-0000-000000000004";
+const fixture = atlasAdminFixture();
+const TEST_TENANT = fixture.tenantId;
 
-beforeAll(() => {
+beforeAll(async () => {
   // PLG_JWT_SECRET may not be in local dev env. Inject a deterministic test
   // secret matching the pattern in require-admin.test.ts and m.test.ts.
   process.env.PLG_JWT_SECRET ??= "test-secret-for-qr-print-tests";
+  await fixture.setup();
 });
 
 function db() {
@@ -23,6 +25,7 @@ async function cleanupDb() {
   const sql = db();
   if (!sql) return;
   await sql`DELETE FROM asset_qr_tags WHERE tenant_id = ${TEST_TENANT}::uuid`;
+  await fixture.teardown();
 }
 
 afterAll(cleanupDb);
@@ -30,7 +33,7 @@ afterAll(cleanupDb);
 async function adminToken(): Promise<string> {
   return await signToken({
     tenantId: TEST_TENANT,
-    email: "admin@example.com",
+    email: fixture.email,
     tier: "active",
     atlasCompanyId: 1,
     atlasUserId: 1,

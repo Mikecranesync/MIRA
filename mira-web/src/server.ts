@@ -1588,6 +1588,7 @@ app.post("/api/stripe/webhook", async (c) => {
       if (!await hubCheckoutStillCurrent(tenant.id, billingOrder, hubPlan)) break;
       const result = await finalizeActivation(tenant, {
         canProvisionAtlas: async (id) => Boolean(await readAtlasEntitledTenant(id)),
+        canSendPaidWelcome: (id) => hubCheckoutStillCurrent(id, billingOrder, hubPlan),
         signinTenantAtlas,
         signupUser,
         updateTenantAtlas,

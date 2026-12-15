@@ -3,21 +3,20 @@
  *
  * Step A (Atlas CMMS signup) is non-fatal for Step C — if Atlas fails or times
  * out, we log the error, record `atlas_provisioning_status = 'failed'`, skip
- * demo seeding (`demo: 'pending'`), and STILL run Step C so a paying customer
- * ALWAYS receives their welcome/activation email.
+ * demo seeding (`demo: 'pending'`), and continue to the welcome email.
  * Step B (demo seed) runs when Step A succeeded and is non-fatal — the user
  * gets an empty CMMS but still receives their login link.
- * Step C (email) always runs and is tracked so support can resend on failure.
+ * Step C sends and tracks the welcome email when its paid receipt is current.
  * Atlas provisioning and seeding require a current Atlas entitlement.
  *
  * Idempotent: if atlas_provisioning_status is already 'ok', Step A is
- * skipped. Steps B and C always run (they may have been the ones that
- * failed on the first attempt).
+ * skipped. Steps B and C may retry a failed first attempt.
  */
 import type { Tenant } from "./quota";
 
 export interface ActivationDeps {
   canProvisionAtlas: (tenantId: string) => Promise<boolean>;
+  canSendPaidWelcome?: (tenantId: string) => Promise<boolean>;
   signinTenantAtlas: (tenant: Tenant) => Promise<{ accessToken: string }>;
   signupUser: (
     email: string,
@@ -134,7 +133,6 @@ export async function finalizeActivation(
 
   // Step C: Activation email
   let token: string | null = null;
-  let emailStatus: "sent" | "failed" = "failed";
   try {
     token = await deps.signToken({
       tenantId: tenant.id,
@@ -144,28 +142,34 @@ export async function finalizeActivation(
       atlasUserId,
       atlasRole: atlasEnabled ? "ADMIN" : "USER",
     });
+  } catch (err) {
+    console.error("[activation] could not sign the welcome token:", err);
+  }
+
+  let emailStatus: "sent" | "failed" = "failed";
+  if (token) {
     const inboxDomain = process.env.INBOX_DOMAIN || "inbox.factorylm.com";
     const inboxAddress = tenant.inbox_slug
       ? `kb+${tenant.inbox_slug}@${inboxDomain}`
       : null;
-    const sent = await deps.sendActivatedEmail(
-      tenant.email,
-      firstName,
-      tenant.company,
-      token,
-      inboxAddress,
-      atlasEnabled,
-    );
-    emailStatus = sent ? "sent" : "failed";
+
+    // Provisioning and signing can yield to a terminal or superseding event.
+    // If the lookup fails, let the webhook retry instead of losing the welcome.
+    if (deps.canSendPaidWelcome && !await deps.canSendPaidWelcome(tenant.id)) {
+      return { atlas: atlasStatus, demo: demoStatus, email: "pending", token: null };
+    }
+
+    try {
+      const sent = await deps.sendActivatedEmail(tenant.email, firstName, tenant.company, token, inboxAddress, atlasEnabled);
+      emailStatus = sent ? "sent" : "failed";
+    } catch (err) {
+      console.error("[activation] step C (email) failed:", err);
+    }
+  }
+  try {
     await deps.updateTenantEmailStatus(tenant.id, emailStatus);
   } catch (err) {
-    console.error("[activation] step C (email) failed:", err);
-    emailStatus = "failed";
-    try {
-      await deps.updateTenantEmailStatus(tenant.id, "failed");
-    } catch (dbErr) {
-      console.error("[activation] bookkeeping (email-failed) failed:", dbErr);
-    }
+    console.error("[activation] email bookkeeping failed:", err);
   }
 
   return { atlas: atlasStatus, demo: demoStatus, email: emailStatus, token };
