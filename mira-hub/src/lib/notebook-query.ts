@@ -193,7 +193,8 @@ const SYNONYMS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
  *  specific row). Order matters only for de-dup; all are collected. */
 const EXACT_PATTERNS: ReadonlyArray<RegExp> = [
   /\b[PpAaBbCcHhLdtUu]\d{2,4}\b/g, // parameter IDs: P042, A410, b001, t067, C123, d012
-  /\bF\d{2,4}\b/gi, // fault codes: F004
+  /\bF\d{2,4}\b/gi, // fault codes: F004, F0001
+  /\b[FAC]\d{5}\b/gi, // 5-digit Siemens SINAMICS fault/alarm/message codes: F30001, A30001, C01700
   /\b25[AB]-[A-Z0-9]+\b/gi, // PowerFlex catalog numbers
   /\b\d{2,3}-[A-Z]\d{2,}\b/gi, // generic catalog-ish
   // #5127 — Rockwell catalog numbers whose prefix carries a letter or whose
@@ -423,15 +424,39 @@ export function withRawCodeTokens(expanded: ExpandedQuery, rawQuery?: string | n
  *  rest — rerank order preserved inside each group — so the subject's evidence
  *  survives and history still fills the remaining slots as context. A query with
  *  no current-message code is returned unchanged. */
+const BARE_FOUR_DIGIT_RE = /^\d{4}$/;
+const PANEL_LETTER_FOUR_DIGIT_RE = /^([AF])(\d{4})$/i;
+const FAULT_TABLE_CONTEXT_RE = /\bfault(?:s|\s+(?:listing|code|name|tracing|table|reset))?\b/i;
+const FAULT_TABLE_HEADER_RE = /\bfault\s+(?:listing|code|name|table)\b/i;
+const ALARM_TABLE_CONTEXT_RE = /\balarm(?:s|\s+(?:listing|code|name|table))?\b|\bwarning\b/i;
+const ALARM_TABLE_HEADER_RE = /\balarm\s+(?:listing|code|name|table)\b/i;
+
+function matchesFaultTableContext(content: string): boolean {
+  return FAULT_TABLE_CONTEXT_RE.test(content) && !(ALARM_TABLE_HEADER_RE.test(content) && !FAULT_TABLE_HEADER_RE.test(content));
+}
+
+function matchesAlarmTableContext(content: string): boolean {
+  return ALARM_TABLE_CONTEXT_RE.test(content) && !(FAULT_TABLE_HEADER_RE.test(content) && !ALARM_TABLE_HEADER_RE.test(content));
+}
+
 export function prioritizeCurrentCodeEvidence<T extends { content: string }>(
   ranked: T[],
   currentCodeTokens: readonly string[] | undefined,
 ): T[] {
   if (!currentCodeTokens || currentCodeTokens.length === 0) return ranked;
-  const res = currentCodeTokens.map((t) => codeTokenMatcher(t).re);
+  const matchers = currentCodeTokens.map((t) => {
+    const direct = codeTokenMatcher(t).re;
+    const panel = PANEL_LETTER_FOUR_DIGIT_RE.exec(t.trim());
+    if (!panel) return (content: string) => direct.test(content);
+    const bareRe = codeTokenMatcher(panel[2]!).re;
+    const kind = panel[1]!.toUpperCase();
+    return (content: string) =>
+      direct.test(content) ||
+      (bareRe.test(content) && (kind === "F" ? matchesFaultTableContext(content) : matchesAlarmTableContext(content)));
+  });
   const current: T[] = [];
   const rest: T[] = [];
-  for (const c of ranked) (res.some((re) => re.test(c.content)) ? current : rest).push(c);
+  for (const c of ranked) (matchers.some((fn) => fn(c.content)) ? current : rest).push(c);
   return current.length === 0 ? ranked : [...current, ...rest];
 }
 
@@ -725,6 +750,21 @@ export function rerankChunks<T extends Rerankable>(
   opts?: { intent?: Intent; trace?: RerankTraceRow[]; demoteNavigation?: boolean; idfCoverWeight?: number },
 ): T[] {
   const exact = expanded.exactTokens.map((t) => t.toLowerCase());
+  const exactBareFourDigitRes = new Map<string, RegExp>();
+  const panelFaultDigitRes: RegExp[] = [];
+  const panelAlarmDigitRes: RegExp[] = [];
+  for (const rawTok of expanded.exactTokens) {
+    const lowerTok = rawTok.toLowerCase();
+    if (BARE_FOUR_DIGIT_RE.test(lowerTok)) {
+      exactBareFourDigitRes.set(lowerTok, codeTokenMatcher(lowerTok).re);
+    }
+    const panel = PANEL_LETTER_FOUR_DIGIT_RE.exec(rawTok);
+    if (panel) {
+      const bareRe = codeTokenMatcher(panel[2]!).re;
+      if (panel[1]!.toUpperCase() === "F") panelFaultDigitRes.push(bareRe);
+      else panelAlarmDigitRes.push(bareRe);
+    }
+  }
   const phrases = expanded.phrases.map((p) => p.toLowerCase());
   const codeRes = (expanded.codeTokens ?? []).map((t) => codeTokenMatcher(t).re);
   // #5356: boost on the ADDED vocabulary only. The fold-in variant ("<question>
@@ -764,10 +804,19 @@ export function rerankChunks<T extends Rerankable>(
     // ID entirely (keypad-navigation defect) — so damp it there.
     const exactWeight = intent === "procedure" ? 0.5 : 3.0;
     for (const t of exact) {
-      if (t && text.includes(t)) {
-        score += exactWeight; // exact ID present verbatim
+      if (!t) continue;
+      const bareRe = exactBareFourDigitRes.get(t);
+      const matched = bareRe ? bareRe.test(c.content) : text.includes(t);
+      if (matched) {
+        score += exactWeight; // exact ID present verbatim (whole-token for bare 4-digit table codes)
         exactHit = true;
       }
+    }
+    if (panelFaultDigitRes.some((re) => re.test(c.content)) && matchesFaultTableContext(c.content)) {
+      score += 1.5; // ABB-style F#### query: prefer Fault listing row over parameter/bitfield/alarm rows
+    }
+    if (panelAlarmDigitRes.some((re) => re.test(c.content)) && matchesAlarmTableContext(c.content)) {
+      score += 1.5; // ABB-style A#### query: prefer Alarm listing row over parameter/bitfield/fault rows
     }
     for (const re of codeRes) {
       if (re.test(c.content)) {
