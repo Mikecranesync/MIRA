@@ -164,7 +164,7 @@ describe("open affordances look like links", () => {
   it("source viewer stays opaque with isolated stacking (no semi-transparent chat bleed-through)", () => {
     const viewer = rule(".fl-source-viewer");
     expect(viewer).toContain("isolation: isolate");
-    expect(viewer).toContain("background: var(--fl-workspace-surface, #ffffff)");
+    expect(viewer).toContain("background: var(--fl-workspace-surface, var(--fl-surface))");
     const slideEnd = css.match(/@keyframes flViewerSlideEnd\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
     const slideUp = css.match(/@keyframes flViewerSlideUp\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
     expect(slideEnd).not.toMatch(/opacity:\s*0/);
