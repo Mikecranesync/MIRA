@@ -168,6 +168,10 @@ describe("Automatic Shift Passdown — deterministic draft & provenance", () => 
     expect(conversationCss).toContain("font-variant-numeric: tabular-nums;");
     expect(conversationCss).toContain("@keyframes flViewerSlideEnd");
     expect(conversationCss).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(conversationCss).toMatch(/\.fl-source-viewer\s*\{[^}]*isolation:\s*isolate/);
+    expect(conversationCss).toMatch(/\.fl-source-viewer\s*\{[^}]*background:\s*var\(--fl-workspace-surface,\s*#ffffff\)/);
+    expect(conversationCss.match(/@keyframes flViewerSlideEnd\s*\{[\s\S]*?\n\}/)?.[0] ?? "").not.toMatch(/opacity:\s*0/);
+    expect(conversationCss.match(/@keyframes flViewerSlideUp\s*\{[\s\S]*?\n\}/)?.[0] ?? "").not.toMatch(/opacity:\s*0/);
 
     const hubHost = readFileSync(join(__dirname, "hub-host.tsx"), "utf8");
     expect(hubHost).toContain('data-testid="theme-toggle"');

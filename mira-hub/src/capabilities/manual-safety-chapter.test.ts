@@ -666,4 +666,10 @@ describe("retrieveSafetyChapterChunks", () => {
     expect(SAFETY_CHAPTER_DIRECTIVE).toMatch(/physically work/);
     expect(SAFETY_CHAPTER_DIRECTIVE).toMatch(/no physical work/);
   });
+
+  it("the directive requires preserving meter impedance, externally supplied control circuits, and prohibited tests", () => {
+    expect(SAFETY_CHAPTER_DIRECTIVE).toMatch(/impedance|instrument|meter/i);
+    expect(SAFETY_CHAPTER_DIRECTIVE).toMatch(/externally supplied|external control/i);
+    expect(SAFETY_CHAPTER_DIRECTIVE).toMatch(/prohibited tests|insulation|voltage withstand/i);
+  });
 });

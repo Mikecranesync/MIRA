@@ -60,13 +60,13 @@
 }
 
 @keyframes flViewerSlideEnd {
-  from { opacity: 0; transform: translateX(18px); }
-  to { opacity: 1; transform: translateX(0); }
+  from { transform: translateX(18px); }
+  to { transform: translateX(0); }
 }
 
 @keyframes flViewerSlideUp {
-  from { opacity: 0; transform: translateY(18px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { transform: translateY(18px); }
+  to { transform: translateY(0); }
 }
 
 .fl-conversation__log { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--fl-workspace-space-4); }
@@ -281,7 +281,7 @@
 .fl-composer__send:hover:not(:disabled) { background: var(--fl-workspace-accent-hover); }
 .fl-composer__send:disabled { background: var(--fl-workspace-off-tint); color: var(--fl-workspace-off-ink); }
 
-.fl-source-viewer { position: fixed; inset-block: 0; inset-inline-end: 0; z-index: 5; inline-size: min(24rem, 92vw); padding: var(--fl-workspace-space-3) var(--fl-workspace-space-4); border-inline-start: 1px solid var(--fl-workspace-line); background: var(--fl-workspace-surface); box-shadow: var(--fl-workspace-shadow-pop); overflow: auto; animation: flViewerSlideEnd 200ms cubic-bezier(0.16, 1, 0.3, 1) both; transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease; }
+.fl-source-viewer { position: fixed; inset-block: 0; inset-inline-end: 0; z-index: 5; isolation: isolate; inline-size: min(24rem, 92vw); padding: var(--fl-workspace-space-3) var(--fl-workspace-space-4); border-inline-start: 1px solid var(--fl-workspace-line); background: var(--fl-workspace-surface, #ffffff); box-shadow: var(--fl-workspace-shadow-pop); overflow: auto; animation: flViewerSlideEnd 200ms cubic-bezier(0.16, 1, 0.3, 1) both; transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1); }
 .fl-source-viewer__head { display: flex; align-items: center; justify-content: space-between; gap: var(--fl-workspace-space-2); padding-block-end: var(--fl-workspace-space-2); border-block-end: 1px solid var(--fl-workspace-line); margin-block-end: var(--fl-workspace-space-2); }
 .fl-source-viewer__head button { padding-inline: var(--fl-workspace-space-3); border-color: var(--fl-workspace-line); border-radius: var(--fl-workspace-radius); transition: background-color 140ms ease, border-color 140ms ease; }
 .fl-source-viewer__meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--fl-workspace-space-1) var(--fl-workspace-space-3); margin-block-end: var(--fl-workspace-space-2); }

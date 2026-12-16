@@ -386,5 +386,5 @@ export async function retrieveSafetyChapterChunks(
 export const SAFETY_CHAPTER_DIRECTIVE = `
 
 SAFETY CHAPTER — this turn's excerpts include pages from the manual's own Safety chapter, which the manual says applies to work on this equipment:
-- When your answer tells the technician to physically work on the equipment, its cabling or its wiring, include the Safety chapter's applicable steps in that answer, in the manual's own terms (its stated wait time, how to verify no voltage, which circuits to isolate), and cite the Safety chapter page.
+- When your answer tells the technician to physically work on the equipment, its cabling or its wiring, include the Safety chapter's applicable steps in that answer, in the manual's own terms (its stated wait time, how to verify no voltage including any stated meter or instrument specification such as minimum input impedance, which circuits to isolate including any externally supplied control circuits or auxiliary power sources that may remain live after main disconnect, and any prohibited tests such as insulation or voltage-withstand tests), and cite the Safety chapter page.
 - Do not cite the Safety chapter for an answer that involves no physical work.`;

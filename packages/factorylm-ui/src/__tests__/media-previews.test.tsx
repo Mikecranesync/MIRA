@@ -161,4 +161,13 @@ describe("open affordances look like links", () => {
   it("both openers show a keyboard focus ring", () => {
     expect(css).toMatch(/\.fl-source-viewer__open:focus-visible, \.fl-photo:focus-visible \{ outline: 2px solid var\(--fl-workspace-accent\)/);
   });
+  it("source viewer stays opaque with isolated stacking (no semi-transparent chat bleed-through)", () => {
+    const viewer = rule(".fl-source-viewer");
+    expect(viewer).toContain("isolation: isolate");
+    expect(viewer).toContain("background: var(--fl-workspace-surface, #ffffff)");
+    const slideEnd = css.match(/@keyframes flViewerSlideEnd\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    const slideUp = css.match(/@keyframes flViewerSlideUp\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(slideEnd).not.toMatch(/opacity:\s*0/);
+    expect(slideUp).not.toMatch(/opacity:\s*0/);
+  });
 });
