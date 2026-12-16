@@ -21,7 +21,19 @@ const ownerTenant = randomUUID();
 const otherTenant = randomUUID();
 const fileId = randomUUID();
 const filename = "cited-uploaded-manual.pdf";
-const content = Buffer.from("%PDF-1.4\n% synthetic byte fixture\n");
+// #6528: a readable one-page PDF (header, xref, startxref, end-of-file marker).
+// The route serves a file as an inline PDF only when it is laid out as one (#6519).
+function minimalPdf(): Buffer {
+  const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objs.forEach((o, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+const content = minimalPdf();
 
 const signIn = (tenantId: string) => vi.mocked(sessionOr401).mockResolvedValue({
   userId: randomUUID(), tenantId, email: "technician@example.test", status: "trial", trialExpiresAt: null,

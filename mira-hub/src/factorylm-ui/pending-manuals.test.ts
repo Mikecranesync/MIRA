@@ -1,7 +1,7 @@
 /** #5302: a manual still being read when the setup sheet closes is not abandoned. Fake fetch only; no DOM. */
 import { describe, expect, it, vi } from "vitest";
 import { createNewProjectSetup, type SetupDeps } from "./new-project-setup-logic";
-import { approvedFiles, checkPendingManuals, filedManuals, knownSources, outstandingAttached, pdfUnknown, reuploadPendingManual, settleAttachments } from "./pending-manuals";
+import { approvedFiles, checkPendingManuals, filedManuals, knownSources, outstandingAttached, pdfUnknown, reuploadPendingManual, settleAttachments, shownAfterCheck, UNDECIDED_LOOKUP_CONCURRENCY, UNDECIDED_LOOKUP_MS } from "./pending-manuals";
 
 type Call = { method: string; path: string; body?: unknown };
 type Reply = { status: number; body: Record<string, unknown> };
@@ -220,11 +220,189 @@ describe("#6511/#6512 a pending manual is a filed file whose bytes are a PDF, no
       "GET /api/files/f-202": () => (reads >= 2 ? fileLookup("f-202", "up-late") : fileLookup("f-202", null, true)),
       [SRC]: { status: 201, body: { ok: true } },
     });
-    expect((await checkPendingManuals(input(["f-202"]), deps(h.fetch))).pending[0]?.state).toBe("reading");
-    expect(await checkPendingManuals(input(["f-202"]), deps(h.fetch))).toMatchObject({ ok: false, attached: [] });
+    const first = await checkPendingManuals(input(["f-202"]), deps(h.fetch));
+    expect(first.pending[0]?.state).toBe("reading");
+    const second = await checkPendingManuals(input(["f-202"]), deps(h.fetch));
+    // #6525: the unknown file is reported by id, not as a failed check; the
+    // panel keeps the row it already showed and keeps following it.
+    expect(second).toMatchObject({ ok: true, unknown: [{ fileId: "f-202", docId: "up-late", ingesting: false }], attached: [] });
+    // #6539 F2: kept visible, but from current evidence: not described as being read.
+    expect(shownAfterCheck(first.pending, second)).toEqual([{ ...first.pending[0], docId: "up-late", state: "unverified" }]);
     expect(attaches(h.calls)).toHaveLength(0);
     expect((await checkPendingManuals(input(["f-202"]), deps(h.fetch))).attached).toEqual(["f-202"]);
     expect(attaches(h.calls)).toHaveLength(1);
+  });
+
+  it("#6525: an unrelated unknown note does not stop recovery: the manual still being read is shown, then attached exactly once", async () => {
+    let reads = 0;
+    const note = pdf({ id: "f-note", filename: "notes.txt", mime_type: "text/plain", indexed: true, pdf: null });
+    const h = harness({
+      [NODE]: () => { reads++; return { status: 200, body: { files: [note, pdf({ indexed: reads >= 2 })] } }; },
+      "GET /api/files/f-note": fileLookup("f-note", "up-note"),
+      "GET /api/files/f-202": () => (reads >= 2 ? fileLookup("f-202", "up-late") : fileLookup("f-202", null, true)),
+      [SRC]: { status: 201, body: { ok: true } },
+    });
+    const first = await checkPendingManuals(input(["f-202"]), deps(h.fetch));
+    expect(first).toMatchObject({ ok: true, unknown: [{ fileId: "f-note", docId: "up-note", ingesting: false }], pending: [{ fileId: "f-202", filename: "manual.pdf", docId: null, state: "reading" }] });
+    // The panel keeps polling: something is still being read.
+    expect(shownAfterCheck([], first).some((p) => p.state === "reading")).toBe(true);
+    const attachedDocs = new Set<string>();
+    const second = await checkPendingManuals(input(["f-202"]), deps(h.fetch));
+    expect(second).toMatchObject({ ok: true, unknown: [{ fileId: "f-note", docId: "up-note", ingesting: false }], attached: ["f-202"] });
+    settleAttachments(second, attachedDocs, new Set());
+    // A later poll with the host still stale does not attach it again.
+    await checkPendingManuals({ ...input(["f-202"]), sources: knownSources([], attachedDocs) }, deps(h.fetch));
+    expect(attaches(h.calls)).toEqual([{ method: "POST", path: "/api/equipment-notebooks/nb-g/sources/", body: { docId: "up-late", sourceRole: "manual" } }]);
+  });
+
+  it("#6525 control: with only the unknown note, nothing is pending and the check reports it for Check again", async () => {
+    const h = harness({
+      [NODE]: { status: 200, body: { files: [pdf({ id: "f-note", indexed: true, pdf: null })] } },
+      "GET /api/files/f-note": fileLookup("f-note", "up-note"),
+    });
+    const r = await checkPendingManuals(input([]), deps(h.fetch));
+    expect(r).toMatchObject({ ok: true, unknown: [{ fileId: "f-note", docId: "up-note", ingesting: false }], pending: [], attached: [] });
+    expect(attaches(h.calls)).toHaveLength(0);
+  });
+
+  it("#6526: a manual just attached by document id (no file id yet) is a source, not a recovery error", async () => {
+    const h = harness({
+      [NODE]: { status: 200, body: { files: [pdf({ id: "f-new", indexed: true, pdf: null })] } },
+      "GET /api/files/f-new": fileLookup("f-new", "up-new"),
+    });
+    const r = await checkPendingManuals({ ...input([]), sources: knownSources([], ["up-new"]) }, deps(h.fetch));
+    expect(r).toMatchObject({ ok: true, unknown: [], pending: [], attached: [], failed: [] });
+    expect(attaches(h.calls)).toHaveLength(0);
+  });
+
+  it("#6526 controls: an unknown row whose document is not a source, or whose lookup fails, stays unknown; a deleted one is dropped", async () => {
+    const run = async (lookup: Reply) => {
+      const h = harness({ [NODE]: { status: 200, body: { files: [pdf({ id: "f-new", indexed: true, pdf: null })] } }, "GET /api/files/f-new": lookup });
+      const r = await checkPendingManuals({ ...input([]), sources: knownSources([], ["up-new"]) }, deps(h.fetch));
+      expect(attaches(h.calls)).toHaveLength(0);
+      return r.unknown.map((u) => u.fileId);
+    };
+    expect(await run(fileLookup("f-new", "up-other"))).toEqual(["f-new"]);
+    expect(await run({ status: 500, body: {} })).toEqual(["f-new"]);
+    expect(await run({ status: 404, body: {} })).toEqual([]);
+  });
+
+  it("#6525: shownAfterCheck keeps earlier rows only for files this check could not decide", () => {
+    const reading = { fileId: "f-202", filename: "manual.pdf", docId: null, state: "reading" as const };
+    const other = { fileId: "f-9", filename: "old.pdf", docId: null, state: "reading" as const };
+    const u = (ingesting: boolean) => [{ fileId: "f-202", docId: "d", ingesting }];
+    expect(shownAfterCheck([reading, other], { pending: [], unknown: u(true) })).toEqual([{ ...reading, docId: "d" }]);
+    expect(shownAfterCheck([reading, other], { pending: [], unknown: u(false) })).toEqual([{ ...reading, docId: "d", state: "unverified" }]);
+    expect(shownAfterCheck([reading], { pending: [{ ...reading, state: "readable", docId: "d" }], unknown: u(false) })).toEqual([{ ...reading, state: "readable", docId: "d" }]);
+    expect(shownAfterCheck([reading], { pending: [], unknown: [] })).toEqual([]);
+  });
+
+  it("#6539 R2 F1: an attachment is reported the moment its POST succeeds, even when the check is retired right after", async () => {
+    let retired = false;
+    const h = harness({
+      [NODE]: { status: 200, body: { files: [pdf({ indexed: true })] } },
+      "GET /api/files/f-202": fileLookup("f-202", "up-late"),
+      [SRC]: () => { retired = true; return { status: 201, body: { ok: true } }; },
+    });
+    const seen: string[][] = [];
+    const r = await checkPendingManuals({ ...input(["f-202"]), onAttach: (f, d, n) => seen.push([f, d, n]) }, deps(h.fetch), () => retired);
+    expect(r.ok).toBe(false);
+    expect(seen).toEqual([["f-202", "up-late", "manual.pdf"]]);
+    expect(attaches(h.calls)).toHaveLength(1);
+  });
+
+  it("#6539 R3 F1: a document whose attach is already in flight from an earlier poll is not posted again", async () => {
+    const h = harness({
+      [NODE]: { status: 200, body: { files: [pdf({ indexed: true })] } },
+      "GET /api/files/f-202": fileLookup("f-202", "up-late"),
+      [SRC]: { status: 201, body: { ok: true } },
+    });
+    const attaching = new Set(["up-late"]);
+    const r = await checkPendingManuals({ ...input(["f-202"]), attaching }, deps(h.fetch));
+    expect(attaches(h.calls)).toHaveLength(0);
+    expect(r.attached).toEqual([]);
+    attaching.clear();
+    await checkPendingManuals({ ...input(["f-202"]), attaching }, deps(h.fetch));
+    expect(attaches(h.calls)).toHaveLength(1);
+    expect(attaching.size).toBe(0);
+  });
+
+  it("#6539 R3 F5: once the deadline passes, no further undecided lookup starts, even while the check is still running", async () => {
+    vi.useFakeTimers();
+    try {
+      const started: string[] = [];
+      const later = (ms: number, body: Record<string, unknown>) => new Promise<Response>((resolve) => setTimeout(() => resolve({ status: 200, ok: true, json: async () => body } as Response), ms));
+      const fetchFn = vi.fn((input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.startsWith("/api/namespace/node/node-g/files/")) {
+          return Promise.resolve({ status: 200, ok: true, json: async () => ({ files: [...["n1", "n2", "n3"].map((id) => pdf({ id, indexed: true, pdf: null })), pdf({ indexed: true })] }) } as Response);
+        }
+        if (path.startsWith("/api/files/n")) { started.push(path); return later(UNDECIDED_LOOKUP_MS * 1.5, { file: { uploadId: "up-x", ingesting: false } }); }
+        if (path.startsWith("/api/files/f-202")) return later(UNDECIDED_LOOKUP_MS * 3, { file: { uploadId: null, ingesting: true } });
+        throw new Error(`unexpected ${path}`);
+      });
+      const check = checkPendingManuals(input([]), deps(fetchFn as unknown as typeof fetch));
+      await vi.advanceTimersByTimeAsync(UNDECIDED_LOOKUP_MS * 4);
+      await check;
+      expect(started).toHaveLength(UNDECIDED_LOOKUP_CONCURRENCY);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("#6539 R2 F5: undecided lookups run two at a time and every one still open is aborted when the check ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const signals: AbortSignal[] = [];
+      const fetchFn = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        if (path.startsWith("/api/namespace/node/node-g/files/")) {
+          return Promise.resolve({ status: 200, ok: true, json: async () => ({ files: ["n1", "n2", "n3"].map((id) => pdf({ id, indexed: true, pdf: null })) }) } as Response);
+        }
+        if (path.startsWith("/api/files/n")) { signals.push(init!.signal!); return new Promise<Response>(() => {}); }
+        throw new Error(`unexpected ${path}`);
+      });
+      const check = checkPendingManuals(input([]), deps(fetchFn as unknown as typeof fetch));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signals).toHaveLength(UNDECIDED_LOOKUP_CONCURRENCY);
+      expect(signals.every((s) => !s.aborted)).toBe(true);
+      await vi.advanceTimersByTimeAsync(UNDECIDED_LOOKUP_MS);
+      const r = await check;
+      expect(r.unknown.map((u) => u.fileId)).toEqual(["n1", "n2", "n3"]);
+      expect(signals.every((s) => s.aborted)).toBe(true);
+      // #6539 R3 F5: no lookup starts after the deadline.
+      await vi.advanceTimersByTimeAsync(UNDECIDED_LOOKUP_MS);
+      expect(signals).toHaveLength(UNDECIDED_LOOKUP_CONCURRENCY);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("#6539 F1: a hung lookup for an undecided note never holds up the confirmed manual: it is attached first, and the check ends by the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const calls: string[] = [];
+      const fetchFn = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input);
+        const method = (init?.method ?? "GET").toUpperCase();
+        calls.push(`${method} ${path}`);
+        const reply = (status: number, body: Record<string, unknown>) => Promise.resolve({ status, ok: status < 300, json: async () => body } as Response);
+        if (path.startsWith("/api/namespace/node/node-g/files/")) return reply(200, { files: [pdf({ id: "f-note", indexed: true, pdf: null }), pdf({ indexed: true })] });
+        if (path.startsWith("/api/files/f-note")) return new Promise<Response>(() => {}); // never answers
+        if (path.startsWith("/api/files/f-202")) return reply(200, { file: { id: "f-202", uploadId: "up-late", ingesting: false } });
+        if (method === "POST" && path.includes("/sources/")) return reply(201, { ok: true });
+        throw new Error(`unexpected ${method} ${path}`);
+      });
+      const check = checkPendingManuals(input(["f-202"]), deps(fetchFn as unknown as typeof fetch));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls.filter((c) => c.includes("/sources/"))).toEqual(["POST /api/equipment-notebooks/nb-g/sources/"]);
+      await vi.advanceTimersByTimeAsync(UNDECIDED_LOOKUP_MS);
+      const r = await check;
+      expect(r).toMatchObject({ ok: true, attached: ["f-202"], unknown: [{ fileId: "f-note", docId: null, ingesting: false }] });
+      expect(calls.filter((c) => c.includes("/sources/"))).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("#6520 control: an unknown file that is already a source does not fail the check", () => {

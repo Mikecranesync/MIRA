@@ -12,7 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NoticeLine, useExpiringNotices } from "./expiring-notices";
 import { API_BASE } from "@/lib/config";
 import { POLL_INTERVAL_MS, POLL_MAX, type SetupDeps } from "./new-project-setup-logic";
-import { addPendingManual, approvedFiles, checkPendingManuals, knownSources, outstandingAttached, reuploadPendingManual, settleAttachments, type PendingManual } from "./pending-manuals";
+import { addPendingManual, approvedFiles, checkPendingManuals, knownSources, outstandingAttached, reuploadPendingManual, settleAttachments, shownAfterCheck, type PendingManual } from "./pending-manuals";
 
 type Props = {
   notebookId: string;
@@ -40,6 +40,14 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
   const { notices: added, add: addNotice, drop: dropNotice } = useExpiringNotices();
   const [status, setStatus] = useState<"checking" | "idle" | "capped" | "error">("checking");
   const [run, setRun] = useState(0);
+  /** #6525: the last check could not decide some filed file; Check again is offered. */
+  const [unchecked, setUnchecked] = useState(false);
+  /** The rows last shown, so an undecided file keeps its row (shownAfterCheck). */
+  const shown = useRef<PendingManual[]>([]);
+  /** The project now open; an attachment from a retired poll of another project is not recorded here. */
+  const openNotebook = useRef(notebookId);
+  /** #6539 R3 F1: attach POSTs in flight, shared by every poll of this project. */
+  const attaching = useRef(new Set<string>());
   const latest = useRef({ sources, approved, onAttached });
   useEffect(() => { latest.current = { sources, approved, onAttached }; }, [sources, approved, onAttached]);
   /** Documents this panel attached; counted as sources until the host's refresh lists them (#5325). */
@@ -49,7 +57,7 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
   useEffect(() => { attachedDocs.current = outstandingAttached(attachedDocs.current, sources); }, [sources]);
   /** Files sent with Upload again in this project that the server is still reading (#5322). */
   const retried = useRef(new Set<string>());
-  useEffect(() => { retried.current = new Set(); attachedDocs.current = new Set(); }, [notebookId]);
+  useEffect(() => { retried.current = new Set(); attachedDocs.current = new Set(); shown.current = []; openNotebook.current = notebookId; attaching.current = new Set(); }, [notebookId]);
   const names = useRef(new Map<string, string>());
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -57,19 +65,28 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
     let alive = true;
     void (async () => {
       setStatus("checking");
+      setUnchecked(false);
       for (let poll = 1; poll <= POLL_MAX && alive; poll++) {
-        const r = await checkPendingManuals({ notebookId, nodeId, sources: knownSources(latest.current.sources, attachedDocs.current), approved: approvedFiles(latest.current.approved, retried.current) }, deps, () => !alive);
+        // #6539 R2 F1: an attachment is recorded the moment its POST succeeds, so a
+        // Check again that retires this poll can never discard it or post it twice.
+        const onAttach = (fileId: string, docId: string, filename: string) => {
+          if (openNotebook.current !== notebookId) return;
+          settleAttachments({ attached: [fileId], attachedDocIds: [docId] }, attachedDocs.current, retried.current);
+          addNotice(fileId, filename);
+          latest.current.onAttached([fileId]);
+        };
+        const r = await checkPendingManuals({ notebookId, nodeId, sources: knownSources(latest.current.sources, attachedDocs.current), approved: approvedFiles(latest.current.approved, retried.current), onAttach, attaching: attaching.current }, deps, () => !alive);
         if (!alive) return;
         if (!r.ok) { setStatus("error"); return; }
         for (const [id, name] of Object.entries(r.filenames)) names.current.set(id, name);
-        setPending(r.pending);
+        // #6525: a file this check could not decide keeps its row and offers
+        // Check again; the confirmed PDFs are still followed and attached.
+        const rows = shownAfterCheck(shown.current, r);
+        shown.current = rows;
+        setPending(rows);
+        setUnchecked(r.unknown.length > 0);
         setFailed(Object.fromEntries(r.failed.map((f) => [f.fileId, f.message])));
-        if (r.attached.length) {
-          settleAttachments(r, attachedDocs.current, retried.current);
-          for (const id of r.attached) addNotice(id, names.current.get(id) ?? "Document");
-          latest.current.onAttached(r.attached);
-        }
-        if (!r.pending.some((p) => p.state === "reading")) { setStatus("idle"); return; }
+        if (!rows.some((p) => p.state === "reading")) { setStatus("idle"); return; }
         if (poll < POLL_MAX) await deps.sleep(POLL_INTERVAL_MS);
       }
       if (alive) setStatus("capped");
@@ -111,14 +128,17 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
     else setFailed((f) => ({ ...f, [p.fileId]: r.message }));
   }, [notebookId, nodeId, addNotice]);
 
-  if (pending.length === 0 && added.length === 0 && status !== "error") return null;
+  const cantCheck = status === "error" || unchecked;
+  if (pending.length === 0 && added.length === 0 && !cantCheck) return null;
   const again = <button type="button" style={btn} onClick={() => setRun((n) => n + 1)}>Check again</button>;
   return (
     <section aria-label="Project documents not searchable yet" data-testid="pending-manuals" style={box}>
       {added.map((n) => <NoticeLine key={`a${n.id}`} onDismiss={() => dropNotice(n.id)}>{n.text} was added as a source of this project.</NoticeLine>)}
       {pending.map((p) => (
         <p key={p.fileId} style={{ margin: "4px 0" }}>
-          {p.state === "reading"
+          {p.state === "unverified"
+            ? <>{p.filename} is saved here, but this check couldn&apos;t confirm it is a readable PDF.</>
+            : p.state === "reading"
             ? <>{p.filename} is saved here and still being read. It is not searchable yet.{approvedFiles(approved, retried.current).has(p.fileId) ? " It is added as a source when it is ready." : " Once readable, add it as a source here."}</>
             : p.state === "unread"
               ? <>{p.filename} is saved here but wasn&apos;t read, so it is not searchable.{busy === p.fileId
@@ -128,8 +148,8 @@ export function PendingManuals({ notebookId, nodeId, sources, approved, onAttach
           {failed[p.fileId] ? <span role="alert" style={{ display: "block", color: "var(--fl-fault)" }}>{failed[p.fileId]}</span> : null}
         </p>
       ))}
-      {status === "capped" ? <p style={{ margin: "4px 0" }}>Still being read.{again}</p> : null}
-      {status === "error" ? <p role="alert" style={{ margin: "4px 0" }}>Couldn&apos;t check this project&apos;s documents.{again}</p> : null}
+      {status === "capped" ? <p style={{ margin: "4px 0" }}>Still being read.{cantCheck ? null : again}</p> : null}
+      {cantCheck ? <p role="alert" style={{ margin: "4px 0" }}>Couldn&apos;t check this project&apos;s documents.{again}</p> : null}
     </section>
   );
 }
