@@ -673,6 +673,7 @@ async def chat_completions(request: Request, req: ChatCompletionRequest):
                     message=effective_message,
                     photos_b64=photos_b64,
                     platform="openwebui",
+                    tenant_id=TENANT_ID,
                 )
             else:
                 reply = await engine.process(
@@ -680,6 +681,7 @@ async def chat_completions(request: Request, req: ChatCompletionRequest):
                     message=effective_message,
                     photo_b64=photo_b64,
                     platform="openwebui",
+                    tenant_id=TENANT_ID,
                 )
     except Exception as e:
         logger.error("ENGINE_ERROR chat_id=%s: %s", chat_id, e)

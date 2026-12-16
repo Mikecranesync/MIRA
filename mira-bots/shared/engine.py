@@ -3083,10 +3083,14 @@ class Supervisor:
         # guards assume str (guardrails.py). Normalize once at the entry point.
         message = message or ""
 
-        # An authenticated adapter's tenant is authoritative. The chat-id LRU
-        # remains the compatibility fallback for legacy surfaces that cannot
-        # supply one, followed by the Supervisor's configured default.
-        resolved_tenant = tenant_id or resolve_tenant(chat_id) or self.rag.tenant_id
+        # An authenticated adapter's tenant is authoritative — including an
+        # explicit empty string ("") from a public-only surface such as
+        # mira-pipeline with MIRA_TENANT_ID unset (#6579), which must never
+        # fall through to the shared chat_tenant_map table using a
+        # client-supplied chat_id. None keeps the legacy chat_tenant fallback.
+        resolved_tenant = (
+            tenant_id if tenant_id is not None else (resolve_tenant(chat_id) or self.rag.tenant_id)
+        )
 
         # Telemetry trace
         t = tl_trace("supervisor.process", user_id=chat_id)

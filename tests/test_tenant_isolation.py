@@ -429,3 +429,78 @@ def test_atlas_for_tenant_uses_per_tenant_creds():
     assert instance.api_url == "http://atlas:8080", (
         f"Expected per-tenant api_url, got {instance.api_url!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Test 9 (#6579) — Open WebUI / pipeline chat_id cannot hijack a Telegram tenant
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_openwebui_chat_id_cannot_hijack_telegram_tenant_6579(tmp_path):
+    """Issue #6579: passing an explicit tenant_id (configured string OR empty
+    string when MIRA_TENANT_ID is unset) from mira-pipeline pins the tenant and
+    never falls through to another user's Telegram row in chat_tenant_map."""
+    db_path = str(tmp_path / "mira.db")
+    chat_tenant_mod = _fresh_chat_tenant(db_path, tenant_id="")
+
+    # Victim's Telegram numeric chat_id is mapped to their private tenant UUID.
+    chat_tenant_mod.set_mapping("123456789", "victim-private-tenant")
+    chat_tenant_mod._db_lookup.cache_clear()
+
+    rag_tenant_calls: list[tuple[str, str | None]] = []
+
+    async def fake_rag_process(
+        message, state, photo_b64=None, vision_model=None, tenant_id=None, **kwargs
+    ):
+        rag_tenant_calls.append((message, tenant_id))
+        return '{"reply":"diagnosed","next_state":"Q1","options":[],"confidence":"MEDIUM"}'
+
+    with (
+        patch.dict(os.environ, {"MIRA_DB_PATH": db_path, "MIRA_TENANT_ID": ""}, clear=False),
+        patch("shared.engine.resolve_tenant", side_effect=chat_tenant_mod.resolve),
+        patch("shared.workers.rag_worker.RAGWorker._embed_ollama", new=AsyncMock(return_value=None)),
+        patch(
+            "shared.workers.rag_worker.RAGWorker._call_llm",
+            new=AsyncMock(
+                return_value='{"reply":"diagnosed","next_state":"Q1","options":[],"confidence":"MEDIUM"}'
+            ),
+        ),
+    ):
+        from shared.engine import Supervisor
+
+        sup = Supervisor(
+            db_path=str(tmp_path / "sup.db"),
+            openwebui_url="http://mock",
+            api_key="key",
+            collection_id="coll",
+            tenant_id=None,
+        )
+        sup.rag.process = fake_rag_process  # type: ignore[method-assign]
+
+        # Attack 1: pipeline configured with its own tenant, attacker sends victim's Telegram chat_id.
+        await sup.process(
+            "123456789",
+            "VFD fault F002 from configured pipeline",
+            platform="openwebui",
+            tenant_id="pipeline-configured-tenant",
+        )
+
+        # Attack 2: pipeline with MIRA_TENANT_ID unset passes explicit "" (not None);
+        # must still NOT fall through to victim's Telegram mapping.
+        await sup.process(
+            "123456789",
+            "VFD fault F002 from unset pipeline",
+            platform="openwebui",
+            tenant_id="",
+        )
+
+        # Control: legitimate Telegram caller (tenant_id=None) still resolves their mapping.
+        await sup.process("123456789", "VFD fault F002 from telegram", platform="telegram")
+
+    assert len(rag_tenant_calls) == 3
+    assert rag_tenant_calls[0][1] == "pipeline-configured-tenant"
+    assert rag_tenant_calls[1][1] == "", (
+        f"Explicit empty tenant_id must NOT resolve victim Telegram tenant; got {rag_tenant_calls[1][1]!r}"
+    )
+    assert rag_tenant_calls[2][1] == "victim-private-tenant"
