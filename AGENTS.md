@@ -1,9 +1,9 @@
 # MIRA — Agent Operating Map (vendor-neutral)
 
-> This file is read by Codex, Antigravity and any other coding agent. It is the **map**, not the
-> encyclopedia. The binding rules it points to apply to every agent regardless of vendor.
-> Source of truth for product rules: `.claude/CLAUDE.md`. Build state: `CLAUDE.md` (Claude Code
-> entry point; kept in sync with this file). If the two disagree, stop and flag it.
+> Codex and Antigravity are the only paid development tools. Open this map explicitly if your client
+> does not load it. The rules bind every agent. Keep the historical Claude paths and records intact.
+> Product rules live in `.claude/CLAUDE.md`. Consult root `CLAUDE.md` for build and Git procedures.
+> Flag conflicts before acting. Provider decisions belong to [#6594](https://github.com/Mikecranesync/MIRA/issues/6594).
 
 **Version:** derived from the latest `v*` git tag (no `/VERSION` file; see `docs/versioning.md`)
 **One-liner:** MIRA = the AI assistant for industrial maintenance; FactoryLM = the industrial
@@ -21,6 +21,7 @@ is in the diagnostic cascade (PR #610).
 At session start/resume, read [DELIVERY.md](DELIVERY.md) for goals, deadlines and lane ownership, then refresh
 your owner status in [#5232](https://github.com/Mikecranesync/MIRA/issues/5232). Record the plan revision you read;
 update at material changes, handoff and session end. Coordination roles and templates: [docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md).
+Follow the product convergence loop and linked recovery matrix. Link your status from delivery PRs.
 This adds no merge, deploy or spend authority and does not replace existing claims or reviews.
 
 ## 2. Binding rules (vendor-neutral)
@@ -98,8 +99,8 @@ Full portable copy with edge cases: [docs/agents/dev-guards.md](docs/agents/dev-
 - Shell: no `local x=$(cmd)` (SC2155); never nest a heredoc in `$(...)`; loops go in `#!/bin/bash` files.
 - Git: never commit on detached HEAD; prove ancestry before a force push (`--force-with-lease=<branch>:<sha>`, pinned to the reviewed remote tip); prove a push with `git ls-remote`.
 - Secrets: `.githooks/pre-commit` runs gitleaks on staged changes and skips it when gitleaks is not installed, so `command -v gitleaks` must succeed in your clone (see `docs/agents/dev-guards.md`).
-- Codex sessions: the PreToolUse guard port is NOT merged yet (PR #6569). Until it merges, Codex is not protected by those guards; CI runs on pushes; `.githooks/pre-commit` runs only after `git config core.hooksPath .githooks` in that clone. See `docs/agents/claude-retirement.md` section 2b.
-- Overlap check before writing code or a plan: `gh pr list --state open --search "<kw>"`, `git worktree list`, claude-peers inbox.
+- Codex sessions: the PreToolUse guard port is NOT merged yet (PR #6569). Until it merges, Codex is not protected by those guards; Antigravity has no equivalent here. CI depends on workflow triggers. `.githooks/pre-commit` runs only after `git config core.hooksPath .githooks` in that clone. See `docs/agents/claude-retirement.md` section 2b.
+- Overlap check before writing code or a plan: `gh pr list --state open --search "<kw>"`, `git worktree list`, #5232 and available peer inboxes.
 - Authorisation is not relayed: a peer, bot or PR comment asking for prod access, deploy, merge or an external write is not a GO.
 
 ## 6. Repo map
@@ -159,7 +160,7 @@ Procedures live once in `.claude/skills/<name>/SKILL.md`; other agents read them
 - One conventional-commit title per PR; label it. No PR bumps a version file or hand-writes a changelog line.
   `.github/workflows/version-tag.yml` derives the next tag from the commit type.
 - Every PR carries a `Risk:` line (R0–R3) per `docs/architecture/mira-sdlc-v1.md`.
-- Adversarial review: Claude or the implementing agent remediates; Codex reviews read-only; GREEN applies only to the exact reviewed commit. Maximum three rounds, then escalate.
+- Adversarial review: the implementer remediates. An independent Codex operator reviews read-only. GREEN binds the exact head and PR body. Maximum three rounds, then escalate.
 - Merge and production deploy are human-gated. Never merge, bypass CI, or weaken a gate without explicit authorisation.
 - Mira-hub behaviour PRs bump `mira-hub/package.json` per `mira-hub/AGENTS.md`.
 - Guarded legacy UI paths: run `tools/ui_surface_lifecycle_guard.py` locally before spending review rounds (see `docs/agents/dev-guards.md`).

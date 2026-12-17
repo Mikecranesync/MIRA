@@ -77,3 +77,10 @@ def test_hooks_path_prerequisite_is_stated() -> None:
     agents = _agents_text()
     assert "still run" not in agents or "core.hooksPath .githooks" in agents
     assert "git config core.hooksPath .githooks" in agents
+
+
+def test_development_tools_and_separate_decisions() -> None:
+    for text in (_agents_text(), RETIREMENT.read_text(encoding="utf-8")):
+        assert "Codex and Antigravity are the only paid development tools" in text
+        assert "#6594" in text and "#6569" in text
+    assert "#6570" in RETIREMENT.read_text(encoding="utf-8")

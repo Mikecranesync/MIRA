@@ -41,7 +41,7 @@ personal details. Summary pointer: `AGENTS.md` section 5.
 
 ## Secrets
 
-- Secret scanning is enforced by `.githooks/pre-commit` (staged changes) and by CI (`.github/workflows/ci.yml`). Neither one replaces reviewing what you push.
+- Secret scanning depends on installing `.githooks/pre-commit` (staged changes) and applicable CI triggers (`.github/workflows/ci.yml`). Neither one replaces reviewing what you push.
 - `.githooks/pre-commit` skips gitleaks when it is not installed, so `command -v gitleaks` must succeed in your clone.
 - Secrets come from Doppler (`factorylm/dev|stg|prd`). Never write a secret value, a private email, a transcript or a passphrase into this public repo.
 
@@ -58,7 +58,7 @@ Run in the same turn the plan is submitted, not from memory:
 - `gh pr list --state open --search "<keyword>"` and `gh pr view <n> --json headRefOid,updatedAt`
 - `git log origin/main --oneline -50 | grep -i <keyword>`
 - `git worktree list`
-- the peer inbox (claude-peers `check_messages`) at the start and end of every turn, and immediately before any push or launch
+- live claims on #5232 and any configured peer inbox (including claude-peers `check_messages`) at the start and end of every turn, and immediately before any push or launch
 
 If the slice is covered, stop and report the PR number. Do not open a duplicate.
 

@@ -1,9 +1,12 @@
 # Claude Code Retirement: Portability Map (CLAUDE-RETIREMENT-001)
 
-Status: working document. Owner decision 2026-12-11 (PR #6537): Claude Code is cancelled by
-2026-12-15; work moves to Codex and Antigravity. Claim: issue #5232 comment 7676673466.
-
-This file contains **secret names only, never secret values**, and no passphrase. The repo is public.
+Codex and Antigravity are the only paid development tools. The December 11 decision (#6537)
+set December 15 as the retirement target. This handoff does not certify cancellation.
+Preserve the historical files, backups and [original claim](https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-7676673466).
+[Provider policy and Voice](https://github.com/Mikecranesync/MIRA/issues/6594) (#6594) are separate from developer tooling.
+Run portability tests locally until [#6570](https://github.com/Mikecranesync/MIRA/issues/6570) adds docs-only CI.
+Open `AGENTS.md` and the applicable binding files explicitly in either client. Check #5232 for ownership
+and handoffs even if the optional peer broker is offline.
 
 ## 1. Capability map
 
@@ -19,7 +22,7 @@ This file contains **secret names only, never secret values**, and no passphrase
 | `.claude/settings.json` SessionStart and Stop hooks | Not mirrored | Open; `tools/hooks/stop-gate.sh` is the logic to reuse |
 | Auto-memory (`~/.claude/projects/*/memory`) | Memory export in the private factorylm repo | Exported (624 files, gitleaks clean) to `knowledge/agent-memory/claude-export-2026-12-13/` in the private factorylm repo, draft PR Mikecranesync/factorylm#254 (merge is Mike's) |
 | claude-peers MCP | Works with Codex through MCP config (CHARLIE config already wires it) | Portable |
-| Plugins enabled in settings (superpowers, feature-dev, etc.) | No equivalent; skills that matter were copied into `.agents/skills` | Cannot migrate as plugins |
+| Plugins enabled in settings (superpowers, feature-dev, etc.) | No equivalent; use the shared skill symlinks where available | Cannot migrate as plugins |
 | Claude Code `/loop`, `/schedule`, Routines | Cron or launchd jobs calling the agent CLI | Replace with scheduled jobs |
 | Subagent `isolation: worktree` | `git worktree add` in a script with `trap ... EXIT` removal (`.claude/rules/subagent-worktree-isolation.md`) | Portable as procedure |
 
@@ -39,15 +42,15 @@ Verified 2026-12-13 with codex-cli 0.177.4 in a scratch git repo (not MIRA):
 - Payload keys observed on stdin: `session_id`, `turn_id`, `transcript_path`, `cwd`,
   `hook_event_name` (`PreToolUse`), `model`, `permission_mode`, `tool_name` (`Bash`),
   `tool_input` (`{"command": ...}`), `tool_use_id`. The shape matches what the MIRA guards read
-  (`.tool_input.command`), so the guard scripts needed no changes.
+  (`.tool_input.command`), but this canary did not validate the MIRA hook chain.
 - The first canary attempt, without the trust flags, never invoked the hook and the command ran.
   A hook that silently does not run is a fail-open. Verify the hook fires before trusting it.
 
 ## 2b. Codex guard port: status
 
-The Codex PreToolUse guard mirror (`.codex/hooks.json`, `tools/hooks/codex-*.sh`, `tests/test_codex_hooks.py`) was split out of this PR into its own PR: [#6569](https://github.com/Mikecranesync/MIRA/pull/6569). That PR is a draft with open Codex R2 findings (F1, F2, F4, F8, F3, F5) and is not merged.
+The Codex PreToolUse guard mirror (`.codex/hooks.json`, `tools/hooks/codex-*.sh`, `tests/test_codex_hooks.py`) was split out of this PR into its own PR: [#6569](https://github.com/Mikecranesync/MIRA/pull/6569). That PR is unmerged. Check its latest review before relying on any finding closure.
 
-Until #6569 merges, Codex sessions in this repo are **not protected by the PreToolUse guards**. The Claude Code guards cover Claude sessions only. CI coverage follows the triggers in `.github/workflows/ci.yml`; do not cite it as commit-time coverage. `.githooks/pre-commit` runs only in a clone where `git config core.hooksPath .githooks` is set. That setting is per clone and untracked, so a fresh clone must set it first. `.githooks/pre-commit` skips gitleaks when it is not installed, so `command -v gitleaks` must succeed in that clone. Do not rely on Codex to stop a destructive git command or a production action until #6569 merges.
+Until #6569 merges, Codex sessions in this repo are **not protected by the PreToolUse guards**. The Claude Code guards cover Claude sessions only. CI coverage follows the triggers in `.github/workflows/ci.yml`; do not cite it as commit-time coverage. `.githooks/pre-commit` runs only in a clone where `git config core.hooksPath .githooks` is set. That setting is per clone and untracked, so a fresh clone must set it first. `.githooks/pre-commit` skips gitleaks when it is not installed, so `command -v gitleaks` must succeed in that clone. Review the hooks before enabling them. Verify `git config --get core.hooksPath`, `test -x .githooks/pre-commit` and `gitleaks version`. Confirm a staged synthetic finding blocks in a disposable clone. Neither client grants production or destructive-action authority.
 
 The residual-risk notes from the R1 review (trust per declaration, advisory `apply_patch` warnings, the early secret scan not being the authority, and the single block-case test) move with the port to #6569 and must be re-read there.
 
@@ -77,9 +80,9 @@ print-photo vision only.
 
 ## 5. Manual actions for Mike
 
-1. After #6569 merges: trust the project hooks once in the Codex TUI (`/hooks`) on each machine that runs Codex in this repo, and again after any change to `.codex/hooks.json` or `tools/hooks/`. Until then there are no project hooks to trust.
+1. After #6569 merges, follow its per-clone Git hook installation and test instructions, then trust the project hooks once in the Codex TUI (`/hooks`) on each machine that runs Codex in this repo, and again after any change to `.codex/hooks.json` or `tools/hooks/`. Until then there are no project hooks to trust.
 2. Decide the PostToolUse ruff and review hook mapping for Codex edit tools.
-3. Re-point or retire `com.mira.eval-fixer` and the `paperclip/` CLI dependency before 2026-12-15.
+3. Re-point or retire `com.mira.eval-fixer` and the `paperclip/` CLI dependency if still active (original deadline 2026-12-15).
 4. Hold the backup passphrase; verify the archive restores before deleting anything.
 5. Keep `ANTHROPIC_API_KEY`: production PrintSynth (telegram/slack bots) and the ME2.0 brief analyzer still bill against it. `CLAUDE_CODE_OAUTH_TOKEN` can be revoked once `com.mira.eval-fixer` is retired.
 6. Review and merge the memory export draft PR Mikecranesync/factorylm#254.
