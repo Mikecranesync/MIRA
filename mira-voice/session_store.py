@@ -1,20 +1,58 @@
-"""Persistent SQLite WAL session and structured Maintenance Work Packet store for MIRA Voice."""
+"""Persistent SQLite WAL session and structured Maintenance Work Packet store for MIRA Voice (v3.0).
+
+Implements:
+- Secret-keyed HMAC-SHA256 caller phone hashing (no raw PII stored; no static salt).
+- 6-digit CSPRNG session recovery code with salted HMAC hash, 24h TTL, and <=3 attempt lockout.
+- Full v3.0 WorkPacket schema with asset_epoch, code_epoch, unresolved_hazards, measurements,
+  working_hypotheses, retired_assets, and dual Technician / Management views from one record.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import os
+import secrets
 import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+_DEFAULT_DEV_SECRET = "dev-ephemeral-mira-voice-hmac-key"
+_RECOVERY_TTL_SECONDS = 24 * 3600
+_MAX_RECOVERY_ATTEMPTS = 3
+
+
+def _hmac_secret() -> bytes:
+    raw = (
+        os.getenv("MIRA_VOICE_HMAC_SECRET")
+        or os.getenv("MIRA_VOICE_WS_SECRET")
+        or _DEFAULT_DEV_SECRET
+    )
+    return raw.encode("utf-8")
+
 
 def hash_caller_phone(phone: str) -> str:
-    """Hash caller phone number so raw PII is never stored in work-packet logs."""
+    """Secret-keyed HMAC-SHA256 hash of caller phone number (no raw PII stored)."""
     raw = (phone or "anonymous").strip()
-    return hashlib.sha256(f"mira-voice:{raw}".encode("utf-8")).hexdigest()[:16]
+    return hmac.new(_hmac_secret(), f"caller:{raw}".encode("utf-8"), hashlib.sha256).hexdigest()[
+        :24
+    ]
+
+
+def generate_recovery_code() -> str:
+    """Generate a cryptographically random 6-digit recovery code."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def hash_recovery_code(code: str, salt: str) -> str:
+    """Salted HMAC-SHA256 hash for 6-digit recovery code verification."""
+    clean = "".join(ch for ch in str(code or "") if ch.isdigit())
+    return hmac.new(
+        _hmac_secret(), f"recovery:{salt}:{clean}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 @dataclass
@@ -29,6 +67,7 @@ class VoiceTurnRecord:
     safety_ms: float
     estimated_cost_usd: float
     interrupted: bool = False
+    playback_status: str = "assumed_played_uninterrupted"
     citations: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -36,43 +75,170 @@ class VoiceTurnRecord:
 class WorkPacket:
     call_sid: str
     caller_hash: str
+    tenant_id: str = "default"
+    asset_instance_id: int = 0
+    asset_epoch: int = 0
+    code_epoch: int = 0
     manufacturer: str = ""
     model: str = ""
+    unit_label: str = ""
     model_confirmed: bool = False
+    code_confirmed: bool = False
+    ai_disclosure_confirmed: bool = False
     observed_symptoms: list[str] = field(default_factory=list)
+    incident_symptoms: list[str] = field(default_factory=list)
+    asset_observations: list[str] = field(default_factory=list)
+    measurements: list[str] = field(default_factory=list)
     fault_codes: list[str] = field(default_factory=list)
     confirmed_facts: list[str] = field(default_factory=list)
     inferred_causes: list[str] = field(default_factory=list)
     recommended_actions: list[str] = field(default_factory=list)
     safety_events: list[dict[str, Any]] = field(default_factory=list)
+    unresolved_hazards: list[dict[str, Any]] = field(default_factory=list)
+    retired_assets: list[dict[str, Any]] = field(default_factory=list)
+    retired_note: str = ""
     citations: list[dict[str, Any]] = field(default_factory=list)
+    technician_note: str = ""
     sms_consent: bool = False
+    email_consent: bool = False
+    delivery_status: str = "not_sent"
+    caller_unverified_clearance: bool = False
     escalated: bool = False
     escalation_reason: str = ""
+    conversation_state: str = "GREET_DISCLOSE"
     turn_count: int = 0
     total_estimated_cost_usd: float = 0.0
     mean_ttft_ms: float = 0.0
     updated_at: float = field(default_factory=time.time)
 
+    def build_dual_views(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Render Technician and Management views from this single job record."""
+        if self.model:
+            conf_label = (
+                "Confirmed"
+                if (self.model_confirmed and (not self.fault_codes or self.code_confirmed))
+                else "Unconfirmed"
+            )
+            unit_txt = f" [{self.unit_label}]" if self.unit_label else ""
+            code_txt = f" · Active code: {self.fault_codes[-1]}" if self.fault_codes else ""
+            equip_line = (
+                f"{self.manufacturer} {self.model}{unit_txt} ({conf_label}){code_txt}".strip()
+            )
+        else:
+            equip_line = "No active drive confirmed yet"
+
+        finding_line = (
+            self.confirmed_facts[-1]
+            if self.confirmed_facts
+            else "No verified OEM manual finding yet."
+        )
+        uncertain_line = (
+            self.escalation_reason
+            if self.escalated
+            else (
+                "Awaiting explicit drive and fault-code confirmation."
+                if not (self.model_confirmed and (not self.fault_codes or self.code_confirmed))
+                else "Root physical cause on site still requires technician verification."
+            )
+        )
+        next_line = (
+            self.recommended_actions[-1]
+            if self.recommended_actions
+            else "Confirm drive model and fault code from nameplate."
+        )
+        if self.retired_note:
+            next_line += f" ({self.retired_note})"
+        if self.technician_note:
+            next_line += f" · Tech note: {self.technician_note}"
+
+        impact_items = self.incident_symptoms or self.observed_symptoms
+        impact_line = (
+            "; ".join(impact_items) if impact_items else "No operational impact reported yet."
+        )
+        blocker_line = (
+            self.escalation_reason
+            if self.escalated
+            else (
+                "Drive or fault-code identity unconfirmed."
+                if not (self.model_confirmed and (not self.fault_codes or self.code_confirmed))
+                else "Awaiting on-site physical inspection after OEM fault check."
+            )
+        )
+        decision_line = (
+            "Site safety / controls escalation required before work resumes."
+            if self.escalated
+            else (
+                "Provide verified manual or nameplate confirmation if missing."
+                if not self.citations
+                else "No management decision requested yet."
+            )
+        )
+        followup_line = (
+            f"Delivery status: {self.delivery_status}"
+            if self.delivery_status != "not_sent"
+            else (
+                "Consent recorded by technician — awaiting verified delivery webhook."
+                if (self.sms_consent or self.email_consent)
+                else "Draft saved — not externally shared."
+            )
+        )
+
+        technician_view = {
+            "equipment_line": equip_line,
+            "supported_finding": finding_line,
+            "measurements": list(self.measurements),
+            "working_hypotheses": list(self.inferred_causes),
+            "remaining_uncertainty": uncertain_line,
+            "next_support_request": next_line,
+        }
+        # Management view strictly excludes voice/personality preferences, employee scoring,
+        # invented downtime, and supervisory hazard approval.
+        management_view = {
+            "operational_impact": impact_line,
+            "verified_facts": finding_line,
+            "active_blocker": blocker_line,
+            "requested_decision": decision_line,
+            "followup_status": followup_line,
+        }
+        return technician_view, management_view
+
     def to_dict(self) -> dict[str, Any]:
+        tech_view, mgmt_view = self.build_dual_views()
         return {
             "call_sid": self.call_sid,
             "caller_hash": self.caller_hash,
+            "tenant_id": self.tenant_id,
+            "conversation_state": self.conversation_state,
+            "ai_disclosure_confirmed": self.ai_disclosure_confirmed,
             "equipment": {
+                "asset_instance_id": self.asset_instance_id,
+                "asset_epoch": self.asset_epoch,
+                "code_epoch": self.code_epoch,
                 "manufacturer": self.manufacturer,
                 "model": self.model,
+                "unit_label": self.unit_label,
                 "confirmed": self.model_confirmed,
+                "code_confirmed": self.code_confirmed,
             },
             "observed_symptoms": self.observed_symptoms,
+            "incident_symptoms": self.incident_symptoms,
+            "measurements": self.measurements,
             "fault_codes": self.fault_codes,
             "confirmed_facts": self.confirmed_facts,
             "inferred_causes": self.inferred_causes,
             "recommended_actions": self.recommended_actions,
             "safety_events": self.safety_events,
+            "unresolved_hazards": self.unresolved_hazards,
+            "retired_note": self.retired_note,
             "citations": self.citations,
             "sms_consent": self.sms_consent,
+            "email_consent": self.email_consent,
+            "delivery_status": self.delivery_status,
+            "caller_unverified_clearance": self.caller_unverified_clearance,
             "escalated": self.escalated,
             "escalation_reason": self.escalation_reason,
+            "technician_view": tech_view,
+            "management_view": mgmt_view,
             "telemetry": {
                 "turn_count": self.turn_count,
                 "mean_ttft_ms": round(self.mean_ttft_ms, 2),
@@ -83,7 +249,7 @@ class WorkPacket:
 
 
 class VoiceSessionStore:
-    """SQLite WAL store for active call sessions, work packets, and session recovery."""
+    """SQLite WAL store for active call sessions, work packets, and authenticated recovery."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
@@ -124,6 +290,26 @@ class VoiceSessionStore:
                 )
                 """
             )
+            con.execute(
+                """
+                CREATE TABLE IF NOT EXISTS recovery_codes (
+                    call_sid TEXT PRIMARY KEY,
+                    salt TEXT NOT NULL,
+                    code_hash TEXT NOT NULL,
+                    lookup_tag TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    locked INTEGER NOT NULL DEFAULT 0,
+                    expires_at REAL NOT NULL,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+            con.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_recovery_lookup
+                ON recovery_codes(lookup_tag)
+                """
+            )
             con.commit()
 
     def save_packet(self, packet: WorkPacket) -> None:
@@ -146,6 +332,108 @@ class VoiceSessionStore:
             )
             con.commit()
 
+    def issue_recovery_code(self, call_sid: str, ttl_seconds: int = _RECOVERY_TTL_SECONDS) -> str:
+        """Issue and store a salted HMAC-hashed 6-digit recovery code for a session."""
+        code = generate_recovery_code()
+        salt = secrets.token_hex(12)
+        code_hash = hash_recovery_code(code, salt)
+        # Non-reversible lookup tag for cross-number O(1) lookup, verified by salted code_hash
+        lookup_tag = hmac.new(
+            _hmac_secret(), f"tag:{code}".encode("utf-8"), hashlib.sha256
+        ).hexdigest()[:24]
+        now = time.time()
+        with self._connect() as con:
+            con.execute(
+                """
+                INSERT INTO recovery_codes (call_sid, salt, code_hash, lookup_tag, attempts, locked, expires_at, created_at)
+                VALUES (?, ?, ?, ?, 0, 0, ?, ?)
+                ON CONFLICT(call_sid) DO UPDATE SET
+                    salt = excluded.salt,
+                    code_hash = excluded.code_hash,
+                    lookup_tag = excluded.lookup_tag,
+                    attempts = 0,
+                    locked = 0,
+                    expires_at = excluded.expires_at,
+                    created_at = excluded.created_at
+                """,
+                (call_sid, salt, code_hash, lookup_tag, now + ttl_seconds, now),
+            )
+            con.commit()
+        return code
+
+    def invalidate_recovery_code(self, call_sid: str) -> None:
+        with self._connect() as con:
+            con.execute("UPDATE recovery_codes SET locked = 1 WHERE call_sid = ?", (call_sid,))
+            con.commit()
+
+    def recover_by_code(
+        self, code: str, call_sid_hint: str | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Authenticate and recover a WorkPacket using the 6-digit code (cross-number safe).
+
+        Returns (packet_dict_or_none, status_reason):
+          - ("ok") on valid non-expired, non-locked match
+          - ("locked") if >=3 failed attempts locked the session
+          - ("expired") if past 24h TTL
+          - ("invalid") otherwise (never releases data on Caller ID alone)
+        """
+        clean = "".join(ch for ch in str(code or "") if ch.isdigit())
+        if len(clean) != 6:
+            if call_sid_hint:
+                self._record_failed_attempt(call_sid_hint)
+            return None, "invalid"
+
+        lookup_tag = hmac.new(
+            _hmac_secret(), f"tag:{clean}".encode("utf-8"), hashlib.sha256
+        ).hexdigest()[:24]
+        now = time.time()
+        with self._connect() as con:
+            row = con.execute(
+                """
+                SELECT call_sid, salt, code_hash, attempts, locked, expires_at
+                FROM recovery_codes
+                WHERE lookup_tag = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (lookup_tag,),
+            ).fetchone()
+
+        if not row:
+            if call_sid_hint:
+                locked = self._record_failed_attempt(call_sid_hint)
+                return None, ("locked" if locked else "invalid")
+            return None, "invalid"
+
+        call_sid, salt, expected_hash, attempts, locked, expires_at = row
+        if locked or attempts >= _MAX_RECOVERY_ATTEMPTS:
+            return None, "locked"
+        if now > expires_at:
+            return None, "expired"
+        candidate_hash = hash_recovery_code(clean, salt)
+        if not hmac.compare_digest(candidate_hash, expected_hash):
+            is_locked = self._record_failed_attempt(call_sid)
+            return None, ("locked" if is_locked else "invalid")
+
+        return self.get_packet(call_sid), "ok"
+
+    def _record_failed_attempt(self, call_sid: str) -> bool:
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT attempts FROM recovery_codes WHERE call_sid = ?",
+                (call_sid,),
+            ).fetchone()
+            if not row:
+                return False
+            new_attempts = int(row[0]) + 1
+            is_locked = 1 if new_attempts >= _MAX_RECOVERY_ATTEMPTS else 0
+            con.execute(
+                "UPDATE recovery_codes SET attempts = ?, locked = ? WHERE call_sid = ?",
+                (new_attempts, is_locked, call_sid),
+            )
+            con.commit()
+            return bool(is_locked)
+
     def append_turn(self, call_sid: str, turn: VoiceTurnRecord) -> None:
         with self._connect() as con:
             con.execute(
@@ -162,17 +450,27 @@ class VoiceSessionStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def recover_latest_for_caller(self, caller_phone: str) -> dict[str, Any] | None:
-        """Recover the most recent authorized session for a returning caller phone hash."""
+    def get_latest_call_sid_for_caller(self, caller_phone: str) -> str | None:
+        """Lookup hint only — NEVER releases WorkPacket contents without 6-digit code auth."""
         caller_hash = hash_caller_phone(caller_phone)
         with self._connect() as con:
             row = con.execute(
                 """
-                SELECT packet_json FROM voice_sessions
+                SELECT call_sid FROM voice_sessions
                 WHERE caller_hash = ?
                 ORDER BY updated_at DESC
                 LIMIT 1
                 """,
                 (caller_hash,),
             ).fetchone()
-        return json.loads(row[0]) if row else None
+        return str(row[0]) if row else None
+
+    def recover_latest_for_caller(
+        self, caller_phone: str, recovery_code: str | None = None
+    ) -> dict[str, Any] | None:
+        """Authenticated recovery: requires a valid 6-digit recovery code (never Caller ID alone)."""
+        if not recovery_code:
+            return None
+        hint = self.get_latest_call_sid_for_caller(caller_phone)
+        pkt, status = self.recover_by_code(recovery_code, call_sid_hint=hint)
+        return pkt if status == "ok" else None

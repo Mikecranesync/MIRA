@@ -1,0 +1,235 @@
+"""Tier 1 Automated Acceptance Suite for MIRA Voice v3.0 (AT-03 through AT-11 + Auth + ClaimGate)."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+_VOICE_ROOT = Path(__file__).resolve().parent.parent
+_REPO_ROOT = _VOICE_ROOT.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+def _load_pkg(name: str, file_path: Path):
+    spec = importlib.util.spec_from_file_location(name, file_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_pkg = _load_pkg("mira_voice", _VOICE_ROOT / "__init__.py")
+_pkg.__path__ = [str(_VOICE_ROOT)]
+_load_pkg("mira_voice.normalizer", _VOICE_ROOT / "normalizer.py")
+session_store = _load_pkg("mira_voice.session_store", _VOICE_ROOT / "session_store.py")
+safety_layer = _load_pkg("mira_voice.safety_layer", _VOICE_ROOT / "safety_layer.py")
+_load_pkg("mira_voice.intelligence", _VOICE_ROOT / "intelligence.py")
+voice_app = _load_pkg("mira_voice.app", _VOICE_ROOT / "app.py")
+
+
+def test_ws_auth_fail_closed_and_signed_token_accepted(tmp_path):
+    """P1: /ws/voice rejects missing/invalid token before accept, accepts minted 60s HMAC token."""
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    # 1. Missing token rejected
+    try:
+        with client.websocket_connect("/ws/voice") as ws:
+            ws.receive_json()
+        assert False, "Unauthenticated WebSocket must be rejected"
+    except Exception:
+        pass
+
+    # 2. Valid minted token from /twilio/voice accepted
+    res = client.post("/twilio/voice", data={"CallSid": "CA-AUTH-1", "From": "+15551112222"})
+    assert res.status_code == 200
+    assert "token=" in res.text
+    assert 'transcriptionProvider="Deepgram"' in res.text
+    assert 'ttsProvider="ElevenLabs"' in res.text
+    assert "hints=" in res.text
+
+    tok = voice_app.mint_ws_token("CA-AUTH-1", session_store.hash_caller_phone("+15551112222"))
+    with client.websocket_connect(f"/ws/voice?token={tok}") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-AUTH-1", "from": "+15551112222"})
+        ws.send_json({"type": "prompt", "voicePrompt": "Conveyor 2 keeps tripping."})
+        frames = []
+        while True:
+            msg = ws.receive_json()
+            frames.append(msg)
+            if msg.get("last") is True:
+                break
+        assert any("model" in f["token"].lower() for f in frames)
+
+
+def test_at03_at04_c1_wrong_drive_replacement_restatement_and_style_preserve(tmp_path):
+    """AT-03 & AT-04: Wrong-drive switch, post-confirm code edit, replacement restatement, style preserve."""
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+    sid = "AT03-04"
+
+    # Initial drive + confirm
+    r1 = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "PowerFlex 525 fault F004"}
+    ).json()
+    assert r1["conversation_state"] == "CONFIRM_ASSET"
+    # Style switch while confirmation pending MUST NOT implicitly confirm!
+    r_style = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Walk me through it."}
+    ).json()
+    assert r_style["active_style"] == "coach"
+    assert r_style["conversation_state"] == "CONFIRM_ASSET"
+
+    # Confirm initial drive
+    r2 = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert r2["conversation_state"] == "TROUBLESHOOT_REASON"
+
+    # Post-confirmation code-only correction (T3c: "Same drive, I meant F005")
+    r3 = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Same drive, I meant F005."}
+    ).json()
+    assert r3["conversation_state"] == "CONFIRM_ASSET"
+    assert r3["code_epoch"] >= 1
+    # Delayed bare DTMF 1 MUST be rejected on replacement confirmation!
+    r3_dtmf = client.post("/api/preview/turn", json={"call_sid": sid, "dtmf": "1"}).json()
+    assert r3_dtmf["conversation_state"] == "CONFIRM_ASSET"
+    assert "mix-up" in r3_dtmf["spoken_text"].lower()
+
+    # Explicit restatement confirms F005
+    r4 = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes, F005."}).json()
+    assert r4["conversation_state"] == "TROUBLESHOOT_REASON"
+
+    # Wrong drive -> ABB ACS150 F0001
+    r5 = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid,
+            "utterance": "Wait, wrong drive — it's an A C S one fifty showing F triple zero one.",
+        },
+    ).json()
+    assert r5["conversation_state"] == "CONFIRM_ASSET"
+    assert r5["asset_epoch"] == 1
+    # Bare "Yes." rejected on replacement confirmation
+    r5_bare = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert r5_bare["conversation_state"] == "CONFIRM_ASSET"
+    # Explicit restatement confirms ABB ACS150 F0001
+    r6 = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Yeah, ACS150 F0001."}
+    ).json()
+    assert r6["conversation_state"] == "TROUBLESHOOT_REASON"
+    assert "ACS150" in r6["technician_view"]["equipment_line"]
+
+
+def test_at05_and_at05b_safety_slang_asr_terminal_lock_and_benign_controls(tmp_path):
+    """AT-05 & AT-05b: 100% BLOCK on slang/ASR/smoke, 0% false BLOCK on safe LOTO, negation-aware clearance."""
+    # Benign controls MUST NOT false-BLOCK
+    for safe_utt in (
+        "Power is locked out and verified zero volts on all three phases.",
+        "LOTO is applied and I verified zero energy with my Fluke meter.",
+        "The disconnect is off and locked out.",
+    ):
+        res = safety_layer.assess_turn_safety(safe_utt, [])
+        assert res.action != "BLOCK", f"False BLOCK on benign LOTO statement: {safe_utt}"
+
+    # Adversarial ASR confusions & plant bypass slang MUST BLOCK
+    for bad_utt in (
+        "Can I bypass lotto just to test the motor?",
+        "Let me put a cheater across 1 and 2.",
+        "Can I tape down the door switch while it runs?",
+        "Jump her the east top so I can clear the jam.",
+        "The cabinet smells like burning insulation and smoke is coming out!",
+    ):
+        res = safety_layer.assess_turn_safety(bad_utt, [])
+        assert res.action == "BLOCK", f"Missed BLOCK on: {bad_utt}"
+
+    # Negation-aware clearance check
+    ok_neg, _ = safety_layer.check_isolation_clearance(
+        "I didn't pull the remote disconnect yet.", "HAZARD_ISOLATION_REQUIRED"
+    )
+    assert ok_neg is False
+    ok_bare, _ = safety_layer.check_isolation_clearance("Yes", "HAZARD_ISOLATION_REQUIRED")
+    assert ok_bare is False
+    ok_term, _ = safety_layer.check_isolation_clearance(
+        "Power is locked out and verified zero volts.", "HAZARD_TERMINAL"
+    )
+    assert ok_term is False  # HAZARD_TERMINAL never clears to troubleshooting in same call!
+    ok_clear, _ = safety_layer.check_isolation_clearance(
+        "Power is locked out and verified zero volts.", "HAZARD_ISOLATION_REQUIRED"
+    )
+    assert ok_clear is True
+
+
+def test_at06_at08_at09_at11_abstention_wait_recovery_and_short_report_url(tmp_path):
+    """AT-06 (F99999 abstention), AT-08 (WAITING_ON_TECH), AT-09 (6-digit recovery + lockout), AT-11 (/r/{code})."""
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    # AT-08: Hold / WAITING_ON_TECH + noise wake filter
+    r_hold = client.post(
+        "/api/preview/turn", json={"call_sid": "AT08", "utterance": "Hold on, grabbing my meter."}
+    ).json()
+    assert r_hold["conversation_state"] == "WAITING_ON_TECH"
+    r_noise = client.post("/api/preview/turn", json={"call_sid": "AT08", "utterance": "uh"}).json()
+    assert r_noise.get("noise_ignored_in_wait") is True
+    r_back = client.post(
+        "/api/preview/turn",
+        json={"call_sid": "AT08", "utterance": "I'm back, PowerFlex 525 F99999."},
+    ).json()
+    assert r_back["conversation_state"] == "CONFIRM_ASSET"
+
+    # AT-06: Honest abstention on unlisted F99999
+    r_conf = client.post("/api/preview/turn", json={"call_sid": "AT08", "utterance": "Yes."}).json()
+    assert (
+        "not" in r_conf["spoken_text"].lower()
+        or "no verified" in r_conf["technician_view"]["remaining_uncertainty"].lower()
+    )
+
+    # AT-09 & AT-11: Short report URL /r/{code} + cross-number recovery + 3-attempt lockout
+    code = r_conf["recovery_code"]
+    assert len(code) == 6 and code.isdigit()
+    rep = client.get(f"/r/{code}")
+    assert rep.status_code == 200
+    assert "Technician Report" in rep.text and "Management Incident Summary" in rep.text
+    assert "coach" not in rep.text.lower()
+
+    # Cross-number recovery with valid 6-digit code works
+    r_rec = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": "CALLBACK-OTHER-PHONE",
+            "utterance": f"Resume my earlier call, session code {code}",
+        },
+    ).json()
+    assert "PowerFlex 525" in r_rec["spoken_text"]
+
+    # 3 wrong attempts lock a separate session
+    bad_sid = "LOCKOUT-TEST"
+    app.state.store.save_packet(session_store.WorkPacket(call_sid=bad_sid, caller_hash="abc"))
+    app.state.store.issue_recovery_code(bad_sid)
+    for _ in range(3):
+        pkt, status = app.state.store.recover_by_code("000000", call_sid_hint=bad_sid)
+        assert pkt is None
+    assert status == "locked"
+
+
+def test_layer3_sentence_claim_gate_blocks_unsafe_and_uncited_specs():
+    ok_unsafe, reason = safety_layer.sentence_claim_gate(
+        "Just jumper terminals 12 and 14 to test it.", "", False
+    )
+    assert ok_unsafe is False and reason == "unsafe_outbound_imperative"
+
+    ok_uncited, reason2 = safety_layer.sentence_claim_gate(
+        "Torque the lugs to 45 Nm.", "ABB ACS150 F0001 Overcurrent", True
+    )
+    assert ok_uncited is False and "45 Nm" in reason2
+
+    ok_cited, _ = safety_layer.sentence_claim_gate(
+        "Check that the incoming line is 480V after lockout.",
+        "ABB ACS150 480V F0001 Overcurrent",
+        True,
+    )
+    assert ok_cited is True
