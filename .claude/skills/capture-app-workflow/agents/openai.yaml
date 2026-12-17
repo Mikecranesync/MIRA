@@ -1,0 +1,6 @@
+interface:
+  display_name: "Capture App Workflow"
+  short_description: "Record verified browser and MCP setup steps for reuse"
+  default_prompt: "Use $capture-app-workflow to document a verified app setup and prepare a safe replay checklist."
+policy:
+  allow_implicit_invocation: true
