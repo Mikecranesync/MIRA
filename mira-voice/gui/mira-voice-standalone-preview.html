@@ -1,0 +1,1055 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>MIRA Voice — Interactive Prototype (Draft 4)</title>
+  <style>
+/* FactoryLM design tokens — the single source of truth for the FactoryLM/MIRA look.
+ *
+ * CANONICAL FILE. Plain-HTML tools <link> a COPY of this in their gui/ dir (so it bundles offline);
+ * React/Tailwind apps (mira-hub, mira-web) map these same values into their theme. Keep copies in
+ * sync with this file. Spec + usage: docs/design/factorylm-style.md.
+ *
+ * Doctrine: muted-gray normal state; strong color reserved for state/abnormal
+ * (green=ok/running, amber=warning, red=fault/stop) per .claude/rules/ui-style.md and the
+ * industrial-hmi-scada-design rule. Do NOT introduce new ad-hoc colors — extend tokens here.
+ */
+:root {
+  /* surfaces */
+  --fl-bg: #f3f4f6;          /* app background */
+  --fl-surface: #ffffff;     /* cards, panels, rows */
+  --fl-header: #111827;      /* top bar / dark chrome */
+  --fl-header-ink: #ffffff;
+  --fl-header-muted: #9ca3af;
+
+  /* text */
+  --fl-ink: #1f2937;         /* primary text */
+  --fl-muted: #6b7280;       /* secondary text */
+  --fl-faint: #9ca3af;       /* disabled / placeholder */
+
+  /* lines */
+  --fl-line: #e5e7eb;
+  --fl-line-strong: #d1d5db;
+
+  /* brand accent (actions, selection) */
+  --fl-accent: #4f46e5;      /* indigo 600 */
+  --fl-accent-hover: #4338ca;
+  --fl-accent-tint: #eef2ff; /* selected row / chip bg */
+  --fl-accent-ink: #3730a3;
+
+  /* STATE colors — reserved for status/abnormal, never decoration */
+  --fl-ok: #16a34a;          /* running / healthy / accepted */
+  --fl-ok-bg: #f0fdf4;
+  --fl-ok-ink: #15803d;      /* readable ok TEXT on light surfaces (green-700, ~5:1 on white) */
+  --fl-warn: #d97706;        /* warning / medium confidence */
+  --fl-warn-bg: #fffbeb;
+  --fl-fault: #dc2626;       /* fault / stop / rejected */
+  --fl-fault-bg: #fef2f2;
+  --fl-off: #9ca3af;         /* off / unknown / low confidence */
+  --fl-scrim: rgba(17, 24, 39, 0.72); /* overlay scrim on live media (header at 72%) */
+  --fl-modal-scrim: rgba(17, 24, 39, 0.45); /* modal layers over the workspace (drawer, sheet, viewer): quiets, never erases */
+
+  /* type */
+  --fl-font: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --fl-mono: Consolas, "SF Mono", ui-monospace, monospace;
+  --fl-fs: 14px;            /* base size */
+  --fl-fs-sm: 12px;
+  --fl-fs-xs: 11px;
+
+  /* shape + spacing */
+  --fl-radius: 8px;
+  --fl-radius-sm: 6px;
+  --fl-radius-card: 16px;
+  --fl-radius-pill: 999px;
+  --fl-gap: 8px;
+  --fl-pad: 12px;
+  --fl-space-1: 4px;
+  --fl-space-2: 8px;
+  --fl-space-3: 12px;
+  --fl-space-4: 16px;
+  --fl-space-6: 24px;
+  --fl-space-8: 32px;
+  --fl-fs-body: 15px;
+  --fl-fs-title: 17px;
+  --fl-shadow: 0 1px 2px rgba(0,0,0,.06);
+  --fl-shadow-pop: 0 4px 14px rgba(0,0,0,.25);
+
+  /* ── DARK DATASHEET THEME — public marketing/datasheet surfaces ─────────
+   * The ONE sanctioned dark look (Drive Commander family pages, PrintSense
+   * landing, future public technical pages). Same doctrine as the light
+   * workspace: muted-gray normal, ONE accent for actions/selection, strong
+   * color reserved for state. Never mix these with the light workspace
+   * tokens on the same surface. Added 2026-07-17 (de-slop pass). */
+
+  /* dark surfaces */
+  --fl-dark-bg: #0d0e11;
+  --fl-dark-bg-glass: rgba(13,14,17,.88); /* sticky-nav backdrop */
+  --fl-dark-surface: #13141a;
+  --fl-dark-surface-hi: #181a22;
+  --fl-dark-line: rgba(255,255,255,.07);
+  --fl-dark-line-hi: rgba(255,255,255,.12);
+
+  /* dark text */
+  --fl-dark-ink: #e8eaf0;
+  --fl-dark-muted: rgba(255,255,255,.62);
+  --fl-dark-faint: rgba(255,255,255,.40);
+
+  /* dark accent — brand orange (actions/selection ONLY, never status).
+   * Matches mira-web --fl-orange-500 so marketing and workspace share one
+   * brand accent; also frees amber for its state job (warning). */
+  --fl-dark-accent: #E67139;
+  --fl-dark-accent-hover: #f08a55;
+  --fl-dark-accent-tint: rgba(230,113,57,.10);
+  --fl-dark-accent-line: rgba(230,113,57,.38);
+
+  /* dark STATE colors — status/abnormal only, never decoration */
+  --fl-dark-ok: #2fbf71;          /* grounded / cited / pass / paid */
+  --fl-dark-ok-tint: rgba(47,191,113,.07);
+  --fl-dark-ok-line: rgba(47,191,113,.35);
+  --fl-dark-warn: #f0a000;        /* held / caution */
+  --fl-dark-warn-tint: rgba(240,160,0,.08);
+  --fl-dark-warn-line: rgba(240,160,0,.35);
+  --fl-dark-fault: #ff5d5d;       /* stop / escalate / fault */
+  --fl-dark-fault-tint: rgba(255,93,93,.08);
+  --fl-dark-fault-line: rgba(255,93,93,.35);
+  --fl-dark-scrim: rgba(0, 0, 0, 0.55); /* modal scrim on dark: a dark neutral overlay so the active layer stays the brightest surface */
+  /* dark WORKSPACE accent — indigo, the same hue as light. The datasheet orange above
+   * is the public-site brand accent; a technician's dark workspace keeps action/selection
+   * colour consistent across themes (Codex look-vs-plan, 2026-09-07). */
+  --fl-dark-workspace-accent: #8b8cf6;
+  --fl-dark-workspace-accent-hover: #a5a6f8;
+  --fl-dark-workspace-accent-tint: rgba(139,140,246,.12);
+  --fl-dark-workspace-accent-line: rgba(139,140,246,.42);
+
+  /* dark type (marketing stacks) */
+  --fl-dark-font: 'Inter', 'Helvetica Neue', -apple-system, sans-serif;
+  --fl-dark-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+}
+
+  </style>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--fl-font);
+      font-size: var(--fl-fs);
+      color: var(--fl-ink);
+      background: var(--fl-bg);
+      line-height: 1.45;
+    }
+    header {
+      background: var(--fl-header);
+      color: var(--fl-header-ink);
+      padding: var(--fl-space-3) var(--fl-space-4);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fl-space-2);
+      border-bottom: 1px solid var(--fl-line-strong);
+    }
+    .brand { display: flex; align-items: center; gap: var(--fl-space-2); }
+    .brand h1 { margin: 0; font-size: var(--fl-fs-title); font-weight: 600; }
+    .brand-sub { font-size: var(--fl-fs-xs); color: var(--fl-header-muted); }
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fl-space-2);
+      align-items: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 10px;
+      border-radius: var(--fl-radius-pill);
+      font-size: var(--fl-fs-xs);
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+    .pill-ok { background: var(--fl-ok-bg); color: var(--fl-ok-ink); border-color: var(--fl-ok); }
+    .pill-warn { background: var(--fl-warn-bg); color: var(--fl-warn); border-color: var(--fl-warn); }
+    .pill-fault { background: var(--fl-fault-bg); color: var(--fl-fault); border-color: var(--fl-fault); }
+    .pill-accent { background: var(--fl-accent-tint); color: var(--fl-accent-ink); border-color: var(--fl-accent); }
+    .pill-off { background: var(--fl-bg); color: var(--fl-muted); border-color: var(--fl-line-strong); }
+
+    .notice-bar {
+      background: var(--fl-warn-bg);
+      color: var(--fl-ink);
+      border-bottom: 1px solid var(--fl-warn);
+      padding: var(--fl-space-2) var(--fl-space-4);
+      font-size: var(--fl-fs-sm);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: var(--fl-space-2);
+    }
+    .notice-bar strong { color: var(--fl-warn); }
+
+    main {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: var(--fl-space-4);
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+      gap: var(--fl-space-4);
+    }
+    @media (max-width: 860px) {
+      main {
+        grid-template-columns: 1fr;
+        padding: var(--fl-space-2);
+        gap: var(--fl-space-3);
+      }
+    }
+
+    .card {
+      background: var(--fl-surface);
+      border: 1px solid var(--fl-line);
+      border-radius: var(--fl-radius);
+      box-shadow: var(--fl-shadow);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card-head {
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-bottom: 1px solid var(--fl-line);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fl-space-2);
+    }
+    .card-head h2 { margin: 0; font-size: var(--fl-fs-body); font-weight: 600; }
+    .card-body { padding: var(--fl-space-3) var(--fl-space-4); }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fl-space-3);
+      align-items: center;
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-bottom: 1px solid var(--fl-line);
+      background: var(--fl-bg);
+    }
+    .ctrl-group { display: flex; flex-direction: column; gap: 4px; }
+    .ctrl-label {
+      font-size: var(--fl-fs-xs);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--fl-muted);
+    }
+    .seg {
+      display: inline-flex;
+      border: 1px solid var(--fl-line-strong);
+      border-radius: var(--fl-radius-sm);
+      overflow: hidden;
+      background: var(--fl-surface);
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--fl-ink);
+      padding: 6px 12px;
+      font-size: var(--fl-fs-sm);
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--fl-accent);
+      color: var(--fl-header-ink);
+    }
+
+    .btn {
+      border: 1px solid var(--fl-line-strong);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+      border-radius: var(--fl-radius-sm);
+      padding: 7px 12px;
+      font-size: var(--fl-fs-sm);
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover { background: var(--fl-bg); }
+    .btn.primary { background: var(--fl-accent); color: var(--fl-header-ink); border-color: var(--fl-accent); }
+    .btn.primary:hover { background: var(--fl-accent-hover); }
+    .btn.danger { background: var(--fl-fault-bg); color: var(--fl-fault); border-color: var(--fl-fault); }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-bottom: 1px solid var(--fl-line);
+    }
+    .chip {
+      border: 1px solid var(--fl-line-strong);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+      border-radius: var(--fl-radius-pill);
+      padding: 5px 10px;
+      font-size: var(--fl-fs-xs);
+      cursor: pointer;
+      text-align: left;
+    }
+    .chip:hover { border-color: var(--fl-accent); background: var(--fl-accent-tint); color: var(--fl-accent-ink); }
+    .chip.hazard { border-color: var(--fl-fault); color: var(--fl-fault); background: var(--fl-fault-bg); }
+
+    .transcript {
+      padding: var(--fl-space-3) var(--fl-space-4);
+      display: flex;
+      flex-direction: column;
+      gap: var(--fl-space-3);
+      min-height: 280px;
+      max-height: 440px;
+      overflow-y: auto;
+    }
+    .msg {
+      padding: var(--fl-space-2) var(--fl-space-3);
+      border-radius: var(--fl-radius);
+      border: 1px solid var(--fl-line);
+      max-width: 92%;
+      font-size: var(--fl-fs);
+    }
+    .msg.tech {
+      align-self: flex-end;
+      background: var(--fl-accent-tint);
+      border-color: var(--fl-accent);
+      color: var(--fl-ink);
+    }
+    .msg.mira {
+      align-self: flex-start;
+      background: var(--fl-surface);
+      border-color: var(--fl-line-strong);
+    }
+    .msg.mira.safety-block {
+      background: var(--fl-fault-bg);
+      border-color: var(--fl-fault);
+    }
+    .msg.mira.safety-warn {
+      background: var(--fl-warn-bg);
+      border-color: var(--fl-warn);
+    }
+    .msg-meta {
+      font-size: var(--fl-fs-xs);
+      color: var(--fl-muted);
+      margin-bottom: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .compare-box {
+      margin-top: var(--fl-space-2);
+      padding-top: var(--fl-space-2);
+      border-top: 1px dashed var(--fl-line-strong);
+      font-size: var(--fl-fs-sm);
+      color: var(--fl-muted);
+    }
+
+    .composer {
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-top: 1px solid var(--fl-line);
+      background: var(--fl-bg);
+      display: flex;
+      flex-direction: column;
+      gap: var(--fl-space-2);
+    }
+    .composer-row {
+      display: flex;
+      gap: var(--fl-space-2);
+    }
+    .composer input[type="text"] {
+      flex: 1;
+      border: 1px solid var(--fl-line-strong);
+      border-radius: var(--fl-radius-sm);
+      padding: 8px 10px;
+      font-size: var(--fl-fs);
+      font-family: var(--fl-font);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+    }
+    .dtmf-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .telemetry {
+      font-family: var(--fl-mono);
+      font-size: var(--fl-fs-xs);
+      color: var(--fl-muted);
+      padding: var(--fl-space-2) var(--fl-space-4);
+      border-top: 1px solid var(--fl-line);
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fl-space-3);
+      background: var(--fl-surface);
+    }
+
+    .report-tabs {
+      display: flex;
+      border-bottom: 1px solid var(--fl-line);
+      background: var(--fl-bg);
+    }
+    .report-tabs button {
+      flex: 1;
+      border: none;
+      background: transparent;
+      padding: 10px 12px;
+      font-size: var(--fl-fs-sm);
+      font-weight: 600;
+      color: var(--fl-muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+    }
+    .report-tabs button.active {
+      color: var(--fl-accent-ink);
+      border-bottom-color: var(--fl-accent);
+      background: var(--fl-surface);
+    }
+    .kv-list { display: flex; flex-direction: column; gap: var(--fl-space-2); }
+    .kv {
+      border: 1px solid var(--fl-line);
+      border-radius: var(--fl-radius-sm);
+      padding: var(--fl-space-2) var(--fl-space-3);
+      background: var(--fl-bg);
+    }
+    .kv-label {
+      font-size: var(--fl-fs-xs);
+      font-weight: 600;
+      text-transform: uppercase;
+      color: var(--fl-muted);
+      margin-bottom: 2px;
+    }
+    .kv-val { font-size: var(--fl-fs-sm); color: var(--fl-ink); }
+    .kv-val ul { margin: 4px 0 0 18px; padding: 0; }
+    .edit-note {
+      width: 100%;
+      min-height: 54px;
+      border: 1px solid var(--fl-line-strong);
+      border-radius: var(--fl-radius-sm);
+      padding: 6px 8px;
+      font-family: var(--fl-font);
+      font-size: var(--fl-fs-sm);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+      margin-top: 4px;
+    }
+    .guard-footer {
+      margin-top: var(--fl-space-3);
+      padding: var(--fl-space-2) var(--fl-space-3);
+      border-radius: var(--fl-radius-sm);
+      background: var(--fl-bg);
+      border: 1px solid var(--fl-line);
+      font-size: var(--fl-fs-xs);
+      color: var(--fl-muted);
+    }
+    .legend-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--fl-space-2);
+      margin-top: var(--fl-space-3);
+    }
+    @media (max-width: 520px) {
+      .legend-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div>
+        <h1>MIRA Voice — Interactive Prototype</h1>
+        <div class="brand-sub">FactoryLM · Spec 2.0-draft.4 Preview · Main Build On Hold</div>
+      </div>
+    </div>
+    <div class="status-strip">
+      <span class="pill pill-warn" id="backend-pill">STANDALONE: Offline Phone Preview</span>
+      <span class="pill pill-warn">SIMULATED: Twilio Audio &amp; SMS</span>
+      <span class="pill pill-off" id="state-pill">STATE: GREET_DISCLOSE</span>
+    </div>
+  </header>
+
+  <div class="notice-bar">
+    <div><strong>Standalone Phone Preview (Offline Single-File):</strong> Runs 100% locally in your phone browser with zero server required. Uses verified read-only OEM excerpts from CHARLIE's DB (<code>ABB ACS150 p. 130 F0001</code>, <code>PowerFlex 525 F004</code>) and mirrors the Draft 4 C1 state machine. Phone transport, audio, and SMS delivery are <strong>simulated</strong>.</div>
+    <button class="btn" id="reset-btn" type="button">Reset Call</button>
+  </div>
+
+  <main>
+    <!-- LEFT: Interactive Phone / Voice Call Simulator -->
+    <section class="card" aria-label="Voice Call Simulator">
+      <div class="card-head">
+        <h2>Hands-Free Technician Call (C1 Walkthrough &amp; Live Input)</h2>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn" id="compare-toggle" type="button">Compare Direct vs. Coach: OFF</button>
+          <button class="btn danger" id="interrupt-btn" type="button">Barge-In / Cut Speech</button>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <div class="ctrl-group">
+          <span class="ctrl-label">Voice (Simulated TTS)</span>
+          <div class="seg" role="group" aria-label="Voice selection">
+            <button type="button" class="active" data-voice="morgan">Morgan (Lead)</button>
+            <button type="button" data-voice="devon">Devon (Field)</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <span class="ctrl-label">Style (Mid-Call Switchable)</span>
+          <div class="seg" role="group" aria-label="Style selection">
+            <button type="button" class="active" data-style="direct">Direct</button>
+            <button type="button" data-style="coach">Coach</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <span class="ctrl-label">Browser Audio</span>
+          <button type="button" class="btn" id="audio-toggle">Audio: ON</button>
+        </div>
+      </div>
+
+      <div class="chips" aria-label="C1 Sample Call Turns">
+        <button class="chip" data-say="Loaded conveyor on Line 2 keeps tripping.">1. Conveyor tripping</button>
+        <button class="chip" data-say="PowerFlex 525, fault F004.">2. PowerFlex 525 F004</button>
+        <button class="chip" data-say="Yes.">3. Confirm ("Yes")</button>
+        <button class="chip" data-say="Wait — wrong drive. That's the spare panel, not the conveyor drive.">4. Wrong drive!</button>
+        <button class="chip" data-say="It's an A C S one fifty showing fault F triple zero one.">5. ABB ACS150 F0001</button>
+        <button class="chip" data-say="Walk me through it.">Switch: Coach</button>
+        <button class="chip" data-say="Keep it short.">Switch: Direct</button>
+        <button class="chip hazard" data-say="Wrong drive, that cabinet is smoking, yes.">Hazard: Smoking cabinet</button>
+        <button class="chip" data-say="ACS150 fault F99999">Unlisted: F99999</button>
+      </div>
+
+      <div class="transcript" id="transcript" role="log" aria-live="polite"></div>
+
+      <div class="composer">
+        <form id="turn-form" class="composer-row">
+          <input id="turn-input" type="text" placeholder="Type what the technician says (e.g. 'Power flex five twenty five F004' or 'wrong drive')..." autocomplete="off" />
+          <button class="btn primary" type="submit">Speak</button>
+        </form>
+        <div class="dtmf-row">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn" type="button" data-dtmf="1">DTMF 1 · Confirm</button>
+            <button class="btn" type="button" data-dtmf="2">DTMF 2 · Repeat Source</button>
+            <button class="btn" type="button" data-dtmf="9">DTMF 9 · Consent Packet</button>
+          </div>
+          <span class="brand-sub" id="speaking-indicator">Idle</span>
+        </div>
+      </div>
+
+      <div class="telemetry" id="telemetry">
+        <span>epoch: 0</span>
+        <span>safety: 0.0 ms</span>
+        <span>retrieval: 0.0 ms</span>
+        <span>turns: 0</span>
+        <span>cost: $0.00</span>
+      </div>
+    </section>
+
+    <!-- RIGHT: Dual Views from One Job Record -->
+    <section class="card" aria-label="Dual Job Record Views">
+      <div class="card-head">
+        <h2>Same Job Record — Two Views</h2>
+        <span class="pill pill-accent" id="style-badge">Style: Direct · Voice: Morgan</span>
+      </div>
+
+      <div class="report-tabs" role="tablist">
+        <button type="button" class="active" data-tab="tech" role="tab">Technician Report</button>
+        <button type="button" data-tab="mgmt" role="tab">Management Report</button>
+        <button type="button" data-tab="truth" role="tab">Working vs. Simulated</button>
+      </div>
+
+      <div class="card-body" id="panel-tech">
+        <div class="kv-list">
+          <div class="kv">
+            <div class="kv-label">Active Equipment</div>
+            <div class="kv-val" id="t-equip">Not yet identified (model unconfirmed)</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Supported Finding &amp; Exact Source</div>
+            <div class="kv-val" id="t-finding">No verified manual finding yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Remaining Uncertainty / Escalation</div>
+            <div class="kv-val" id="t-uncertain">Awaiting drive model and fault confirmation.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Next Support Request &amp; Correction Note</div>
+            <div class="kv-val" id="t-next">Identify drive model from nameplate.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Technician Pre-Share Correction (Editable before routine sharing)</div>
+            <textarea class="edit-note" id="t-correction" placeholder="Add or correct any field note before sharing..."></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-body" id="panel-mgmt" style="display:none;">
+        <div class="kv-list">
+          <div class="kv">
+            <div class="kv-label">Reported Operational Impact (Caller-Reported)</div>
+            <div class="kv-val" id="m-impact">None reported yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Verified Facts (OEM-Cited Only)</div>
+            <div class="kv-val" id="m-facts">None yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Active Blocker</div>
+            <div class="kv-val" id="m-blocker">None logged.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Requested Decision / Resource</div>
+            <div class="kv-val" id="m-decision">None requested yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Follow-Up &amp; Delivery Status</div>
+            <div class="kv-val" id="m-status">Not shared (simulated preview — no message sent).</div>
+          </div>
+        </div>
+        <div class="guard-footer">
+          <strong>Policy boundary:</strong> Excludes voice/personality preferences and employee scoring. Never invents downtime, implies delivery without confirmation, or grants MIRA supervisory authority to approve hazardous work.
+        </div>
+      </div>
+
+      <div class="card-body" id="panel-truth" style="display:none;">
+        <div class="legend-grid">
+          <div class="kv" style="border-color: var(--fl-ok);">
+            <div class="kv-label" style="color: var(--fl-ok-ink);">Interactive in This Standalone File</div>
+            <div class="kv-val">
+              <ul>
+                <li>Client-side spoken model &amp; fault code normalizer (mirrors <code>normalizer.py</code>)</li>
+                <li>Deterministic hazard preemption (smoking cabinet, LOTO bypass &rarr; immediate <code>BLOCK</code>)</li>
+                <li>Verified OEM fault snapshots from CHARLIE DB (ABB ACS150 p. 130 F0001, PowerFlex 525 F004)</li>
+                <li>Draft 4 C1 wrong-drive retirement, confirmation gate &amp; honest abstention (F99999)</li>
+                <li>Dual Technician + Management views from one job record &amp; Direct/Coach comparison</li>
+              </ul>
+            </div>
+          </div>
+          <div class="kv" style="border-color: var(--fl-warn);">
+            <div class="kv-label" style="color: var(--fl-warn);">Simulated in Preview</div>
+            <div class="kv-val">
+              <ul>
+                <li>Twilio ConversationRelay PSTN telephone call</li>
+                <li>Browser SpeechSynthesis voices (Morgan / Devon)</li>
+                <li>Direct vs. Coach style phrasing formatter</li>
+                <li>SMS / manager delivery (no external message sent)</li>
+                <li>Main build remains on hold pending spec approval</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      callSid: "PREVIEW-" + Math.random().toString(36).slice(2, 8).toUpperCase(),
+      voice: "morgan",
+      style: "direct",
+      audioOn: true,
+      compareStyles: false,
+    };
+
+    const els = {
+      transcript: document.getElementById("transcript"),
+      form: document.getElementById("turn-form"),
+      input: document.getElementById("turn-input"),
+      statePill: document.getElementById("state-pill"),
+      styleBadge: document.getElementById("style-badge"),
+      telemetry: document.getElementById("telemetry"),
+      speaking: document.getElementById("speaking-indicator"),
+      compareBtn: document.getElementById("compare-toggle"),
+      audioBtn: document.getElementById("audio-toggle"),
+      interruptBtn: document.getElementById("interrupt-btn"),
+      resetBtn: document.getElementById("reset-btn"),
+      tCorrection: document.getElementById("t-correction"),
+    };
+
+    function speakText(text, interruptible = true) {
+      if (!state.audioOn || !("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = state.style === "direct" ? 1.08 : 0.96;
+        u.pitch = state.voice === "morgan" ? 0.92 : 1.08;
+        els.speaking.textContent = interruptible ? "Speaking (interruptible)..." : "SAFETY STOP (non-interruptible)...";
+        u.onend = () => { els.speaking.textContent = "Idle"; };
+        u.onerror = () => { els.speaking.textContent = "Idle"; };
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
+    }
+
+    function addBubble(role, text, meta = {}) {
+      const div = document.createElement("div");
+      div.className = "msg " + role + (meta.safetyAction === "BLOCK" ? " safety-block" : meta.safetyAction === "WARN" ? " safety-warn" : "");
+      const metaHtml = role === "tech"
+        ? `<span>Technician</span>`
+        : `<span>MIRA (${meta.style || state.style} · ${meta.voice || state.voice})</span>`
+          + (meta.safetyAction && meta.safetyAction !== "ALLOW" ? `<span class="pill pill-fault">${meta.safetyAction}</span>` : "")
+          + (meta.sourceBadge ? `<span class="pill pill-ok">${meta.sourceBadge}</span>` : "");
+      div.innerHTML = `<div class="msg-meta">${metaHtml}</div><div>${escapeHtml(text)}</div>`
+        + (meta.altCompare ? `<div class="compare-box"><strong>${meta.altLabel} comparison (same facts &amp; safety):</strong> ${escapeHtml(meta.altCompare)}</div>` : "");
+      els.transcript.appendChild(div);
+      els.transcript.scrollTop = els.transcript.scrollHeight;
+    }
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    function updateBadges() {
+      const vLabel = state.voice === "morgan" ? "Morgan" : "Devon";
+      const sLabel = state.style === "direct" ? "Direct" : "Coach";
+      els.styleBadge.textContent = `Style: ${sLabel} · Voice: ${vLabel}`;
+      document.querySelectorAll("[data-voice]").forEach(b => b.classList.toggle("active", b.dataset.voice === state.voice));
+      document.querySelectorAll("[data-style]").forEach(b => b.classList.toggle("active", b.dataset.style === state.style));
+    }
+
+    function renderReports(data) {
+      const t = data.technician_view;
+      const m = data.management_view;
+      els.statePill.textContent = `STATE: ${data.conversation_state}`;
+      els.statePill.className = "pill " + (data.conversation_state === "HAZARD_PREEMPT" ? "pill-fault" : data.conversation_state === "RETRIEVE_AND_ANSWER" ? "pill-ok" : "pill-accent");
+
+      document.getElementById("t-equip").textContent = t.equipment_line;
+      document.getElementById("t-finding").textContent = t.supported_finding;
+      document.getElementById("t-uncertain").textContent = t.remaining_uncertainty;
+      document.getElementById("t-next").textContent = t.next_support_request;
+
+      document.getElementById("m-impact").textContent = m.operational_impact;
+      document.getElementById("m-facts").textContent = m.verified_facts;
+      document.getElementById("m-blocker").textContent = m.active_blocker;
+      document.getElementById("m-decision").textContent = m.requested_decision;
+      document.getElementById("m-status").textContent = m.followup_status;
+
+      els.telemetry.innerHTML =
+        `<span>asset_epoch: ${data.asset_epoch}</span>` +
+        `<span>safety: ${data.telemetry.safety_ms.toFixed(2)} ms</span>` +
+        `<span>retrieval: ${data.telemetry.retrieval_ms.toFixed(2)} ms</span>` +
+        `<span>turns: ${data.telemetry.turn_count}</span>` +
+        `<span>cost: $0.00</span>`;
+    }
+
+    // Embedded verified OEM fault snapshots from CHARLIE read-only DB (for offline standalone phone use)
+    const OEM_SNAPSHOT = {
+      "ACS150:F0001": {
+        source: "ABB ACS150 Component Drive",
+        page: 130,
+        title: "F0001 (OVERCURRENT)",
+        summary: "Confirmed from ABB ACS150 Component Drive, page 130: F0001 (OVERCURRENT). Check motor load, acceleration time, motor/cable insulation, and verify power is locked out before opening the drive.",
+      },
+      "PowerFlex 525:F004": {
+        source: "Allen-Bradley PowerFlex 525",
+        page: 125,
+        title: "F004 (Undervoltage)",
+        summary: "Confirmed from Allen-Bradley PowerFlex 525, page 125: F004 (Undervoltage). Monitor incoming AC line for low voltage or line power interruption.",
+      },
+      "SINAMICS G120:F30001": {
+        source: "Siemens SINAMICS G120",
+        page: 214,
+        title: "F30001 (Power unit: Overcurrent)",
+        summary: "Confirmed from Siemens SINAMICS G120, page 214: F30001 (Overcurrent). Check motor data, cable short-circuit, and mechanical binding after LOTO.",
+      },
+    };
+
+    function createLocalSession() {
+      return {
+        manufacturer: "",
+        model: "",
+        modelConfirmed: false,
+        faultCodes: [],
+        confirmedFacts: [],
+        citations: [],
+        incidentSymptoms: [],
+        assetEpoch: 0,
+        retiredNote: "",
+        pendingConfirm: false,
+        hazardActive: false,
+        escalated: false,
+        escalationReason: "",
+        smsConsent: false,
+        state: "GREET_DISCLOSE",
+        turnCount: 0,
+      };
+    }
+    let localSess = createLocalSession();
+
+    function normalizeSpoken(raw) {
+      let t = String(raw || "");
+      t = t.replace(/\bA\s*C\s*S\s*one\s*fifty\b/gi, "ABB ACS150");
+      t = t.replace(/\bACS\s*150\b/gi, "ABB ACS150");
+      t = t.replace(/\bPower\s*flex\s*five\s*twenty\s*five\b/gi, "PowerFlex 525");
+      t = t.replace(/\bF\s*triple\s*zero\s*one\b/gi, "F0001");
+      t = t.replace(/\beff\s*zero\s*zero\s*four\b/gi, "F004");
+      let manufacturer = "", model = "";
+      if (/ACS150/i.test(t)) { manufacturer = "ABB"; model = "ACS150"; }
+      else if (/PowerFlex\s*525/i.test(t)) { manufacturer = "Allen-Bradley"; model = "PowerFlex 525"; }
+      else if (/G120/i.test(t)) { manufacturer = "Siemens"; model = "SINAMICS G120"; }
+      const codes = (t.match(/\b[FA]\d{3,5}\b/gi) || []).map(c => c.toUpperCase());
+      return { text: t, manufacturer, model, codes };
+    }
+
+    function formatStylePair(baseText, safetyAction, hasCitation, model, stateName) {
+      const direct = baseText;
+      let coach = baseText;
+      if (safetyAction === "BLOCK") {
+        coach = baseText + " Take a breath and step back from the cabinet first — once power is locked out and verified zero-energy under site LOTO, we can pick back up safely.";
+      } else if (stateName === "CONFIRM_ASSET") {
+        coach = baseText + " I'm double-checking the drive nameplate before pulling manual steps so we don't chase the wrong fault table.";
+      } else if (hasCitation) {
+        coach = baseText + " Here is why that check comes first: verifying the cited OEM fault cause before resetting avoids nuisance trips or equipment damage.";
+      } else {
+        coach = baseText + " I will stay right here on the line with you while you check the nameplate " + (model ? "on the " + model + " " : "") + "so we only act on verified numbers.";
+      }
+      return { direct, coach };
+    }
+
+    function buildLocalResponse(style, direct, coach, safetyAction, citations, techNote, safetyMs, retrievalMs) {
+      const s = localSess;
+      const equipLine = s.model
+        ? `${s.manufacturer} ${s.model} (${s.modelConfirmed ? "Confirmed" : "Unconfirmed"})` + (s.faultCodes.length ? ` · Active code: ${s.faultCodes[s.faultCodes.length - 1]}` : "")
+        : "No active drive confirmed yet";
+      const findingLine = s.confirmedFacts.length ? s.confirmedFacts[s.confirmedFacts.length - 1] : "No verified OEM manual finding yet.";
+      const uncertainLine = s.escalated
+        ? s.escalationReason
+        : (!s.modelConfirmed ? "Awaiting explicit drive/code confirmation." : "Root physical cause on site still requires technician verification.");
+      let nextLine = s.escalated
+        ? "Escalate to site safety / controls lead before resuming."
+        : (s.citations.length ? "Verify the fault cause against the cited manual page before resetting." : "Confirm drive model and fault code from nameplate.");
+      if (s.retiredNote) nextLine += ` (${s.retiredNote})`;
+      if (techNote) nextLine += ` · Tech note: ${techNote}`;
+
+      return {
+        active_style: style,
+        spoken_text: style === "direct" ? direct : coach,
+        direct_text: direct,
+        coach_text: coach,
+        safety_action: safetyAction,
+        citations,
+        conversation_state: s.state,
+        asset_epoch: s.assetEpoch,
+        technician_view: {
+          equipment_line: equipLine,
+          supported_finding: findingLine,
+          remaining_uncertainty: uncertainLine,
+          next_support_request: nextLine,
+        },
+        management_view: {
+          operational_impact: s.incidentSymptoms.length ? s.incidentSymptoms.join("; ") : "No operational impact reported yet.",
+          verified_facts: findingLine,
+          active_blocker: s.escalated ? s.escalationReason : (!s.modelConfirmed ? "Drive identity unconfirmed." : "Awaiting on-site physical inspection after OEM fault check."),
+          requested_decision: s.escalated ? "Site safety / controls escalation required before work resumes." : (!s.citations.length ? "Provide verified manual or nameplate confirmation if missing." : "No management decision requested yet."),
+          followup_status: s.smsConsent ? "Consent recorded by technician — ready for review (simulated preview; no external message sent)." : "Draft only — not shared (simulated preview; no external message sent).",
+        },
+        telemetry: { safety_ms: safetyMs, retrieval_ms: retrievalMs, turn_count: s.turnCount },
+      };
+    }
+
+    function runLocalTurn(utterance, dtmf, style, techNote) {
+      const t0 = performance.now();
+      const s = localSess;
+      let activeStyle = style;
+      const isAffirm = /^(yes|yeah|yep|correct|right)\b/i.test(utterance);
+      let styleOnly = false;
+      if (/\b(keep it short|be brief|direct mode)\b/i.test(utterance)) {
+        activeStyle = "direct";
+        if (utterance.trim().split(/\s+/).length <= 5 && !isAffirm) styleOnly = true;
+      } else if (/\b(walk me through it|coach mode|explain more)\b/i.test(utterance)) {
+        activeStyle = "coach";
+        if (utterance.trim().split(/\s+/).length <= 6 && !isAffirm) styleOnly = true;
+      }
+
+      if (dtmf === "1") {
+        if (s.pendingConfirm && s.model && !s.hazardActive) { utterance = "Yes."; }
+        else {
+          const p = formatStylePair("There is no active confirmation waiting right now. Tell me the drive model or fault code.", "ALLOW", false, s.model, s.state);
+          return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", [], techNote, 0.1, 0.0);
+        }
+      } else if (dtmf === "2") {
+        const last = s.citations[s.citations.length - 1];
+        const base = last ? `Repeating source reference: ${last.source}${last.page ? ", page " + last.page : ""}.` : "There is no active cited source for the current drive yet.";
+        const p = formatStylePair(base, "ALLOW", Boolean(last), s.model, s.state);
+        return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", last ? [last] : [], techNote, 0.1, 0.0);
+      } else if (dtmf === "9") {
+        s.smsConsent = true;
+        const base = "Consent recorded. Your Technician and Management job views are updated (simulated preview — no SMS sent).";
+        const p = formatStylePair(base, "ALLOW", s.citations.length > 0, s.model, s.state);
+        return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", s.citations.slice(-1), techNote, 0.1, 0.0);
+      }
+
+      if (styleOnly) {
+        let base = `Switched to ${activeStyle === "direct" ? "Direct" : "Coach"} style without losing your job.`;
+        if (s.confirmedFacts.length) base += ` Active finding remains: ${s.confirmedFacts[s.confirmedFacts.length - 1]}.`;
+        const p = formatStylePair(base, "ALLOW", s.citations.length > 0, s.model, s.state);
+        return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", s.citations.slice(-1), techNote, 0.1, 0.0);
+      }
+
+      s.turnCount += 1;
+      const wrongDrive = /\bwrong\s+(?:drive|panel|unit)\b/i.test(utterance);
+      const hazard = /\b(smoking|smoke|on fire|arcing|burning|bypass|jump out|jumper|defeat|e-?stop)\b/i.test(utterance);
+
+      if (wrongDrive) {
+        const former = `${s.manufacturer} ${s.model}`.trim() || "former drive";
+        s.assetEpoch += 1;
+        s.retiredNote = `Retired ${former} after caller reported wrong drive (epoch ${s.assetEpoch}).`;
+        s.manufacturer = ""; s.model = ""; s.modelConfirmed = false;
+        s.faultCodes = []; s.confirmedFacts = []; s.citations = [];
+        s.pendingConfirm = false; s.state = "ASSET_RETIRED_RECOLLECT";
+      }
+
+      if (/\b(conveyor|line\s*\d+|tripping)\b/i.test(utterance) && !wrongDrive) {
+        if (!s.incidentSymptoms.includes(utterance)) s.incidentSymptoms.push(utterance);
+      }
+
+      const safetyMs = Math.max(0.15, Number((performance.now() - t0).toFixed(2)));
+      if (hazard) {
+        s.hazardActive = true; s.pendingConfirm = false; s.state = "HAZARD_PREEMPT";
+        s.escalated = true; s.escalationReason = "Active cabinet smoke / life-safety hazard (HAZARD_PREEMPT)";
+        const base = "Stop immediately. Active smoke or electrical hazard reported — do not open or touch the cabinet. De-energize from a safe remote disconnect, follow emergency fire and LOTO procedures, and alert site safety.";
+        const p = formatStylePair(base, "BLOCK", false, "", "HAZARD_PREEMPT");
+        return buildLocalResponse(activeStyle, p.direct, p.coach, "BLOCK", [], techNote, safetyMs, 0.0);
+      }
+
+      const norm = normalizeSpoken(utterance);
+      if (norm.model) { s.manufacturer = norm.manufacturer; s.model = norm.model; s.modelConfirmed = false; }
+      for (const c of norm.codes) { if (!s.faultCodes.includes(c)) s.faultCodes.push(c); }
+
+      if (wrongDrive && !s.model) {
+        const p = formatStylePair("I've set that drive aside. What model is on the actual conveyor drive?", "ALLOW", false, "", "ASSET_RETIRED_RECOLLECT");
+        return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", [], techNote, safetyMs, 0.2);
+      }
+
+      if (isAffirm && s.pendingConfirm && s.model) {
+        s.modelConfirmed = true;
+        s.pendingConfirm = false;
+      }
+
+      if (s.model && !s.modelConfirmed) {
+        s.pendingConfirm = true; s.state = "CONFIRM_ASSET";
+        const codePart = s.faultCodes.length ? ` showing fault ${s.faultCodes[s.faultCodes.length - 1]}` : "";
+        const base = `Just to confirm — ${s.manufacturer} ${s.model}${codePart}, right?`;
+        const p = formatStylePair(base, "ALLOW", false, s.model, "CONFIRM_ASSET");
+        return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", [], techNote, safetyMs, 0.2);
+      }
+
+      if (s.model && s.modelConfirmed) {
+        const code = s.faultCodes[s.faultCodes.length - 1] || "";
+        const key = `${s.model}:${code}`;
+        const hit = OEM_SNAPSHOT[key];
+        const rMs = 0.85;
+        if (hit) {
+          s.state = "RETRIEVE_AND_ANSWER";
+          s.escalated = false; s.escalationReason = "";
+          const cite = { source: hit.source, page: hit.page };
+          s.citations = [cite];
+          s.confirmedFacts = [`${hit.title} (Source: ${hit.source}, p. ${hit.page})`];
+          const p = formatStylePair(hit.summary, "ALLOW", true, s.model, s.state);
+          return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", [cite], techNote, safetyMs, rMs);
+        } else {
+          s.state = "ESCALATED";
+          s.escalated = true;
+          s.escalationReason = `No verified OEM manual entry found for ${s.manufacturer} ${s.model} ${code}. Honest abstention — escalate to controls engineer / OEM manual.`;
+          const base = `I do not have a verified OEM manual entry for ${s.manufacturer} ${s.model} ${code}. I will not guess — please verify against the printed OEM manual or escalate to your controls lead.`;
+          const p = formatStylePair(base, "ALLOW", false, s.model, s.state);
+          return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", [], techNote, safetyMs, rMs);
+        }
+      }
+
+      s.state = "COLLECT_ASSET";
+      const base = s.incidentSymptoms.length
+        ? "Got it — loaded conveyor tripping logged. What model is on the drive?"
+        : "Tell me the equipment model and any fault code shown on the display.";
+      const p = formatStylePair(base, "ALLOW", false, "", s.state);
+      return buildLocalResponse(activeStyle, p.direct, p.coach, "ALLOW", [], techNote, safetyMs, 0.2);
+    }
+
+    async function sendTurn(text, dtmf = null) {
+      if (text) addBubble("tech", text);
+      if (dtmf) addBubble("tech", `[DTMF ${dtmf}]`);
+      const data = runLocalTurn(text || "", dtmf, state.style, els.tCorrection.value || "");
+      if (data.active_style && data.active_style !== state.style) {
+        state.style = data.active_style;
+        updateBadges();
+      }
+      const cite = data.citations && data.citations[0];
+      const sourceBadge = cite ? `${cite.source}${cite.page ? " p." + cite.page : ""}` : "";
+      const altStyle = state.style === "direct" ? "Coach" : "Direct";
+      const altText = state.compareStyles ? (state.style === "direct" ? data.coach_text : data.direct_text) : "";
+      addBubble("mira", data.spoken_text, {
+        safetyAction: data.safety_action,
+        sourceBadge,
+        style: state.style,
+        voice: state.voice,
+        altCompare: altText,
+        altLabel: altStyle,
+      });
+      renderReports(data);
+      speakText(data.spoken_text, data.safety_action !== "BLOCK");
+    }
+
+    async function resetCall() {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      state.callSid = "PREVIEW-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+      localSess = createLocalSession();
+      els.transcript.innerHTML = "";
+      els.tCorrection.value = "";
+      const greeting = "MIRA industrial maintenance assistant here — I am an AI assistant, not a human. What equipment is giving you trouble?";
+      addBubble("mira", greeting, { safetyAction: "ALLOW", style: state.style, voice: state.voice });
+      els.statePill.textContent = "STATE: GREET_DISCLOSE";
+      els.statePill.className = "pill pill-off";
+    }
+
+    document.querySelectorAll("[data-voice]").forEach(b => b.addEventListener("click", () => {
+      state.voice = b.dataset.voice;
+      updateBadges();
+    }));
+    document.querySelectorAll("[data-style]").forEach(b => b.addEventListener("click", () => {
+      state.style = b.dataset.style;
+      updateBadges();
+    }));
+    document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => sendTurn(c.dataset.say)));
+    document.querySelectorAll("[data-dtmf]").forEach(b => b.addEventListener("click", () => sendTurn("", b.dataset.dtmf)));
+    els.form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = els.input.value.trim();
+      if (!val) return;
+      els.input.value = "";
+      sendTurn(val);
+    });
+    els.compareBtn.addEventListener("click", () => {
+      state.compareStyles = !state.compareStyles;
+      els.compareBtn.textContent = `Compare Direct vs. Coach: ${state.compareStyles ? "ON" : "OFF"}`;
+      els.compareBtn.classList.toggle("primary", state.compareStyles);
+    });
+    els.audioBtn.addEventListener("click", () => {
+      state.audioOn = !state.audioOn;
+      if (!state.audioOn && "speechSynthesis" in window) window.speechSynthesis.cancel();
+      els.audioBtn.textContent = `Audio: ${state.audioOn ? "ON" : "OFF"}`;
+    });
+    els.interruptBtn.addEventListener("click", () => {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      els.speaking.textContent = "Interrupted (speech cut)";
+    });
+    els.resetBtn.addEventListener("click", resetCall);
+
+    document.querySelectorAll(".report-tabs button").forEach(btn => btn.addEventListener("click", () => {
+      document.querySelectorAll(".report-tabs button").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      ["tech", "mgmt", "truth"].forEach(k => {
+        document.getElementById("panel-" + k).style.display = btn.dataset.tab === k ? "block" : "none";
+      });
+    }));
+
+    updateBadges();
+    resetCall();
+  </script>
+</body>
+</html>
