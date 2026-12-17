@@ -8,7 +8,7 @@
 **Version:** derived from the latest `v*` git tag (no `/VERSION` file; see `docs/versioning.md`)
 **One-liner:** MIRA = the AI assistant for industrial maintenance; FactoryLM = the industrial
 contextualization, knowledge and digital-transformation layer underneath it.
-**Authoritative product vision:** `docs/adr/0040-mira-ai-assistant-universal-technician.md` (owner decision 2026-12-01).
+**Authoritative product vision:** `docs/adr/0040-mira-ai-assistant-universal-technician.md` (owner decision 2026-12-01). I1–I7 bind every change. Narrowing them requires a new owner decision.
 **Inference (live cascade):** `INFERENCE_BACKEND=cloud` → OpenAI (`gpt-5.4-mini`) → OpenRouter (backup tier) |
 `local` → Open WebUI → qwen2.5vl:7b. Groq, Together and Cerebras are deprecated/archived; no Anthropic model
 is in the diagnostic cascade (PR #610).
@@ -140,7 +140,7 @@ Cluster nodes and addresses: `deployment/network.yml`.
 - Testing: `tests/eval/README.md`; mobile regression: `tools/mobile-e2e/README.md`
 - Ops wiki: `wiki/hot.md` (read at start, update at end); wiki schema: `wiki/SCHEMA.md`
 - Skills: `.agents/skills/<name>/SKILL.md` (symlinks into the canonical `.claude/skills/`); lint: `python3 tools/skills_lint.py`
-- Sprint state: `.planning/STATE.md`; 90-day plan: `docs/plans/2026-04-19-mira-90-day-mvp.md`
+- Local-only sprint state (when available): `.planning/STATE.md`; 90-day plan: `docs/plans/2026-04-19-mira-90-day-mvp.md`
 - Portability and Claude retirement: `docs/agents/claude-retirement.md`
 
 ## 8. Skills
