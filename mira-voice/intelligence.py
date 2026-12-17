@@ -567,7 +567,13 @@ class VoiceIntelligenceEngine:
             # Clean redundant vendor suffix (e.g., "Allen-Bradley PowerFlex 525 Allen-Bradley Rockwell")
             src = re.sub(r"\s+Allen-Bradley\s+Rockwell$", "", raw_src, flags=re.I).strip()
             page = str(top.get("pdf_page") or top.get("printed_page") or "").strip()
-            code = str(top.get("code") or active_code).strip()
+            raw_code = str(top.get("code") or active_code).strip()
+            code_tokens = raw_code.split()
+            code = (
+                active_code
+                if active_code and any(t.upper() == active_code.upper() for t in code_tokens)
+                else raw_code
+            )
             title = str(top.get("title") or "").strip()
             cite = {
                 "doc_id": top.get("doc_id", ""),

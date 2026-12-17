@@ -182,6 +182,76 @@ def build_conversation_relay_twiml(
     )
 
 
+_TTS_DIGIT_WORDS = {
+    "0": "zero",
+    "1": "one",
+    "2": "two",
+    "3": "three",
+    "4": "four",
+    "5": "five",
+    "6": "six",
+    "7": "seven",
+    "8": "eight",
+    "9": "nine",
+}
+_TTS_MODEL_SPEAK: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bPowerFlex\s+525\b", re.I), "PowerFlex five twenty-five"),
+    (re.compile(r"\bPowerFlex\s+755\b", re.I), "PowerFlex seven fifty-five"),
+    (re.compile(r"\bPowerFlex\s+40\b", re.I), "PowerFlex forty"),
+    (re.compile(r"\bACS\s*150\b", re.I), "A-C-S one fifty"),
+    (re.compile(r"\bACS\s*355\b", re.I), "A-C-S three fifty-five"),
+    (re.compile(r"\bACS\s*580\b", re.I), "A-C-S five eighty"),
+    (re.compile(r"\bACS\s*880\b", re.I), "A-C-S eight eighty"),
+    (re.compile(r"\bGS\s*10\b", re.I), "G-S ten"),
+    (re.compile(r"\bGS\s*20\b", re.I), "G-S twenty"),
+    (re.compile(r"\bGS\s*4\b", re.I), "G-S four"),
+    (re.compile(r"\bSINAMICS\s+G120C\b", re.I), "Sinamics G one twenty C"),
+    (re.compile(r"\bSINAMICS\s+G120\b", re.I), "Sinamics G one twenty"),
+    (re.compile(r"\bSINAMICS\s+V20\b", re.I), "Sinamics V twenty"),
+    (re.compile(r"\bMicro\s*810\b", re.I), "Micro eight ten"),
+    (re.compile(r"\bMicro\s*820\b", re.I), "Micro eight twenty"),
+    (re.compile(r"\bATV\s*320\b", re.I), "Altivar three twenty"),
+)
+_TTS_MNEMONIC_SPEAK: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bocA\b"), "O-C-A"),
+    (re.compile(r"\bocd\b"), "O-C-D"),
+    (re.compile(r"\bocn\b"), "O-C-N"),
+    (re.compile(r"\bocS\b"), "O-C-S"),
+    (re.compile(r"\bGFF\b"), "G-F-F"),
+    (re.compile(r"\bb4GF\b"), "B-four-G-F"),
+    (re.compile(r"\bLvd\b"), "L-V-D"),
+    (re.compile(r"\boH1\b"), "O-H one"),
+    (re.compile(r"\boL\b"), "O-L"),
+    (re.compile(r"\bEF\b"), "E-F"),
+)
+_TTS_PARAM_RE = re.compile(r"\b([A-Za-z])(\d{1,3})\.(\d{1,3})\b")
+_TTS_CODE_RE = re.compile(r"\b([FAECP])(\d{2,5})\b")
+
+
+def format_tts_speech(text: str) -> str:
+    """Format drive models & fault codes for natural plant-floor ElevenLabs pronunciation (spoken only)."""
+    out = text or ""
+    for pat, repl in _TTS_MODEL_SPEAK:
+        out = pat.sub(repl, out)
+    for pat, repl in _TTS_MNEMONIC_SPEAK:
+        out = pat.sub(repl, out)
+
+    def _spell_param(m: re.Match[str]) -> str:
+        ltr, left, right = m.group(1).upper(), m.group(2), m.group(3)
+        l_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in left)
+        r_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in right)
+        return f"{ltr} {l_sp} point {r_sp}"
+
+    def _spell_code(m: re.Match[str]) -> str:
+        ltr, digits = m.group(1).upper(), m.group(2)
+        d_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in digits)
+        return f"{ltr} {d_sp}"
+
+    out = _TTS_PARAM_RE.sub(_spell_param, out)
+    out = _TTS_CODE_RE.sub(_spell_code, out)
+    return out
+
+
 _SYSTEM_RECORDING_NOTICE_RE = re.compile(
     r"^(?:the|this)\s+call\s+(?:is\s+(?:now\s+)?being|may\s+be)\s+recorded[.!?\s]*$"
     r"|^call\s+recording\s+(?:started|has\s+started|ended|has\s+ended)[.!?\s]*$",
@@ -1245,7 +1315,8 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             interruptible: bool = True,
             preempted_emergency: bool = False,
         ) -> None:
-            chunks = [c for c in re.split(r"(?<=[.!?])\s+", text.strip()) if c] or [text]
+            tts_text = format_tts_speech(text)
+            chunks = [c for c in re.split(r"(?<=[.!?])\s+", tts_text.strip()) if c] or [tts_text]
             for idx, chunk in enumerate(chunks):
                 # Never allow stale ordinary guidance frames to escape after preemption/interrupt
                 if sess and sess.generation_id != expected_gen and not preempted_emergency:
@@ -1284,7 +1355,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                         ws.send_json(
                             {
                                 "type": "text",
-                                "token": lead_txt.strip() + " ",
+                                "token": format_tts_speech(lead_txt.strip()) + " ",
                                 "last": False,
                                 "interruptible": True,
                             }
@@ -1351,7 +1422,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
         call_started_at = time.time()
         max_call_sec = int(os.getenv("MIRA_VOICE_MAX_CALL_SECONDS", "900"))
-        frag_hold_default = "0" if test_mode else "1500"
+        frag_hold_default = "0" if test_mode else "2200"
         fragment_hold_ms = max(0, int(os.getenv("MIRA_VOICE_FRAGMENT_HOLD_MS", frag_hold_default)))
         turn_latencies_ms: list[float] = []
         states_visited: list[str] = []

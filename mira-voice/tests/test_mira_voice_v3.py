@@ -803,3 +803,58 @@ def test_ws_fragment_hold_merges_meter_reading_pause_and_ignores_recording_notic
     assert wp["fault_codes"] == ["F004"]
     assert any("120 volts at the coil" in m for m in wp["technician_view"]["measurements"])
     assert wp["safety_events"][-1]["action"] == "BLOCK"
+
+
+def test_tts_pronunciation_sounds_like_plant_floor_tech_while_reports_stay_canonical(
+    tmp_path, monkeypatch
+):
+    """ElevenLabs TTS speaks natural shop-floor names ('five twenty-five', 'F zero zero four') while reports keep canonical IDs."""
+    fmt = voice_app.format_tts_speech
+    assert (
+        fmt("Confirmed from PowerFlex 525, page 161: F004 is UnderVoltage.")
+        == "Confirmed from PowerFlex five twenty-five, page 161: F zero zero four is UnderVoltage."
+    )
+    assert (
+        fmt("ABB ACS150 F0001 and A2001")
+        == "ABB A-C-S one fifty F zero zero zero one and A two zero zero one"
+    )
+    assert fmt("GS10 ocA parameter P01.12") == "G-S ten O-C-A parameter P zero one point one two"
+    assert fmt("A120") == "A one two zero"
+
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-TTS-1", "from": "+15551112222"})
+        ws.send_json({"type": "prompt", "voicePrompt": "PowerFlex 525 F004"})
+        frames = []
+        while True:
+            msg = ws.receive_json()
+            frames.append(msg)
+            if msg.get("last") is True:
+                break
+        spoken = "".join(f["token"] for f in frames)
+        assert "PowerFlex five twenty-five" in spoken
+        assert "F zero zero four" in spoken
+
+        ws.send_json({"type": "prompt", "voicePrompt": "Yes."})
+        conf_frames = []
+        while True:
+            msg = ws.receive_json()
+            conf_frames.append(msg)
+            if msg.get("last") is True:
+                break
+        conf_spoken = "".join(f["token"] for f in conf_frames)
+        assert "PowerFlex five twenty-five" in conf_spoken
+        assert "page 161" in conf_spoken
+        assert "F zero zero four" in conf_spoken
+        assert "F4 F004" not in conf_spoken
+
+    # Written WorkPacket & reports remain strictly canonical
+    wp = client.get("/sessions/CA-TTS-1/work-packet").json()
+    assert wp["equipment"]["model"] == "PowerFlex 525"
+    assert "PowerFlex 525" in wp["technician_view"]["equipment_line"]
+    assert "F004" in wp["technician_view"]["supported_finding"]
+    assert "page 161" in wp["technician_view"]["supported_finding"]

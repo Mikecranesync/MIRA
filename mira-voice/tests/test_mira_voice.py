@@ -126,7 +126,7 @@ def test_conversation_relay_ws_dtmf_consent_and_session_recovery(tmp_path, monke
             if msg.get("last") is True:
                 break
         confirm_spoken = "".join(f["token"] for f in confirm_frames)
-        assert "PowerFlex 525" in confirm_spoken
+        assert "PowerFlex five twenty-five" in confirm_spoken
 
         ws.send_json({"type": "dtmf", "digit": "9"})
         consent_frames = []
