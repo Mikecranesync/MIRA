@@ -239,3 +239,62 @@ describe("basis persistence (084 / #3387) — the badge must survive reload", ()
     expect(turn?.basis ?? null).toBeNull();
   });
 });
+
+describe("#6484 — cleaned-empty provider fallback resets the general-mode bracket stripper", () => {
+  it("preserves fenced-code literal [2] from fallback provider after primary emits only [1]", async () => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: false, error: "no_sources_selected" });
+    seamMock.canonicalProviders.mockReturnValue([
+      { name: "openai", url: "https://provider-a/chat", key: "k1", model: "m1" },
+      { name: "openrouter", url: "https://provider-b/chat", key: "k2", model: "m2" },
+    ]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(providerStream("[1]"), { status: 200 }))
+      .mockResolvedValueOnce(new Response(providerStream("~~~\n[2]\n~~~\n"), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await POST(req({ message: "show sample PLC array syntax", mode: "general" }), params);
+    expect(res.status).toBe(200);
+    const f = await frames(res);
+    const liveAnswer = f
+      .filter((x) => x.kind === "content")
+      .map((x) => String(x.content ?? ""))
+      .join("");
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(liveAnswer).toContain("~~~\n[2]\n~~~");
+    const call = nbMock.recordTurn.mock.calls.at(-1) as unknown[] | undefined;
+    const turn = call?.[2] as { answerText?: string } | undefined;
+    expect(turn?.answerText).toContain("~~~\n[2]\n~~~");
+  });
+});
+
+describe("#5630 — honest notebook abstention uses a neutral 'Not in this notebook's sources' label", () => {
+  it("labels a zero-citation grounded abstention as 'Not in this notebook's sources.' instead of 'General guidance'", async () => {
+    nbMock.validateChatSources.mockResolvedValue({ ok: true, docIds: ["d1"], nodeId: "n1" });
+    ragMock.retrieveNodeChunks.mockResolvedValue([
+      {
+        docId: "d1",
+        filename: "LXM32A_CANopen.pdf",
+        page: 61,
+        content: "Error code object 603F hex: see the drive user guide Troubleshooting chapter.",
+      },
+    ]);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            providerStream("The supplied excerpts do not list error code 7110, so I cannot confirm its meaning."),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const res = await POST(req({ message: "What does error code 7110 mean on this drive?" }), params);
+    const f = await frames(res);
+    const ev = f.find((x) => x.kind === "evidence");
+    expect(ev?.label).toBe("Not in this notebook's sources.");
+    expect(String(ev?.label)).not.toMatch(/General guidance/i);
+  });
+});
