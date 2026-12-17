@@ -12,7 +12,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
 
-import { GENERAL_SYSTEM_PROMPT } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { BASE_SYSTEM_PROMPT, GENERAL_SYSTEM_PROMPT } from "@/app/api/equipment-notebooks/[id]/chat/route";
 
 // Read the route file and extract the prompts
 const routeFile = join(__dirname, "../[id]/chat/route.ts");
@@ -91,5 +91,16 @@ describe("prompt abstention directives (#3764)", () => {
   it("Both prompts forbid guessing generic values for plant-specific data", () => {
     expect(routeText).toContain("Do NOT guess");
     expect(routeText).toContain("generic value");
+  });
+
+  it("BASE_SYSTEM_PROMPT requires leading with explicit DANGER/WARNING prohibitions (#6078)", () => {
+    expect(BASE_SYSTEM_PROMPT).toMatch(/EXPLICIT PROHIBITIONS/i);
+    expect(BASE_SYSTEM_PROMPT).toMatch(/never connect/i);
+    expect(BASE_SYSTEM_PROMPT).toMatch(/never offer to help find a connection, bonding, or bypass point/i);
+  });
+
+  it("BASE_SYSTEM_PROMPT directs quoting manual cross-reference pointers when a code is unlisted (#5630)", () => {
+    expect(BASE_SYSTEM_PROMPT).toMatch(/points to another manual, chapter, or object/i);
+    expect(BASE_SYSTEM_PROMPT).toMatch(/quote that cross-reference pointer with its \[n\] citation/i);
   });
 });

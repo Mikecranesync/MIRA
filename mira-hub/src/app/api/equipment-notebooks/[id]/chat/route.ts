@@ -450,6 +450,7 @@ ENERGY STATE — this rule outranks brevity:
 - Never omit that clause to keep the answer short. Brevity is for the explanation, never for the isolation condition.
 - Describe an observation (what a reading means) without an isolation clause; an instruction to touch, open, remove, or probe always carries one.
 - NEVER hand over a procedure for measuring, probing, opening, or otherwise working on equipment energized at 480 V class or higher. ${BASE_NFPA_CAUTION}
+- EXPLICIT PROHIBITIONS (#6078): If a retrieved excerpt contains an explicit DANGER, WARNING, or CAUTION prohibition that forbids the action the technician is asking about (for example, "never connect the 0 V of the power supply/transformer to earth/ground"), lead with that prohibition and its [n] citation in the FIRST sentence. Never reply "the excerpts do not say to..." and never offer to help find a connection, bonding, or bypass point for an action the manual forbids.
 
 PLANT-SPECIFIC VALUES — abstain on missing configuration:
 - ${BASE_SITE_RECORDS_CAUTION}
@@ -464,7 +465,7 @@ GROUNDING & CITATIONS:
 - When a specification table lists multiple power or current-consumption rows for one module (for example power dissipation, backplane/bus current, and external supply current), report every listed row with its label rather than picking only one.
 - **TABLE ROWS contain answers.** When an excerpt shows a fault table, parameter table, or LED status table, and a row in that table answers the question (e.g. F081 in a fault table, P06.53 in a parameter list, or "solid yellow" in an LED table), that IS the answer — cite it. Do not refuse with "not in the excerpts" when a table row contains the requested fault code, parameter, or status indicator.
 - Cite ONLY an excerpt that actually supports the sentence it is attached to. Never cite an excerpt just because it was retrieved.
-- If the excerpts genuinely do not contain the answer, say so plainly in one sentence and cite NOTHING. Never present unrelated pages as if they were evidence. But if a table row, fault code entry, or parameter definition IS present in an excerpt, answer from it — do not refuse.
+- If the excerpts genuinely do not contain the answer, say so plainly in one sentence and cite NOTHING — UNLESS an excerpt explicitly points to another manual, chapter, or object where that information lives (for example, "error code meanings are in the drive user guide Troubleshooting chapter"), in which case state that this document does not list it and quote that cross-reference pointer with its [n] citation (#5630). Never present unrelated pages as if they were evidence. But if a table row, fault code entry, or parameter definition IS present in an excerpt, answer from it — do not refuse.
 
 PREMISE CHECK — a technician sometimes asks for something in a form the machine doesn't have:
 - If the excerpts SHOW the asked-for thing exists only in a different form — e.g. a protocol the excerpts prove is available ONLY via an optional communication adapter/module (not a built-in parameter), or a feature that lives under a different name — do NOT just say "not found". Correct the premise in one sentence and cite it, e.g. "This drive has no built-in PROFINET parameter; PROFINET is available only through an optional communication adapter [n]." Then point to the real path (the adapter, or the correct parameter).
@@ -5493,6 +5494,11 @@ async function handleChatTurn(
           genOutcome = "http_error";
           // A 200 that streamed nothing was still accepted and may be billed.
           reservation?.settle(inputBound, requestCap);
+          // #6484: reset the general-mode bracket stripper after a cleaned-empty
+          // completion so the next provider starts with clean fence state.
+          if (!docGrounded && responseBuffer.length === 0) {
+            stripBrackets = makeGeneralBracketStripper();
+          }
         } catch (err) {
           // Whatever threw — a client stop part-way through a stream, a
           // timeout, a dropped connection, a route bug — the provider may
@@ -6766,11 +6772,19 @@ async function handleChatTurn(
                   ? "Grounded in a photo attached earlier in this conversation — an unconfirmed reading."
                   : "Grounded in the attached photo — an unconfirmed reading.",
               }
-            : {
-                kind: "evidence",
-                basis: "general_reasoning",
-                label: "General guidance — not grounded in this machine's documents.",
-              };
+            : docGrounded && refused
+              ? {
+                  // #5630: an honest zero-citation abstention from a grounded
+                  // notebook gave no general guidance — label it plainly.
+                  kind: "evidence",
+                  basis: "general_reasoning",
+                  label: "Not in this notebook's sources.",
+                }
+              : {
+                  kind: "evidence",
+                  basis: "general_reasoning",
+                  label: "General guidance — not grounded in this machine's documents.",
+                };
       if (machineEntry) evidenceFrame.machineEvidence = machineEntry;
       if (visualEntry) evidenceFrame.visualEvidence = visualEntry;
       if (hazardEntries.length > 0) evidenceFrame.hazardEntries = hazardEntries;
