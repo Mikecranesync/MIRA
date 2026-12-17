@@ -345,3 +345,35 @@ def test_codex_3_emergency_speech_preemption_cancels_queued_ordinary_guidance(
         spoken = "".join(f["token"] for f in emergency_frames)
         assert "stop immediately" in spoken.lower()
         assert "powerflex" not in spoken.lower()
+
+
+def test_reverse_proxy_https_signature_and_wss_url_behind_cloudflare_tunnel(tmp_path, monkeypatch):
+    """Behind Cloudflare Tunnel (X-Forwarded-Proto: https), validate HTTPS sig and emit wss:// WS URL."""
+    token = "proxy-test-twilio-auth-secret"
+    monkeypatch.delenv("MIRA_VOICE_TEST_MODE", raising=False)
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", token)
+    monkeypatch.setenv("MIRA_VOICE_WS_SECRET", "strong-csprng-ws-secret-proxy")
+    monkeypatch.setenv("MIRA_VOICE_HMAC_SECRET", "strong-csprng-hmac-secret-proxy")
+    monkeypatch.setenv("MIRA_VOICE_EXTERNAL_ONLY", "true")
+
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    params = {"CallSid": "CA-PROXY-1", "From": "+15557778888"}
+    public_url = "https://example-tunnel.trycloudflare.com/twilio/voice"
+    payload = public_url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+    sig = base64.b64encode(
+        hmac.new(token.encode(), payload.encode(), hashlib.sha1).digest()
+    ).decode()
+
+    r = client.post(
+        "/twilio/voice",
+        data=params,
+        headers={
+            "X-Twilio-Signature": sig,
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "example-tunnel.trycloudflare.com",
+        },
+    )
+    assert r.status_code == 200
+    assert 'url="wss://example-tunnel.trycloudflare.com/ws/voice?token=' in r.text

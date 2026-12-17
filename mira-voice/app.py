@@ -850,9 +850,27 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
         except Exception:
             form_params = {}
 
+        fwd_proto = (
+            (request.headers.get("X-Forwarded-Proto") or request.url.scheme)
+            .split(",")[0]
+            .strip()
+            .lower()
+        )
+        fwd_host = (
+            (
+                request.headers.get("X-Forwarded-Host")
+                or request.headers.get("Host")
+                or request.url.netloc
+            )
+            .split(",")[0]
+            .strip()
+        )
+
         if not skip_validation:
             sig = request.headers.get("X-Twilio-Signature", "")
-            public_url = os.getenv("MIRA_VOICE_PUBLIC_URL") or str(request.url)
+            public_url = (
+                os.getenv("MIRA_VOICE_PUBLIC_URL") or f"{fwd_proto}://{fwd_host}{request.url.path}"
+            )
             if not _validate_twilio_signature(public_url, form_params, sig, auth_token):
                 raise HTTPException(status_code=403, detail="Invalid Twilio signature")
 
@@ -863,8 +881,8 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
         base_ws = os.getenv("MIRA_VOICE_WS_URL", "").strip()
         if not base_ws:
-            scheme = "wss" if request.url.scheme == "https" else "ws"
-            base_ws = f"{scheme}://{request.url.netloc}/ws/voice"
+            scheme = "wss" if fwd_proto == "https" else "ws"
+            base_ws = f"{scheme}://{fwd_host}/ws/voice"
         sep = "&" if "?" in base_ws else "?"
         ws_url = f"{base_ws}{sep}token={token}"
 
