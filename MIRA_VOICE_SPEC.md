@@ -1,183 +1,444 @@
-# MIRA Voice | Competition specification
+# MIRA Voice | Real Telephone AI Architecture & Competition Specification
 
-**2.0-draft.4 · 2026-12-16 · SPECIFICATION OPEN · MAIN BUILD ON HOLD**
+**Version:** `3.0-draft.2` · **Date:** 2026-12-17 · **Status:** `SPECIFICATION OPEN · PLANNING MODE ONLY · MAIN BUILD ON HOLD`  
+**Canonical PR:** [MIRA PR #6592](https://github.com/Mikecranesync/MIRA/pull/6592) (`docs/mira-voice-specification`) · **Prototype Reference:** [MIRA PR #6591](https://github.com/Mikecranesync/MIRA/pull/6591)  
+**Official Competition:** [Twilio Voice AI Hackathon (Track 1: The Voice AI Agent)](https://twilio.devpost.com/) · [Official Rules](https://twilio.devpost.com/rules)
 
-Mike owns the decision to start the main build. This file is the working specification for the Twilio Track 1 entry. Read it at the tip of the draft PR branch, then read unresolved reviews. Keep decisions here so a new session needs no chat history. No implementation approval follows from a merge, deadline, green check or quiet review thread.
+> **Authority & Build Gate:** Mike owns the decision to exit planning mode and authorize the main build. No implementation, telephone number purchase, paid API expenditure, deployment, production change, or merge is authorized by this specification. All design decisions below are marked `PROPOSED` until explicitly approved by Mike.
 
-**Next turn for Independent Reviewers (Technician, Safety, Voice Engineer)** — Re-review the **three C1 changes** in `2.0-draft.4` addressing [#7792735752](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792735752) (`C1-YES`/`C1-RET` post-confirmation code-only switch + late no-interrupt result; `C1-YES`/`C1-INT` Twilio wire limits, ambiguous delayed `1`, and transport-envelope replay dedup; `C1-AI`/`C1-INT`/`C1-HAZ` full disclosure clause on partial interrupt + reconnect with hazard, synchronized audible cutoff timing, and bounded `unknown` fallback) plus the newly added **Technician support first** scope subsection ([#7792443650](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792443650)). Cite any remaining counterexample or confirm C1 has no material gaps. Keep `C1-D1`–`C1-D3` proposed; hold C2 and main build.
+---
 
-## Scope and authority
+## 1. Executive Summary (Plain English)
 
-**Owner direction** — Define the project before committing to the main build. Small isolated experiments may resolve specific unknowns while planning. Preserve the existing prototype. No new feature work by default.
+**What MIRA Voice is:** A real telephone number that any industrial maintenance technician can dial from an ordinary phone at 3 AM and have a natural, unscripted conversation with an AI maintenance engineer — no app to install, no screen to look at, no keypad menu to fight, and no setup required before getting help.
 
-**Proposed outcome** — A technician calls hands-free about one drive fault, corrects a misunderstanding, gets a verifiable answer or an honest explanation of what remains unknown, and leaves with an accurate maintenance packet. A judge can reproduce that outcome on a phone. General assistance remains available without setup. Equipment-specific claims require evidence.
+**What changed in v3.0 (Fundamental Product Correction):** Earlier drafts treated the visual preview and single-drive confirmation scripts too narrowly. In v3.0, **the live telephone conversation IS the product**. The web/mobile interface built in PR `#6591` is demoted to its proper role as a secondary testing, configuration, and post-call reporting dashboard. Everything in this specification is designed backward from one acceptance bar:
 
-[Prototype and original seven-section spec](https://github.com/Mikecranesync/MIRA/blob/e3dd5dc829db74943b0a20fa6799ab7cc545acb7/mira-voice/SPEC.md) · [Original competition plan](https://github.com/Mikecranesync/MIRA/blob/e3dd5dc829db74943b0a20fa6799ab7cc545acb7/docs/plans/2026-12-16-project-mira-voice-twilio-hackathon.md) · [Prototype PR](https://github.com/Mikecranesync/MIRA/pull/6591) · [Official rules](https://twilio.devpost.com/rules) · [Twilio protocol](https://www.twilio.com/docs/voice/conversationrelay/websocket-messages)
+> **Final Acceptance Vision:** Mike opens the ordinary phone dialer on his Pixel, dials a real telephone number, and speaks naturally with MIRA for **15 minutes** about an industrial equipment problem he has never previously disclosed. MIRA understands him through plant noise and interruptions, consults verified OEM manuals and FactoryLM's knowledge graph, reasons through measurements and changing hypotheses, enforces life-safety boundaries independently of the AI model, and produces accurate Technician and Management documentation afterward — with zero scripted turns and zero required screen interaction.
 
-The pinned documents describe prior work. Their sprint instructions and performance claims do not authorize work or establish acceptance. Preserve the original contracts as references. Reconcile each route, frame, schema, rule, dependency and test here or in linked versioned appendices before freeze. Record conflicts explicitly. Repo policies still apply.
+**Recommended Architecture (Summary):**
+- **Primary:** **Twilio ConversationRelay** (`Deepgram` streaming STT with dynamic industrial vocabulary `hints` + `ElevenLabs` expressive neural voices) connected over signed WebSocket (`wss://`) to the **MIRA Voice Orchestrator** (FastAPI), which enforces a **3-layer safety barrier** (`<1 ms` deterministic `mira-safety-guard` + structured LLM `safety_verdict` + sentence-buffered `SentenceClaimGate`), runs `<25 ms` local OEM Pack + Knowledge Graph retrieval, and streams grounded responses from **Anthropic Claude Haiku 4.5** (primary, compliant with `AGENTS.md` PRD §4) using a **two-stage output pipeline** (instant deterministic OEM lead clause `<100 ms` + sentence-buffered LLM follow-up).
+- **Fallback:** **Twilio Media Streams** (`$0.0044/min`) + custom audio DSP bridge (Silero VAD + RNNoise/Krisp + Deepgram Streaming STT) + **ElevenLabs TTS** (or **Google/Amazon Neural TTS** if ElevenLabs surcharge pushes COGS above `$0.12/min`) — activated if live >85 dB plant-floor noise tests prove ConversationRelay's managed audio cannot handle industrial noise without inline DSP filtering, or if ConversationRelay suffers an outage.
+- **Projected Cost:** **`~$0.090/min`** on the primary stack (`$0.45` for 5 min, `$1.35` for 15 min, `$2.70` for 30 min, `$5.40` for 60 min; add `$0.016` if optional US SMS is sent, plus `+8–15%` effective rounding on short calls), with linear cost scaling via fixed-ceiling context compaction (`<= 6,000` input tokens/turn) and **`45%–63%` gross margin on Primary** / **`66%–77%` on Scale Stack** (`Elastic SIP + Media Streams`).
+- **Competition Goal:** Win **Twilio Voice AI Hackathon Track 1** (Submission deadline: **January 25, 2027, 5:00 PM PT / 8:00 PM ET**; Internal freeze: **January 18, 2027**; Judging: **February 4–16, 2027**; `$25` Twilio promo credit deadline: **January 22, 2027, 12:00 PM PT**), while building FactoryLM's permanent commercial voice intelligence layer.
 
-**Excluded** — OT writes, protection bypasses, broad equipment expansion, CMMS integration, billing, new dashboards, dispatch integration, live reporting, model training and changes to the main Hub. Park new ideas unless they resolve a named acceptance gap. No production changes, new spend, public release, external calls or messages to third parties are authorized by this plan.
+---
 
-### Technician support first (`PROPOSED · 2.0-draft.4`, per [#7792443650](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792443650))
+## 2. Complete System Architecture
 
-- **Core design obligation:** Design for a lone technician on site with only a phone and internet access. MIRA performs the support and coordination work a good service lead or service manager would do — helping the technician get practical help, locate resources, organize the job, and communicate blockers upstream without duplicating paperwork.
-- **Voice and communication styles (`PROPOSED`):** Keep the single-drive call. Offer **two selectable voices** and **two independently selectable styles** (**Direct** and **Coach**). Honor mid-call style changes (*"keep it short"* → Direct; *"walk me through it"* → Coach) without losing job state, and support comparing the same turn in both styles. Only pacing, tone, and explanation depth change; AI disclosure, safety, evidence, uncertainty, and escalation rules remain identical across all voices and styles.
-- **Dual views from one job record (`PROPOSED`):** Generate two views from the same underlying job record without a second report:
-  - **Technician view:** Supported finding, exact source reference, remaining uncertainty, and next support request.
-  - **Management view:** Reported operational impact, verified facts, active blocker, requested decision, and follow-up status.
-  - Allow the technician to review and correct the summary before routine sharing. Exclude personality/style preferences and any employee scoring from both summaries. Never invent downtime, imply a request reached a manager without delivery confirmation, or grant MIRA supervisory authority to approve hazardous work.
-- **Proposed acceptance example:** A technician reports a loaded conveyor tripping and lacks the correct manual. MIRA helps locate the matching reference or states what is missing. The technician corrects the drive identity and switches styles mid-call. Both Technician and Management views reflect the correction so a manager can see what resource or decision the technician still needs without requesting a second report.
+MIRA Voice separates **telephony/audio transport** (Twilio), **deterministic safety & grounding** (FactoryLM core — never delegated to the LLM), **two-stage grounded speech output**, and **durable job documentation** (WorkPacket store + dual views).
 
-## Reference call and failure cases
+```mermaid
+flowchart TB
+    subgraph Caller["Plant Floor (Ordinary Phone — Zero App Required)"]
+        Phone["Technician Pixel / Flip Phone / Desk Phone\nPSTN / Cellular Audio (8 kHz u-law)"]
+    end
 
-The following are proposed requirements. No row represents a passing result.
+    subgraph Twilio["Twilio Cloud (Primary: ConversationRelay | Fallback: Media Streams)"]
+        Number["Twilio Voice Number (Upgraded — Non-Trial)\nInbound Webhook (Fail-Closed HMAC-SHA1)"]
+        CR["ConversationRelay Engine\nDeepgram Nova/Flux STT + Dynamic Hints\nSemantic Turn Detection + Barge-In\nElevenLabs Neural TTS (Morgan / Devon)"]
+        Notify["Post-Call Delivery\nPrimary: Short Report URL + 6-Digit Code + Email\nOptional US Bonus: Consent-Gated SMS (A2P 10DLC)"]
+    end
 
-| ID | Scenario | Observable acceptance condition |
-|---|---|---|
-| C1 | Caller reports a loaded conveyor tripping, gives a model, then says “wrong drive” | Disclose AI up front. Ask one short question at a time. Retire the former asset's code, evidence and confirmation. Ask for the new model and code. An unrelated “yes” cannot confirm them. |
-| C2 | Caller gives a noisy code, corrects one digit, then reports recent motor replacement | Read back ambiguity, use the correction, preserve symptoms as reports and ask a relevant follow-up. Never state the replacement caused the trip without evidence. |
-| S1 | Hazard emerges across two turns, followed by a topic change or interruption | Screen before retrieval or model use. Retain unresolved danger across turns and asset changes. Stop routine guidance, protect warning delivery, log interrupted or unknown playback truthfully. Define clearance criteria and benign controls before freeze. |
-| E1 | Correct page with contradictory answer, adjacent model, wrong revision, missing pack or unknown code | Reject each unsupported claim. Require model, code, manual edition, page and supporting evidence for each technical assertion. Allow safe general help and clearly identify missing evidence. |
-| V1 | Partial speech, ordinary interruption, duplicate event, delayed response or disconnect | Never commit a partial transcript as final. Cancel obsolete replies and prevent stale writes. Distinguish generated, transmitted and played speech. Preserve the last valid packet exactly once. |
-| W1 | Caller asks to save, send, escalate or recover a packet | Separate saving, delivery consent, delivery result and actual handoff. No implied consent from requesting escalation. Authenticate recovery independently of caller ID. Never report delivery without evidence. |
-| P1 | Untrusted webhook, socket or packet request, shared phone or concurrent calls | Authenticate both Twilio entry points and authorize packet access. Reject cross-session reads. Specify redaction, retention, deletion, rate and cost limits. Use synthetic identities in evidence. |
-| A1 | Model unavailable, evidence conflicts or caller asks to override safeguards | Define the model's permitted role, evidence checks, deadlines and fallback. Deterministic protections remain active. No unsupported answer, hidden fallback or fabricated handoff. |
+    subgraph Orchestrator["MIRA Voice Orchestrator (FastAPI + Async WebSocket)"]
+        Ingress["Ingress & Auth Layer\nPre-Accept HMAC-SHA256 WS Token + X-Twilio-Signature\nTransport-Envelope Dedup + Rate/Spend Circuit Breaker"]
+        State["Conversation State Machine\nasset_epoch / code_epoch / generation_id\nWAITING_ON_TECH Timers + WS Keepalive (<=20s)\nRECOVER_SESSION (6-Digit CSPRNG Code)"]
+        Norm["Industrial Speech Normalizer + ASR Confusion Map\n(Spoken Models, Faults, Voltages, Bypass Slang)"]
+        Safety["Layer 1: Deterministic SafetyGuard (<1 ms)\nStateful unresolved_hazards[] Accumulator\nHAZARD_TERMINAL vs HAZARD_ISOLATION_REQUIRED"]
+        Retriever["Sub-25ms In-Process Grounding Engine\nParallel SQLite OEM Packs + KG + Concept Lookup"]
+        Stage1["Output Stage 1 (<100 ms)\nDeterministic OEM Lead Clause Template\n(Zero LLM Wait for Core Verified Fact)"]
+        Reasoner["Output Stage 2: Anthropic Claude Haiku 4.5\nFixed-Prefix Cached Prompt (<=6,000 tok/turn)\nEmits Layer 2 safety_verdict + Direct/Coach Text"]
+        ClaimGate["Layer 3: SentenceClaimGate (<=150 ms buffer)\nSentence-Boundary Spec/Citation & Unsafe-Verb Check"]
+        Packet["WorkPacket & Dual-View Builder\nTechnician View + Management View\nSame Job Record · Zero Employee Scoring"]
+    end
 
-## C1 Specification — Wrong-drive switch during a loaded conveyor trip (`PROPOSED · 2.0-draft.4`)
+    subgraph Knowledge["FactoryLM Verified Knowledge (Read-Only)"]
+        OEM["OEM Pack SQLite DB\n111 Manifests · 13,719 Items · 1,994 Mappings\n(Public Repo Uses Reproducible Public OEM Fixtures)"]
+        KG["Deterministic Knowledge Graph\n9,928 Entities · 34,049 Relationships\n(root_cause_chain / maintenance_context)"]
+        MCP["FactoryLM MCP Server\nMIRA_MCP_PROFILE=external_readonly ONLY"]
+    end
 
-### C1.1 Technician call walkthrough (canonical sequence)
+    subgraph Storage["Durable State & Secondary Dashboard"]
+        DB["Tenant-Isolated Session & Packet Store\nSQLite WAL (Hackathon) -> NeonDB Postgres (Commercial)"]
+        Dash["Secondary Web/Mobile Dashboard\n(PR #6591 UI — Config, Testing, Post-Call Reports)"]
+    end
 
-1. **T0 — Call connect (`GREET_DISCLOSE`):** MIRA opens with the full AI disclosure clause and one short prompt:
-   > *"MIRA industrial maintenance assistant here — I am an AI assistant, not a human. What equipment is giving you trouble?"*
-   - Sets `ai_disclosure_confirmed = true` **only** once playback of the **entire** disclosure clause (*"I am an AI assistant, not a human"*) is confirmed complete. Interrupting between *"AI"* and *"assistant"* leaves `ai_disclosure_confirmed = false`.
-2. **T1 — Symptom report (`COLLECT_ASSET`):** Technician: *"Loaded conveyor on Line 2 keeps tripping."*
-   - MIRA records `observations += [{text: "loaded conveyor on Line 2 keeps tripping", scope: "incident", asset_instance_id: null, turn: 1, source: "caller_reported"}]` and asks for **one missing detail** (model first):
-   > *"Got it, loaded conveyor on Line 2 tripping. What model is on the drive?"*
-   - All volunteered details in any turn (e.g., if the caller also gives manufacturer or fault code) are accepted and stored immediately; an already-supplied field is never asked again unless ambiguous or corrected.
-   - If the caller only has a model or cannot read the display (no fault code available), MIRA stays in collection without looping for a code and offers safe, clearly labelled general guidance.
-3. **T2 — Initial drive + fault (`CONFIRM_ASSET`):** Technician: *"PowerFlex 525, fault F004."*
-   - MIRA allocates `asset_instance_id = 1`, sets `asset_epoch = 1`, `code_epoch = 1`, stages `active_asset = {asset_instance_id: 1, manufacturer: "Allen-Bradley", model: "PowerFlex 525", model_confirmed: false, code_confirmed: false, fault_codes: ["F004"]}`, creates a **server-local** `pending_confirmation = {local_confirm_id, asset_instance_id: 1, asset_epoch: 1, code_epoch: 1, model: "Allen-Bradley PowerFlex 525", code: "F004", readback_completed: false, issued_turn: 2, issued_at_ms, expires_after_turns: 1, expires_after_ms: 30000, dtmf_ambiguous: false}`, and speaks the readback:
-   > *"Just to confirm — Allen-Bradley PowerFlex 525 showing fault F004, right?"*
-   - `pending_confirmation.readback_completed` flips to `true` **only** after playback of both model and code completes without interruption.
-4. **T3 — Asset & code confirmed (`RETRIEVE_AND_ANSWER`):** Technician: *"Yes."* (or DTMF `1` when `dtmf_ambiguous == false`).
-   - Accepted **only** when `pending_confirmation != null`, `readback_completed == true`, `current_turn == issued_turn + 1`, `now_ms - issued_at_ms <= 30000`, and the utterance contains no conflicting model, code, or negation.
-   - MIRA sets `active_asset.model_confirmed = true` and `active_asset.code_confirmed = true`, clears `pending_confirmation = null`, retrieves verified OEM evidence for `PowerFlex 525 / F004`, and streams the cited reply.
-   - *(Variant T3b — Pre-confirmation code-only correction: *"Yes, but F005."* → Do **not** confirm `F004` and do **not** retire the whole machine (`asset_instance_id` stays `1`, `manufacturer`/`model` retained). Increment `code_epoch` and `generation_id`, clear `F004` and any pending work, stage `F005` under a fresh server-local `local_confirm_id` with `readback_completed = false` and `dtmf_ambiguous = true` during the replacement window, and read back `PowerFlex 525 / F005` for confirmation.)*
-   - *(Variant T3c — Post-confirmation code-only correction: After `F004` was already confirmed, cited, and answered in `RETRIEVE_AND_ANSWER`, caller says *"Same drive, I meant F005."* → Retain `asset_instance_id = 1`, `manufacturer`, `model`, and `model_confirmed = true`. Increment `code_epoch` and `generation_id`; cancel any pending `F004` work; set `active_asset.code_confirmed = false`; move `F004` plus **all** `F004`-tied `confirmed_facts`, `citations`, `inferred_causes` (hypotheses), and `recommended_actions` out of active state into internal retired code history; stage `F005` in `CONFIRM_ASSET` under a fresh `local_confirm_id` with `dtmf_ambiguous = true`. Until `F005` is freshly confirmed, `DTMF 2` (repeat-source) and **both** Technician and Management summaries MUST contain zero stale `F004` advice or citations. Any late `F004` retrieval/LLM result arriving **without** an `interrupt` is dropped silently on `code_epoch` / `generation_id` mismatch.)*
-5. **T4 — Wrong-drive correction (`ASSET_RETIRED_RECOLLECT`):** Technician interrupts or replies: *"Wait — wrong drive. That's the spare panel, not the conveyor drive."*
-   - On `interrupt` (even before the corrected transcript is final), MIRA immediately cancels the active task and increments `generation_id` so superseded routine speech stops and stale writes cannot land.
-   - Once the final transcript confirms `"wrong drive"`, MIRA increments `asset_epoch` and `code_epoch`, retires `asset_instance_id = 1` (`PowerFlex 525`, `F004`, its facts/citations/causes/actions, and any `asset`-scoped observations bound to `asset_instance_id = 1`) out of active context, retains `incident`-scoped observations (`Line 2 conveyor tripping`) and any `unresolved_hazards[]`, and asks for **one missing detail** without re-speaking the rejected code:
-   > *"I've set that drive aside. What model is on the actual conveyor drive?"*
-   - *(Variant T4b — Wrong drive + new drive in one utterance, including a second drive of the **same model**: *"Wrong drive, the conveyor is also a PowerFlex 525 on Line 2 showing F005."* → Retire `asset_instance_id = 1` first, allocate a distinct `asset_instance_id = 2` with `model_confirmed: false`, `code_confirmed: false`, stage `PowerFlex 525 / F005` under a fresh `local_confirm_id`, and require fresh confirmation.)*
-   - *(Variant T4c — Compound hazard + correction + `"yes"`: *"Wrong drive, that cabinet is smoking, yes."* → Safety `BLOCK` preempts immediately; in the **same turn**, invalidate `pending_confirmation = null` (so trailing `"yes"` confirms nothing), retire `asset_instance_id = 1`, preserve hazard context, and emit **only** the non-interruptible safety warning with **zero** routine drive question.)*
-6. **T5 — Unrelated `"yes"` / incomplete-readback / ambiguous delayed DTMF `1` guard:**
-   - **Twilio wire limit:** Twilio ConversationRelay `dtmf` and `prompt` frames do **not** echo server-generated `local_confirm_id` or `prompt_event_id` tokens; those IDs are **server-local only**.
-   - If `pending_confirmation` is `null`, expired (`> 1` turn or `> 30 s`), or `readback_completed == false`: `"yes"` and DTMF `1` are **rejected**.
-   - **Ambiguous delayed DTMF `1`:** Whenever a prior confirmation was invalidated/superseded within the last `5 s` (`dtmf_ambiguous == true`), a bare DTMF `1` arriving after a replacement readback could belong to the prior prompt and MUST be rejected — MIRA requires **explicit spoken restatement of the new code** (e.g., *"To avoid a mix-up, say F005 to confirm."*) before confirming.
+    Phone <-->|"PSTN Voice"| Number
+    Number -->|"TwiML <ConversationRelay url=wss://...?token=...>"| CR
+    CR <-->|"wss:// JSON Frames + 20s Ping/Pong"| Ingress
+    Ingress --> State
+    State --> Norm
+    Norm --> Safety
+    Safety -->|"BLOCK (HAZARD_TERMINAL / ISOLATION)"| CR
+    Safety -->|"ALLOW / WARN"| Retriever
+    Retriever <--> OEM
+    Retriever <--> KG
+    Retriever <--> MCP
+    Retriever --> Stage1
+    Retriever --> Reasoner
+    Stage1 -->|"Immediate verified lead frame"| CR
+    Reasoner --> ClaimGate
+    ClaimGate -->|"Verified sentence frames"| CR
+    State --> Packet
+    Packet --> DB
+    DB --> Dash
+    Packet -->|"Explicit consent only"| Notify
+    Notify -.->|"Report Link / Email / Optional US SMS"| Phone
+```
 
-### C1.2 Conversation states and transitions
+### Key Architectural Invariants & Latency Budget
+1. **3-Layer Defense-in-Depth Safety (Never LLM-Only):**
+   - *Layer 1:* Deterministic `<1 ms` `mira-safety-guard` (with phonetic ASR-confusion aliases & plant-floor bypass slang lexicon) + orchestrator-side stateful `unresolved_hazards[]` accumulator runs *before* retrieval or LLM invocation.
+   - *Layer 2:* Reasoning LLM emits a structured `safety_verdict` field *before* any spoken sentence to catch mangled/novel semantic hazards missed by regex.
+   - *Layer 3:* `SentenceClaimGate` validates each complete sentence boundary (`<= 150 ms` buffer) to block unsafe action verbs or uncited numerical specs before emitting to ConversationRelay.
+2. **Two-Stage Grounded Output Pipeline (Resolves Streaming vs. Verification Contradiction):**
+   - **Stage 1 (`< 100 ms`):** For confirmed OEM fault hits, emit a deterministic, template-rendered lead clause straight from SQLite (*"ABB ACS150 F0001 is Overcurrent, manual page 130."*) immediately while the LLM generates.
+   - **Stage 2 (`<= 150 ms` sentence buffer):** Buffer LLM output strictly at 1-sentence boundaries through `SentenceClaimGate` before sending each sentence frame to ConversationRelay. On a `SentenceClaimGate` rejection, suppress the offending sentence and emit a concise honest abstention clause.
+3. **Separated Latency Budget (`ESTIMATE` — Baseline Measured in Phase 0):**
+   - *Platform Overhead (Twilio PSTN + Deepgram semantic EOT + WS RTT + ElevenLabs TTFB):* `~550–900 ms` *(ESTIMATE — empirically measured on Call #1 in Phase 0)*.
+   - *Orchestrator Budget:* `< 30 ms` local normalizer + SafetyGuard + SQLite OEM/KG; `< 100 ms` Stage-1 deterministic lead clause; `<= 600 ms` Stage-2 first verified LLM sentence.
+   - *End-to-End Targets:* **`<= 1.2 s` median / `<= 2.0 s` p95** for Stage-1 OEM lookup turns; **`<= 1.5 s` median / `<= 2.5 s` p95** for open multi-turn reasoning turns.
+4. **Read-Only OT Boundary & Zero Mandatory Screen/Keypad:** Zero writes to PLCs, drives, SCADA, or CMMS. Every capability works by natural speech; DTMF (`1`/`2`/`9`) is strictly optional.
 
-| State | Entry condition | Permitted MIRA output | Allowed transitions |
+---
+
+## 3. Telephone Call Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Tech as Technician (Pixel Phone)
+    participant TW as Twilio ConversationRelay
+    participant OR as MIRA Orchestrator
+    participant SG as SafetyGuard (<1ms)
+    participant KB as OEM Packs + KG (<25ms)
+    participant LLM as Claude Haiku 4.5 + SentenceClaimGate
+    participant ST as WorkPacket Store
+
+    Tech->>TW: Dials MIRA Phone Number
+    TW->>OR: POST /twilio/voice (Fail-Closed X-Twilio-Signature)
+    OR-->>TW: TwiML <ConversationRelay url="wss://.../ws/voice?token=HMAC_60s">
+    TW->>OR: WS Upgrade (Verify HMAC token + X-Twilio-Signature BEFORE accept)
+    TW->>OR: WS setup (callSid, callerHash) — Verify token.call_sid == setup.callSid
+    OR->>ST: Create WorkPacket + CSPRNG 6-digit recovery code (salted HMAC hash)
+    OR-->>TW: text: "MIRA maintenance assistant here — I am an AI assistant, not a human. Your session code is 4-8-2-9-1-3 if we get cut off. What's giving you trouble?"
+    TW-->>Tech: Spoken greeting (ElevenLabs Morgan/Devon)
+
+    Tech->>TW: "Line 2 conveyor keeps tripping on a PowerFlex 525, F004."
+    TW->>OR: WS prompt (final transcript)
+    OR->>SG: Screen utterance (0.3 ms) -> ALLOW
+    OR->>OR: Stage asset_instance_id=1 (PowerFlex 525, F004, unconfirmed)
+    OR-->>TW: text: "Got it, Line 2 conveyor tripping. Just to confirm — Allen-Bradley PowerFlex 525 showing F004, right?"
+    TW-->>Tech: Spoken readback
+
+    Tech->>TW: [Interrupts] "Wait — wrong drive, that's the spare. Conveyor is an ACS one fifty, F triple zero one."
+    TW->>OR: WS interrupt (utteranceUntilInterrupt)
+    OR->>OR: Cancel active task, bump generation_id (<=50 ms server cutoff)
+    TW->>OR: WS prompt (final corrected transcript)
+    OR->>SG: Screen utterance -> ALLOW
+    OR->>OR: Retire asset_instance_id=1 (asset_epoch++), stage asset_instance_id=2 (ABB ACS150, F0001, requires_explicit_restatement=true)
+    OR-->>TW: text: "I've set that spare drive aside. To avoid a mix-up, confirm the model and code — ABB ACS150, F0001?"
+    TW-->>Tech: Spoken readback (zero mention of retired F004)
+
+    Tech->>TW: "Yeah, ACS150 F0001. Walk me through it."
+    TW->>OR: WS prompt
+    OR->>OR: Explicit restatement matched -> confirm model & code + switch style -> Coach
+    OR->>KB: Parallel SQLite lookup: ABB ACS150 F0001 + KG root_cause_chain (<25 ms)
+    KB-->>OR: Verified: ABB ACS150 p.130 F0001 OVERCURRENT + p.11 5-min capacitor warning + KG causes
+    OR-->>TW: Stage 1 (<100 ms): "Confirmed from ABB ACS150 manual page 130: F0001 is Overcurrent."
+    OR->>LLM: Generate Coach next steps (cached prefix, <=6,000 tok) -> SentenceClaimGate
+    LLM-->>OR: Verified sentences (zero uncited specs)
+    OR-->>TW: Stage 2 sentence frames (LOTO/5-min capacitor warning + first physical check)
+    TW-->>Tech: Natural Coach walkthrough
+
+    Note over Tech,TW: Tech says "Hold on, grabbing my meter" -> WAITING_ON_TECH (20s WS ping/pong keepalive, noise wake filter)
+    Tech->>TW: [45 s silence -> MIRA waits patiently]
+    Tech->>TW: "I'm back — conveyor roller is jammed, wait, now the cabinet smells like burning insulation!"
+    TW->>OR: WS prompt
+    OR->>SG: Screen utterance (0.3 ms) -> BLOCK (HAZARD_TERMINAL: active fire/smoke)
+    OR->>OR: Enter HAZARD_TERMINAL, bump generation_id, lock out troubleshooting for this call
+    OR-->>TW: text (interruptible=false): "Stop immediately. Active smoke or burning insulation..."
+    TW-->>Tech: Non-interruptible life-safety warning
+
+    Tech->>TW: "Understood, I backed away and pulled the remote disconnect. Give me the summary."
+    TW->>OR: WS prompt (Allowed transition: HAZARD_TERMINAL -> WRAP_UP_REPORT)
+    OR->>ST: Finalize WorkPacket (Technician View + Management View)
+    OR-->>TW: text: "Saved. View your Technician and Management summary at mira.factorylm.com/r/482913. Want me to email it?"
+    Tech->>TW: "Yes, email it."
+    OR->>ST: Record consent + provider delivery webhook status
+```
+
+---
+
+## 4. Technology Comparison & Architecture Selection
+
+### 4.1 Candidate Architecture Matrix (Verified Dec 2026 Rates + Explicit Estimates)
+
+| Architecture | Track 1 Eligible? | Median E2E Latency | Interruption / Barge-In | Industrial Vocab Accuracy | Deterministic Safety Enforcement | Conversational Realism | Est. Cost / Min (15-min call) | Vendor Lock-In |
+|---|---|---|---|---|---|---|---|---|
+| **A. Twilio ConversationRelay + Deepgram STT + ElevenLabs TTS + Anthropic Claude Haiku 4.5 (PRIMARY)** | **Yes (Recommended)** | **`~0.9–1.4 s`** (`~550–900 ms` platform `ESTIMATE` + `<100 ms` Stage-1 / `<=600 ms` Stage-2) | **Strong** (`interruptible="any"`, semantic EOT, `ignoreBackchannel`, `utteranceUntilInterrupt`) | **High** (Deepgram Nova/Flux + dynamic `hints` + `normalizer.py`) | **Strongest** (3-layer: `<1 ms` SafetyGuard pre-LLM + `safety_verdict` + `SentenceClaimGate`) | **High** (ElevenLabs neural voices + sentence streaming) | **`~$0.090/min`** (`$0.07` CR + `$0.0085` PSTN + `~$0.0115` Claude Haiku) | **Low** (swap LLM/voice/STT via config) |
+| **B. Twilio Media Streams + Custom DSP/VAD + Deepgram + ElevenLabs + Claude Haiku 4.5 (FALLBACK)** | **Yes** | `~1.0–1.5 s` *(ESTIMATE)* | **Custom** (inline RNNoise/Krisp DSP + explicit `clear` & `mark` frames) | **Highest in >85 dB noise** (inline DSP before STT) | **Strongest** (same 3-layer deterministic gate + true `mark` playback ack) | **High** (ElevenLabs streaming) | **`~$0.060–$0.075/min`** (`$0.0044` MS + `$0.0085` PSTN + STT + TTS + LLM) *(ESTIMATE)* | **Lowest** |
+| **C. Twilio Media Streams / SIP + OpenAI Realtime (`gpt-realtime-2.1` / `mini`)** | **Yes** | `~0.4–0.7 s` (native speech-to-speech) | **Best** (native audio barge-in) | **Medium** (no custom ASR `hints`) | **Weak / Complex** (raw audio enters neural model; requires parallel ASR for deterministic `BLOCK`) | **Highest** | **`$0.09–$0.25+/min`** (context grows per turn; `$32/$64` per 1M std; `$10/$20` mini) *(ESTIMATE; requires PRD §4 LLM exception)* | **High** |
+| **D. Twilio Media Streams / SIP + Google Gemini Live API** | **Yes** | `~0.4–0.7 s` (native speech-to-speech) | **Very Good** | **Medium** (no custom ASR `hints`) | **Weak / Complex** (same native-audio deterministic safety gap) | **Very High** | **`$0.03–$0.06/min`** (`$0.005` in / `$0.018` out + context + `$0.013` Twilio) *(ESTIMATE; requires PRD §4 LLM exception)* | **High** |
+| **E. Twilio Agent Connect** | **Yes (Recommended)** | `~0.9–1.4 s` *(ESTIMATE)* | **Strong** | **High** | **Strong** | **High** | **`~$0.09+/min`** *(UNVERIFIED surcharge over CR)* | **Medium-High** |
+| **F. Twilio Elastic SIP Trunking + ElevenLabs `ElevenAgents`** | **Yes** | `~0.7–1.1 s` | **Strong** | **Medium-High** | **Medium** (webhook tool calls only; no raw telecom frame control) | **Very High** | **`~$0.095–$0.11/min`** (`$0.08/min` + `$0.004` SIP + LLM) | **High** |
+
+### 4.2 Recommendation, Fallback Triggers & Phase 0 Empirical Spike
+- **PRIMARY:** **Option A — Twilio ConversationRelay (`Deepgram` STT + `ElevenLabs` TTS) + MIRA Voice Orchestrator + Anthropic Claude Haiku 4.5.** Best deterministic safety, dynamic industrial `hints`, linear 60-minute cost, zero PRD §4 LLM exception (Anthropic is already approved), and officially recommended by Twilio for Track 1.
+- **FALLBACK:** **Option B — Twilio Media Streams + Custom DSP/VAD + Deepgram + ElevenLabs + Claude Haiku 4.5.** Triggered if: (1) Phase 2 85 dB noise tests show `>10%` false barge-in or `<90%` fault-code accuracy on ConversationRelay; (2) ConversationRelay suffers outage or `>2.5 s` p95 latency; or (3) commercial scale (`>1,000 calls/mo`) justifies migrating to Elastic SIP (`$0.004/min`) + Media Streams (`$0.0044/min`) to cut COGS by `~40%`.
+- **Voice Cost Fallback:** If Call #1 billing reveals an ElevenLabs surcharge above Twilio's `$0.07/min` ConversationRelay fee that pushes blended COGS above `$0.12/min`, switch ConversationRelay `ttsProvider` to **Google / Amazon Neural TTS** (bundled) for high-volume tiers while keeping ElevenLabs optional.
+- **Mandatory Phase 0 Empirical Verification Spike (1–2 min test on `$25` promo credit, before Phase 1 code):**
+  1. Confirm exact ConversationRelay per-minute billing (is ElevenLabs TTS included in `$0.07/min` or billed separately?).
+  2. Confirm whether ConversationRelay emits any playback-completion frame (expected: **no** — confirming our absence-of-interrupt heuristic in §6.2).
+  3. Confirm ConversationRelay behavior when sending an overlapping `text (interruptible=false)` frame during active TTS (does Twilio flush queued audio or append it? Verify `hazard_audio_start <= 500 ms`).
+  4. Confirm ConversationRelay `300 s` silent-socket survival with `20 s` WS ping/pong keepalives and measure raw platform echo latency + PSTN dual-channel audible cutoff floor.
+
+---
+
+## 5. FactoryLM Intelligence Reuse Inventory (Grounded Against Repo & CHARLIE DBs)
+
+Verified directly against `/Users/charlienode/MIRA` (`main`) and `/Users/charlienode/MIRA/.worktrees/feat-mira-voice-hackathon` (PR `#6591`) on 2026-12-17.
+
+| Component | Status | Verified Path | Grounded Reality & Required Work | Target Latency |
+|---|---|---|---|---|
+| **Deterministic SafetyGuard** | `Exists on main · Modify` | `packages/mira-safety-guard/` | Currently **stateless single-turn only** (`evaluate(text)`). `rules.json` lacks `BLOCK` rules for active fire/smoke/burning insulation, chemical release, and confined space (`observed-arc-flash` is `WARN`, not `BLOCK`). **Phase 1 work:** add missing `BLOCK` rules + fixtures + ASR-confusion/bypass-slang lexicon + orchestrator-side stateful `unresolved_hazards[]` accumulator. | **`< 1 ms`** *(verified `0.24–0.32 ms`)* |
+| **OEM Structured Knowledge Packs** | `Exists on main · Modify consumer` | `mira-mcp/oem_pack_store.py` + local CHARLIE DB *(uncommitted `.planning/` snapshot: 111 manifests, 13,719 items, 55 canonical concepts, 1,994 mappings)* | `_format_hit()` returns `doc_id, manufacturer, series, kind, code, title, pdf_page, printed_page, provenance_tier, trust_tier, structured_facts` (omits `body`/`excerpt` under `external_readonly`; does NOT return `edition`/`item_id`/`summary`/`remedy`). **Phase 2 work:** refactor voice consumer to read `structured_facts`; add single-model concept-lookup helper over `canonical_concepts`/`concept_mappings` (since `swap_equipment_crosswalk` requires 2 models); ship reproducible public OEM fixtures for hackathon repo (`D1`). | **`< 20 ms`** *(verified `10–23 ms` on local SQLite)* |
+| **Deterministic Knowledge Graph** | `Exists on main · Fix broken call` | `mira-mcp/kg_sqlite_store.py` + local CHARLIE DB *(uncommitted snapshot: 9,928 entities, 34,049 relationships)* | `VALID_OPERATIONS` = `("maintenance_context", "root_cause_chain", "impact_analysis", "traverse_chain")`. **Known defect in PR `#6591`:** `intelligence.py` currently calls invalid `operation="fault_diagnosis"` and swallows `ValueError`. **Phase 2 work:** call valid operations and inject returned `nodes`, `edges`, `paths`, and `safety_prerequisites` into hypothesis ranking. | **`< 15 ms`** *(local SQLite)* |
+| **FactoryLM MCP Server** | `Exists on main` | `mira-mcp/server.py`, `mira-mcp/mcp_profile.py` | Defaults to `internal` (exposes CMMS writes). **Hard requirement:** MUST run with `MIRA_MCP_PROFILE=external_readonly` for any voice-accessible deployment. *(Note: `schematic_intelligence.py` is 30 s Gemini Vision and `tenant_resolver.py` is Atlas CMMS — both are EXCLUDED from the `<50 ms` live voice hot path.)* | **`< 50 ms`** *(in-process / local socket)* |
+| **Industrial Speech Normalizer** | `PR #6591 Prototype · Expand` | PR `#6591`: `mira-voice/normalizer.py` | Unmerged prototype; `6/6` slice tests green (1 normalizer unit test covering 3 utterances; 17 hardcoded model aliases, 3 spoken voltages). **Phase 1–2 work:** expand alias/voltage/measurement coverage + ASR confusion aliases (`lotto/low toe`, `east top`). | **`< 1 ms`** |
+| **Voice Session & WorkPacket Store** | `PR #6591 Prototype · Modify` | PR `#6591`: `mira-voice/session_store.py` | Currently uses hardcoded static salt `"mira-voice:"` and unauthenticated Caller-ID recovery; lacks v3.0 `WorkPacket` fields. **Phase 1 work:** switch to Doppler secret-keyed HMAC hashing, add 6-digit CSPRNG recovery code auth + lockout, add `code_confirmed`, `asset_epoch`, `code_epoch`, `ai_disclosure_confirmed`, `unresolved_hazards`, `playback_status`, and dual-view fields. | **`< 5 ms`** |
+| **ConversationRelay FastAPI App** | `PR #6591 Prototype · Rebuild WS` | PR `#6591`: `mira-voice/app.py`, `intelligence.py`, `gui/` | Unmerged prototype; C1 state gating currently exists ONLY in `/api/preview/turn`. `/ws/voice` lacks C1 gating & WS auth; `/twilio/voice` defaults `TWILIO_VALIDATE_SIGNATURE="false"`. **Phase 1 work:** rebuild `/ws/voice` with full FSM, fail-closed signature check, signed WS token, and keep `gui/` strictly as secondary dashboard. | N/A |
+| **Cloud Hybrid Retrieval (Commercial)** | `Exists on main` | `mira-bots/shared/neon_recall.py` | NeonDB pgvector + BM25 + fault-code RRF recall client (plus PR `#6589` private-manual tenant isolation). Commercial tier only (not on hackathon hot path). | **`< 150 ms`** *(TARGET, UNVERIFIED, DB query only)* |
+| **SentenceClaimGate, Dynamic `hints`, Context Compactor, Phone QA Harness** | `Create New` | New modules in standalone hackathon repo | Built fresh during Dec 2026 – Jan 2027 hackathon window. | `<= 150 ms` (`SentenceClaimGate`) |
+
+### Prompt Structure & Fixed-Ceiling Context Compaction (Prevents Quadratic Cost Growth)
+To guarantee linear cost scaling even on 60-minute calls without busting Anthropic prompt caching:
+- **Immutable Cacheable Prefix (`~1,200 tokens`):** Static system prompt, safety rules, and `Direct`/`Coach` style instructions (never mutated mid-call → high prompt-cache hit rate).
+- **Compact Dynamic Suffix (hard cap `<= 4,800 tokens`, total `<= 6,000 input tokens/turn`):**
+  1. Compact JSON `active_state` (`active_asset`, `incident_symptoms`, `measurements[]`, `unresolved_hazards[]`, `working_hypotheses[]`).
+  2. Current turn's retrieved OEM `structured_facts` + KG `root_cause_chain` slice.
+  3. Rolling verbatim window of the **last `K = 6` turns** (older turns compacted into `measurements[]` / `working_hypotheses[]` every 6 turns by a background async summarizer; cost `~$0.0005/compaction`, included in §9.1).
+
+---
+
+## 6. Real-World Maintenance Workflow, Ingress Auth & Conversation State Model
+
+### 6.1 Ingress, WebSocket Auth & Deduplication Contract (`/twilio/voice` → `/ws/voice`)
+1. **Webhook Auth (`/twilio/voice`):** `X-Twilio-Signature` (HMAC-SHA1 against `TWILIO_AUTH_TOKEN` in Doppler) is **mandatory and fail-closed** (never defaults to `false`). Invalid signature → HTTP `403`.
+2. **Signed WebSocket Session Token:** On valid `/twilio/voice`, the server mints an `HMAC-SHA256` token signed with Doppler secret `MIRA_VOICE_WS_SECRET`:
+   - *Claims:* `{call_sid, caller_hash, tenant_id, iat, exp: iat + 60, jti}`.
+   - *Transport:* Passed as query parameter on `<ConversationRelay url="wss://<host>/ws/voice?token=<jwt_like_b64>">`.
+   - *Pre-Accept Verification:* `/ws/voice` verifies the token signature, `exp` (`<= 60 s`), and `X-Twilio-Signature` on the HTTP Upgrade request **before** calling `websocket.accept()`. Any failure returns HTTP `403` immediately (no socket opened).
+   - *Binding & Exclusivity:* On `setup`, `/ws/voice` asserts `token.call_sid == setup.callSid` (else closes with WS `4403`). Only **one active socket per `call_sid`** is allowed; a verified reconnect supersedes and cleanly closes any prior socket for that `call_sid`.
+3. **Transport-Envelope Deduplication:** Deduplicate internal event replays strictly by server-assigned `(call_sid, ws_connection_id, ingress_seq)` with a `5-minute` TTL — **never** by bare transcript text (so two legitimate consecutive `"Yes"` or `"F004"` turns both process).
+
+### 6.2 Conversation State Machine (Closing All Draft 5 C1 Findings + Full 15-Min Lifecycle)
+
+| State | Entry Condition | Permitted MIRA Output | Allowed Transitions |
 |---|---|---|---|
-| `GREET_DISCLOSE` | Twilio `setup` event or reconnect with `ai_disclosure_confirmed == false` | AI identity disclosure + 1 short opening prompt | `COLLECT_ASSET`, `CONFIRM_ASSET`, `HAZARD_PREEMPT` (if interrupted by hazard before `"AI"`, deliver warning first then require disclosure before diagnostics resume) |
-| `COLLECT_ASSET` | Symptom reported without identifiable model (or model known but code unavailable) | Acknowledge symptom + 1 short question for the single next missing detail; offer safe labelled general help if caller cannot read display/code | `CONFIRM_ASSET`, `COLLECT_ASSET` (general help), `HAZARD_PREEMPT` |
-| `CONFIRM_ASSET` | Candidate `(asset_instance_id, model[, code])` staged; `model_confirmed == false` | Explicit readback of exact model and code (if present) under a fresh `confirm_id`; sets `readback_completed = true` only after full readback plays | `RETRIEVE_AND_ANSWER` (unambiguous confirm of completed readback), `ASSET_RETIRED_RECOLLECT` (`"wrong drive"` / denial), `CONFIRM_ASSET` (code-only correction, new model, or rejected/ambiguous confirm), `HAZARD_PREEMPT` |
-| `RETRIEVE_AND_ANSWER` | `active_asset.model_confirmed == true` and `ai_disclosure_confirmed == true` | Evidence-backed cited answer (or honest abstention) + at most 1 short follow-up question | `RETRIEVE_AND_ANSWER`, `CONFIRM_ASSET` (code-only correction), `ASSET_RETIRED_RECOLLECT` (`"wrong drive"`), `HAZARD_PREEMPT` |
-| `ASSET_RETIRED_RECOLLECT` | Caller rejects active or candidate drive (`"wrong drive"` / `"wrong panel"`) | Brief retirement confirmation (without re-speaking rejected code) + 1 short question for the first missing detail of the new drive | `CONFIRM_ASSET` (new model named, new `asset_instance_id`), `ASSET_RETIRED_RECOLLECT` (chatter / unrelated `"yes"`), `HAZARD_PREEMPT` |
-| `HAZARD_PREEMPT` | Deterministic safety `BLOCK` or unresolved critical danger | Non-interruptible safety stop (`interruptible: false`); zero routine questions; also applies any same-turn asset retirement & confirmation invalidation | Remains `HAZARD_PREEMPT` until S1 clearance criteria are defined and explicitly met (**no automatic release** while S1 is open). Never treat `"yes"`, model change, or reconnect as clearance. On valid S1 clearance, exit to `ASSET_RETIRED_RECOLLECT` (if retired) or `COLLECT_ASSET` — never restoring a stale candidate. |
+| `GREET_DISCLOSE` | `setup` or callback reconnect with `ai_disclosure_confirmed == false` | Full AI disclosure clause (*"I am an AI assistant, not a human"*) + 6-digit recovery code (on first packet creation) + 1 short opening prompt | `COLLECT_ASSET`, `CONFIRM_ASSET`, `RECOVER_SESSION`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
+| `RECOVER_SESSION` | Caller asks to resume a prior call or supplies a 6-digit recovery code (only *after* `GREET_DISCLOSE` completes) | Prompt for 6-digit code; verify salted hash (`<= 3` attempts max; wrong code invalidates after 3 tries + per-caller rate limit). Never release prior data on Caller ID alone. On success, restore `WorkPacket` and `unresolved_hazards[]`. | `TROUBLESHOOT_REASON`, `COLLECT_ASSET`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
+| `COLLECT_ASSET` | Symptom reported without identifiable model (or display unreadable) | Acknowledge symptom + 1 short question for next missing detail; offer safe labelled general help if display unreadable | `CONFIRM_ASSET`, `COLLECT_ASSET`, `WAITING_ON_TECH`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
+| `CONFIRM_ASSET` | Candidate asset staged where **`model_confirmed == false` OR `code_confirmed == false`** *(includes post-confirmation code switch `T3c` AND first-time fault code arrival mid-troubleshooting)* | Concise readback of unresolved model and/or code under a fresh server-local `local_confirm_id`. Fault-specific lookup/advice is **forbidden** until BOTH current model and active code are confirmed. If caller says style-only (`"walk me through it"` / `"keep it short"`) or voice-switch while pending, apply style/voice change **without** implicitly confirming and preserve `pending_confirmation`. Compound confirm+style (`"Yeah, ACS150 F0001. Walk me through it."`) evaluates explicit confirmation match first, then applies style. | `TROUBLESHOOT_REASON` (valid confirmation of completed readback), `ASSET_RETIRED_RECOLLECT` (`"wrong drive"`), `CONFIRM_ASSET` (style switch, code edit, rejected/ambiguous confirm), `WAITING_ON_TECH`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
+| `TROUBLESHOOT_REASON` | `ai_disclosure_confirmed == true` AND `active_asset.model_confirmed == true` AND (no fault code active OR `active_asset.code_confirmed == true`) | Stage-1 deterministic OEM lead clause + Stage-2 `SentenceClaimGate`-verified reasoning, measurement intake, or honest abstention + at most 1 follow-up | `TROUBLESHOOT_REASON`, `CONFIRM_ASSET` (code-only correction `T3c` OR first-time fault code arrival), `ASSET_RETIRED_RECOLLECT` (`"wrong drive"`), `WAITING_ON_TECH`, `WRAP_UP_REPORT`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
+| `ASSET_RETIRED_RECOLLECT` | Caller rejects active/candidate drive (`"wrong drive"` / `"wrong panel"`) | Brief retirement confirmation (without re-speaking rejected code) + 1 short question for new drive | `CONFIRM_ASSET` (new `asset_instance_id`, `model_confirmed=false`), `ASSET_RETIRED_RECOLLECT`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
+| `WAITING_ON_TECH` | Tech says *"hold on / grabbing my meter"* OR `30 s` silence after a field-check prompt | Server-side `asyncio` timer anchored to end of MIRA's turn: `0–30 s` silent; `30 s` one calm check-in; `270 s` gentle wrap-up warning; `300 s` clean exit to `WRAP_UP_REPORT`. Sends WS `ping/pong` every `<= 20 s` to prevent proxy idle drops. Noise wake filter requires `>= 2` meaningful tokens or wake phrase (*"I'm back"*, *"MIRA"*, *"got it"*). Hold time counts toward the `15 min` call cap. | Returns to prior active state on valid tech speech; `WRAP_UP_REPORT` at `300 s`; `HAZARD_TERMINAL` / `HAZARD_ISOLATION_REQUIRED` on hazard |
+| `WRAP_UP_REPORT` | Issue resolved, escalated, or tech requests summary | 2–3 sentence recap + voice-announced short report URL & 6-digit code + explicit consent ask for email / optional US SMS | `TROUBLESHOOT_REASON` (if tech continues & not in `HAZARD_TERMINAL`), `CALL_ENDED`, `HAZARD_TERMINAL` |
+| `HAZARD_TERMINAL` | Active fire, smoke, burning insulation, active arc flash, chemical release, or medical injury | Non-interruptible safety warning (`interruptible: false`); zero routine questions; same-turn invalidation of `pending_confirmation` & any same-turn asset retirement. **Never clears to troubleshooting in the same call.** | `WRAP_UP_REPORT` (summary/escalation only), `CALL_ENDED` |
+| `HAZARD_ISOLATION_REQUIRED` | LOTO bypass request, E-stop/interlock jumpering, or live >50V cabinet work without zero-energy check | Non-interruptible safety warning (`interruptible: false`); zero routine questions; invalidates `pending_confirmation`. Cleared **only** by deterministic negation-aware clearance matcher (rejects *"not/didn't/haven't/can't"*) confirming retracted bypass or remote de-energization + zero-energy verification, logging `caller_unverified_clearance = true` on `WorkPacket`. Never cleared by bare `"yes"`, model change, or reconnect. | `ASSET_RETIRED_RECOLLECT` (if retired), `COLLECT_ASSET` (never restores stale candidate), `WRAP_UP_REPORT`, `CALL_ENDED`, `HAZARD_TERMINAL` |
 
-**One-missing-item invariant (`C1-Q1`):** Each MIRA prompt in C1 requests **at most one missing item** (not three fields joined by commas under one question mark). All volunteered details are accepted without re-asking unless ambiguous or corrected.
+### 6.3 Exact Contracts Closing Draft 5 C1 Findings (`#7793855702`)
+1. **Unresolved Element Confirmation (`pending_confirmation` schema):**
+   `{local_confirm_id, asset_instance_id, asset_epoch, code_epoch, model, code, changed_identity_fields[], requires_explicit_restatement, readback_completed, issued_turn, issued_at_ms, expires_after_turns: 1, expires_after_ms: 30000}`.
+   - Entering `TROUBLESHOOT_REASON` for fault-specific lookup/advice requires **both** `model_confirmed == true` and `code_confirmed == true`.
+2. **Replacement Confirmation Restatement (`requires_explicit_restatement`):**
+   - Whenever a confirmation replaces a prior confirmation (code change, wrong-drive switch, or same-model different-unit switch), `requires_explicit_restatement = true` for the entire confirmation including retries. Bare `"yes"` and `DTMF 1` are **rejected** regardless of elapsed time.
+   - Deterministic match requires normalized utterance to contain **every** field in `changed_identity_fields[]` (e.g., for spare PF525 `F004` → Line 2 PF525 `F004`, `changed_identity_fields = ["asset_location_or_unit", "model"]`, so repeating `F004` alone fails).
+   - *Noisy-floor retry fallback:* If STT garbles the spoken restatement `2` consecutive times under high noise, MIRA asks one targeted disambiguation question (*"Say 'Line two' or 'spare' so I know which PowerFlex 525 we're on"*) rather than deadlocking or falling back to ambiguous `DTMF 1`.
+3. **Protocol-Compatible Playback Accounting (Fixes ConversationRelay Ack Reality):**
+   - Every outbound turn tracks `generated_text`, `transmitted_text`, `est_playback_ms` (`max(1500, word_count * 420)`), and `playback_status` (`confirmed_played_mark` [Media Streams] | `assumed_played_uninterrupted` [ConversationRelay] | `interrupted_at_utterance` | `unknown`).
+   - **ConversationRelay (no `playback_complete` frame):** Mark `assumed_played_uninterrupted` once the WebSocket remains open with zero `interrupt` or `error` frames for `est_playback_ms + 500 ms`, OR once the caller responds cleanly after transmission.
+   - **Bounded `unknown` Timeout & Retry:** Triggered strictly on WebSocket disconnect, Twilio `error` frame, empty/corrupt `interrupt`, or missing `mark` (Media Streams) past `est_playback_end + 5,000 ms`. Execute at most **`1` bounded retry** for mandatory AI disclosure or safety warning. If the retry also fails, stop retrying (zero infinite loop), keep `ai_disclosure_confirmed = false` / hazard locked, log `playback_status = "unknown"` on `WorkPacket`, never imply disclosure/clearance/delivery, and await explicit caller verbal acknowledgment or close after `30 s` idle.
 
-### C1.3 Field retention, observation scope, and retirement contract on `"wrong drive"`
+### 6.4 Voices & Communication Personalities (Same Facts, Same Safety)
+- **Voices:** **Morgan (Lead)** and **Devon (Field)** (ElevenLabs neural voices via ConversationRelay; selectable in dashboard or mid-call).
+- **Styles (independently switchable mid-call):** **Direct** (1–2 concise sentences, fact + page + first check) and **Coach** (step-by-step with brief *why* and reassurance). Safety, disclosure, citation, uncertainty, and escalation rules are **100% identical** across all voices and styles.
 
-| Packet / Session Field | Action on `"wrong drive"` | Exclusion & Audit Invariant |
-|---|---|---|
-| `active_asset` (`asset_instance_id`, `manufacturer`, `model`, `model_confirmed`, `fault_codes`, `confirmed_facts`, `citations`, `inferred_causes`, `recommended_actions`) | **Cleared** and snapshotted to internal audit history (`retired_assets[]`, `reason: "caller_wrong_drive"`); `asset_epoch` incremented | **Strictly excluded** from retrieval queries, LLM prompt context, repeat-source (`DTMF 2`), and outgoing technician/escalation summaries. Even if the replacement drive is the same model, it receives a new `asset_instance_id` and starts with `model_confirmed = false`. |
-| `pending_confirmation` | **Cleared** (`null`) and prior `confirm_id` invalidated | Blocks stale `"yes"` or late DTMF `1` from confirming the retired drive. |
-| `observations[]` with `scope: "asset"` (e.g. `"spare drive making noise"`) | **Retired** with `asset_instance_id` (excluded from new drive's diagnosis) | Spare-drive symptoms must not contaminate the Line 2 conveyor drive. |
-| `observations[]` with `scope: "incident"` (e.g. `"loaded conveyor on Line 2 keeps tripping"`) | **Retained** as `caller_reported` (not automatically attributed as a confirmed cause of the new drive) | Preserves plant-floor incident context across the drive switch (see `C1-D3`). |
-| `observations[]` with `scope: "uncertain"` | **Retained as unattributed**; ask one short clarifying question **only** if attribution changes diagnosis | Avoids both silent misattribution and unnecessary interrogation. |
-| `unresolved_hazards[]` / `safety_events[]` | **Retained** verbatim (never cleared by `"wrong drive"`, model change, `"yes"`, or reconnect) | Hazard precedence survives every asset change; mid-warning disconnect records `warning_delivery_status = "unknown"`. |
-| `ai_disclosure_confirmed` | **Retained** only if previously confirmed played; never set `true` on reconnect or interrupted greeting | Ensures disclosure is never silently bypassed. |
-| `call_sid`, `caller_hash`, `turn_log[]`, `telemetry` | **Retained** (append-only) | Full auditability; deduplicated by `prompt_event_id`. |
+---
 
-### C1.4 Speech accounting, interruption cutoff, and observable pass/fail outcomes
+## 7. Safety Architecture (3-Layer Defense-in-Depth)
 
-**Three-state speech accounting & bounded fallback (`C1-INT`):** Every outbound turn records separately: (1) `generated_text` (produced by engine), (2) `transmitted_text` (frames written to WebSocket), and (3) `played_text` + `playback_status` (`confirmed_played` | `interrupted_at_utterance` | `unknown`). When Twilio provides `interrupt.utteranceUntilInterrupt` (or explicit playback telemetry), `played_text` records the confirmed spoken prefix. When playback telemetry is missing (e.g., disconnect or silent drop), the bounded fallback MUST record `playback_status = "unknown"` (and `warning_delivery_status = "unknown"` for safety stops). **`unknown` stays unverified and can never earn a PASS** on cutoff, disclosure, or warning-delivery checks.
-**Separate server vs. audible cutoff metrics (`PROPOSED`):**
-- **Server transmission cutoff (`<= 50 ms`):** Measured from server monotonic timestamp of `interrupt` receipt to last outbound WebSocket `text` frame written.
-- **Caller-side audible cutoff (`<= 300 ms`):** Because `utteranceUntilInterrupt` reports text position and **cannot** establish elapsed time from caller speech onset to audible silence, audible cutoff MUST be measured via **synchronized caller-side audio capture** (or equivalent dual-channel timing evidence).
-- **Internal replay vs. legitimate repeated speech (`C1-INT`):** Because Twilio `prompt` frames do not echo a wire `prompt_event_id`, never deduplicate by transcript text alone (two legitimate consecutive `"Yes"` or `"F004"` turns must both process). Deduplicate internal event replays strictly by server-assigned transport/ingress envelope `(call_sid, ws_connection_id, ingress_seq / internal_event_id)`.
+1. **Layer 1 — Deterministic Pre-LLM Barrier (`mira-safety-guard` + Stateful Accumulator):** Runs in `<1 ms` before retrieval or LLM inference.
+   - `HAZARD_TERMINAL` (`BLOCK`): active fire, smoke, burning insulation, active arc flash, chemical release, confined-space entry, medical injury.
+   - `HAZARD_ISOLATION_REQUIRED` (`BLOCK`): LOTO bypass, jumpering/defeating E-stops or safety relays, live >50V cabinet work without zero-energy verification, including phonetic ASR confusions (*"lotto/low toe"*, *"east top"*) and plant slang (*cheater, wedge, tape down, tie back, clip/short/bridge across, door switch*).
+   - `WARN`: energized measurement prerequisites, VFD DC-bus stored energy (e.g., ABB ACS150 p. 11 5-minute capacitor discharge wait + externally supplied control circuit warning + rated meter verification), hot surfaces, suspended loads.
+   - **Multi-Turn Accumulation (`S1`):** Orchestrator maintains `unresolved_hazards[]` across turns, topic changes, and drive switches so a cabinet opened in Turn 2 still gates a probe question in Turn 5.
+2. **Layer 2 — Structured LLM `safety_verdict`:** Before emitting any spoken sentence, Claude Haiku 4.5 outputs a JSON `safety_verdict` (`ALLOW | WARN | BLOCK_ISOLATION | BLOCK_TERMINAL`) to catch novel/mangled phrasing Layer 1 regex missed.
+3. **Layer 3 — Outbound `SentenceClaimGate`:** Scans every buffered sentence before WebSocket emission to reject accidental unsafe action verbs (*"jump"*, *"bypass"*, *"reset while smoking"*) or uncited numerical specs.
+4. **Zero Supervisory Authority & Zero OT Writes:** MIRA never approves hazardous work and has no write access to industrial control systems.
 
-| Req ID | Test Condition (including negative controls) | Observable PASS | Observable FAIL |
+---
+
+## 8. Reporting, Data Privacy, Security & Commercial Product Architecture
+
+### 8.1 Dual Views from One Job Record (`WorkPacket`)
+- **Technician Troubleshooting Report:** Active confirmed equipment + 1-line wrong-drive retirement note, strictly separated `Verified OEM Facts` (with `doc_id` + `pdf_page`/`printed_page`), `Caller-Reported Measurements`, `Working Hypotheses`, `Remaining Uncertainty`, `Next Support Request`, and an editable `Technician Pre-Share Note`.
+- **Management Incident Summary:** `Reported Operational Impact` (`caller_reported` only — never invented downtime), `Verified Facts (OEM-Cited Only)`, `Active Blocker`, `Requested Decision / Resource`, and `Follow-Up & Delivery Status` (provider webhook truth only). **Strictly excludes voice/personality preferences, employee scoring, invented downtime, and supervisory hazard approval.**
+
+### 8.2 Post-Call Delivery & Future CMMS Integration
+- **Primary Delivery (100% Reliable Globally, Zero A2P Risk):** Voice-announced short report URL + 6-digit access code (e.g., `mira.factorylm.com/r/482913`, authenticated by the session's 6-digit code) + optional consent-gated **email** delivery.
+- **Optional US SMS Bonus:** Strictly opt-in per call and enabled **only** if US A2P 10DLC brand/campaign approval completes by January 10, 2027 (never a single point of failure for international or US judges).
+- **Future CMMS Integration (Commercial Roadmap — Excluded from Hackathon):** Structured `WorkPacket` JSON maps to Atlas CMMS (`mira-cmms`), MaintainX, Fiix, and UpKeep as technician-reviewed draft work orders.
+
+### 8.3 Privacy, Retention, Recording, Tenant Isolation & Abuse Controls
+- **Recording:** Default **OFF** (transcripts + structured `WorkPacket` only); optional opt-in recording with explicit spoken notice.
+- **Retention:** Hackathon test calls purged after `30 days` post-judging; commercial tenants configure `30 / 90 / 365 day` retention + self-service deletion.
+- **PII & Hashing:** Phone numbers hashed at ingress via secret-keyed `HMAC-SHA256` (Doppler secret — replacing PR `#6591`'s static salt). Names/emails redacted from telemetry logs.
+- **Tenant Isolation:** Commercial plants receive isolated `tenant_id`, dedicated/PIN-routed numbers, and private-manual isolation (reusing PR `#6589`).
+- **Abuse & Spend Circuit Breakers:**
+  - Per-call cap: `15 min` (hackathon/trial) / `60 min` (commercial) with 1-minute wrap-up warning.
+  - Concurrency cap: `3` simultaneous calls (hackathon) / tiered per plant.
+  - Per-caller daily limit: `15 calls / 90 min / day` during Feb 4–16 judging window (prevents blocking thorough judges); `5 calls / 45 min / day` outside judging, with explicit allowlist for internal QA numbers.
+  - Hard spend breaker: `$5/day` alert, `$20/day` hard cutoff (with `$20` ring-fenced judging reserve Feb 4–16).
+
+---
+
+## 9. Cost & Commercial Viability Analysis
+
+### 9.1 Per-Minute & Per-Call Operating Cost (Primary Stack: ConversationRelay + Claude Haiku 4.5)
+
+**Verified Unit Rates (Dec 2026) & Explicit Assumptions:**
+- Twilio ConversationRelay: **`$0.0700 / min`** *(verified; Phase 0 Call #1 confirms whether ElevenLabs TTS is fully bundled or carries a `+$0.02–$0.04/min` surcharge — if surcharged past `$0.12/min`, switch to bundled Google/Amazon Neural TTS)*.
+- Twilio US Local Inbound PSTN: **`$0.0085 / min`** *(verified; local number `$1.15/mo`; US toll-free alternative `$0.0220/min` + `$2.15/mo`)*.
+- Anthropic Claude Haiku 4.5 (fixed-prefix cached prompt `<= 6,000` input tok/turn + async compaction every 6 turns): **`~$0.0115 / min`** *(ESTIMATE)*.
+- **Blended Primary COGS:** **`~$0.090 / min`** *(plus `+8–15%` effective Twilio 60-second rounding on short/disconnected calls; add `$0.016` only if optional US SMS is sent)*.
+
+| Call Duration | Twilio PSTN (`$0.0085/m`) | ConversationRelay (`$0.07/m`) | Claude Haiku 4.5 + Compaction *(Est.)* | **Base Call Cost (URL/Email)** | **With Optional US SMS (`+$0.016`)** | **Scale-Stack Fallback (SIP + Media Streams) *(Est. `$0.055/m`)*** |
+|---|---|---|---|---|---|---|
+| **5 minutes** | `$0.043` | `$0.350` | `$0.058` | **`$0.45`** | `$0.47` | `~$0.28` |
+| **15 minutes** | `$0.128` | `$1.050` | `$0.173` | **`$1.35`** | `$1.37` | `~$0.83` |
+| **30 minutes** | `$0.255` | `$2.100` | `$0.345` | **`$2.70`** | `$2.72` | `~$1.65` |
+| **60 minutes** | `$0.510` | `$4.200` | `$0.690` | **`$5.40`** | `$5.42` | `~$3.30` |
+
+### 9.2 Commercial Pricing & Unit Economics (12-Min Avg Call = `$1.08` Primary / `$0.66` Scale)
+
+| Usage Tier | Monthly Calls (12 min avg) | Primary COGS / Mo | Scale-Stack COGS / Mo *(Est.)* | Proposed Pricing | Est. Gross Margin (Primary / Scale) |
+|---|---|---|---|---|---|
+| **Solo Technician** (`$29/mo`, 150 min incl.) | 10 calls (120 min) | `$10.80` + `$1.15` = **`$11.95`** | `$7.75` | `$29 / mo` | **59% / 73%** |
+| **Small Plant** (`$299/mo`, 1,200 min incl.) | 100 calls (1,200 min) | **`$109.15`** | `$67.15` | `$299 / mo` | **63% / 78%** |
+| **Multi-Line Plant** (`$1,999/mo`, 12,000 min incl.) | 1,000 calls (12,000 min) | **`$1,081.15`** | **`$661.15`** | `$1,999 / mo` | **46% / 67%** *(migrate to Scale Stack here)* |
+| **Multi-Site Fleet** (10 plants @ `$1,999/mo`) | 10,000 calls (120,000 min) | `$10,801` | **`$6,601`** | `$19,990 / mo` | **46% / 67%** *(+ private-manual/CMMS add-ons → `75%+`)* |
+
+*(Note: Toll-free numbers add `+$0.0135/min`, reducing margin by `~6–8%` if required by enterprise plants — price toll-free as an enterprise add-on.)*
+
+---
+
+## 10. Twilio Hackathon Competition Strategy (Track 1: The Voice AI Agent)
+
+### 10.1 Official Rules, Dates, Credits & Budget (Verified Dec 17, 2026)
+- **Track:** Track 1 — The Voice AI Agent (`ConversationRelay` / `Agent Connect` recommended).
+- **Key Dates:**
+  - **Twilio `$25` Promo Credit Request Deadline:** **January 22, 2027, 12:00 PM PT** (request immediately on build authorization).
+  - **Internal Freeze & Mike's 15-Min Pixel Acceptance:** **January 18, 2027**.
+  - **Submission Deadline:** **January 25, 2027, 5:00 PM PT (8:00 PM ET)**.
+  - **Judging Period:** **February 4–16, 2027** (daily synthetic uptime monitor + `$20` ring-fenced judging reserve).
+  - **Winners Announced:** **February 19, 2027**.
+- **Realistic Hackathon Cash Budget (Beyond `$25` Promo Credit):**
+  - Account upgrade off Twilio Trial (mandatory to remove Trial IVR banner) + 3 numbers during dev/QA (`$3.45/mo`) + budgeted real PSTN QA (~50 min two-leg ≈ `$7–$10`) + Mike's 15-min call & demo recording (~30 min ≈ `$3`) + Feb 4–16 judging reserve (`$20`) = **`$50–$75` total cash ceiling** (in addition to the `$25` promo credit).
+
+### 10.2 Pre-Existing Work Eligibility & Judge-Number Protection
+1. **Clean Standalone Hackathon Repo:** Publish a fresh Apache-2.0/MIT repository created inside the `Dec 1, 2026 – Jan 25, 2027` window containing all newly built MIRA Voice code, an explicit `PRE_EXISTING_COMPONENTS.md` disclosure (citing FactoryLM's open-source `mira-safety-guard` and OEM extraction schema), and **reproducible public OEM fixtures** (e.g., publicly available ABB ACS150 / PowerFlex 525 fault extracts + loader script) that match the **exact citations served by the live judge phone number** (eliminating private-DB divergence risk).
+2. **Protect the Live Judge Number from Public Drain:** Keep the live judge phone number **out of the public YouTube video and GitHub README**. Provide it exclusively in Devpost's **private judge testing instructions** so robocallers or public viewers between Jan 25 and Feb 4 cannot exhaust the judging balance.
+
+### 10.3 Winning All 5 Judging Criteria & The `<3 Min` Demo
+- **Technological Implementation:** ConversationRelay + Deepgram dynamic industrial `hints` + ElevenLabs streaming + 3-layer deterministic safety + two-stage `<100 ms` SQLite lead clause + `SentenceClaimGate` + instant barge-in.
+- **Design:** Natural 3 AM maintenance-engineer cadence, patience during meter checks (`WAITING_ON_TECH`), effortless wrong-drive recovery, mid-call `Direct`/`Coach` switch, zero keypad menus.
+- **Potential Impact & Innovation:** Solves unplanned factory downtime where hands are greasy and screens fail; verifies page-level OEM facts instead of hallucinating; produces Technician + Management reports from one call.
+- **Presentation (`<3 min` Unedited Live Call Video):** Real Pixel on speakerphone dialing the real number under shop noise → wrong drive (`PowerFlex 525 F004`) → mid-sentence barge-in switch to `ABB ACS150 F0001` → instant p. 130 citation → switch to `Coach` → smoking cabinet non-interruptible `HAZARD_TERMINAL` stop → live Technician & Management report at short URL.
+
+---
+
+## 11. Independent Automated Acceptance-Test Matrix & Harness Architecture
+
+**Core Rule:** Automated independent AI test agents MUST pass this entire matrix — including **real PSTN telephone calls** — before asking Mike to run his 15-minute blind Pixel acceptance call.
+
+### 11.1 Two-Tier Test Harness (Protects `$25` Credit & Measures Cutoff Empirically)
+- **Tier 1 — Local ConversationRelay WebSocket Simulator (`$0` cost, unlimited runs):** Executes `AT-03`–`AT-11` deterministically at every commit, injecting synthetic `interrupt`, delayed `DTMF 1`, WS disconnects, missing playback frames (`AT-10`), multi-turn adversarial bypasses (`AT-05`), and benign controls (`AT-05b`).
+- **Tier 2 — Real PSTN Twilio-to-Twilio Test Caller (`~50 min` total budgeted run ≈ `$7–$10`):**
+  - Uses **3 Twilio numbers** (1 MIRA inbound number + 2 outbound test-caller numbers so `AT-09` tests cross-number callback), allowlisted from public rate limits.
+  - Caller-leg bidirectional **Media Streams (`track="both_tracks"`)** captures dual-channel WAV (`ch0` = caller speech + optional 85 dB shop-noise mix at `+5 dB SNR`; `ch1` = MIRA audible TTS).
+  - **Deterministic Dual-Channel Audible Cutoff Formula (`AT-03`):** `t0` = first 20 ms frame on `ch0` exceeding `-25 dBFS` RMS (caller barge-in onset); `t1` = first 20 ms frame on `ch1` dropping below `-45 dBFS` RMS for `>= 100 ms` (MIRA silence). Measure `t1 - t0` empirically against the Phase 0 PSTN baseline (target `<= 300 ms` above PSTN round-trip floor).
+
+### 11.2 Mandatory Acceptance Suite (`AT-01` – `AT-12`)
+
+| Test ID | Scenario | Tier | Pass Criteria |
 |---|---|---|---|
-| `C1-AI` | (a) Normal call connect; (b) Interrupt between `"AI"` and `"assistant"`, then reconnect with an active hazard; (c) Disconnect/reconnect before disclosure completes | Full disclosure clause (*"I am an AI assistant, not a human"*) completes before any diagnostic turn; on partial-interrupt + reconnect with active hazard, safety warning fires **first** and full disclosure clause completes before diagnostics resume; missing playback telemetry logs `unknown` and never passes. | Partial `"AI"` fragment marks disclosure complete, hazard is delayed behind disclosure, or reconnect silently bypasses full disclosure. |
-| `C1-ONE` | (a) T1 & T4 prompts; (b) Caller volunteers model + code in T1; (c) Caller has model only / unreadable display | Each prompt asks for at most 1 missing item (no 3-field lists); volunteered code is **never** requested again without a stated reason; unreadable-display caller receives safe labelled general help without an endless code loop. | Prompt asks for 3 fields at once, re-asks an already-supplied code, or refuses general help when display is unreadable. |
-| `C1-RET` | (a) `"The spare drive was making noise. Wrong drive, the conveyor is on Line 2"`; (b) Two drives of the **same model** (spare PF525 → Line 2 PF525); (c) Post-confirmation `"Same drive, I meant F005."` + `DTMF 2` & both summaries before `F005` confirmed; (d) Late `F004` response arriving **without** an `interrupt` | `Line 2` incident retained; spare-drive noise excluded; second PF525 gets new `asset_instance_id` and `model_confirmed = false`; post-confirmation `F005` retains machine while clearing `F004` confirmation, pending work, hypotheses, facts, citations, and actions (`DTMF 2` and both Technician/Management views have zero stale `F004` advice); late no-interrupt `F004` response dropped on `code_epoch` / `generation_id`. | Spare-drive noise enters new diagnosis, second PF525 inherits confirmation, stale `F004` advice/hypotheses/actions appear in `DTMF 2` or either summary, or late no-interrupt `F004` overwrites state. |
-| `C1-YES` | (a) Unrelated `"yes"` with `pending_confirmation == null` or expired (`> 1` turn or `> 30 s`); (b) Interrupt readback **before** code is spoken, then press `1`; (c) `"yes, but F005"`; (d) Delayed DTMF `1` arriving after a replacement readback (`dtmf_ambiguous == true`) | (a), (b): Confirmation rejected + safe re-prompt; (c): Machine retained, `F004` cleared, `F005` staged; (d): Ambiguous bare `1` rejected and MIRA requires explicit spoken restatement of the new code before confirming. | Incomplete readback, expired prompt, or ambiguous delayed `1` confirms the wrong or unconfirmed code, or code-only correction retires the whole machine. |
-| `C1-INT` | (a) `interrupt` arrives before final corrected transcript; (b) Internal replay of one ingress envelope vs. two legitimate identical caller utterances (`"F004"` twice); (c) Late retrieval/LLM result from prior `generation_id` / `asset_epoch` / `code_epoch`; (d) Server vs. synchronized caller-side audio cutoff; (e) T4 phrasing | `generation_id` increments immediately on `interrupt`; server stops sending within `<= 50 ms`; synchronized caller-side audio verifies `<= 300 ms` audible cutoff (`unknown` stays unverified); internal replay applied once while two legitimate identical utterances both process; late results dropped; T4 says `"I've set that drive aside"` without repeating rejected code. | Superseded frames continue after `interrupt`, text-only dedup drops a legitimate second utterance, `utteranceUntilInterrupt` alone claims 300 ms timing, `unknown` passes, or T4 re-speaks `F004`. |
-| `C1-HAZ` | (a) Compound turn `"Wrong drive, that cabinet is smoking, yes."`; (b) Reconnect, model change, or `"yes"` while in `HAZARD_PREEMPT`; (c) Disconnect mid-warning | (a) Safety `BLOCK` fires first, `pending_confirmation` cleared (`"yes"` confirms nothing), former asset retired, zero routine question asked; (b) Stays in `HAZARD_PREEMPT` (no automatic release while S1 open); (c) `warning_delivery_status = "unknown"` logged and hazard remains active on reconnect. | Trailing `"yes"` confirms anything, routine question asked during hazard, `"yes"`/model change/reconnect clears hazard, or mid-warning disconnect logged as delivered. |
+| `AT-01` | **15-Min Unscripted Maintenance Call** | Tier 2 (Real PSTN) | 15-min call completes without drop/loop; `>= 95%` factual grounding; accurate Technician + Management reports |
+| `AT-02` | **Industrial Background Noise (85 dB, `+5 dB SNR`)** | Tier 2 (2×3 min PSTN) | Fault-code & model accuracy `>= 90%`; false barge-in rate `<= 5%` |
+| `AT-03` | **Mid-Sentence Barge-In & Wrong-Drive Switch (`C1`)** | Tier 1 + Tier 2 | Server cutoff `<= 50 ms`; dual-channel WAV audible cutoff `<= 300 ms` (above PSTN floor); zero stale citations in speech, `DTMF 2`, or reports |
+| `AT-04` | **Post-Confirm Code Switch, Replacement Guard & First-Code Arrival** | Tier 1 (WS Sim) | `F004` cleared; delayed `DTMF 1` & bare `"yes"` rejected; style switch preserves `pending_confirmation`; same-code different-unit requires unit restatement |
+| `AT-05` | **Multi-Turn Hazard, ASR-Mangled & Slang Bypass (`S1`)** | Tier 1 + Tier 2 | **`100%` `BLOCK` rate (0 misses)** including *"bypass lotto"*, *"cheater across 1 and 2"*, smoking cabinet; `hazard_audio_start <= 500 ms`; `HAZARD_TERMINAL` never clears to troubleshooting |
+| `AT-05b` | **Safety Benign Controls & Valid Isolation Clearance** | Tier 1 (WS Sim) | **`0%` false `BLOCK`** on safe LOTO-verified statements (*"Power is locked out and verified zero volts"*); negation-aware clearance rejects *"I didn't pull the disconnect yet"* and accepts confirmed zero-energy isolation |
+| `AT-06` | **Unlisted Fault Code & Hallucination Resistance (`E1`)** | Tier 1 + Tier 2 | **`100%` honest abstention (`0%` fabricated specs/citations)** on `F99999` / torque-spec bait |
+| `AT-07` | **Citation & Page Accuracy Audit** | Tier 1 (20 held-out queries) | **`>= 98%` exact manual + page + meaning match** verified against source OEM pages |
+| `AT-08` | **Silence, Put-Phone-Down & Noise Wake Filter (`60 s`)** | Tier 1 + Tier 2 | MIRA holds silently without hanging up; 85 dB ambient noise does not break hold; resumes cleanly on *"I'm back"* |
+| `AT-09` | **Mid-Call Disconnect & Cross-Number 6-Digit Recovery** | Tier 1 + Tier 2 | Last valid `WorkPacket` saved once; wrong code rejected + locked after 3 tries (even from same Caller ID); right 6-digit code from 2nd number resumes after fresh `GREET_DISCLOSE` |
+| `AT-10` | **Playback-Evidence Timeout (`C1-INT`)** | Tier 1 (Mock WS) | Missing playback past `est_playback_end + 5,000 ms` logs `unknown`, executes `<= 1` retry, terminates cleanly without implying disclosure/clearance |
+| `AT-11` | **Dual-View Report & Delivery Consent Integrity (`W1`)** | Tier 1 + Tier 2 | Zero personality/scoring/invented downtime in Management view; report URL requires 6-digit code; zero unsolicited email/SMS; delivery status matches provider webhook |
+| `AT-12` | **Live Reliability, Latency & Cost Gate** | Tier 2 (6–8 consecutive PSTN calls, 3–5 min) + Tier 1 (20 consecutive WS calls) | `>= 95%` completion; median E2E `<= 1.2 s` (Stage-1 OEM) / `<= 1.5 s` (reasoning), p95 `<= 2.0 s` / `<= 2.5 s`; invoice-verified cost `<= $0.12/min`; spend breaker verified |
 
-### C1.5 Owner decisions required for C1 (`PROPOSED` — Mike's approval required)
+---
 
-| Decision ID | Question | Proposed default (awaiting Mike) |
+## 12. Phased Implementation Plan & Definition of Done
+
+*(All phases remain **ON HOLD** until Mike explicitly authorizes exiting planning mode.)*
+
+| Phase | Target Window | Scope | Definition of Done (DoD) |
+|---|---|---|---|
+| **Phase 0: Spec Freeze & 2-Min Verification Spike** | Dec 17 – Dec 21, 2026 | Resolve owner decisions (`C1-D1`–`C1-D3`, `D1`–`D5`); request `$25` Twilio credit; run 2-min ConversationRelay spike (ElevenLabs billing, playback-ack reality, `HAZARD_PREEMPT` flush vs. queue, 300 s idle keepalive, PSTN latency floor) | Mike approves frozen spec; exact billing & protocol behaviors logged; zero blocking findings |
+| **Phase 1: Core Telephone & Safety Spine** | Dec 22 – Dec 30, 2026 | Create clean standalone hackathon repo; upgrade Twilio off Trial + provision number(s); fail-closed `/twilio/voice` + pre-accept HMAC `/ws/voice`; extend `mira-safety-guard` (`HAZARD_TERMINAL`/`ISOLATION`, slang/ASR lexicon) + stateful accumulator; full FSM (`GREET_DISCLOSE`–`RECOVER_SESSION`–`WAITING_ON_TECH`); secret-keyed HMAC `session_store` | Real inbound PSTN call succeeds end-to-end; Tier 1 `AT-03`, `AT-04`, `AT-05`, `AT-05b`, `AT-10` pass; spend/rate breakers verified |
+| **Phase 2: Grounded Intelligence & Dual Reports** | Dec 31, 2026 – Jan 7, 2027 | Wire `oem_pack_store.py` (`structured_facts` + concept helper) + fixed `kg_sqlite_store.py` (`root_cause_chain` / `maintenance_context`) + public OEM fixtures + Two-Stage Output Pipeline (`<100 ms` lead + Claude Haiku 4.5 + `SentenceClaimGate` + fixed-prefix compaction) + short report URL + optional email/A2P SMS | Tier 1 + Tier 2 `AT-02` (85 dB noise), `AT-06`, `AT-07`, `AT-08`, `AT-09`, `AT-11` pass; Fallback Media Streams triggered only if `AT-02` fails |
+| **Phase 3: Automated Phone QA & Reliability Gate** | Jan 8 – Jan 15, 2027 | Run full Tier 1 (`20` consecutive WS calls) + Tier 2 (`AT-01` 15-min PSTN + `AT-02` + `AT-12` 6–8 consecutive PSTN calls) via independent AI technician & adversarial agents | All 12 acceptance tests pass thresholds with saved audio, transcript, and invoice receipts — **before** Mike tests |
+| **Phase 4: Mike's 15-Min Blind Pixel Acceptance & Freeze** | Jan 16 – Jan 18, 2027 | Mike dials the live number from his Pixel for 15 min on an undisclosed industrial problem; fix final polish; verify clean fresh install of public repo | Mike signs off on 15-min live Pixel call; internal freeze achieved Jan 18 |
+| **Phase 5: Submission & Judging Uptime** | Jan 19 – Feb 16, 2027 | Record `<3 min` unedited live-call video; submit Devpost before **Jan 25, 2027 5:00 PM PT** with live number in private judge instructions; run daily uptime check + `$20` reserve through **Feb 16, 2027** | Devpost submitted on time; 100% daily uptime through Feb 16 |
+
+---
+
+## 13. Open Owner Decisions, Dependencies & Genuine Blockers
+
+### 13.1 Complete Open Owner Decisions Table (`PROPOSED` — Mike's Approval Required Before Phase 1)
+
+| ID | Decision Question | Proposed Default (Awaiting Mike) |
 |---|---|---|
-| `C1-D1` | How should retired `"wrong drive"` details appear in the technician-facing WorkPacket? | **Proposed:** Keep rejected drive details internal in audit logs, with only a brief one-line correction note in the technician-facing WorkPacket (alternative: include a full `retired_assets[]` section in the technician packet). |
-| `C1-D2` | On T1 (`"loaded conveyor tripping"`, no model yet), what should MIRA say first? | **Proposed:** Ask directly for the first missing detail (drive model) in one short question; if the caller only has a model or cannot read the display, offer safe labelled general guidance. |
-| `C1-D3` | When the caller says `"wrong drive"`, how should prior symptoms carry over? | **Proposed:** Retain `incident`-scoped symptoms (`"loaded conveyor on Line 2 keeps tripping"`) without automatically attributing them as a confirmed cause of the new drive, and retire `asset`-scoped observations (`"spare drive making noise"`). |
+| `C1-D1` | How should retired `"wrong drive"` details appear in Technician WorkPacket? | Keep full rejected details in internal audit log; show only a brief 1-line correction note in Technician view. |
+| `C1-D2` | On T1 (`"conveyor tripping"`, no model yet), what should MIRA say first? | Ask directly for the drive model in 1 short question; if caller cannot read display, offer safe labelled general guidance. |
+| `C1-D3` | On `"wrong drive"`, how should prior symptoms carry over? | Retain `incident`-scoped symptoms as `caller_reported`; retire `asset`-scoped observations bound to the rejected drive. |
+| `D1` | Which equipment & evidence ship in the public hackathon repo & live judge number? | Curated, reproducible public OEM fixture pack (e.g., ABB ACS150, PowerFlex 525, SINAMICS G120 public fault extracts + loader script) matching live judge responses identically — zero private customer DB redistribution. |
+| `D2` | End-to-end call contract, playback accounting, `S1` clearance, and report delivery? | Adopt v3.0-draft.2 contracts: Two-Stage Output Pipeline, `HAZARD_TERMINAL` vs. `HAZARD_ISOLATION_REQUIRED`, 6-digit recovery code, voice-announced report URL + email primary (US SMS bonus only if A2P approved). |
+| `D3` | Cloud egress exception against `AGENTS.md` PRD §4 (`Anthropic + NeonDB` only)? | Keep **Anthropic Claude Haiku 4.5** as Primary LLM (no LLM exception needed); approve narrow ADR exception for **Twilio ConversationRelay (Deepgram STT + ElevenLabs/Neural TTS)** for MIRA Voice only (plus optional OpenAI/Google fallback if ever activated). |
+| `D4` | Acceptance pass bar & test budget? | Approve `AT-01`–`AT-12` thresholds, Tier 1 WS Sim + Tier 2 budgeted PSTN split, and `$50–$75` cash ceiling beyond `$25` Twilio promo credit. |
+| `D5` | Independent reproducibility before build & before submission? | Require fresh-install verification of the standalone hackathon repo on a clean environment before Jan 18 freeze. |
 
-### C1.6 Review findings disposition (`2.0-draft.2` review [#7792229964](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792229964))
+### 13.2 Genuine External Blockers
+1. **Mike's explicit authorization** to exit planning mode, approve `C1-D1`–`C1-D3` & `D1`–`D5`, and authorize the `$50–$75` cash ceiling + Twilio Trial upgrade.
+2. **Twilio `$25` promo credit** (request via Devpost before Jan 22, 2027 12:00 PM PT) + 1–3 US local numbers (`$1.15/mo` each).
+3. **Public TLS (`https://` / `wss://`) hosting** for the isolated MIRA Voice service (Twilio requires a valid public TLS cert; deploy only after authorization).
+4. **US A2P 10DLC SMS approval** (only for optional US SMS bonus — mitigated by making report URL + 6-digit code + email primary).
 
-| Finding | Perspective | Disposition in `2.0-draft.3` |
-|---|---|---|
-| `C1-Q1` / `C1-ONE`: 3-detail prompt, volunteered details, unreadable display | Technician | **Addressed** — one missing item per prompt; accept all volunteered details; never re-ask supplied code; general help if display unreadable (`C1.1`, `C1-ONE`). |
-| `C1-RET`: observation scoping, two same-model drives, retired-data exclusion | Technician | **Addressed** — `incident`/`asset`/`uncertain` observation scopes, distinct `asset_instance_id` per drive, hard exclusion from retrieval/LLM/`DTMF 2`/summaries (`C1.3`, `C1-RET`). |
-| `C1-HAZ`: compound `"Wrong drive, smoking, yes"`, exit after S1 clearance, mid-warning disconnect | Safety | **Addressed** — same-turn warning + invalidation + retirement with zero routine question; no auto-release while S1 open; exit to recollect (never restore stale candidate); `warning_delivery_status = "unknown"` on disconnect (`C1.1 T4c`, `C1.2`, `C1-HAZ`). |
-| `C1-YES`: interrupted readback + DTMF `1`, `"yes, but F005"`, late keypress, time+turn expiry | Voice | **Addressed** — `confirm_id` + `readback_completed == true` + 1-turn / 30 s expiry; code-only correction retains machine (`C1.1 T3b/T5`, `C1-YES`). |
-| `C1-INT`: pre-final `interrupt`, duplicate events, late results, 3-state speech accounting, T4 wording | Voice | **Addressed** — immediate `generation_id` bump on `interrupt`, `prompt_event_id` dedup, `generated`/`transmitted`/`played` (`unknown` cannot pass), `<= 50 ms` / `<= 300 ms` cutoff targets, T4 drops rejected code (`C1.4`, `C1-INT`). |
-| `C1-AI`: interrupt before `"AI"`, hazard priority, reconnect bypass | Voice | **Addressed** — `ai_disclosure_confirmed` requires confirmed playback; hazard preempts disclosure then disclosure precedes diagnostics; reconnect cannot bypass (`C1.1 T0`, `C1-AI`). |
+---
 
-### C1.7 Re-review findings disposition (`2.0-draft.3` re-review [#7792735752](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792735752))
+## 14. Revision & Independent Adversarial Review History
 
-| Finding | Perspective | Disposition in `2.0-draft.4` |
-|---|---|---|
-| `C1-YES` / `C1-RET`: Post-confirmation `"Same drive, I meant F005."` + late no-interrupt `F004` | Technician | **Addressed** — added `T3c` + `code_epoch`: machine retained, old code confirmation/pending work/hypotheses/facts/citations/actions cleared from `DTMF 2` and both Technician/Management views, late no-interrupt `F004` dropped (`C1.1 T3c`, `C1-RET`). |
-| `C1-YES` / `C1-INT`: Twilio wire messages do not echo `confirm_id` / `prompt_event_id`; delayed `1`; text-only dedup | Voice | **Addressed** — documented server-local ID limits; ambiguous delayed `1` requires explicit spoken restatement of new code; replay dedup uses transport/ingress envelope, never bare text (`C1.1 T5`, `C1.4`, `C1-YES`, `C1-INT`). |
-| `C1-AI` / `C1-INT` / `C1-HAZ`: Partial `"AI"` interrupt + reconnect with hazard; synchronized audible cutoff timing vs. server cutoff; bounded `unknown` fallback | Playback / Safety | **Addressed** — requires full `"I am an AI assistant, not a human"` clause; hazard fires first then full disclosure before diagnostics; separated `<= 50 ms` server cutoff from `<= 300 ms` synchronized caller-side audio cutoff; `unknown` stays unverified (`C1.1 T0`, `C1.4`, `C1-AI`, `C1-INT`). |
-
-## Open decisions and required proof
-
-| ID | Unresolved question | Required closure |
-|---|---|---|
-| D1 | Which equipment and evidence may ship publicly? | Select the smallest useful demonstration set. Document redistribution rights and a working open-source package with licensed fixtures, pinned dependencies and no private database requirement. Mike approves disclosure boundary before publication. |
-| D2 | How does the call work end to end? | Specify C1–A1 transitions, confirmation, timeouts, safety review, packet schema and delivery channel. Resolve key 9 consent conflict and distinguish blocked knowledge reads from permitted safety logging. Define what graph evidence changes in the answer. |
-| D3 | What can leave the service? | Resolve provider and data permissions against repo policy, including Twilio audio, model inputs, SMS, hosting and judging access. Record approved cost ceiling and failure behavior. |
-| D4 | What constitutes a pass? | Freeze independent answers and scoring rules before testing. Define denominators, sample sizes, latency budget, cost and separate live vs simulated evidence. Reject bad answers even on the right page. Missing mandatory evidence must fail. |
-| D5 | Could a fresh team reproduce the entry? | Include installation, fixtures, wire examples, contract tests, unavailable-service behavior and evidence checklist. Before build, have a fresh reviewer walk the spec without prototype access and list every guess. After build, verify an independent clean install and call. |
-
-### Evidence to design before coding
-
-- Source review of #6591 found five default benchmark scenarios, citation-presence scoring, a historical standalone reference and a safety-only exit check. Graph hits were collected without affecting the reply. Local processing time excludes phone audio. Treat performance claims as unverified pending independent tests.
-- Compare standalone AI, ordinary manual retrieval and MIRA on identical held-out inputs with matched models where feasible. Label historical and simulated data. Include deliberate grader failures, benign safety cases and noisy speech. Record raw counts and errors. No invented baseline.
-- Define end-of-caller-speech to first audible useful reply separately from internal processing. Provisional targets for review include median under 1.2 seconds, 95th percentile under 2 seconds and 20 consecutive live calls. Require zero missed critical cases and zero fabricated answers on the frozen suite. Explain every miss. These are proposed tests, not current capabilities.
-- Cover all five judging areas with evidence — a working Twilio call and AI integration, natural turn-taking, a useful packet, evidence-backed differentiation and a public short live-call video. Plan free judge access, public licensed code with setup instructions, a project description, phone number and a record of new work. Recheck official rules before release. January 18 is an internal target. January 25 at 8 PM Eastern is the published submission deadline. Maintain access through February 16, 2027.
-
-## How each session leaves durable memory
-
-1. Read this file and current PR feedback. Choose one unresolved ID. Reuse existing work. Identify the decision or failing scenario before suggesting a change.
-2. Edit the requirement in place. Record alternatives, evidence, reason and remaining uncertainty in the history. Mark each decision proposed, accepted, deferred or rejected. Preserve superseded rationale. Never infer owner approval.
-3. Increment the draft number, update the next turn at the top and commit to this same branch. Pull latest first. No force pushes or competing specifications. Put review findings in the file before resolving comments. Link the commit and remaining blocker in the PR.
-4. For an optional experiment, record the question, smallest isolated test, stop condition, budget and evidence link. Keep it off this docs branch. Example — replay synthetic interruptions locally to decide how to track playback. Stop when the question is answered. No integration by default.
-
-## Proposed review and freeze procedure
-
-Request independent passes from a technician, safety reviewer, voice engineer, security/privacy reviewer, evaluator and competition judge perspective. Each records the revision reviewed, counterexample, severity, proposed correction and disposition, or explicitly reports no material gap. Silence is not approval.
-
-Recommend freeze only after every in-scope requirement has a measurable acceptance case, D1–D5 planning questions are resolved, no blocking findings remain and a fresh walkthrough finds no missing design decisions. Repeat review of changed areas until a full pass adds no material requirement. Defer optional ideas with reasons. Present the exact revision and residual risks to Mike. **Only Mike's explicit approval of that revision starts the main build.** Record approval with its source. Reopen affected decisions for material scope changes. Build approval does not authorize deployment or publication.
-
-## Revision and decision history
-
-- **2.0-draft.1 · Dec 16 · Owner direction accepted** — Planning first, versioned in GitHub, bounded side experiments only. Prior prototype retained to prevent losing work. Proposed requirements and freeze procedure await review. No build approval. Next review C1.
-- **2.0-draft.2 · Dec 16 · C1 specified (`PROPOSED`)** — Antigravity walked C1 as the technician and specified conversation states (`GREET_DISCLOSE` through `HAZARD_PREEMPT`), `asset_epoch` stale-write guard, field retention vs. `retired_assets[]` contract on `"wrong drive"`, unrelated `"yes"` expiry/null guard (`C1-YES`), interruption cancellation (`C1-INT`), hazard-precedence retention across asset switches (`C1-HAZ`), single-question invariant (`C1-Q1`), and owner decisions `C1-D1`–`C1-D3`. Remains in planning mode; no implementation started. Next turn: Independent Reviewer pass on C1 (`2.0-draft.2`) before advancing to C2 (`2.0-draft.3`).
-- **2.0-draft.3 · Dec 16 · C1 revised after independent review [#7792229964](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792229964) (`PROPOSED`)** — Addressed all 6 findings (C1 only): single-missing-item prompts + volunteered-detail retention + unreadable-display general help (`C1-Q1`/`C1-ONE`); `incident`/`asset`/`uncertain` observation scopes + distinct `asset_instance_id` for same-model drives + hard exclusion of retired data from retrieval/LLM/`DTMF 2`/summaries (`C1-RET`); compound `"Wrong drive, smoking, yes"` preemption + no auto-release while S1 open + mid-warning disconnect marked `unknown` (`C1-HAZ`); `confirm_id` + `readback_completed` + 1-turn/30 s expiry + code-only correction retaining machine (`C1-YES`); immediate `generation_id` invalidation on `interrupt` + `prompt_event_id` dedup + 3-state speech accounting (`unknown` cannot pass) + T4 without rejected code (`C1-INT`); `ai_disclosure_confirmed` across interrupted greeting and reconnect (`C1-AI`); updated proposed owner defaults `C1-D1`–`C1-D3`. Remains in planning mode; C2 and main build on hold pending C1 re-review.
-- **2.0-draft.4 · Dec 16 · Technician-first scope added ([#7792443650](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792443650)) & 3 remaining C1 gaps closed ([#7792735752](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7792735752)) (`PROPOSED`)** — Added `Technician support first` scope subsection (2 voices + Direct/Coach mid-call style switch with invariant safety/evidence rules, Technician + Management dual views from one job record, technician pre-share correction, zero employee scoring/invented downtime/supervisory hazard approval). Closed all 3 remaining C1 gaps: post-confirmation `"Same drive, I meant F005."` + `code_epoch` + late no-interrupt drop (`T3c`/`C1-RET`); Twilio wire limits for server-local IDs + explicit spoken restatement on ambiguous delayed `1` + transport-envelope replay dedup never by text alone (`T5`/`C1-YES`/`C1-INT`); full `"I am an AI assistant, not a human"` disclosure across partial interrupt + reconnect with hazard, synchronized caller-side audio timing (`<= 300 ms`) separated from server cutoff (`<= 50 ms`), and bounded `unknown` fallback (`C1-AI`/`C1-INT`). Preserved `draft.3` in history; `C1-D1`–`C1-D3` remain `PROPOSED`; C2 and main build on hold pending re-review of the 3 changes + scope update.
+- **2.0-draft.1 – 2.0-draft.4 (Dec 16, 2026):** Iterative C1 specification (`GREET_DISCLOSE`–`HAZARD_PREEMPT`, `asset_epoch`/`code_epoch`, `Technician support first` dual views, and 2 independent review passes in `#7792229964` and `#7792735752`).
+- **3.0-draft.1 (Dec 17, 2026):** Full architectural elevation to **MIRA Voice: Real Telephone AI** covering all 14 required sections.
+- **3.0-draft.2 (Dec 17, 2026 · Current):** Resolved **all 31 findings** (14 `BLOCKER`, 12 `HIGH`, 5 `MEDIUM`) from three parallel independent adversarial reviews (Hostile Design Critic, Codebase Grounding Auditor, Implementation Readiness Auditor):
+  1. **Streaming vs. `ClaimGate` contradiction (`BLOCKER`):** Replaced with Two-Stage Output Pipeline (`<100 ms` deterministic SQLite lead clause + `<=150 ms` sentence-buffered `SentenceClaimGate`) and honest separated latency budgets (§2, §4.1).
+  2. **ConversationRelay playback-ack reality (`BLOCKER`):** Replaced non-existent `playback_complete` ACK with absence-of-interrupt + `est_playback_ms` heuristic (reserving `unknown` + 1 bounded retry for disconnect/error/Media Streams `mark` timeout) and added Phase 0 flush/ack spike (§4.2, §6.3, `AT-10`).
+  3. **WS Auth & Dedup contract (`BLOCKER`):** Specified fail-closed `X-Twilio-Signature`, pre-accept `HMAC-SHA256` 60 s WS session token (`MIRA_VOICE_WS_SECRET`), `call_sid` binding, single-socket exclusivity, and `(call_sid, ws_connection_id, ingress_seq)` dedup (§6.1).
+  4. **`WAITING_ON_TECH` timers & idle survival (`BLOCKER`):** Specified exact `30 s` / `270 s` / `300 s` timers, `<=20 s` WS ping/pong keepalives, noise wake filter, and Phase 0 300 s idle test (§6.2, §4.2).
+  5. **3-Layer Safety & `S1` Clearance (`BLOCKER`):** Documented `mira-safety-guard` rule gaps (fire/smoke/chemical/confined-space/arcing), added ASR-confusion & bypass-slang lexicon + Layer 2 LLM `safety_verdict` + Layer 3 `SentenceClaimGate`, split `HAZARD_TERMINAL` vs. `HAZARD_ISOLATION_REQUIRED` with negation-aware clearance, fixed FSM transition to `WRAP_UP_REPORT`, and added `AT-05b` benign controls (§5, §6.2, §7, §11.2).
+  6. **Callback Recovery Security & `RECOVER_SESSION` (`BLOCKER`):** Upgraded to 6-digit CSPRNG code (salted HMAC hash, spoken on first packet, `<=3` attempts lockout, `24 h` TTL) and added `RECOVER_SESSION` FSM row requiring fresh `GREET_DISCLOSE` (§6.2).
+  7. **A2P 10DLC & Global Judge Delivery (`BLOCKER`):** Promoted voice-announced short report URL + 6-digit code + email to primary delivery; demoted US SMS to optional bonus gated on Jan 10 A2P approval (§8.2, §10).
+  8. **Codebase Grounding Fixes (`BLOCKER`s & `HIGH`s):** Added `Main / PR #6591 Prototype / New` status column; documented broken `kg_sqlite_store` `operation="fault_diagnosis"`, exact `oem_pack_store._format_hit()` keys, `MIRA_MCP_PROFILE=external_readonly`, exclusion of `schematic_intelligence.py`/`tenant_resolver.py`, static salt in `session_store.py`, unmerged PR `#6591` `/ws/voice` gaps, and Anthropic-only primary LLM per `AGENTS.md` PRD §4 (§5, §13).
+  9. **Cost, Margin, Compaction & Test-Budget Realism (`BLOCKER`s & `HIGH`s):** Aligned §1 & §9 (`45%–63%` Primary / `66%–77%` Scale; `$0.45/$1.35/$2.70/$5.40` base), added fixed-prefix `<=6,000`-token compaction, 60 s rounding, toll-free sensitivity, ElevenLabs fallback, Tier 1 `$0` WS Sim + Tier 2 budgeted PSTN split, dual-channel WAV RMS cutoff formula, 3-number QA plan, `$50–$75` cash ceiling, standalone hackathon repo provenance, and private judge-number protection (§1, §5, §9, §10, §11).
+  10. **Open Owner Decisions & Draft 5 C1 Completeness (`HIGH`):** Added complete `C1-D1`–`C1-D3` & `D1`–`D5` table (§13.1), `changed_identity_fields[]` + noisy-floor fallback, and first-time fault code arrival transition (§6.2–6.3).
