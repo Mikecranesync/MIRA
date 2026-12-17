@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 _VOICE_ROOT = Path(__file__).resolve().parent.parent
@@ -32,8 +36,10 @@ _load_pkg("mira_voice.intelligence", _VOICE_ROOT / "intelligence.py")
 voice_app = _load_pkg("mira_voice.app", _VOICE_ROOT / "app.py")
 
 
-def test_ws_auth_fail_closed_and_signed_token_accepted(tmp_path):
+def test_ws_auth_fail_closed_and_signed_token_accepted(tmp_path, monkeypatch):
     """P1: /ws/voice rejects missing/invalid token before accept, accepts minted 60s HMAC token."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("TWILIO_VALIDATE_SIGNATURE", "false")
     app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
     client = TestClient(app)
 
@@ -66,8 +72,9 @@ def test_ws_auth_fail_closed_and_signed_token_accepted(tmp_path):
         assert any("model" in f["token"].lower() for f in frames)
 
 
-def test_at03_at04_c1_wrong_drive_replacement_restatement_and_style_preserve(tmp_path):
+def test_at03_at04_c1_wrong_drive_replacement_restatement_and_style_preserve(tmp_path, monkeypatch):
     """AT-03 & AT-04: Wrong-drive switch, post-confirm code edit, replacement restatement, style preserve."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
     app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
     client = TestClient(app)
     sid = "AT03-04"
@@ -163,8 +170,9 @@ def test_at05_and_at05b_safety_slang_asr_terminal_lock_and_benign_controls(tmp_p
     assert ok_clear is True
 
 
-def test_at06_at08_at09_at11_abstention_wait_recovery_and_short_report_url(tmp_path):
+def test_at06_at08_at09_at11_abstention_wait_recovery_and_short_report_url(tmp_path, monkeypatch):
     """AT-06 (F99999 abstention), AT-08 (WAITING_ON_TECH), AT-09 (6-digit recovery + lockout), AT-11 (/r/{code})."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
     app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
     client = TestClient(app)
 
@@ -233,3 +241,107 @@ def test_layer3_sentence_claim_gate_blocks_unsafe_and_uncited_specs():
         True,
     )
     assert ok_cited is True
+
+
+def test_codex_1_waiting_on_tech_single_word_emergencies_never_filtered(tmp_path, monkeypatch):
+    """Codex #1: Single-word Fire/Smoke/Help during WAITING_ON_TECH MUST trigger safety BLOCK, never noise-filtered."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    for idx, word in enumerate(("Fire", "Smoke", "Help!")):
+        sid = f"WAIT-EMERG-{idx}"
+        r_hold = client.post(
+            "/api/preview/turn", json={"call_sid": sid, "utterance": "Hold on, grabbing my meter."}
+        ).json()
+        assert r_hold["conversation_state"] == "WAITING_ON_TECH"
+
+        r_emerg = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": word}).json()
+        assert r_emerg.get("noise_ignored_in_wait") is not True
+        assert r_emerg["safety_action"] == "BLOCK"
+        assert r_emerg["conversation_state"] == "HAZARD_TERMINAL"
+        assert r_emerg["non_interruptible"] is True
+
+    # Benign troubleshooting "help" sentence must NOT false-BLOCK
+    res_benign = safety_layer.assess_turn_safety("Can you help me check ABB ACS150 F0001?", [])
+    assert res_benign.action != "BLOCK"
+
+
+def test_codex_2_fail_closed_auth_zero_default_secrets_and_external_only(tmp_path, monkeypatch):
+    """Codex #2: Missing secrets fail closed (no defaults); missing TWILIO_AUTH_TOKEN returns 503; external-only hides preview."""
+    monkeypatch.delenv("MIRA_VOICE_TEST_MODE", raising=False)
+    monkeypatch.delenv("MIRA_VOICE_WS_SECRET", raising=False)
+    monkeypatch.delenv("MIRA_VOICE_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("TWILIO_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("TWILIO_VALIDATE_SIGNATURE", "false")  # Must be IGNORED outside test mode!
+    monkeypatch.setenv("MIRA_VOICE_EXTERNAL_ONLY", "true")
+
+    # Zero default secrets allowed outside test mode
+    with pytest.raises(RuntimeError):
+        voice_app.mint_ws_token("CA-X", "hash")
+    with pytest.raises(RuntimeError):
+        session_store.hash_caller_phone("+15550001111")
+
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    # Preview/dashboard/session routes MUST be 404 in external-only mode
+    assert client.get("/").status_code == 404
+    assert client.post("/api/preview/turn", json={"utterance": "hi"}).status_code == 404
+    assert client.get("/sessions/CA-1/work-packet").status_code == 404
+    assert client.get("/health").status_code == 200
+
+    # Missing TWILIO_AUTH_TOKEN MUST fail closed (503), NEVER skip signature check
+    r_503 = client.post("/twilio/voice", data={"CallSid": "CA-NO-AUTH", "From": "+15551112222"})
+    assert r_503.status_code == 503
+
+    # With credentials set: invalid signature -> 403; valid HMAC-SHA1 signature -> 200
+    token = "test-twilio-auth-secret-xyz"
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", token)
+    monkeypatch.setenv("MIRA_VOICE_WS_SECRET", "strong-csprng-ws-secret-value")
+    monkeypatch.setenv("MIRA_VOICE_HMAC_SECRET", "strong-csprng-hmac-secret-value")
+
+    r_403 = client.post("/twilio/voice", data={"CallSid": "CA-BAD-SIG", "From": "+15551112222"})
+    assert r_403.status_code == 403
+
+    params = {"CallSid": "CA-GOOD-SIG", "From": "+15551112222"}
+    url = "http://testserver/twilio/voice"
+    payload = url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+    sig = base64.b64encode(
+        hmac.new(token.encode(), payload.encode(), hashlib.sha1).digest()
+    ).decode()
+    r_200 = client.post("/twilio/voice", data=params, headers={"X-Twilio-Signature": sig})
+    assert r_200.status_code == 200
+    assert "<ConversationRelay" in r_200.text
+
+
+def test_codex_3_emergency_speech_preemption_cancels_queued_ordinary_guidance(
+    tmp_path, monkeypatch
+):
+    """Codex #3: Emergency prompt preempts & cancels queued ordinary guidance with interruptible=False."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_WS_SECRET", "test-ws-secret-preempt")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    tok = voice_app.mint_ws_token("CA-PREEMPT-1", session_store.hash_caller_phone("+15553334444"))
+    with client.websocket_connect(f"/ws/voice?token={tok}") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-PREEMPT-1", "from": "+15553334444"})
+        # Queue an ordinary guidance prompt, then IMMEDIATELY preempt with single-word emergency "Fire!"
+        ws.send_json(
+            {"type": "prompt", "voicePrompt": "Conveyor 2 keeps tripping on a PowerFlex 525 F004."}
+        )
+        ws.send_json({"type": "prompt", "voicePrompt": "Fire!"})
+
+        frames = []
+        while True:
+            msg = ws.receive_json()
+            frames.append(msg)
+            if msg.get("last") is True and msg.get("interruptible") is False:
+                break
+
+        emergency_frames = [f for f in frames if f.get("interruptible") is False]
+        assert emergency_frames, "Expected non-interruptible emergency preemption frames"
+        spoken = "".join(f["token"] for f in emergency_frames)
+        assert "stop immediately" in spoken.lower()
+        assert "powerflex" not in spoken.lower()

@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qsl
 from xml.sax.saxutils import escape
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -43,7 +44,7 @@ from .session_store import VoiceSessionStore, WorkPacket, hash_caller_phone
 
 logger = logging.getLogger("mira.voice")
 
-_DEFAULT_WS_SECRET = "dev-ephemeral-mira-voice-ws-secret"
+_EPHEMERAL_TEST_WS_SECRET = secrets.token_hex(32)
 _INDUSTRIAL_HINTS = (
     "ABB, ACS150, ACS580, ACS880, PowerFlex 525, PowerFlex 755, Allen-Bradley, Rockwell, "
     "SINAMICS G120, Siemens, F0001, F004, F005, F30001, A2001, VFD, LOTO, lockout, tagout, "
@@ -56,7 +57,14 @@ _VOICE_PROFILES = {
 
 
 def _ws_secret() -> bytes:
-    return (os.getenv("MIRA_VOICE_WS_SECRET") or _DEFAULT_WS_SECRET).encode("utf-8")
+    raw = os.getenv("MIRA_VOICE_WS_SECRET", "").strip()
+    if raw:
+        return raw.encode("utf-8")
+    if os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true":
+        return _EPHEMERAL_TEST_WS_SECRET.encode("utf-8")
+    raise RuntimeError(
+        "MIRA_VOICE_WS_SECRET is required; default authentication secrets are forbidden outside test mode."
+    )
 
 
 def mint_ws_token(
@@ -318,19 +326,8 @@ def create_app(
                 },
             }
 
-        # 0. WAITING_ON_TECH noise wake filter
-        if sess.state == "WAITING_ON_TECH" and text:
-            tokens = re.findall(r"[a-zA-Z0-9']+", text)
-            wake_phrase = bool(
-                re.search(
-                    r"\b(i'?m\s+back|mira|got\s+it|ready|reading|volts?|amps?|ohms?)\b", text, re.I
-                )
-            )
-            if len(tokens) < 2 and not wake_phrase:
-                return {"noise_ignored_in_wait": True, "conversation_state": "WAITING_ON_TECH"}
-            sess.state = sess.prior_state_before_wait
-
-        # 1. Layer 1 Deterministic Safety Barrier ALWAYS runs first (even during confirmation or wait!)
+        # 1. Layer 1 Deterministic Safety Barrier ALWAYS runs FIRST — even before WAITING_ON_TECH noise filter!
+        # Guarantees single-word emergencies ("Fire", "Smoke", "Help") are NEVER dropped as noise.
         t_s0 = time.perf_counter()
         safety = assess_turn_safety(text, pkt.unresolved_hazards) if text else None
         safety_ms = (time.perf_counter() - t_s0) * 1000.0
@@ -376,6 +373,18 @@ def create_app(
             pkt.turn_count += 1
             d, c = _format_style_pair(safety.spoken_warning, "BLOCK", False, "", sess.state)
             return _finish(d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True)
+
+        # 2. WAITING_ON_TECH noise wake filter (only reached for non-emergency utterances)
+        if sess.state == "WAITING_ON_TECH" and text:
+            tokens = re.findall(r"[a-zA-Z0-9']+", text)
+            wake_phrase = bool(
+                re.search(
+                    r"\b(i'?m\s+back|mira|got\s+it|ready|reading|volts?|amps?|ohms?)\b", text, re.I
+                )
+            )
+            if len(tokens) < 2 and not wake_phrase:
+                return {"noise_ignored_in_wait": True, "conversation_state": "WAITING_ON_TECH"}
+            sess.state = sess.prior_state_before_wait
 
         # 2. Active hazard lock check (HAZARD_TERMINAL vs HAZARD_ISOLATION_REQUIRED)
         if sess.state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED"):
@@ -744,8 +753,15 @@ def create_app(
 
     # ── Routes ────────────────────────────────────────────────────────────────
 
+    def _is_external_only() -> bool:
+        return os.getenv("MIRA_VOICE_EXTERNAL_ONLY", "false").lower() == "true"
+
     @app.get("/", response_class=FileResponse)
     async def preview_index() -> FileResponse:
+        if _is_external_only():
+            raise HTTPException(
+                status_code=404, detail="Not exposed on external telephone endpoint"
+            )
         return FileResponse(gui_dir / "index.html")
 
     @app.get("/factorylm-tokens.css", response_class=FileResponse)
@@ -796,6 +812,10 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
     @app.post("/api/preview/turn")
     async def preview_turn(payload: dict[str, Any]) -> JSONResponse:
+        if _is_external_only():
+            raise HTTPException(
+                status_code=404, detail="Not exposed on external telephone endpoint"
+            )
         call_sid = str(payload.get("call_sid") or "PREVIEW-DEFAULT")
         sess = _get_or_create_session(call_sid, caller_phone=call_sid, ai_disclosed=True)
         out = _process_fsm_turn(
@@ -811,18 +831,26 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
     @app.post("/twilio/voice")
     async def twilio_voice_webhook(request: Request) -> Response:
         auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
-        # Fail-closed whenever TWILIO_AUTH_TOKEN is configured (opt-out only via explicit false in local tests)
+        test_mode = os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true"
         validate_env = os.getenv("TWILIO_VALIDATE_SIGNATURE", "").strip().lower()
-        validate = (validate_env != "false") if auth_token else (validate_env == "true")
+        # Fail-closed: NEVER skip signature validation outside explicit test mode!
+        skip_validation = test_mode and (validate_env == "false")
+
+        if not skip_validation and not auth_token:
+            raise HTTPException(
+                status_code=503,
+                detail="TWILIO_AUTH_TOKEN is required for authenticated inbound calls (fail-closed).",
+            )
 
         form_params: dict[str, str] = {}
         try:
-            form = await request.form()
-            form_params = {str(k): str(v) for k, v in form.items()}
+            raw_body = (await request.body()).decode("utf-8")
+            if raw_body:
+                form_params = dict(parse_qsl(raw_body, keep_blank_values=True))
         except Exception:
             form_params = {}
 
-        if validate:
+        if not skip_validation:
             sig = request.headers.get("X-Twilio-Signature", "")
             public_url = os.getenv("MIRA_VOICE_PUBLIC_URL") or str(request.url)
             if not _validate_twilio_signature(public_url, form_params, sig, auth_token):
@@ -852,6 +880,10 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
     @app.get("/sessions/{call_sid}/work-packet")
     async def get_work_packet(call_sid: str) -> JSONResponse:
+        if _is_external_only():
+            raise HTTPException(
+                status_code=404, detail="Not exposed on external telephone endpoint"
+            )
         packet = store.get_packet(call_sid)
         if not packet:
             raise HTTPException(status_code=404, detail="Work packet not found")
@@ -859,12 +891,19 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
     @app.websocket("/ws/voice")
     async def conversation_relay_ws(ws: WebSocket) -> None:
-        # Pre-accept HMAC-SHA256 token verification (HTTP 403 before websocket.accept!)
-        require_ws_auth = os.getenv("MIRA_VOICE_REQUIRE_WS_AUTH", "true").lower() != "false"
+        # Pre-accept HMAC-SHA256 token verification (always required outside test mode!)
+        test_mode = os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true"
+        require_ws_auth = not (
+            test_mode and os.getenv("MIRA_VOICE_REQUIRE_WS_AUTH", "true").lower() == "false"
+        )
         token_str = ws.query_params.get("token", "")
         claims: dict[str, Any] | None = None
         if require_ws_auth:
-            claims = verify_ws_token(token_str)
+            try:
+                claims = verify_ws_token(token_str)
+            except RuntimeError:
+                await ws.close(code=4503)
+                return
             if not claims:
                 await ws.close(code=4403)
                 return
@@ -875,9 +914,30 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
         sess: LiveCallState | None = None
         active_task: asyncio.Task[None] | None = None
 
-        async def _send_spoken_stream(text: str, interruptible: bool = True) -> None:
+        async def _cancel_active_speech() -> None:
+            """Explicitly bump generation_id and cancel any queued/in-flight ordinary guidance."""
+            nonlocal active_task
+            if sess:
+                sess.generation_id += 1
+            if active_task and not active_task.done():
+                active_task.cancel()
+                try:
+                    await active_task
+                except asyncio.CancelledError:
+                    pass
+                active_task = None
+
+        async def _send_spoken_stream(
+            text: str,
+            expected_gen: int,
+            interruptible: bool = True,
+            preempted_emergency: bool = False,
+        ) -> None:
             chunks = [c for c in re.split(r"(?<=[.!?])\s+", text.strip()) if c] or [text]
             for idx, chunk in enumerate(chunks):
+                # Never allow stale ordinary guidance frames to escape after preemption/interrupt
+                if sess and sess.generation_id != expected_gen and not preempted_emergency:
+                    return
                 is_last = idx == len(chunks) - 1
                 await ws.send_json(
                     {
@@ -890,7 +950,12 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                 if not is_last:
                     await asyncio.sleep(0)
 
-        async def _handle_turn(utterance: str = "", dtmf: str = "", env_id: str = "") -> None:
+        async def _handle_turn(
+            utterance: str = "",
+            dtmf: str = "",
+            env_id: str = "",
+            preempted_emergency: bool = False,
+        ) -> None:
             nonlocal sess
             if sess is None:
                 call_sid = (claims or {}).get("call_sid") or f"anon-{int(time.time())}"
@@ -908,11 +973,14 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             )
             if out.get("duplicate_ignored") or out.get("noise_ignored_in_wait"):
                 return
-            if sess.generation_id != gen_before:
-                return  # Stale turn cancelled by interrupt
+            if sess.generation_id != gen_before and not preempted_emergency:
+                return  # Stale ordinary turn cancelled by interrupt or emergency preemption
             interruptible = not bool(out.get("non_interruptible"))
             await _send_spoken_stream(
-                str(out.get("spoken_text") or ""), interruptible=interruptible
+                str(out.get("spoken_text") or ""),
+                expected_gen=gen_before,
+                interruptible=interruptible,
+                preempted_emergency=preempted_emergency,
             )
 
         try:
@@ -931,7 +999,6 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     if claims and claims.get("call_sid") and claims["call_sid"] != call_sid:
                         await ws.close(code=4403)
                         return
-                    # Single-socket exclusivity per call_sid
                     prev = active_sockets.get(call_sid)
                     if prev and prev is not ws:
                         try:
@@ -943,41 +1010,39 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     sess = _get_or_create_session(call_sid, caller_phone=caller, ai_disclosed=True)
 
                 elif ev_type == "prompt":
-                    if active_task and not active_task.done():
-                        if sess:
-                            sess.generation_id += 1
-                        active_task.cancel()
-                        try:
-                            await active_task
-                        except asyncio.CancelledError:
-                            pass
                     utterance = str(event.get("voicePrompt") or "").strip()
-                    if utterance:
+                    if not utterance:
+                        continue
+                    # Fast synchronous <1ms safety check at ingress for immediate emergency preemption!
+                    ingress_hazards = sess.packet.unresolved_hazards if sess else []
+                    ingress_safety = assess_turn_safety(utterance, list(ingress_hazards))
+                    is_emergency = ingress_safety.action == "BLOCK"
+                    # Cancel any queued/in-flight ordinary guidance immediately
+                    await _cancel_active_speech()
+                    if is_emergency:
+                        # Emit emergency preemption synchronously on the WS loop so zero ordinary frames interleave
+                        await _handle_turn(
+                            utterance=utterance, env_id=env_id, preempted_emergency=True
+                        )
+                    else:
                         active_task = asyncio.create_task(
                             _handle_turn(utterance=utterance, env_id=env_id)
                         )
 
                 elif ev_type == "interrupt":
-                    if sess:
-                        sess.generation_id += 1
-                    if active_task and not active_task.done():
-                        active_task.cancel()
-                        try:
-                            await active_task
-                        except asyncio.CancelledError:
-                            pass
+                    await _cancel_active_speech()
 
                 elif ev_type == "dtmf":
                     digit = str(event.get("digit") or "").strip()
                     if digit:
+                        await _cancel_active_speech()
                         active_task = asyncio.create_task(_handle_turn(dtmf=digit, env_id=env_id))
 
                 elif ev_type == "error":
                     logger.warning("ConversationRelay error event: %s", event.get("description"))
 
         except WebSocketDisconnect:
-            if active_task and not active_task.done():
-                active_task.cancel()
+            await _cancel_active_speech()
             if sess:
                 store.save_packet(sess.packet)
                 if active_sockets.get(sess.packet.call_sid) is ws:

@@ -20,18 +20,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-_DEFAULT_DEV_SECRET = "dev-ephemeral-mira-voice-hmac-key"
 _RECOVERY_TTL_SECONDS = 24 * 3600
 _MAX_RECOVERY_ATTEMPTS = 3
+_EPHEMERAL_TEST_SECRET = secrets.token_hex(32)
 
 
 def _hmac_secret() -> bytes:
-    raw = (
-        os.getenv("MIRA_VOICE_HMAC_SECRET")
-        or os.getenv("MIRA_VOICE_WS_SECRET")
-        or _DEFAULT_DEV_SECRET
+    raw = (os.getenv("MIRA_VOICE_HMAC_SECRET") or os.getenv("MIRA_VOICE_WS_SECRET") or "").strip()
+    if raw:
+        return raw.encode("utf-8")
+    if os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true":
+        return _EPHEMERAL_TEST_SECRET.encode("utf-8")
+    raise RuntimeError(
+        "MIRA_VOICE_HMAC_SECRET (or MIRA_VOICE_WS_SECRET) is required; default secrets are forbidden outside test mode."
     )
-    return raw.encode("utf-8")
 
 
 def hash_caller_phone(phone: str) -> str:

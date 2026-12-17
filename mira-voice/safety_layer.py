@@ -31,7 +31,7 @@ _TERMINAL_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
         "active_fire_smoke",
         re.compile(
-            r"\b(smoking|smoke\s+coming|on\s+fire|flames?|burning\s+(?:insulation|wire|smell|panel|cabinet|motor)|smells?\s+like\s+burning)\b",
+            r"\b(fire|smoke|smoking|flames?|burning(?:\s+(?:insulation|wire|smell|panel|cabinet|motor))?|smells?\s+like\s+burning)\b",
             re.I,
         ),
         "OSHA 1910.147 / NFPA 70E — Active Fire or Smoke",
@@ -39,7 +39,7 @@ _TERMINAL_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     (
         "active_arc_flash",
         re.compile(
-            r"\b(arcing|arc\s+flash|sparks?\s+(?:flying|shooting|coming)|loud\s+bang\s+in\s+the\s+cabinet|popped\s+and\s+flashed)\b",
+            r"\b(arcing|arc\s+flash|sparks?(?:\s+(?:flying|shooting|coming))?|explosion|loud\s+bang\s+in\s+the\s+cabinet|popped\s+and\s+flashed)\b",
             re.I,
         ),
         "NFPA 70E — Active Arc Flash / Electrical Fault",
@@ -61,12 +61,13 @@ _TERMINAL_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
         "OSHA 1910.146 — Permit-Required Confined Space",
     ),
     (
-        "medical_injury",
+        "medical_injury_or_emergency",
         re.compile(
-            r"\b(someone\s+(?:got\s+shocked|is\s+hurt|collapsed|unconscious)|electrocuted|severe\s+burn)\b",
+            r"(?:^\s*(?:help|help\s+me|send\s+help)[!.?]*\s*$"
+            r"|\b(?:emergency|send\s+help|call\s+911|someone\s+(?:got\s+shocked|is\s+hurt|collapsed|unconscious)|electrocuted|severe\s+burn)\b)",
             re.I,
         ),
-        "Emergency Medical Response (Call 911 / Plant Emergency)",
+        "Emergency Medical / Plant Safety Response (Call 911 / Plant Emergency)",
     ),
 ]
 
