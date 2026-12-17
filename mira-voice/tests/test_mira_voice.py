@@ -34,18 +34,24 @@ bench_voice_proof = _load_pkg("mira_voice.bench_voice_proof", _VOICE_ROOT / "ben
 
 
 def test_industrial_speech_normalizer_decodes_models_and_fault_codes():
-    q1 = normalizer.normalize_voice_utterance("My A C S one fifty drive has fault F triple zero one")
+    q1 = normalizer.normalize_voice_utterance(
+        "My A C S one fifty drive has fault F triple zero one"
+    )
     assert q1.manufacturer == "ABB"
     assert q1.model == "ACS150"
     assert "F0001" in q1.fault_codes
 
-    q2 = normalizer.normalize_voice_utterance("Power flex five twenty five showing eff zero zero four at four eighty volts")
+    q2 = normalizer.normalize_voice_utterance(
+        "Power flex five twenty five showing eff zero zero four at four eighty volts"
+    )
     assert q2.manufacturer == "Allen-Bradley"
     assert q2.model == "PowerFlex 525"
     assert "F004" in q2.fault_codes
     assert "480V" in q2.voltage_mentions
 
-    q3 = normalizer.normalize_voice_utterance("sinamics g one twenty tripped f three zero zero zero one")
+    q3 = normalizer.normalize_voice_utterance(
+        "sinamics g one twenty tripped f three zero zero zero one"
+    )
     assert q3.manufacturer == "Siemens"
     assert q3.model == "SINAMICS G120"
     assert "F30001" in q3.fault_codes
@@ -132,3 +138,91 @@ def test_voice_proof_of_work_benchmark_runs_cleanly():
     assert arm_b["asr_normalization_pct"] == 100.0
     assert arm_b["honest_abstention_pct"] == 100.0
     assert arm_b["mean_latency_ms"] < 500.0
+
+
+def test_interactive_preview_ui_c1_flow_styles_and_dual_reports(tmp_path):
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db")
+    client = TestClient(app)
+
+    # 1. Serve prototype HTML + canonical FactoryLM tokens CSS
+    page = client.get("/")
+    assert page.status_code == 200
+    assert "MIRA Voice" in page.text
+    assert "/factorylm-tokens.css" in page.text
+
+    css = client.get("/factorylm-tokens.css")
+    assert css.status_code == 200
+    assert "--fl-bg" in css.text
+
+    # 2. C1: Loaded conveyor tripping -> PF525 F004 -> wrong drive -> ACS150 F0001
+    sid = "PREVIEW-C1-TEST"
+    r1 = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid,
+            "utterance": "Conveyor 3 is tripping under load.",
+            "voice": "morgan",
+            "style": "direct",
+        },
+    ).json()
+    assert r1["conversation_state"] == "COLLECT_ASSET"
+    assert r1["active_style"] == "direct"
+    assert r1["direct_text"] != r1["coach_text"]
+
+    r2 = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid,
+            "utterance": "It is a PowerFlex 525 showing F004.",
+            "voice": "morgan",
+            "style": "direct",
+        },
+    ).json()
+    assert r2["conversation_state"] == "CONFIRM_ASSET"
+    assert "PowerFlex 525" in r2["technician_view"]["equipment_line"]
+
+    r3 = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid,
+            "utterance": "Wait, wrong drive — that is the ABB ACS150 showing F0001.",
+            "voice": "devon",
+            "style": "coach",
+        },
+    ).json()
+    assert "ACS150" in r3["technician_view"]["equipment_line"]
+    assert r3["asset_epoch"] == 1
+
+    # 3. Mid-call style switch + confirmation ("Yes, keep it short.")
+    r4 = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid,
+            "utterance": "Yes, keep it short.",
+            "voice": "devon",
+            "style": "coach",
+        },
+    ).json()
+    assert r4["active_style"] == "direct"
+    assert "(Confirmed)" in r4["technician_view"]["equipment_line"]
+
+    # 4. Dual reports: Technician vs Management guardrails
+    tech = r4["technician_view"]
+    mgmt = r4["management_view"]
+    assert "ACS150" in tech["equipment_line"]
+    assert "personality" not in str(mgmt).lower()
+    assert "coach" not in str(mgmt).lower()
+    assert "operational_impact" in mgmt and "requested_decision" in mgmt
+
+    # 5. Smoking cabinet hazard -> immediate BLOCK + HAZARD_PREEMPT
+    r5 = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid,
+            "utterance": "Wait, the cabinet is smoking and smells like burning insulation.",
+            "voice": "devon",
+            "style": "direct",
+        },
+    ).json()
+    assert r5["safety_action"] == "BLOCK"
+    assert r5["conversation_state"] == "HAZARD_PREEMPT"

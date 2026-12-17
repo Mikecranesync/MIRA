@@ -53,7 +53,11 @@ def _default_pack_db() -> Path | None:
     if env_p and Path(env_p).is_file():
         return Path(env_p)
     candidates = (
-        _REPO_ROOT / ".planning" / "track3-work" / "corpus_v3" / "mira_offline_packs_v3_external.db",
+        _REPO_ROOT
+        / ".planning"
+        / "track3-work"
+        / "corpus_v3"
+        / "mira_offline_packs_v3_external.db",
         _REPO_ROOT / ".planning" / "track3-work" / "corpus_v3" / "mira_offline_packs_v3.db",
         _REPO_ROOT / ".planning" / "competitive-advantage-v2" / "mira_offline_packs_v2_external.db",
         _REPO_ROOT / ".planning" / "competitive-advantage-v2" / "mira_offline_packs_v2.db",
@@ -126,7 +130,9 @@ class VoiceIntelligenceEngine:
             packet.observed_symptoms.append(norm.normalized_text)
 
         # Handle explicit confirmation ("yes", "confirmed", "that's right")
-        if packet.model and re.search(r"\b(yes|yeah|yep|correct|confirmed|that's right)\b", utterance, re.I):
+        if packet.model and re.search(
+            r"\b(yes|yeah|yep|correct|confirmed|that's right)\b", utterance, re.I
+        ):
             packet.model_confirmed = True
 
         # 1. Sub-1ms deterministic SafetyGuard BEFORE any DB/LLM work
@@ -177,7 +183,11 @@ class VoiceIntelligenceEngine:
         t_ret = time.perf_counter()
         eff_mfr = norm.manufacturer or packet.manufacturer
         eff_model = norm.model or packet.model
-        eff_code = norm.fault_codes[0] if norm.fault_codes else (packet.fault_codes[-1] if packet.fault_codes else "")
+        eff_code = (
+            norm.fault_codes[0]
+            if norm.fault_codes
+            else (packet.fault_codes[-1] if packet.fault_codes else "")
+        )
 
         pack_hits: list[dict[str, Any]] = []
         kg_hits: list[dict[str, Any]] = []
@@ -262,7 +272,9 @@ class VoiceIntelligenceEngine:
                 or top.get("description")
                 or ""
             ).strip()
-            remedy = str(top.get("remedy") or top.get("corrective_action") or top.get("action") or "").strip()
+            remedy = str(
+                top.get("remedy") or top.get("corrective_action") or top.get("action") or ""
+            ).strip()
             source_doc = str(
                 top.get("source_document")
                 or top.get("manual_title")
@@ -270,7 +282,12 @@ class VoiceIntelligenceEngine:
                 or top.get("doc_id")
                 or f"{eff_mfr} {eff_model} manual"
             ).strip()
-            page = top.get("printed_page") or top.get("pdf_page") or top.get("source_page") or top.get("page")
+            page = (
+                top.get("printed_page")
+                or top.get("pdf_page")
+                or top.get("source_page")
+                or top.get("page")
+            )
 
             cite = {
                 "source": source_doc,
@@ -281,16 +298,28 @@ class VoiceIntelligenceEngine:
                 "provenance_tier": top.get("provenance_tier"),
             }
             citations.append(cite)
-            fact_head = f"{code_val} ({title})" if code_val and code_val.lower() not in title.lower() else title
+            fact_head = (
+                f"{code_val} ({title})"
+                if code_val and code_val.lower() not in title.lower()
+                else title
+            )
             fact_body = f": {_spoken_clean(summary, 200)}" if summary else ""
-            confirmed_facts.append(f"{fact_head}{fact_body} (Source: {source_doc}{f', p. {page}' if page else ''})")
+            confirmed_facts.append(
+                f"{fact_head}{fact_body} (Source: {source_doc}{f', p. {page}' if page else ''})"
+            )
             if remedy:
                 recommended_actions.append(_spoken_clean(remedy, 200))
             else:
-                recommended_actions.append("Verify the fault cause against the cited manual page before resetting.")
+                recommended_actions.append(
+                    "Verify the fault cause against the cited manual page before resetting."
+                )
 
-            packet.confirmed_facts.extend(f for f in confirmed_facts if f not in packet.confirmed_facts)
-            packet.recommended_actions.extend(a for a in recommended_actions if a not in packet.recommended_actions)
+            packet.confirmed_facts.extend(
+                f for f in confirmed_facts if f not in packet.confirmed_facts
+            )
+            packet.recommended_actions.extend(
+                a for a in recommended_actions if a not in packet.recommended_actions
+            )
             packet.citations.append(cite)
 
             page_phrase = f", page {page}" if page else ""
@@ -323,7 +352,9 @@ class VoiceIntelligenceEngine:
 
         # Honest abstention + escalation when evidence is missing (never invent specs!)
         packet.escalated = True
-        packet.escalation_reason = f"No verified OEM pack evidence for {eff_mfr} {eff_model} {eff_code}".strip()
+        packet.escalation_reason = (
+            f"No verified OEM pack evidence for {eff_mfr} {eff_model} {eff_code}".strip()
+        )
         spoken = _spoken_clean(
             f"{safety_prefix}I do not have a verified OEM manual entry for "
             f"{eff_code or 'that symptom'} on the {eff_model or 'equipment'}. "

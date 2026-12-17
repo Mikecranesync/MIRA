@@ -137,7 +137,12 @@ class VoiceSessionStore:
                     packet_json = excluded.packet_json,
                     updated_at = excluded.updated_at
                 """,
-                (packet.call_sid, packet.caller_hash, json.dumps(packet.to_dict()), packet.updated_at),
+                (
+                    packet.call_sid,
+                    packet.caller_hash,
+                    json.dumps(packet.to_dict()),
+                    packet.updated_at,
+                ),
             )
             con.commit()
 

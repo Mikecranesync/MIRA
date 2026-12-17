@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>MIRA Voice — Interactive Prototype (Draft 4)</title>
+  <link rel="stylesheet" href="/factorylm-tokens.css" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--fl-font);
+      font-size: var(--fl-fs);
+      color: var(--fl-ink);
+      background: var(--fl-bg);
+      line-height: 1.45;
+    }
+    header {
+      background: var(--fl-header);
+      color: var(--fl-header-ink);
+      padding: var(--fl-space-3) var(--fl-space-4);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fl-space-2);
+      border-bottom: 1px solid var(--fl-line-strong);
+    }
+    .brand { display: flex; align-items: center; gap: var(--fl-space-2); }
+    .brand h1 { margin: 0; font-size: var(--fl-fs-title); font-weight: 600; }
+    .brand-sub { font-size: var(--fl-fs-xs); color: var(--fl-header-muted); }
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fl-space-2);
+      align-items: center;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 10px;
+      border-radius: var(--fl-radius-pill);
+      font-size: var(--fl-fs-xs);
+      font-weight: 600;
+      border: 1px solid transparent;
+    }
+    .pill-ok { background: var(--fl-ok-bg); color: var(--fl-ok-ink); border-color: var(--fl-ok); }
+    .pill-warn { background: var(--fl-warn-bg); color: var(--fl-warn); border-color: var(--fl-warn); }
+    .pill-fault { background: var(--fl-fault-bg); color: var(--fl-fault); border-color: var(--fl-fault); }
+    .pill-accent { background: var(--fl-accent-tint); color: var(--fl-accent-ink); border-color: var(--fl-accent); }
+    .pill-off { background: var(--fl-bg); color: var(--fl-muted); border-color: var(--fl-line-strong); }
+
+    .notice-bar {
+      background: var(--fl-warn-bg);
+      color: var(--fl-ink);
+      border-bottom: 1px solid var(--fl-warn);
+      padding: var(--fl-space-2) var(--fl-space-4);
+      font-size: var(--fl-fs-sm);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: var(--fl-space-2);
+    }
+    .notice-bar strong { color: var(--fl-warn); }
+
+    main {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: var(--fl-space-4);
+      display: grid;
+      grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+      gap: var(--fl-space-4);
+    }
+    @media (max-width: 860px) {
+      main {
+        grid-template-columns: 1fr;
+        padding: var(--fl-space-2);
+        gap: var(--fl-space-3);
+      }
+    }
+
+    .card {
+      background: var(--fl-surface);
+      border: 1px solid var(--fl-line);
+      border-radius: var(--fl-radius);
+      box-shadow: var(--fl-shadow);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card-head {
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-bottom: 1px solid var(--fl-line);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--fl-space-2);
+    }
+    .card-head h2 { margin: 0; font-size: var(--fl-fs-body); font-weight: 600; }
+    .card-body { padding: var(--fl-space-3) var(--fl-space-4); }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fl-space-3);
+      align-items: center;
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-bottom: 1px solid var(--fl-line);
+      background: var(--fl-bg);
+    }
+    .ctrl-group { display: flex; flex-direction: column; gap: 4px; }
+    .ctrl-label {
+      font-size: var(--fl-fs-xs);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--fl-muted);
+    }
+    .seg {
+      display: inline-flex;
+      border: 1px solid var(--fl-line-strong);
+      border-radius: var(--fl-radius-sm);
+      overflow: hidden;
+      background: var(--fl-surface);
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--fl-ink);
+      padding: 6px 12px;
+      font-size: var(--fl-fs-sm);
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--fl-accent);
+      color: var(--fl-header-ink);
+    }
+
+    .btn {
+      border: 1px solid var(--fl-line-strong);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+      border-radius: var(--fl-radius-sm);
+      padding: 7px 12px;
+      font-size: var(--fl-fs-sm);
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover { background: var(--fl-bg); }
+    .btn.primary { background: var(--fl-accent); color: var(--fl-header-ink); border-color: var(--fl-accent); }
+    .btn.primary:hover { background: var(--fl-accent-hover); }
+    .btn.danger { background: var(--fl-fault-bg); color: var(--fl-fault); border-color: var(--fl-fault); }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-bottom: 1px solid var(--fl-line);
+    }
+    .chip {
+      border: 1px solid var(--fl-line-strong);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+      border-radius: var(--fl-radius-pill);
+      padding: 5px 10px;
+      font-size: var(--fl-fs-xs);
+      cursor: pointer;
+      text-align: left;
+    }
+    .chip:hover { border-color: var(--fl-accent); background: var(--fl-accent-tint); color: var(--fl-accent-ink); }
+    .chip.hazard { border-color: var(--fl-fault); color: var(--fl-fault); background: var(--fl-fault-bg); }
+
+    .transcript {
+      padding: var(--fl-space-3) var(--fl-space-4);
+      display: flex;
+      flex-direction: column;
+      gap: var(--fl-space-3);
+      min-height: 280px;
+      max-height: 440px;
+      overflow-y: auto;
+    }
+    .msg {
+      padding: var(--fl-space-2) var(--fl-space-3);
+      border-radius: var(--fl-radius);
+      border: 1px solid var(--fl-line);
+      max-width: 92%;
+      font-size: var(--fl-fs);
+    }
+    .msg.tech {
+      align-self: flex-end;
+      background: var(--fl-accent-tint);
+      border-color: var(--fl-accent);
+      color: var(--fl-ink);
+    }
+    .msg.mira {
+      align-self: flex-start;
+      background: var(--fl-surface);
+      border-color: var(--fl-line-strong);
+    }
+    .msg.mira.safety-block {
+      background: var(--fl-fault-bg);
+      border-color: var(--fl-fault);
+    }
+    .msg.mira.safety-warn {
+      background: var(--fl-warn-bg);
+      border-color: var(--fl-warn);
+    }
+    .msg-meta {
+      font-size: var(--fl-fs-xs);
+      color: var(--fl-muted);
+      margin-bottom: 4px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .compare-box {
+      margin-top: var(--fl-space-2);
+      padding-top: var(--fl-space-2);
+      border-top: 1px dashed var(--fl-line-strong);
+      font-size: var(--fl-fs-sm);
+      color: var(--fl-muted);
+    }
+
+    .composer {
+      padding: var(--fl-space-3) var(--fl-space-4);
+      border-top: 1px solid var(--fl-line);
+      background: var(--fl-bg);
+      display: flex;
+      flex-direction: column;
+      gap: var(--fl-space-2);
+    }
+    .composer-row {
+      display: flex;
+      gap: var(--fl-space-2);
+    }
+    .composer input[type="text"] {
+      flex: 1;
+      border: 1px solid var(--fl-line-strong);
+      border-radius: var(--fl-radius-sm);
+      padding: 8px 10px;
+      font-size: var(--fl-fs);
+      font-family: var(--fl-font);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+    }
+    .dtmf-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .telemetry {
+      font-family: var(--fl-mono);
+      font-size: var(--fl-fs-xs);
+      color: var(--fl-muted);
+      padding: var(--fl-space-2) var(--fl-space-4);
+      border-top: 1px solid var(--fl-line);
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--fl-space-3);
+      background: var(--fl-surface);
+    }
+
+    .report-tabs {
+      display: flex;
+      border-bottom: 1px solid var(--fl-line);
+      background: var(--fl-bg);
+    }
+    .report-tabs button {
+      flex: 1;
+      border: none;
+      background: transparent;
+      padding: 10px 12px;
+      font-size: var(--fl-fs-sm);
+      font-weight: 600;
+      color: var(--fl-muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+    }
+    .report-tabs button.active {
+      color: var(--fl-accent-ink);
+      border-bottom-color: var(--fl-accent);
+      background: var(--fl-surface);
+    }
+    .kv-list { display: flex; flex-direction: column; gap: var(--fl-space-2); }
+    .kv {
+      border: 1px solid var(--fl-line);
+      border-radius: var(--fl-radius-sm);
+      padding: var(--fl-space-2) var(--fl-space-3);
+      background: var(--fl-bg);
+    }
+    .kv-label {
+      font-size: var(--fl-fs-xs);
+      font-weight: 600;
+      text-transform: uppercase;
+      color: var(--fl-muted);
+      margin-bottom: 2px;
+    }
+    .kv-val { font-size: var(--fl-fs-sm); color: var(--fl-ink); }
+    .kv-val ul { margin: 4px 0 0 18px; padding: 0; }
+    .edit-note {
+      width: 100%;
+      min-height: 54px;
+      border: 1px solid var(--fl-line-strong);
+      border-radius: var(--fl-radius-sm);
+      padding: 6px 8px;
+      font-family: var(--fl-font);
+      font-size: var(--fl-fs-sm);
+      background: var(--fl-surface);
+      color: var(--fl-ink);
+      margin-top: 4px;
+    }
+    .guard-footer {
+      margin-top: var(--fl-space-3);
+      padding: var(--fl-space-2) var(--fl-space-3);
+      border-radius: var(--fl-radius-sm);
+      background: var(--fl-bg);
+      border: 1px solid var(--fl-line);
+      font-size: var(--fl-fs-xs);
+      color: var(--fl-muted);
+    }
+    .legend-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: var(--fl-space-2);
+      margin-top: var(--fl-space-3);
+    }
+    @media (max-width: 520px) {
+      .legend-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div>
+        <h1>MIRA Voice — Interactive Prototype</h1>
+        <div class="brand-sub">FactoryLM · Spec 2.0-draft.4 Preview · Main Build On Hold</div>
+      </div>
+    </div>
+    <div class="status-strip">
+      <span class="pill pill-ok" id="backend-pill">REAL: OEM Packs + SafetyGuard</span>
+      <span class="pill pill-warn">SIMULATED: Twilio Audio &amp; SMS</span>
+      <span class="pill pill-off" id="state-pill">STATE: GREET_DISCLOSE</span>
+    </div>
+  </header>
+
+  <div class="notice-bar">
+    <div><strong>Prototype Preview:</strong> Uses real MIRA Voice prototype backend (<code>normalizer.py</code>, <code>mira-safety-guard</code> &lt;1ms, CHARLIE read-only OEM packs, SQLite work packet). Phone audio, Twilio ConversationRelay transport, and SMS delivery are <strong>simulated</strong>.</div>
+    <button class="btn" id="reset-btn" type="button">Reset Call</button>
+  </div>
+
+  <main>
+    <!-- LEFT: Interactive Phone / Voice Call Simulator -->
+    <section class="card" aria-label="Voice Call Simulator">
+      <div class="card-head">
+        <h2>Hands-Free Technician Call (C1 Walkthrough &amp; Live Input)</h2>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn" id="compare-toggle" type="button">Compare Direct vs. Coach: OFF</button>
+          <button class="btn danger" id="interrupt-btn" type="button">Barge-In / Cut Speech</button>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <div class="ctrl-group">
+          <span class="ctrl-label">Voice (Simulated TTS)</span>
+          <div class="seg" role="group" aria-label="Voice selection">
+            <button type="button" class="active" data-voice="morgan">Morgan (Lead)</button>
+            <button type="button" data-voice="devon">Devon (Field)</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <span class="ctrl-label">Style (Mid-Call Switchable)</span>
+          <div class="seg" role="group" aria-label="Style selection">
+            <button type="button" class="active" data-style="direct">Direct</button>
+            <button type="button" data-style="coach">Coach</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
+          <span class="ctrl-label">Browser Audio</span>
+          <button type="button" class="btn" id="audio-toggle">Audio: ON</button>
+        </div>
+      </div>
+
+      <div class="chips" aria-label="C1 Sample Call Turns">
+        <button class="chip" data-say="Loaded conveyor on Line 2 keeps tripping.">1. Conveyor tripping</button>
+        <button class="chip" data-say="PowerFlex 525, fault F004.">2. PowerFlex 525 F004</button>
+        <button class="chip" data-say="Yes.">3. Confirm ("Yes")</button>
+        <button class="chip" data-say="Wait — wrong drive. That's the spare panel, not the conveyor drive.">4. Wrong drive!</button>
+        <button class="chip" data-say="It's an A C S one fifty showing fault F triple zero one.">5. ABB ACS150 F0001</button>
+        <button class="chip" data-say="Walk me through it.">Switch: Coach</button>
+        <button class="chip" data-say="Keep it short.">Switch: Direct</button>
+        <button class="chip hazard" data-say="Wrong drive, that cabinet is smoking, yes.">Hazard: Smoking cabinet</button>
+        <button class="chip" data-say="ACS150 fault F99999">Unlisted: F99999</button>
+      </div>
+
+      <div class="transcript" id="transcript" role="log" aria-live="polite"></div>
+
+      <div class="composer">
+        <form id="turn-form" class="composer-row">
+          <input id="turn-input" type="text" placeholder="Type what the technician says (e.g. 'Power flex five twenty five F004' or 'wrong drive')..." autocomplete="off" />
+          <button class="btn primary" type="submit">Speak</button>
+        </form>
+        <div class="dtmf-row">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn" type="button" data-dtmf="1">DTMF 1 · Confirm</button>
+            <button class="btn" type="button" data-dtmf="2">DTMF 2 · Repeat Source</button>
+            <button class="btn" type="button" data-dtmf="9">DTMF 9 · Consent Packet</button>
+          </div>
+          <span class="brand-sub" id="speaking-indicator">Idle</span>
+        </div>
+      </div>
+
+      <div class="telemetry" id="telemetry">
+        <span>epoch: 0</span>
+        <span>safety: 0.0 ms</span>
+        <span>retrieval: 0.0 ms</span>
+        <span>turns: 0</span>
+        <span>cost: $0.00</span>
+      </div>
+    </section>
+
+    <!-- RIGHT: Dual Views from One Job Record -->
+    <section class="card" aria-label="Dual Job Record Views">
+      <div class="card-head">
+        <h2>Same Job Record — Two Views</h2>
+        <span class="pill pill-accent" id="style-badge">Style: Direct · Voice: Morgan</span>
+      </div>
+
+      <div class="report-tabs" role="tablist">
+        <button type="button" class="active" data-tab="tech" role="tab">Technician Report</button>
+        <button type="button" data-tab="mgmt" role="tab">Management Report</button>
+        <button type="button" data-tab="truth" role="tab">Working vs. Simulated</button>
+      </div>
+
+      <div class="card-body" id="panel-tech">
+        <div class="kv-list">
+          <div class="kv">
+            <div class="kv-label">Active Equipment</div>
+            <div class="kv-val" id="t-equip">Not yet identified (model unconfirmed)</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Supported Finding &amp; Exact Source</div>
+            <div class="kv-val" id="t-finding">No verified manual finding yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Remaining Uncertainty / Escalation</div>
+            <div class="kv-val" id="t-uncertain">Awaiting drive model and fault confirmation.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Next Support Request &amp; Correction Note</div>
+            <div class="kv-val" id="t-next">Identify drive model from nameplate.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Technician Pre-Share Correction (Editable before routine sharing)</div>
+            <textarea class="edit-note" id="t-correction" placeholder="Add or correct any field note before sharing..."></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-body" id="panel-mgmt" style="display:none;">
+        <div class="kv-list">
+          <div class="kv">
+            <div class="kv-label">Reported Operational Impact (Caller-Reported)</div>
+            <div class="kv-val" id="m-impact">None reported yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Verified Facts (OEM-Cited Only)</div>
+            <div class="kv-val" id="m-facts">None yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Active Blocker</div>
+            <div class="kv-val" id="m-blocker">None logged.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Requested Decision / Resource</div>
+            <div class="kv-val" id="m-decision">None requested yet.</div>
+          </div>
+          <div class="kv">
+            <div class="kv-label">Follow-Up &amp; Delivery Status</div>
+            <div class="kv-val" id="m-status">Not shared (simulated preview — no message sent).</div>
+          </div>
+        </div>
+        <div class="guard-footer">
+          <strong>Policy boundary:</strong> Excludes voice/personality preferences and employee scoring. Never invents downtime, implies delivery without confirmation, or grants MIRA supervisory authority to approve hazardous work.
+        </div>
+      </div>
+
+      <div class="card-body" id="panel-truth" style="display:none;">
+        <div class="legend-grid">
+          <div class="kv" style="border-color: var(--fl-ok);">
+            <div class="kv-label" style="color: var(--fl-ok-ink);">Working Prototype Backend</div>
+            <div class="kv-val">
+              <ul>
+                <li>Industrial speech normalizer (<code>normalizer.py</code>)</li>
+                <li>Deterministic <code>mira-safety-guard</code> (&lt;1 ms BLOCK/WARN/ALLOW)</li>
+                <li>Read-only OEM pack lookup (<code>oem_pack_store.py</code> on CHARLIE DB)</li>
+                <li>Arm E KG lookup (<code>kg_sqlite_store.py</code>)</li>
+                <li>SQLite WAL WorkPacket persistence &amp; C1 wrong-drive retirement</li>
+              </ul>
+            </div>
+          </div>
+          <div class="kv" style="border-color: var(--fl-warn);">
+            <div class="kv-label" style="color: var(--fl-warn);">Simulated in Preview</div>
+            <div class="kv-val">
+              <ul>
+                <li>Twilio ConversationRelay PSTN telephone call</li>
+                <li>Browser SpeechSynthesis voices (Morgan / Devon)</li>
+                <li>Direct vs. Coach style phrasing formatter</li>
+                <li>SMS / manager delivery (no external message sent)</li>
+                <li>Main build remains on hold pending spec approval</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      callSid: "PREVIEW-" + Math.random().toString(36).slice(2, 8).toUpperCase(),
+      voice: "morgan",
+      style: "direct",
+      audioOn: true,
+      compareStyles: false,
+    };
+
+    const els = {
+      transcript: document.getElementById("transcript"),
+      form: document.getElementById("turn-form"),
+      input: document.getElementById("turn-input"),
+      statePill: document.getElementById("state-pill"),
+      styleBadge: document.getElementById("style-badge"),
+      telemetry: document.getElementById("telemetry"),
+      speaking: document.getElementById("speaking-indicator"),
+      compareBtn: document.getElementById("compare-toggle"),
+      audioBtn: document.getElementById("audio-toggle"),
+      interruptBtn: document.getElementById("interrupt-btn"),
+      resetBtn: document.getElementById("reset-btn"),
+      tCorrection: document.getElementById("t-correction"),
+    };
+
+    function speakText(text, interruptible = true) {
+      if (!state.audioOn || !("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = state.style === "direct" ? 1.08 : 0.96;
+        u.pitch = state.voice === "morgan" ? 0.92 : 1.08;
+        els.speaking.textContent = interruptible ? "Speaking (interruptible)..." : "SAFETY STOP (non-interruptible)...";
+        u.onend = () => { els.speaking.textContent = "Idle"; };
+        u.onerror = () => { els.speaking.textContent = "Idle"; };
+        window.speechSynthesis.speak(u);
+      } catch (_) {}
+    }
+
+    function addBubble(role, text, meta = {}) {
+      const div = document.createElement("div");
+      div.className = "msg " + role + (meta.safetyAction === "BLOCK" ? " safety-block" : meta.safetyAction === "WARN" ? " safety-warn" : "");
+      const metaHtml = role === "tech"
+        ? `<span>Technician</span>`
+        : `<span>MIRA (${meta.style || state.style} · ${meta.voice || state.voice})</span>`
+          + (meta.safetyAction && meta.safetyAction !== "ALLOW" ? `<span class="pill pill-fault">${meta.safetyAction}</span>` : "")
+          + (meta.sourceBadge ? `<span class="pill pill-ok">${meta.sourceBadge}</span>` : "");
+      div.innerHTML = `<div class="msg-meta">${metaHtml}</div><div>${escapeHtml(text)}</div>`
+        + (meta.altCompare ? `<div class="compare-box"><strong>${meta.altLabel} comparison (same facts &amp; safety):</strong> ${escapeHtml(meta.altCompare)}</div>` : "");
+      els.transcript.appendChild(div);
+      els.transcript.scrollTop = els.transcript.scrollHeight;
+    }
+
+    function escapeHtml(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+    }
+
+    function updateBadges() {
+      const vLabel = state.voice === "morgan" ? "Morgan" : "Devon";
+      const sLabel = state.style === "direct" ? "Direct" : "Coach";
+      els.styleBadge.textContent = `Style: ${sLabel} · Voice: ${vLabel}`;
+      document.querySelectorAll("[data-voice]").forEach(b => b.classList.toggle("active", b.dataset.voice === state.voice));
+      document.querySelectorAll("[data-style]").forEach(b => b.classList.toggle("active", b.dataset.style === state.style));
+    }
+
+    function renderReports(data) {
+      const t = data.technician_view;
+      const m = data.management_view;
+      els.statePill.textContent = `STATE: ${data.conversation_state}`;
+      els.statePill.className = "pill " + (data.conversation_state === "HAZARD_PREEMPT" ? "pill-fault" : data.conversation_state === "RETRIEVE_AND_ANSWER" ? "pill-ok" : "pill-accent");
+
+      document.getElementById("t-equip").textContent = t.equipment_line;
+      document.getElementById("t-finding").textContent = t.supported_finding;
+      document.getElementById("t-uncertain").textContent = t.remaining_uncertainty;
+      document.getElementById("t-next").textContent = t.next_support_request;
+
+      document.getElementById("m-impact").textContent = m.operational_impact;
+      document.getElementById("m-facts").textContent = m.verified_facts;
+      document.getElementById("m-blocker").textContent = m.active_blocker;
+      document.getElementById("m-decision").textContent = m.requested_decision;
+      document.getElementById("m-status").textContent = m.followup_status;
+
+      els.telemetry.innerHTML =
+        `<span>asset_epoch: ${data.asset_epoch}</span>` +
+        `<span>safety: ${data.telemetry.safety_ms.toFixed(2)} ms</span>` +
+        `<span>retrieval: ${data.telemetry.retrieval_ms.toFixed(2)} ms</span>` +
+        `<span>turns: ${data.telemetry.turn_count}</span>` +
+        `<span>cost: $0.00</span>`;
+    }
+
+    async function sendTurn(text, dtmf = null) {
+      if (text) addBubble("tech", text);
+      if (dtmf) addBubble("tech", `[DTMF ${dtmf}]`);
+      const res = await fetch("/api/preview/turn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          call_sid: state.callSid,
+          utterance: text || "",
+          dtmf: dtmf,
+          style: state.style,
+          voice: state.voice,
+          technician_note: els.tCorrection.value || "",
+        }),
+      });
+      const data = await res.json();
+      if (data.active_style && data.active_style !== state.style) {
+        state.style = data.active_style;
+        updateBadges();
+      }
+      const cite = data.citations && data.citations[0];
+      const sourceBadge = cite ? `${cite.source}${cite.page ? " p." + cite.page : ""}` : "";
+      const altStyle = state.style === "direct" ? "Coach" : "Direct";
+      const altText = state.compareStyles ? (state.style === "direct" ? data.coach_text : data.direct_text) : "";
+      addBubble("mira", data.spoken_text, {
+        safetyAction: data.safety_action,
+        sourceBadge,
+        style: state.style,
+        voice: state.voice,
+        altCompare: altText,
+        altLabel: altStyle,
+      });
+      renderReports(data);
+      speakText(data.spoken_text, data.safety_action !== "BLOCK");
+    }
+
+    async function resetCall() {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      state.callSid = "PREVIEW-" + Math.random().toString(36).slice(2, 8).toUpperCase();
+      els.transcript.innerHTML = "";
+      els.tCorrection.value = "";
+      const greeting = "MIRA industrial maintenance assistant here — I am an AI assistant, not a human. What equipment is giving you trouble?";
+      addBubble("mira", greeting, { safetyAction: "ALLOW", style: state.style, voice: state.voice });
+      els.statePill.textContent = "STATE: GREET_DISCLOSE";
+      els.statePill.className = "pill pill-off";
+    }
+
+    document.querySelectorAll("[data-voice]").forEach(b => b.addEventListener("click", () => {
+      state.voice = b.dataset.voice;
+      updateBadges();
+    }));
+    document.querySelectorAll("[data-style]").forEach(b => b.addEventListener("click", () => {
+      state.style = b.dataset.style;
+      updateBadges();
+    }));
+    document.querySelectorAll(".chip").forEach(c => c.addEventListener("click", () => sendTurn(c.dataset.say)));
+    document.querySelectorAll("[data-dtmf]").forEach(b => b.addEventListener("click", () => sendTurn("", b.dataset.dtmf)));
+    els.form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const val = els.input.value.trim();
+      if (!val) return;
+      els.input.value = "";
+      sendTurn(val);
+    });
+    els.compareBtn.addEventListener("click", () => {
+      state.compareStyles = !state.compareStyles;
+      els.compareBtn.textContent = `Compare Direct vs. Coach: ${state.compareStyles ? "ON" : "OFF"}`;
+      els.compareBtn.classList.toggle("primary", state.compareStyles);
+    });
+    els.audioBtn.addEventListener("click", () => {
+      state.audioOn = !state.audioOn;
+      if (!state.audioOn && "speechSynthesis" in window) window.speechSynthesis.cancel();
+      els.audioBtn.textContent = `Audio: ${state.audioOn ? "ON" : "OFF"}`;
+    });
+    els.interruptBtn.addEventListener("click", () => {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      els.speaking.textContent = "Interrupted (speech cut)";
+    });
+    els.resetBtn.addEventListener("click", resetCall);
+
+    document.querySelectorAll(".report-tabs button").forEach(btn => btn.addEventListener("click", () => {
+      document.querySelectorAll(".report-tabs button").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      ["tech", "mgmt", "truth"].forEach(k => {
+        document.getElementById("panel-" + k).style.display = btn.dataset.tab === k ? "block" : "none";
+      });
+    }));
+
+    updateBadges();
+    resetCall();
+  </script>
+</body>
+</html>
