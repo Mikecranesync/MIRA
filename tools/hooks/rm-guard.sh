@@ -113,7 +113,7 @@ esac
 # Delegate to the analyzer. It prints deny JSON (and nothing on allow) and exits
 # 0. Any other exit status (a crash, a missing helper, no python3) means it did
 # not decide, so the command is denied instead of allowed (#6185).
-verdict=$(printf '%s' "$cmd" | python3 "$(dirname "$0")/rm_guard.py")
+verdict=$(printf '%s' "$cmd" | python3 -I "$(dirname "$0")/rm_guard.py")
 helper_rc=$?
 if [ "$helper_rc" -ne 0 ]; then
   deny_undecided "analyzer $(dirname "$0")/rm_guard.py exited $helper_rc"

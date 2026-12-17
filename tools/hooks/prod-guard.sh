@@ -38,16 +38,16 @@ fi
 # Pull the bash command. Prefer stdin (canonical), fall back to env var.
 cmd=""
 if [ ! -t 0 ]; then
-  payload=$(cat 2>/dev/null || true)
+  payload=$(cat) || exit 2
   if [ -n "$payload" ]; then
-    cmd=$(printf '%s' "$payload" | python3 -c '
+    cmd=$(printf '%s' "$payload" | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
     print(d.get("tool_input", {}).get("command", "") or "")
 except Exception:
-    print("")
-' 2>/dev/null || true)
+    sys.exit(2)
+' 2>/dev/null) || exit 2
   fi
 fi
 # Legacy fallback. $CLAUDE_TOOL_INPUT is EMPTY in every current harness build

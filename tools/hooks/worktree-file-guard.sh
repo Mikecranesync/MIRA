@@ -17,26 +17,30 @@ set -uo pipefail
 # caller that is still writing the payload (same reasoning as rm-guard.sh).
 FILE_PATH=""
 if [ ! -t 0 ]; then
-  payload=$(cat 2>/dev/null || true)
+  payload=$(cat) || exit 2
   if [ -n "$payload" ]; then
-    FILE_PATH=$(printf '%s' "$payload" | python3 -c '
+    FILE_PATH=$(printf '%s' "$payload" | python3 -I -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
     print(d.get("tool_input", {}).get("file_path", "") or "")
 except Exception:
-    print("")
-' 2>/dev/null || true)
+    sys.exit(2)
+' 2>/dev/null) || exit 2
   fi
 fi
 
 [ -z "$FILE_PATH" ] && exit 0  # No file_path, nothing to check
 
 # Absolute path of target file
-TARGET_ABS=$(cd "$(dirname "$FILE_PATH" 2>/dev/null || echo ".")" 2>/dev/null && pwd)
-[ -z "$TARGET_ABS" ] && exit 0  # Can't resolve, skip
+TARGET_ABS=$(python3 -I -c '
+from pathlib import Path
+import sys
+parent = Path(sys.argv[1]).resolve().parent
+while not parent.is_dir() and parent != parent.parent:
+    parent = parent.parent
+print(parent)' "$FILE_PATH") || exit 2
 
-# Current shell's git toplevel
 CURRENT_TOPLEVEL=$(git rev-parse --show-toplevel 2>/dev/null || true)
 [ -z "$CURRENT_TOPLEVEL" ] && exit 0  # Not in a git repo, nothing to check
 
