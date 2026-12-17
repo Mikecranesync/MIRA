@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -42,21 +43,9 @@ _TRYCF_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 def _spawn_server(repo_root: Path, port: int, pack_db: str, kg_db: str) -> subprocess.Popen[bytes]:
     _STATE_DIR.mkdir(parents=True, exist_ok=True)
     log_f = _SERVER_LOG.open("ab")
-    code = (
-        "import importlib.util, sys; from pathlib import Path; "
-        "sys.path.append('/opt/homebrew/lib/python3.12/site-packages'); import uvicorn; "
-        f"root = Path({str(repo_root / 'mira-voice')!r}).resolve(); sys.path.insert(0, str(root.parent)); "
-        "def load(n, p): s=importlib.util.spec_from_file_location(n, p); m=importlib.util.module_from_spec(s); sys.modules[n]=m; s.loader.exec_module(m); return m\n"
-        "pkg = load('mira_voice', root / '__init__.py'); pkg.__path__ = [str(root)]; "
-        "load('mira_voice.normalizer', root / 'normalizer.py'); "
-        "load('mira_voice.session_store', root / 'session_store.py'); "
-        "load('mira_voice.safety_layer', root / 'safety_layer.py'); "
-        "load('mira_voice.intelligence', root / 'intelligence.py'); "
-        "app_mod = load('mira_voice.app', root / 'app.py'); "
-        f"uvicorn.run(app_mod.create_app(), host='127.0.0.1', port={port}, log_level='info')"
-    )
+    doppler_bin = shutil.which("doppler") or str(Path.home() / ".local" / "bin" / "doppler")
     cmd = [
-        "doppler",
+        doppler_bin,
         "run",
         "--project",
         "factorylm",
@@ -67,8 +56,11 @@ def _spawn_server(repo_root: Path, port: int, pack_db: str, kg_db: str) -> subpr
         f"MIRA_OEM_PACK_DB={pack_db}",
         f"MIRA_KG_DB={kg_db}",
         "/opt/homebrew/bin/python3",
-        "-c",
-        code,
+        str(repo_root / "mira-voice" / "run_server.py"),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(port),
     ]
     return subprocess.Popen(cmd, cwd=str(repo_root), stdout=log_f, stderr=subprocess.STDOUT)
 
@@ -91,16 +83,42 @@ def _spawn_tunnel(port: int) -> subprocess.Popen[bytes]:
     )
 
 
-def _read_tunnel_url(timeout_s: float = 20.0) -> str:
+def _read_tunnel_url(timeout_s: float = 35.0) -> str:
+    """Wait until cloudflared prints both the trycloudflare URL AND registers a connection."""
     deadline = time.time() + timeout_s
+    found_url = ""
     while time.time() < deadline:
         if _CF_LOG.is_file():
             txt = _CF_LOG.read_text(encoding="utf-8", errors="ignore")
-            m = _TRYCF_RE.search(txt)
-            if m:
-                return m.group(0)
+            if not found_url:
+                m = _TRYCF_RE.search(txt)
+                if m:
+                    found_url = m.group(0)
+            if found_url and "Registered tunnel connection" in txt:
+                return found_url
         time.sleep(0.5)
-    return ""
+    return found_url
+
+
+def _wait_dns_ready(url: str, timeout_s: float = 45.0) -> bool:
+    """Poll 1.1.1.1 (bypassing macOS mDNSResponder negative cache) until DNS resolves."""
+    host = url.replace("https://", "").split("/")[0]
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        try:
+            r = subprocess.run(
+                ["/usr/bin/dig", "+short", "@1.1.1.1", host],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                time.sleep(2.0)
+                return True
+        except Exception:
+            pass
+        time.sleep(2.0)
+    return False
 
 
 def _health_ok(url: str) -> bool:
@@ -113,8 +131,9 @@ def _health_ok(url: str) -> bool:
 
 def _sync_twilio_route(repo_root: Path, suffix: str, tunnel_url: str) -> bool:
     voice_url = f"{tunnel_url}/twilio/voice"
+    doppler_bin = shutil.which("doppler") or str(Path.home() / ".local" / "bin" / "doppler")
     cmd = [
-        "doppler",
+        doppler_bin,
         "run",
         "--project",
         "factorylm",
@@ -140,6 +159,9 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8096)
     ap.add_argument("--suffix", default="0010")
+    ap.add_argument(
+        "--fixed-url", default="", help="Fixed public HTTPS base URL (e.g. Tailscale Funnel)"
+    )
     ap.add_argument("--sync-twilio", action="store_true")
     ap.add_argument(
         "--pack-db",
@@ -155,6 +177,8 @@ def main() -> int:
     server_proc: subprocess.Popen[bytes] | None = None
     tunnel_proc: subprocess.Popen[bytes] | None = None
     current_tunnel_url = ""
+    synced_tunnel_url = ""
+    tunnel_fail_streak = 0
     stopping = False
 
     def _handle_sig(_signum: int, _frame: object) -> None:
@@ -181,33 +205,48 @@ def main() -> int:
                         break
                     time.sleep(0.5)
 
-            tunnel_dead = tunnel_proc is None or tunnel_proc.poll() is not None
-            tunnel_unhealthy = bool(current_tunnel_url) and not _health_ok(current_tunnel_url)
-            if tunnel_dead or tunnel_unhealthy:
-                if tunnel_proc and tunnel_proc.poll() is None:
-                    tunnel_proc.terminate()
-                    time.sleep(1.0)
-                logger.info("Starting isolated Cloudflare Tunnel -> 127.0.0.1:%d", args.port)
-                tunnel_proc = _spawn_tunnel(args.port)
-                new_url = _read_tunnel_url(timeout_s=25.0)
-                if new_url and new_url != current_tunnel_url:
-                    # Wait briefly for edge DNS propagation
-                    for _ in range(15):
-                        if _health_ok(new_url):
-                            break
+            if args.fixed_url:
+                current_tunnel_url = args.fixed_url.rstrip("/")
+            else:
+                tunnel_dead = tunnel_proc is None or tunnel_proc.poll() is not None
+                if not tunnel_dead and current_tunnel_url:
+                    if _health_ok(current_tunnel_url):
+                        tunnel_fail_streak = 0
+                    else:
+                        tunnel_fail_streak += 1
+                        logger.warning("Tunnel health miss (%d/4)", tunnel_fail_streak)
+
+                if tunnel_dead or tunnel_fail_streak >= 4:
+                    tunnel_fail_streak = 0
+                    if tunnel_proc and tunnel_proc.poll() is None:
+                        tunnel_proc.terminate()
                         time.sleep(1.0)
-                    current_tunnel_url = new_url
-                    _STATE_DIR.mkdir(parents=True, exist_ok=True)
-                    _STATE_FILE.write_text(
-                        json.dumps(
-                            {"tunnel_url": current_tunnel_url, "updated_at": int(time.time())}
-                        ),
-                        encoding="utf-8",
-                    )
-                    os.chmod(_STATE_FILE, 0o600)
-                    logger.info("Tunnel healthy.")
-                    if args.sync_twilio:
-                        _sync_twilio_route(repo_root, args.suffix, current_tunnel_url)
+                    logger.info("Starting isolated Cloudflare Tunnel -> 127.0.0.1:%d", args.port)
+                    tunnel_proc = _spawn_tunnel(args.port)
+                    new_url = _read_tunnel_url(timeout_s=35.0)
+                    if new_url:
+                        logger.info("Waiting for Cloudflare edge DNS propagation via 1.1.1.1...")
+                        _wait_dns_ready(new_url, timeout_s=45.0)
+                        for _ in range(10):
+                            if _health_ok(new_url):
+                                break
+                            time.sleep(2.0)
+                        current_tunnel_url = new_url
+                        _STATE_DIR.mkdir(parents=True, exist_ok=True)
+                        _STATE_FILE.write_text(
+                            json.dumps(
+                                {"tunnel_url": current_tunnel_url, "updated_at": int(time.time())}
+                            ),
+                            encoding="utf-8",
+                        )
+                        os.chmod(_STATE_FILE, 0o600)
+                        logger.info("Tunnel registered and healthy.")
+
+            if args.sync_twilio and current_tunnel_url and synced_tunnel_url != current_tunnel_url:
+                if _health_ok(current_tunnel_url) and _sync_twilio_route(
+                    repo_root, args.suffix, current_tunnel_url
+                ):
+                    synced_tunnel_url = current_tunnel_url
 
             time.sleep(15.0)
     finally:

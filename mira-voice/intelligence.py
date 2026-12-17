@@ -452,9 +452,11 @@ class VoiceIntelligenceEngine:
 
         if oem_hits:
             top = oem_hits[0]
-            src = str(
+            raw_src = str(
                 top.get("series") or top.get("doc_id") or f"{packet.manufacturer} {packet.model}"
             ).strip()
+            # Clean redundant vendor suffix (e.g., "Allen-Bradley PowerFlex 525 Allen-Bradley Rockwell")
+            src = re.sub(r"\s+Allen-Bradley\s+Rockwell$", "", raw_src, flags=re.I).strip()
             page = str(top.get("pdf_page") or top.get("printed_page") or "").strip()
             code = str(top.get("code") or active_code).strip()
             title = str(top.get("title") or "").strip()
@@ -499,11 +501,32 @@ class VoiceIntelligenceEngine:
             )
             packet.escalated = True
             packet.escalation_reason = escalation_reason
-            stage1_lead = (
+            abstain_direct = (
                 f"I do not have a verified OEM manual entry for {packet.manufacturer} {packet.model} {active_code}. "
                 "I will not guess — please check the printed manual or escalate to your controls engineer."
             )
-            emit_stage1 = True
+            abstain_coach = (
+                f"{abstain_direct} Rather than risk giving you bad fault data, let me know if there is a "
+                "different code on the display or if you want me to log an escalation summary."
+            )
+            spoken_abs = abstain_direct if style == "direct" else abstain_coach
+            # Return immediately on unlisted-code abstention — NEVER let Stage-2 LLM speculate on fake codes!
+            return VoiceTurnResult(
+                spoken_text=spoken_abs,
+                spoken_chunks=[c for c in _SENTENCE_SPLIT_RE.split(spoken_abs) if c],
+                safety_action=safety.action,
+                hazard_tier=safety.hazard_tier,
+                safety_verdict={"action": safety.action, "tier": safety.hazard_tier},
+                normalized=norm,
+                stage1_lead=abstain_direct,
+                direct_text=abstain_direct,
+                coach_text=abstain_coach,
+                escalated=True,
+                escalation_reason=escalation_reason,
+                safety_ms=safety_ms,
+                retrieval_ms=retrieval_ms,
+                total_ms=(time.perf_counter() - t_start) * 1000.0,
+            )
         else:
             stage1_lead = (
                 f"Got it — logged for {packet.manufacturer} {packet.model}. "

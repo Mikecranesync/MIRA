@@ -424,3 +424,94 @@ def test_caller_allowlist_and_spend_cap_enforcement(tmp_path, monkeypatch):
     allowed = client.post("/twilio/voice", data={"CallSid": "CA-OK", "From": "+15551112222"})
     assert allowed.status_code == 200
     assert "<ConversationRelay" in allowed.text
+
+
+def test_twilio_signature_accepts_port_stripped_nonstandard_port_like_official_sdk(
+    tmp_path, monkeypatch
+):
+    """Twilio signs non-standard port URLs (:10000) with or without port per official RequestValidator."""
+    token = "twilio-port-test-secret"
+    monkeypatch.delenv("MIRA_VOICE_TEST_MODE", raising=False)
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", token)
+    monkeypatch.setenv("MIRA_VOICE_WS_SECRET", "strong-csprng-ws-port")
+    monkeypatch.setenv("MIRA_VOICE_HMAC_SECRET", "strong-csprng-hmac-port")
+    monkeypatch.setenv("MIRA_VOICE_PUBLIC_URL", "https://example.ts.net:10000/twilio/voice")
+    monkeypatch.setenv("MIRA_VOICE_WS_URL", "wss://example.ts.net:10000/ws/voice")
+
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    params = {"CallSid": "CA-PORT-1", "From": "+15551112222"}
+    # Twilio signs URL without :10000
+    port_stripped_url = "https://example.ts.net/twilio/voice"
+    payload = port_stripped_url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+    sig = base64.b64encode(
+        hmac.new(token.encode(), payload.encode(), hashlib.sha1).digest()
+    ).decode()
+    r = client.post("/twilio/voice", data=params, headers={"X-Twilio-Signature": sig})
+    assert r.status_code == 200
+    assert "wss://example.ts.net:10000/ws/voice?token=" in r.text
+
+
+def test_real_deepgram_spaced_digits_acs_1_50_and_f_0_0_0_1():
+    """Regression from live PSTN Call #1: Deepgram transcribed 'ACS 1 50' and 'f 0 0 0 1'."""
+    norm_mod = sys.modules["mira_voice.normalizer"]
+    q = norm_mod.normalize_voice_utterance(
+        "The conveyor drive is actually an ABB ACS 1 50 showing f 0 0 0 1."
+    )
+    assert q.manufacturer == "ABB"
+    assert q.model == "ACS150"
+    assert "F0001" in q.fault_codes
+
+    q2 = norm_mod.normalize_voice_utterance("PowerFlex 5 25 fault f 0 0 4")
+    assert q2.model == "PowerFlex 525"
+    assert "F004" in q2.fault_codes
+
+    q3 = norm_mod.normalize_voice_utterance("The conveyor drive is an ABB ACS 1 50 showing f 001.")
+    assert q3.model == "ACS150"
+    assert "F001" in q3.fault_codes
+
+
+def test_unlisted_code_never_calls_llm_and_thanks_triggers_warm_wrapup(tmp_path, monkeypatch):
+    """Regression from live Call #3: unlisted F99999 returns immediate abstention (0 LLM hallucination) and 'Thanks.' wraps up cleanly."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=True)
+    # Monkeypatch _call_claude_haiku to fail test if ever invoked on unlisted code!
+    called = []
+    app.state.engine._call_claude_haiku = lambda *a, **kw: (
+        called.append(True),
+        ("ALLOW", ["HALLUCINATED"], 0.0, 0.0),
+    )[1]
+    client = TestClient(app)
+    sid = "NO-HALLUCINATE-F99999"
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "PowerFlex 525 F99999"})
+    r = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert not called, "Stage-2 LLM MUST NOT run on unlisted fault-code honest abstention!"
+    assert "will not guess" in r["spoken_text"].lower()
+    assert "generic fault" not in r["spoken_text"].lower()
+
+    r_bye = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Thanks."}).json()
+    assert r_bye["conversation_state"] == "WRAP_UP_REPORT"
+    assert "you're welcome" in r_bye["spoken_text"].lower()
+
+
+def test_direct_equipment_switch_without_wrong_drive_clears_prior_report_facts(
+    tmp_path, monkeypatch
+):
+    """Regression from live Call #4: switching from GS10 GFF to PowerFlex 525 F99999 clears GS10 facts from reports."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+    sid = "DIRECT-SWITCH-CLEAN"
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "GS10 showing GFF"})
+    r_gs10 = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert "GFF" in r_gs10["technician_view"]["supported_finding"]
+
+    client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Check PowerFlex 525 F99999"}
+    )
+    r_pf = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Yes, PowerFlex 525 F99999."}
+    ).json()
+    assert "GFF" not in r_pf["technician_view"]["supported_finding"]
+    assert "GFF" not in r_pf["management_view"]["verified_facts"]

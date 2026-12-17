@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from xml.sax.saxutils import escape
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -40,7 +40,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from .intelligence import VoiceIntelligenceEngine
 from .normalizer import normalize_voice_utterance
 from .safety_layer import assess_turn_safety, check_isolation_clearance
-from .session_store import VoiceSessionStore, WorkPacket, hash_caller_phone
+from .session_store import VoiceSessionStore, VoiceTurnRecord, WorkPacket, hash_caller_phone
 
 logger = logging.getLogger("mira.voice")
 
@@ -106,16 +106,47 @@ def verify_ws_token(token: str) -> dict[str, Any] | None:
         return None
 
 
+def _candidate_twilio_urls(url: str) -> list[str]:
+    """Match Twilio's official RequestValidator port-handling (with port, without port, default port)."""
+    candidates = [url]
+    try:
+        p = urlsplit(url)
+        host_no_port = p.hostname or ""
+        if not host_no_port:
+            return candidates
+        # URL without explicit port (Twilio's edge signer strips custom ports like :10000)
+        no_port = urlunsplit((p.scheme, host_no_port, p.path, p.query, p.fragment))
+        if no_port not in candidates:
+            candidates.append(no_port)
+        # URL with standard default port (:443 for https, :80 for http)
+        default_port = "443" if p.scheme == "https" else "80"
+        with_default = urlunsplit(
+            (p.scheme, f"{host_no_port}:{default_port}", p.path, p.query, p.fragment)
+        )
+        if with_default not in candidates:
+            candidates.append(with_default)
+    except Exception:
+        pass
+    return candidates
+
+
 def _validate_twilio_signature(
     url: str, params: dict[str, str], signature: str, auth_token: str
 ) -> bool:
-    """Validate Twilio X-Twilio-Signature (HMAC-SHA1) per Twilio security specification."""
+    """Validate Twilio X-Twilio-Signature (HMAC-SHA1) matching Twilio's official RequestValidator."""
     if not auth_token or not signature:
         return False
-    payload = url + "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
-    digest = hmac.new(auth_token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha1).digest()
-    expected = base64.b64encode(digest).decode("utf-8")
-    return hmac.compare_digest(expected, signature.strip())
+    sig_clean = signature.strip()
+    sorted_suffix = "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+    for candidate_url in _candidate_twilio_urls(url):
+        payload = candidate_url + sorted_suffix
+        digest = hmac.new(
+            auth_token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha1
+        ).digest()
+        expected = base64.b64encode(digest).decode("utf-8")
+        if hmac.compare_digest(expected, sig_clean):
+            return True
+    return False
 
 
 def build_conversation_relay_twiml(
@@ -142,6 +173,7 @@ def build_conversation_relay_twiml(
         f'transcriptionProvider="{escape(stt_provider)}" '
         f'ttsProvider="{escape(tts_provider)}" '
         f'voice="{escape(voice_id)}" '
+        'elevenlabsTextNormalization="on" '
         f'hints="{safe_hints}" '
         'interruptible="any" '
         'dtmfDetection="true" />\n'
@@ -209,6 +241,8 @@ def _format_style_pair(
             f"{base_text} Here is why that check comes first: verifying the cited OEM fault cause "
             "after lockout avoids nuisance trips or equipment damage."
         )
+    elif state_name == "WAITING_ON_TECH":
+        coach = base_text
     else:
         coach = (
             f"{base_text} I will stay right here on the line with you while you check "
@@ -442,6 +476,20 @@ def create_app(
             d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
             return _finish(d, c, safety_ms=safety_ms)
 
+        # 3b. Polite closing / wrap-up (avoid re-triggering abstention or fault lookup on "Thanks" / "Goodbye")
+        if re.fullmatch(
+            r"(?:thanks?(?:\s+you|\s+a\s+lot|\s+mira)?|thank\s+you(?:\s+mira)?|appreciate\s+it|that'?s\s+all|goodbye|bye)[!.?]*",
+            text,
+            re.I,
+        ):
+            sess.state = "WRAP_UP_REPORT"
+            base = (
+                f"You're welcome — your Technician and Management job summary is saved under session code "
+                f"{' '.join(sess.recovery_code)}. Stay safe out there."
+            )
+            d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+            return _finish(d, c, safety_ms=safety_ms)
+
         # 4. Authenticated 6-digit callback session recovery (RECOVER_SESSION)
         code_match = re.search(r"(?<!\d)(\d{6})(?!\d)", text.replace("-", "").replace(" ", ""))
         if re.search(
@@ -623,9 +671,26 @@ def create_app(
             d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
             return _finish(d, c, safety_ms=safety_ms)
 
-        # 10. New candidate model staged (either first drive or post-wrong-drive replacement)
+        # 10. New candidate model staged (either first drive, wrong-drive switch, or direct switch to another model)
         if norm.model and (norm.model != pkt.model or wrong_drive):
-            is_replacement = pkt.asset_epoch > 0 or bool(sess.pending_confirm)
+            is_replacement = pkt.asset_epoch > 0 or bool(sess.pending_confirm) or bool(pkt.model)
+            if pkt.model and norm.model != pkt.model and not wrong_drive:
+                # Direct switch to another machine: retire prior facts/citations so reports never mix two drives!
+                pkt.retired_assets.append(
+                    {
+                        "asset_instance_id": pkt.asset_instance_id,
+                        "model": f"{pkt.manufacturer} {pkt.model}".strip(),
+                        "fault_codes": list(pkt.fault_codes),
+                        "reason": "caller_switched_equipment",
+                    }
+                )
+                pkt.asset_epoch += 1
+                pkt.confirmed_facts.clear()
+                pkt.inferred_causes.clear()
+                pkt.recommended_actions.clear()
+                pkt.citations.clear()
+                pkt.cited_codes_spoken.clear()
+                pkt.fault_codes.clear()
             prior_models = {str(r.get("model", "")).lower() for r in pkt.retired_assets}
             same_model_replacement = is_replacement and any(
                 norm.model.lower() in pm for pm in prior_models
@@ -1069,6 +1134,22 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             turn_latencies_ms.append(turn_ms)
             sess.packet.mean_ttft_ms = sum(turn_latencies_ms) / len(turn_latencies_ms)
             states_visited.append(str(out.get("conversation_state") or ""))
+            store.append_turn(
+                sess.packet.call_sid,
+                VoiceTurnRecord(
+                    turn_index=sess.packet.turn_count,
+                    caller_raw=utterance or f"[DTMF {dtmf}]",
+                    caller_normalized=utterance,
+                    spoken_reply=str(out.get("spoken_text") or ""),
+                    safety_action=str(out.get("safety_action") or "ALLOW"),
+                    ttft_ms=round(turn_ms, 2),
+                    retrieval_ms=float((out.get("telemetry") or {}).get("retrieval_ms", 0.0)),
+                    safety_ms=float((out.get("telemetry") or {}).get("safety_ms", 0.0)),
+                    estimated_cost_usd=0.0,
+                    interrupted=False,
+                    citations=list(out.get("citations") or []),
+                ),
+            )
             interruptible = not bool(out.get("non_interruptible"))
             spoken_rem = str(out.get("spoken_text") or "")
             if stage1_emitted:

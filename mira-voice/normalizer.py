@@ -34,31 +34,49 @@ _MULTIPLIERS = {
 
 _MODEL_ALIASES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (
-        re.compile(r"\bpower\s*flex\s*(?:five\s*twenty\s*five|525)\b|\bpf\s*-?\s*525\b", re.I),
+        re.compile(
+            r"\bpower\s*flex\s*(?:five\s*twenty\s*five|5\s*2\s*5|5\s*25)\b|\bpf\s*-?\s*5\s*2\s*5\b",
+            re.I,
+        ),
         "Allen-Bradley",
         "PowerFlex 525",
     ),
     (
-        re.compile(r"\bpower\s*flex\s*(?:four\s*hundred|400|forty|40)\b|\bpf\s*-?\s*40\b", re.I),
+        re.compile(r"\bpower\s*flex\s*(?:four\s*hundred|4\s*00|forty|40)\b|\bpf\s*-?\s*40\b", re.I),
         "Allen-Bradley",
         "PowerFlex 40",
     ),
     (
-        re.compile(r"\bpower\s*flex\s*(?:seven\s*fifty\s*five|755)\b|\bpf\s*-?\s*755\b", re.I),
+        re.compile(
+            r"\bpower\s*flex\s*(?:seven\s*fifty\s*five|7\s*5\s*5|7\s*55)\b|\bpf\s*-?\s*7\s*5\s*5\b",
+            re.I,
+        ),
         "Allen-Bradley",
         "PowerFlex 755",
     ),
-    (re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:one\s*fifty|150)\b", re.I), "ABB", "ACS150"),
     (
-        re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:three\s*fifty\s*five|355)\b", re.I),
+        re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:one\s*fifty|1\s*5\s*0|1\s*50)\b", re.I),
+        "ABB",
+        "ACS150",
+    ),
+    (
+        re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:three\s*fifty\s*five|3\s*5\s*5|3\s*55)\b", re.I),
         "ABB",
         "ACS355",
     ),
-    (re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:five\s*eighty|580)\b", re.I), "ABB", "ACS580"),
-    (re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:eight\s*eighty|880)\b", re.I), "ABB", "ACS880"),
+    (
+        re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:five\s*eighty|5\s*8\s*0|5\s*80)\b", re.I),
+        "ABB",
+        "ACS580",
+    ),
+    (
+        re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:eight\s*eighty|8\s*8\s*0|8\s*80)\b", re.I),
+        "ABB",
+        "ACS880",
+    ),
     (
         re.compile(
-            r"\b(?:dura\s*pulse\s*)?(?:g\s*s|gs|jee\s*ess)\s*-?\s*(?:ten|10)\b|\bdura\s*pulse\s*gs\s*10\b",
+            r"\b(?:dura\s*pulse\s*)?(?:g\s*s|gs|jee\s*ess)\s*-?\s*(?:ten|1\s*0)\b|\bdura\s*pulse\s*gs\s*1\s*0\b",
             re.I,
         ),
         "AutomationDirect",
@@ -66,7 +84,7 @@ _MODEL_ALIASES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     ),
     (
         re.compile(
-            r"\b(?:dura\s*pulse\s*)?(?:g\s*s|gs)\s*-?\s*(?:twenty|20)\b|\bdura\s*pulse\s*gs\s*20\b",
+            r"\b(?:dura\s*pulse\s*)?(?:g\s*s|gs)\s*-?\s*(?:twenty|2\s*0)\b|\bdura\s*pulse\s*gs\s*2\s*0\b",
             re.I,
         ),
         "AutomationDirect",
@@ -79,25 +97,33 @@ _MODEL_ALIASES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     ),
     (re.compile(r"\b(?:g\s*s|gs)\s*-?\s*(?:two|2)\b", re.I), "AutomationDirect", "GS2"),
     (
-        re.compile(r"\bsinamics\s*(?:g\s*one\s*twenty\s*c|g120c)\b|\bg120c\b", re.I),
+        re.compile(
+            r"\bsinamics\s*(?:g\s*one\s*twenty\s*c|g\s*1\s*2\s*0\s*c)\b|\bg\s*1\s*2\s*0\s*c\b", re.I
+        ),
         "Siemens",
         "SINAMICS G120C",
     ),
     (
-        re.compile(r"\bsinamics\s*(?:g\s*one\s*twenty|g120)\b|\bg120\b", re.I),
+        re.compile(
+            r"\bsinamics\s*(?:g\s*one\s*twenty|g\s*1\s*2\s*0|g\s*1\s*20)\b|\bg\s*1\s*2\s*0\b", re.I
+        ),
         "Siemens",
         "SINAMICS G120",
     ),
-    (re.compile(r"\bsinamics\s*(?:v\s*twenty|v20)\b|\bv20\b", re.I), "Siemens", "SINAMICS V20"),
     (
-        re.compile(r"\bsinamics\s*(?:s\s*two\s*hundred|s200)\b|\bs200\b", re.I),
+        re.compile(r"\bsinamics\s*(?:v\s*twenty|v\s*2\s*0)\b|\bv\s*2\s*0\b", re.I),
+        "Siemens",
+        "SINAMICS V20",
+    ),
+    (
+        re.compile(r"\bsinamics\s*(?:s\s*two\s*hundred|s\s*2\s*00)\b|\bs\s*2\s*00\b", re.I),
         "Siemens",
         "SINAMICS S200",
     ),
-    (re.compile(r"\bmicro\s*(?:eight\s*ten|810)\b", re.I), "Allen-Bradley", "Micro810"),
-    (re.compile(r"\bmicro\s*(?:eight\s*twenty|820)\b", re.I), "Allen-Bradley", "Micro820"),
+    (re.compile(r"\bmicro\s*(?:eight\s*ten|8\s*1\s*0)\b", re.I), "Allen-Bradley", "Micro810"),
+    (re.compile(r"\bmicro\s*(?:eight\s*twenty|8\s*2\s*0)\b", re.I), "Allen-Bradley", "Micro820"),
     (
-        re.compile(r"\baltivar\s*(?:three\s*twenty|320)\b|\batv\s*320\b", re.I),
+        re.compile(r"\baltivar\s*(?:three\s*twenty|3\s*2\s*0)\b|\batv\s*3\s*2\s*0\b", re.I),
         "Schneider Electric",
         "ATV320",
     ),
@@ -190,8 +216,8 @@ _CANONICAL_MNEMONIC_SET = {
 
 _SPOKEN_CODE_RE = re.compile(
     r"\b(?:eff|f|ay|a|ee|e|cee|c|pee|p)\s+"
-    r"(?:(?:double|triple)\s+)?(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|\d)"
-    r"(?:\s+(?:(?:double|triple)\s+)?(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|\d)){0,5}\b",
+    r"(?:(?:double|triple)\s+)?(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|\d{1,5})"
+    r"(?:\s+(?:(?:double|triple)\s+)?(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|\d{1,5})){0,5}\b",
     re.I,
 )
 
