@@ -118,18 +118,21 @@ jobs:
           rg --version | head -1
           python3 --version
 
-      - name: Test Codex guards with a loopback model fixture
-        run: |
+      - name: Install pinned guard tools
+        run: &install-guard-tools |
           set -euo pipefail
           archive=gitleaks_8.30.1_linux_x64.tar.gz
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$archive" -o "$RUNNER_TEMP/$archive"
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/$archive" | sha256sum -c -
-          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$archive" gitleaks
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-          export PATH="$RUNNER_TEMP:$PATH"
+          mkdir -p "$RUNNER_TEMP/guard-bin"
+          tar -C "$RUNNER_TEMP/guard-bin" -xzf "$RUNNER_TEMP/$archive" gitleaks
+          echo "$RUNNER_TEMP/guard-bin" >> "$GITHUB_PATH"
           npm install --prefix "$RUNNER_TEMP/codex" @openai/codex@0.177.4
-          export PATH="$RUNNER_TEMP/codex/node_modules/.bin:$PATH"
+          echo "$RUNNER_TEMP/codex/node_modules/.bin" >> "$GITHUB_PATH"
           python3 -m pip install pytest pyyaml markdown-it-py
+
+      - name: Test Codex guards with a loopback model fixture
+        run: |
           python3 -m pytest -q tests/test_codex_hooks.py
           shellcheck -S warning .githooks/pre-push
 
@@ -1529,6 +1532,10 @@ jobs:
           pip install -r mira-core/mira-ingest/requirements.txt
           pip install -r mira-bots/telegram/requirements.txt
           pip install chromadb
+
+      # The root tests sweep also collects tests/test_codex_hooks.py.
+      - name: Install pinned guard tools
+        run: *install-guard-tools
 
       - name: Run offline eval tests
         # regime5_nemotron — requires NVIDIA_API_KEY
