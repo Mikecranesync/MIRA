@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Git supplies one local/remote pair per update. Never infer them from HEAD.
+set -euo pipefail
+export GIT_NO_REPLACE_OBJECTS=1
+while read -r source tip destination old extra; do
+  [[ -z "$extra" && "$tip" =~ ^[0-9a-f]{40}$ && "$old" =~ ^[0-9a-f]{40}$ ]] || exit 1
+  [[ "$tip" =~ ^0+$ ]] && continue  # deletion sends no objects
+  [[ "$(git rev-parse --is-shallow-repository)" == false ]] || exit 1
+  git rev-parse --verify "$tip^{commit}" >/dev/null
+  # A new ref or an unknown old tip requires the full reachable history.
+  range=$tip
+  if [[ ! "$old" =~ ^0+$ ]] && git rev-parse --verify -q "$old^{commit}" >/dev/null; then
+    range="$old..$tip"
+  fi
+  echo "Checking $source -> $destination ($range)" >&2
+  git rev-list "$range" >/dev/null
+  gitleaks git . --log-opts="$range" --redact --no-banner --config=.gitleaks.toml
+done

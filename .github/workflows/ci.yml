@@ -118,6 +118,21 @@ jobs:
           rg --version | head -1
           python3 --version
 
+      - name: Test Codex guards with a loopback model fixture
+        run: |
+          set -euo pipefail
+          archive=gitleaks_8.30.1_linux_x64.tar.gz
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/$archive" gitleaks
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP:$PATH"
+          npm install --prefix "$RUNNER_TEMP/codex" @openai/codex@0.177.4
+          export PATH="$RUNNER_TEMP/codex/node_modules/.bin:$PATH"
+          python3 -m pip install pytest pyyaml markdown-it-py
+          python3 -m pytest -q tests/test_codex_hooks.py
+          shellcheck -S warning .githooks/pre-push
+
       - name: Run pre-commit hook tests
         run: bash tests/hooks/test_precommit_hook.sh
 
