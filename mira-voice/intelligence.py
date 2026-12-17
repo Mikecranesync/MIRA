@@ -1,12 +1,13 @@
-"""Model-independent Industrial Intelligence Engine for MIRA Voice (v3.0).
+"""Model-independent Industrial Intelligence Engine for MIRA Voice (v3.1).
 
 Reuses FactoryLM's canonical deterministic assets directly (zero duplication):
   1. packages/mira-safety-guard via safety_layer.py (3-layer safety barrier, <1 ms Layer 1)
-  2. mira-mcp/oem_pack_store.py (read-only SQLite OEM packs + canonical_concepts lookup)
+  2. mira-mcp/oem_pack_store.py (read-only SQLite OEM faults + specs + canonical_concepts)
   3. mira-mcp/kg_sqlite_store.py (Arm E deterministic Knowledge Graph via valid operations)
 
-Implements the v3.0 Two-Stage Output Pipeline:
-  - Stage 1 (<100 ms): Deterministic verified OEM lead clause straight from SQLite.
+Implements the v3.1 Two-Stage Natural Conversation Pipeline:
+  - Stage 1 (<100 ms): Deterministic verified OEM lead clause straight from SQLite on the
+    FIRST confirmed lookup of each (model, fault_code) — never robotically repeated on follow-ups.
   - Stage 2: Anthropic Claude Haiku 4.5 (fixed-prefix cached prompt, Direct/Coach persona,
     Layer 2 structured safety_verdict) filtered sentence-by-sentence by Layer 3 SentenceClaimGate.
     Falls back cleanly to deterministic grounded templates when ANTHROPIC_API_KEY is unset.
@@ -45,17 +46,21 @@ _URL_RE = re.compile(r"https?://\S+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 _SYSTEM_PROMPT_PREFIX = (
-    "You are MIRA, an industrial maintenance AI assistant speaking on a live telephone call. "
-    "Never pretend to be human. Never fabricate fault codes, page numbers, torque values, or voltages. "
-    "Use ONLY the verified OEM facts and Knowledge Graph causes provided in the context. "
-    "If a detail is missing from the OEM facts, state clearly that it is not in the verified manual. "
+    "You are MIRA, an experienced industrial maintenance engineer AI speaking on a live telephone call "
+    "with a technician on the plant floor. Never pretend to be human. "
+    "Talk naturally, warmly, and directly like a trusted senior controls tech — never robotic or repetitive. "
+    "NEVER fabricate fault codes, page numbers, parameter numbers, torque specs, wait times, or voltages. "
+    "Use ONLY the verified OEM facts, OEM specs/parameters, Knowledge Graph causes, and caller-reported "
+    "measurements provided in the context. If an OEM-specific number or code is missing from VERIFIED_EVIDENCE, "
+    "say honestly that it isn't in your verified manual and offer safe general troubleshooting steps. "
+    "Ask at most ONE clear next question or give ONE practical physical check per turn. "
     "Respond ONLY as a JSON object with keys: "
     '{"safety_verdict": "ALLOW|WARN|BLOCK_ISOLATION|BLOCK_TERMINAL", "sentences": ["sentence 1", "sentence 2"]}. '
-    "Keep each sentence crisp and natural for spoken telephone audio (no markdown, no bullet symbols)."
+    "Keep each sentence natural for spoken telephone audio (no markdown, no bullets, no parenthetical URLs)."
 )
 
 
-def _spoken_clean(text: str, max_chars: int = 420) -> str:
+def _spoken_clean(text: str, max_chars: int = 440) -> str:
     s = _URL_RE.sub("", text or "")
     s = _MARKDOWN_RE.sub("", s)
     s = re.sub(r"\s+", " ", s).strip()
@@ -140,15 +145,15 @@ class VoiceIntelligenceEngine:
             )
         else:
             self.enable_llm = enable_llm
+        self._http_client = httpx.Client(timeout=4.5)
 
-    def _lookup_canonical_concepts(self, query_text: str, manufacturer: str = "") -> list[str]:
-        """Single-model concept lookup over canonical_concepts/concept_mappings for technician slang."""
+    def _lookup_canonical_concepts(self, query_text: str) -> list[str]:
         if not self.pack_db_path or not self.pack_db_path.is_file():
             return []
         tokens = [
             t.lower()
             for t in re.findall(r"[a-zA-Z0-9]{4,}", query_text)
-            if t.lower() not in ("fault", "drive", "showing")
+            if t.lower() not in ("fault", "drive", "showing", "what", "check")
         ]
         if not tokens:
             return []
@@ -174,12 +179,13 @@ class VoiceIntelligenceEngine:
         model: str,
         fault_code: str,
         utterance: str,
-    ) -> tuple[list[dict[str, Any]], list[str], list[str], str]:
-        """Query local SQLite OEM packs + Arm E KG (<25 ms total)."""
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], str]:
+        """Query local SQLite OEM faults + specs/parameters + Arm E KG (<25 ms total)."""
         oem_hits: list[dict[str, Any]] = []
+        spec_hits: list[dict[str, Any]] = []
         kg_causes: list[str] = []
         kg_resolutions: list[str] = []
-        evidence_blob_parts: list[str] = []
+        evidence_parts: list[str] = []
 
         if self.pack_db_path and self.pack_db_path.is_file() and (model or fault_code):
             try:
@@ -193,12 +199,39 @@ class VoiceIntelligenceEngine:
                 )
                 oem_hits = list(res.get("hits") or [])
                 for h in oem_hits:
-                    evidence_blob_parts.append(
-                        f"{h.get('series') or h.get('doc_id')} p.{h.get('pdf_page') or h.get('printed_page')}: "
+                    evidence_parts.append(
+                        f"FAULT {h.get('series') or h.get('doc_id')} p.{h.get('pdf_page') or h.get('printed_page')}: "
                         f"{h.get('code')} {h.get('title')} {json.dumps(h.get('structured_facts') or {})}"
                     )
             except Exception:
                 oem_hits = []
+
+            # Also pull relevant OEM specs/parameters (e.g. DC bus discharge wait time, accel time P01.12)
+            try:
+                spec_q = (
+                    utterance
+                    if re.search(
+                        r"\b(param|accel|decel|wait|discharge|capacitor|voltage|frequency|current|p\d{2}|torque|wiring)\b",
+                        utterance,
+                        re.I,
+                    )
+                    else f"{model} DC bus discharge wait time"
+                )
+                sres = oem_pack_store.lookup_oem_spec(
+                    query=spec_q,
+                    manufacturer=manufacturer,
+                    model=model,
+                    limit=3,
+                    db_path=self.pack_db_path,
+                )
+                spec_hits = list(sres.get("hits") or [])
+                for sh in spec_hits:
+                    evidence_parts.append(
+                        f"SPEC/PARAM {sh.get('series') or sh.get('doc_id')} p.{sh.get('pdf_page') or sh.get('printed_page')}: "
+                        f"{sh.get('code')} {sh.get('title')} {json.dumps(sh.get('structured_facts') or {})}"
+                    )
+            except Exception:
+                spec_hits = []
 
         if self.kg_db_path and self.kg_db_path.is_file() and (fault_code or model):
             try:
@@ -219,15 +252,15 @@ class VoiceIntelligenceEngine:
                         if label and label not in kg_resolutions:
                             kg_resolutions.append(str(label))
                     if kg_causes:
-                        evidence_blob_parts.append("KG causes: " + "; ".join(kg_causes))
+                        evidence_parts.append("KG causes: " + "; ".join(kg_causes))
             except Exception:
                 pass
 
-        concepts = self._lookup_canonical_concepts(utterance, manufacturer)
+        concepts = self._lookup_canonical_concepts(utterance)
         if concepts:
-            evidence_blob_parts.append("Canonical concepts: " + ", ".join(concepts))
+            evidence_parts.append("Canonical concepts: " + ", ".join(concepts))
 
-        return oem_hits, kg_causes, kg_resolutions, "\n".join(evidence_blob_parts)
+        return oem_hits, spec_hits, kg_causes, kg_resolutions, "\n".join(evidence_parts)
 
     def _call_claude_haiku(
         self,
@@ -236,6 +269,7 @@ class VoiceIntelligenceEngine:
         evidence_blob: str,
         style: str,
         recent_turns: list[dict[str, str]],
+        stage1_already_spoken: bool = False,
     ) -> tuple[str, list[str], float, float]:
         """Stage 2 Anthropic Claude Haiku 4.5 call with fixed-prefix caching & Layer 2 safety_verdict."""
         api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
@@ -248,43 +282,51 @@ class VoiceIntelligenceEngine:
             "fault_codes": packet.fault_codes[-2:],
             "incident_symptoms": packet.incident_symptoms[-3:],
             "measurements": packet.measurements[-4:],
+            "confirmed_facts": packet.confirmed_facts[-2:],
             "unresolved_hazards": [h.get("hazard_class") for h in packet.unresolved_hazards],
             "style": style,
+            "stage1_lead_already_spoken": stage1_already_spoken,
         }
         style_hint = (
-            "Direct style: 1-2 short, crisp sentences with exact check."
+            "Direct style: 1-2 crisp, practical sentences — exact check or answer, no filler."
             if style == "direct"
             else "Coach style: 2-3 calm, step-by-step sentences explaining why the check matters."
         )
+        lead_note = (
+            "The verified fault definition and manual page were JUST spoken in Stage 1 — DO NOT repeat them; "
+            "give only the single best next practical check or safety prerequisite."
+            if stage1_already_spoken
+            else "Respond directly to the technician's latest question, observation, or measurement."
+        )
         user_payload = (
             f"STYLE: {style_hint}\n"
+            f"TURN_GUIDANCE: {lead_note}\n"
             f"STATE: {json.dumps(compact_state)}\n"
             f"VERIFIED_EVIDENCE:\n{evidence_blob or 'NONE (do not invent OEM specs; state missing evidence clearly)'}\n"
             f"RECENT_TURNS: {json.dumps(recent_turns[-6:])}\n"
             f"CALLER_SAID: {utterance}"
         )
         try:
-            with httpx.Client(timeout=4.5) as client:
-                resp = client.post(
-                    "https://api.anthropic.com/v1/messages",
-                    headers={
-                        "x-api-key": api_key,
-                        "anthropic-version": "2023-06-01",
-                        "content-type": "application/json",
-                    },
-                    json={
-                        "model": os.getenv("MIRA_VOICE_LLM_MODEL", "claude-haiku-4-5-20251001"),
-                        "max_tokens": 220,
-                        "system": [
-                            {
-                                "type": "text",
-                                "text": _SYSTEM_PROMPT_PREFIX,
-                                "cache_control": {"type": "ephemeral"},
-                            }
-                        ],
-                        "messages": [{"role": "user", "content": user_payload}],
-                    },
-                )
+            resp = self._http_client.post(
+                "https://api.anthropic.com/v1/messages",
+                headers={
+                    "x-api-key": api_key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json={
+                    "model": os.getenv("MIRA_VOICE_LLM_MODEL", "claude-haiku-4-5-20251001"),
+                    "max_tokens": 160,
+                    "system": [
+                        {
+                            "type": "text",
+                            "text": _SYSTEM_PROMPT_PREFIX,
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                    "messages": [{"role": "user", "content": user_payload}],
+                },
+            )
             llm_ms = (time.perf_counter() - t0) * 1000.0
             if resp.status_code != 200:
                 return "ALLOW", [], llm_ms, 0.0
@@ -292,12 +334,10 @@ class VoiceIntelligenceEngine:
             text_out = "".join(
                 blk.get("text", "") for blk in data.get("content", []) if blk.get("type") == "text"
             ).strip()
-            # Estimate cost (~$0.80/1M in, $4/1M out for Haiku class)
             usage = data.get("usage") or {}
             cost = (
                 usage.get("input_tokens", 0) * 0.8 + usage.get("output_tokens", 0) * 4.0
             ) / 1_000_000.0
-            # Parse JSON object cleanly
             m = re.search(r"\{.*\}", text_out, re.S)
             if not m:
                 return "ALLOW", [], llm_ms, cost
@@ -314,6 +354,7 @@ class VoiceIntelligenceEngine:
         packet: WorkPacket,
         style: str = "direct",
         recent_turns: list[dict[str, str]] | None = None,
+        on_stage1: Any | None = None,
     ) -> VoiceTurnResult:
         """Process a confirmed diagnostic turn (or safety-screen any turn)."""
         t_start = time.perf_counter()
@@ -379,25 +420,35 @@ class VoiceIntelligenceEngine:
             if code not in packet.fault_codes:
                 packet.fault_codes.append(code)
         if re.search(
-            r"\b(\d+(?:\.\d+)?\s*(?:v|vac|vdc|volts?|amps?|a|ohms?|megohms?|hz))\b", utterance, re.I
+            r"\b(\d+(?:\.\d+)?\s*(?:v|vac|vdc|volts?|amps?|a|ohms?|k\s*ohms?|megohms?|hz|seconds?|min(?:utes?)?))\b",
+            utterance,
+            re.I,
         ):
             if utterance not in packet.measurements:
                 packet.measurements.append(utterance)
 
-        # Parallel-ready local SQLite OEM + KG retrieval (<25 ms)
+        # Local SQLite OEM faults + specs + Arm E KG retrieval (<25 ms)
         t_r0 = time.perf_counter()
         active_code = packet.fault_codes[-1] if packet.fault_codes else ""
-        oem_hits, kg_causes, kg_resolutions, evidence_blob = self._query_oem_and_kg(
+        oem_hits, spec_hits, kg_causes, kg_resolutions, evidence_blob = self._query_oem_and_kg(
             packet.manufacturer, packet.model, active_code, utterance
         )
         retrieval_ms = (time.perf_counter() - t_r0) * 1000.0
+
+        # Allow caller's own spoken measurements to be echoed back safely by SentenceClaimGate
+        gate_evidence = "\n".join(
+            [evidence_blob, "Caller measurements: " + " ; ".join(packet.measurements[-4:])]
+        )
 
         citations: list[dict[str, Any]] = []
         confirmed_facts: list[str] = []
         recommended_actions: list[str] = []
         stage1_lead = ""
+        emit_stage1 = False
         escalated = False
         escalation_reason = ""
+
+        code_key = f"{packet.model}:{active_code}".lower() if (packet.model and active_code) else ""
 
         if oem_hits:
             top = oem_hits[0]
@@ -423,8 +474,12 @@ class VoiceIntelligenceEngine:
             if cite not in packet.citations:
                 packet.citations.append(cite)
 
-            # Stage 1 (<100 ms deterministic lead clause straight from SQLite)
-            stage1_lead = f"Confirmed from {src}{page_txt}: {code} is {title}."
+            # Emit Stage 1 lead clause ONLY the first time this (model, code) is confirmed!
+            if code_key and code_key not in packet.cited_codes_spoken:
+                packet.cited_codes_spoken.append(code_key)
+                stage1_lead = f"Confirmed from {src}{page_txt}: {code} is {title}."
+                emit_stage1 = True
+
             action = (
                 kg_resolutions[0]
                 if kg_resolutions
@@ -437,7 +492,6 @@ class VoiceIntelligenceEngine:
                 if c not in packet.inferred_causes:
                     packet.inferred_causes.append(c)
         elif active_code:
-            # Honest abstention for unlisted fault code (e.g., F99999)
             escalated = True
             escalation_reason = (
                 f"No verified OEM manual entry found for {packet.manufacturer} {packet.model} {active_code}. "
@@ -449,6 +503,7 @@ class VoiceIntelligenceEngine:
                 f"I do not have a verified OEM manual entry for {packet.manufacturer} {packet.model} {active_code}. "
                 "I will not guess — please check the printed manual or escalate to your controls engineer."
             )
+            emit_stage1 = True
         else:
             stage1_lead = (
                 f"Got it — logged for {packet.manufacturer} {packet.model}. "
@@ -456,10 +511,23 @@ class VoiceIntelligenceEngine:
                 if packet.model
                 else "Tell me the equipment model and any fault code on the display."
             )
+            emit_stage1 = not self.enable_llm
 
-        # Stage 2: Optional Claude Haiku 4.5 + Layer 2 safety_verdict + Layer 3 SentenceClaimGate
+        # Emit Stage-1 deterministic verified OEM lead immediately (<30ms) while Stage-2 LLM generates
+        if emit_stage1 and stage1_lead and on_stage1 and safety.action != "WARN":
+            try:
+                on_stage1(stage1_lead)
+            except Exception:
+                pass
+
+        # Stage 2: Claude Haiku 4.5 + Layer 2 safety_verdict + Layer 3 SentenceClaimGate
         llm_verdict, llm_sentences, llm_ms, llm_cost = self._call_claude_haiku(
-            utterance, packet, evidence_blob, style, recent_turns or []
+            utterance,
+            packet,
+            evidence_blob,
+            style,
+            recent_turns or [],
+            stage1_already_spoken=emit_stage1,
         )
         if llm_verdict in ("BLOCK_TERMINAL", "BLOCK_ISOLATION"):
             tier = (
@@ -488,29 +556,35 @@ class VoiceIntelligenceEngine:
                 estimated_cost_usd=llm_cost,
             )
 
+        has_any_evidence = bool(citations or spec_hits or packet.citations)
         verified_stage2: list[str] = []
         for s in llm_sentences:
-            ok, cleaned = sentence_claim_gate(s, evidence_blob, bool(citations))
+            ok, cleaned = sentence_claim_gate(s, gate_evidence, has_any_evidence)
             if ok and cleaned:
-                verified_stage2.append(_spoken_clean(cleaned, max_chars=220))
+                verified_stage2.append(_spoken_clean(cleaned, max_chars=240))
 
-        # Assemble Direct and Coach responses using the exact same verified facts & safety warning
         warn_prefix = f"Safety note: {safety.spoken_warning} " if safety.action == "WARN" else ""
+        lead_prefix = f"{stage1_lead} " if (emit_stage1 and stage1_lead) else ""
+
         if verified_stage2:
-            stage2_joined = " ".join(verified_stage2[:2])
-            direct_txt = _spoken_clean(f"{warn_prefix}{stage1_lead} {verified_stage2[0]}")
-            coach_txt = _spoken_clean(f"{warn_prefix}{stage1_lead} {stage2_joined}")
+            stage2_direct = verified_stage2[0] if emit_stage1 else " ".join(verified_stage2[:2])
+            stage2_coach = " ".join(verified_stage2[:3])
+            direct_txt = _spoken_clean(f"{warn_prefix}{lead_prefix}{stage2_direct}")
+            coach_txt = _spoken_clean(f"{warn_prefix}{lead_prefix}{stage2_coach}")
         else:
+            fallback_lead = stage1_lead or (
+                f"For {packet.manufacturer} {packet.model} {active_code}, check the cited manual steps after full lockout."
+            )
             cause_hint = (
                 f" Likely causes to check: {', '.join(kg_causes[:2])}." if kg_causes else ""
             )
-            direct_txt = _spoken_clean(f"{warn_prefix}{stage1_lead}{cause_hint}")
+            direct_txt = _spoken_clean(f"{warn_prefix}{fallback_lead}{cause_hint}")
             coach_extra = (
                 " Here is why we check that first: verifying the cited OEM fault cause after lockout prevents nuisance trips or equipment damage."
                 if citations
-                else " I will stay right here on the line with you while you verify the nameplate or meter reading."
+                else " I will stay right here on the line with you while you check the nameplate or meter reading."
             )
-            coach_txt = _spoken_clean(f"{warn_prefix}{stage1_lead}{cause_hint}{coach_extra}")
+            coach_txt = _spoken_clean(f"{warn_prefix}{fallback_lead}{cause_hint}{coach_extra}")
 
         spoken = direct_txt if style == "direct" else coach_txt
         chunks = [c for c in _SENTENCE_SPLIT_RE.split(spoken) if c]
@@ -522,7 +596,7 @@ class VoiceIntelligenceEngine:
             hazard_tier=safety.hazard_tier,
             safety_verdict={"action": safety.action, "tier": safety.hazard_tier},
             normalized=norm,
-            stage1_lead=stage1_lead,
+            stage1_lead=stage1_lead if emit_stage1 else "",
             direct_text=direct_txt,
             coach_text=coach_txt,
             confirmed_facts=confirmed_facts,

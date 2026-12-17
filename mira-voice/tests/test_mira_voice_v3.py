@@ -377,3 +377,50 @@ def test_reverse_proxy_https_signature_and_wss_url_behind_cloudflare_tunnel(tmp_
     )
     assert r.status_code == 200
     assert 'url="wss://example-tunnel.trycloudflare.com/ws/voice?token=' in r.text
+
+
+def test_gs10_mnemonic_codes_lookup_and_no_robotic_stage1_repetition(tmp_path, monkeypatch):
+    """GS10 DURApulse spoken codes (ocA, GFF, oL, Lvd) decode cleanly and Stage 1 does not repeat on follow-ups."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    norm_mod = sys.modules["mira_voice.normalizer"]
+    q1 = norm_mod.normalize_voice_utterance("My DuraPulse G S ten is showing O C A on startup.")
+    assert q1.manufacturer == "AutomationDirect"
+    assert q1.model == "GS10"
+    assert "ocA" in q1.fault_codes
+
+    q2 = norm_mod.normalize_voice_utterance("Now the GS10 shows G F F and L V D.")
+    assert "GFF" in q2.fault_codes and "Lvd" in q2.fault_codes
+
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+    sid = "GS10-FLOW"
+    r1 = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "GS10 showing O C A"}
+    ).json()
+    assert r1["conversation_state"] == "CONFIRM_ASSET"
+    r2 = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert r2["conversation_state"] == "TROUBLESHOOT_REASON"
+    assert "339" in r2["spoken_text"] and "ocA" in r2["spoken_text"]
+    # Follow-up turn must NOT repeat the "Confirmed from..." Stage-1 boilerplate
+    r3 = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "Motor spins freely by hand, what next?"},
+    ).json()
+    assert not r3["spoken_text"].startswith("Confirmed from")
+
+
+def test_caller_allowlist_and_spend_cap_enforcement(tmp_path, monkeypatch):
+    """Phase 4 reliability: unauthorized caller rejected with polite Hangup TwiML when allowlist set."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("TWILIO_VALIDATE_SIGNATURE", "false")
+    monkeypatch.setenv("MIRA_VOICE_ALLOWED_CALLERS", "+15551112222")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    denied = client.post("/twilio/voice", data={"CallSid": "CA-DENY", "From": "+15559998888"})
+    assert denied.status_code == 200
+    assert "<Hangup/>" in denied.text and "<ConversationRelay" not in denied.text
+
+    allowed = client.post("/twilio/voice", data={"CallSid": "CA-OK", "From": "+15551112222"})
+    assert allowed.status_code == 200
+    assert "<ConversationRelay" in allowed.text

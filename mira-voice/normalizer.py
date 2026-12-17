@@ -1,9 +1,9 @@
-"""Industrial speech normalizer for MIRA Voice.
+"""Industrial speech normalizer for MIRA Voice (v3.1 — ABB, Rockwell, Siemens, AutomationDirect GS10/GS20).
 
 Converts noisy telephony ASR transcripts ("power flex five twenty five",
-"A C S one fifty", "fault F triple zero one", "sinamics F three zero zero zero one")
-into canonical equipment models, fault codes, and parameters before deterministic
-OEM pack and Knowledge Graph retrieval.
+"A C S one fifty", "fault F triple zero one", "G S ten showing O C A",
+"sinamics F three zero zero zero one") into canonical equipment models,
+fault codes, parameters, and voltages before deterministic OEM pack & KG lookup.
 """
 
 from __future__ import annotations
@@ -57,14 +57,25 @@ _MODEL_ALIASES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     (re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:five\s*eighty|580)\b", re.I), "ABB", "ACS580"),
     (re.compile(r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:eight\s*eighty|880)\b", re.I), "ABB", "ACS880"),
     (
-        re.compile(r"\b(?:g\s*s|gs)\s*-?\s*(?:ten|10)\b|\bdurapulse\s*gs\s*10\b", re.I),
+        re.compile(
+            r"\b(?:dura\s*pulse\s*)?(?:g\s*s|gs|jee\s*ess)\s*-?\s*(?:ten|10)\b|\bdura\s*pulse\s*gs\s*10\b",
+            re.I,
+        ),
         "AutomationDirect",
         "GS10",
     ),
     (
-        re.compile(r"\b(?:g\s*s|gs)\s*-?\s*(?:twenty|20)\b|\bdurapulse\s*gs\s*20\b", re.I),
+        re.compile(
+            r"\b(?:dura\s*pulse\s*)?(?:g\s*s|gs)\s*-?\s*(?:twenty|20)\b|\bdura\s*pulse\s*gs\s*20\b",
+            re.I,
+        ),
         "AutomationDirect",
         "GS20",
+    ),
+    (
+        re.compile(r"\b(?:dura\s*pulse\s*)?(?:g\s*s|gs)\s*-?\s*(?:four|4)\b", re.I),
+        "AutomationDirect",
+        "GS4",
     ),
     (re.compile(r"\b(?:g\s*s|gs)\s*-?\s*(?:two|2)\b", re.I), "AutomationDirect", "GS2"),
     (
@@ -92,15 +103,100 @@ _MODEL_ALIASES: tuple[tuple[re.Pattern[str], str, str], ...] = (
     ),
 )
 
+# Spoken/mnemonic AutomationDirect DURApulse GS10/GS20/GS4 fault codes -> canonical casing
+_MNEMONIC_CODE_ALIASES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:o\s*c\s*a|oca)\b", re.I), "ocA"),
+    (re.compile(r"\b(?:o\s*c\s*d|ocd)\b", re.I), "ocd"),
+    (re.compile(r"\b(?:o\s*c\s*n|ocn)\b", re.I), "ocn"),
+    (re.compile(r"\b(?:o\s*c\s*s|ocs)\b", re.I), "ocS"),
+    (re.compile(r"\b(?:g\s*f\s*f|gff)\b", re.I), "GFF"),
+    (re.compile(r"\b(?:b\s*4\s*g\s*f|b4gf)\b", re.I), "b4GF"),
+    (re.compile(r"\b(?:o\s*v\s*a|ova)\b", re.I), "ovA"),
+    (re.compile(r"\b(?:o\s*v\s*d|ovd)\b", re.I), "ovd"),
+    (re.compile(r"\b(?:o\s*v\s*n|ovn)\b", re.I), "ovn"),
+    (re.compile(r"\b(?:o\s*v\s*s|ovs)\b", re.I), "ovS"),
+    (re.compile(r"\b(?:l\s*v\s*a|lva)\b", re.I), "LvA"),
+    (re.compile(r"\b(?:l\s*v\s*d|lvd)\b", re.I), "Lvd"),
+    (re.compile(r"\b(?:l\s*v\s*n|lvn)\b", re.I), "Lvn"),
+    (re.compile(r"\b(?:l\s*v\s*s|lvs)\b", re.I), "LvS"),
+    (re.compile(r"\b(?:o\s*r\s*p|orp)\b", re.I), "orP"),
+    (re.compile(r"\b(?:o\s*h\s*(?:one|1)|oh1)\b", re.I), "oH1"),
+    (re.compile(r"\b(?:o\s*h\s*(?:three|3)|oh3)\b", re.I), "oH3"),
+    (re.compile(r"\b(?:e\s*o\s*l\s*(?:one|1)|eol1)\b", re.I), "EoL1"),
+    (re.compile(r"\b(?:e\s*o\s*l\s*(?:two|2)|eol2)\b", re.I), "EoL2"),
+    (
+        re.compile(
+            r"\b(?:o\s+l|ol)\b(?=\s*(?:fault|trip|code|alarm|error|overload|$|[.,!?]))", re.I
+        ),
+        "oL",
+    ),
+    (
+        re.compile(r"\b(?:fault|code|alarm|showing|display(?:ing)?)\s+(?:o\s*l|ol)\b", re.I),
+        "fault oL",
+    ),
+    (
+        re.compile(
+            r"\b(?:e\s+f|ef)\b(?=\s*(?:fault|trip|code|alarm|error|external|$|[.,!?]))", re.I
+        ),
+        "EF",
+    ),
+    (
+        re.compile(r"\b(?:fault|code|alarm|showing|display(?:ing)?)\s+(?:e\s*f|ef)\b", re.I),
+        "fault EF",
+    ),
+    (re.compile(r"\b(?:c\s*e\s*(?:ten|10)|ce10)\b", re.I), "CE10"),
+    (re.compile(r"\b(?:c\s*e\s*(?:one|1)|ce1)\b", re.I), "CE1"),
+    (re.compile(r"\b(?:c\s*e\s*(?:two|2)|ce2)\b", re.I), "CE2"),
+    (re.compile(r"\b(?:c\s*e\s*(?:three|3)|ce3)\b", re.I), "CE3"),
+    (re.compile(r"\b(?:c\s*e\s*(?:four|4)|ce4)\b", re.I), "CE4"),
+    (re.compile(r"\b(?:d\s*e\s*b|deb)\b", re.I), "dEb"),
+    (re.compile(r"\b(?:d\s*e\s*v|dev)\b", re.I), "dEv"),
+    (re.compile(r"\b(?:s\s*e\s*(?:one|1)|se1)\b", re.I), "SE1"),
+    (re.compile(r"\b(?:s\s*e\s*(?:two|2)|se2)\b", re.I), "SE2"),
+)
+
+_CANONICAL_MNEMONIC_SET = {
+    "ocA",
+    "ocd",
+    "ocn",
+    "ocS",
+    "GFF",
+    "b4GF",
+    "ovA",
+    "ovd",
+    "ovn",
+    "ovS",
+    "LvA",
+    "Lvd",
+    "Lvn",
+    "LvS",
+    "orP",
+    "oH1",
+    "oH3",
+    "oL",
+    "EoL1",
+    "EoL2",
+    "EF",
+    "CE1",
+    "CE2",
+    "CE3",
+    "CE4",
+    "CE10",
+    "dEb",
+    "dEv",
+    "SE1",
+    "SE2",
+}
+
 _SPOKEN_CODE_RE = re.compile(
     r"\b(?:eff|f|ay|a|ee|e|cee|c|pee|p)\s+"
     r"(?:(?:double|triple)\s+)?(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|\d)"
-    r"(?:\s+(?:(?:double|triple)\s+)?(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|\d)){1,5}\b",
+    r"(?:\s+(?:(?:double|triple)\s+)?(?:zero|oh|o|one|two|three|four|five|six|seven|eight|nine|\d)){0,5}\b",
     re.I,
 )
 
 _EXPLICIT_CODE_RE = re.compile(
-    r"\b([FAECP]\d{2,5}|[A-Za-z]{1,2}\d{1,3}\.\d{1,3}|0x[0-9A-Fa-f]{2,6})\b"
+    r"\b([FAECP]\d{1,5}|[A-Za-z]{1,2}\d{1,3}\.\d{1,3}|0x[0-9A-Fa-f]{2,6})\b"
 )
 
 _LETTER_WORD = {
@@ -147,6 +243,9 @@ def _decode_spoken_code(match: re.Match[str]) -> str:
         elif tok.isdigit():
             digits.append(tok)
         i += 1
+    # Avoid turning ordinary "a one" or "a two" into fault code A1/A2 unless multi-digit or F-prefix
+    if prefix == "A" and len("".join(digits)) < 2:
+        return match.group(0)
     return f"{prefix}{''.join(digits)}" if digits else match.group(0)
 
 
@@ -166,6 +265,8 @@ def normalize_voice_utterance(text: str) -> NormalizedVoiceQuery:
     normalized = _SPOKEN_CODE_RE.sub(_decode_spoken_code, cleaned)
     normalized = re.sub(r"\bfour\s+eighty\s+volts?\b", "480V", normalized, flags=re.I)
     normalized = re.sub(r"\btwo\s+forty\s+volts?\b", "240V", normalized, flags=re.I)
+    normalized = re.sub(r"\btwo\s+oh\s+eight\s+volts?\b", "208V", normalized, flags=re.I)
+    normalized = re.sub(r"\bone\s+twenty\s+volts?\b", "120V", normalized, flags=re.I)
     normalized = re.sub(r"\btwenty\s+four\s+volts?\b", "24V", normalized, flags=re.I)
 
     manufacturer = ""
@@ -177,11 +278,23 @@ def normalize_voice_utterance(text: str) -> NormalizedVoiceQuery:
             normalized = pattern.sub(mdl, normalized)
             break
 
-    codes: list[str] = []
-    seen: set[str] = set()
+    # Apply mnemonic fault-code normalization (GS10/GS20/GS4)
+    mnemonic_found: list[str] = []
+    for pat, canon in _MNEMONIC_CODE_ALIASES:
+        if pat.search(normalized):
+            normalized = pat.sub(canon, normalized)
+            code_tok = canon.split()[-1]
+            if code_tok in _CANONICAL_MNEMONIC_SET and code_tok not in mnemonic_found:
+                mnemonic_found.append(code_tok)
+
+    codes: list[str] = list(mnemonic_found)
+    seen: set[str] = set(c.upper() for c in mnemonic_found)
     for m in _EXPLICIT_CODE_RE.finditer(normalized):
         tok = m.group(1).upper()
         if tok == model.upper().replace(" ", ""):
+            continue
+        # Skip single-letter false positives like "A1" unless F-prefix or 2+ digits
+        if len(tok) == 2 and tok[0] in ("A", "C", "E", "P"):
             continue
         if tok not in seen:
             seen.add(tok)

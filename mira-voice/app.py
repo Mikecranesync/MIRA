@@ -45,10 +45,12 @@ from .session_store import VoiceSessionStore, WorkPacket, hash_caller_phone
 logger = logging.getLogger("mira.voice")
 
 _EPHEMERAL_TEST_WS_SECRET = secrets.token_hex(32)
+_METRICS_FILE = Path.home() / ".config" / "mira-voice" / "call_metrics.jsonl"
 _INDUSTRIAL_HINTS = (
     "ABB, ACS150, ACS580, ACS880, PowerFlex 525, PowerFlex 755, Allen-Bradley, Rockwell, "
-    "SINAMICS G120, Siemens, F0001, F004, F005, F30001, A2001, VFD, LOTO, lockout, tagout, "
-    "E-stop, overcurrent, undervoltage, DC bus, contactor, megger, 480V"
+    "AutomationDirect, DURApulse, GS10, GS20, GS4, SINAMICS G120, Siemens, "
+    "F0001, F004, F005, F30001, A2001, ocA, ocd, ocn, GFF, oL, Lvd, oH1, EF, P01.12, "
+    "VFD, LOTO, lockout, tagout, E-stop, overcurrent, undervoltage, DC bus, contactor, megger, 480V"
 )
 _VOICE_PROFILES = {
     "morgan": os.getenv("MIRA_VOICE_ELEVENLABS_MORGAN", "UgBBYS2sOqTuMpoF3BR0"),
@@ -187,10 +189,16 @@ def _format_style_pair(
 ) -> tuple[str, str]:
     direct = base_text
     if safety_action == "BLOCK":
-        coach = (
-            f"{base_text} Take a breath and step back first — once power is locked out and verified "
-            "zero-energy under site LOTO, we can pick back up safely."
-        )
+        if state_name == "HAZARD_TERMINAL":
+            coach = (
+                f"{base_text} Your safety comes first — stay clear of the area and follow plant "
+                "emergency procedures; I have logged the incident summary whenever you are safe."
+            )
+        else:
+            coach = (
+                f"{base_text} Take a breath and step back first — once power is locked out and verified "
+                "zero-energy under site LOTO, we can pick back up safely."
+            )
     elif state_name == "CONFIRM_ASSET":
         coach = (
             f"{base_text} I'm double-checking the nameplate and fault code before pulling manual steps "
@@ -266,6 +274,7 @@ def create_app(
         requested_voice: str | None = None,
         technician_note: str = "",
         envelope_id: str | None = None,
+        on_stage1: Any | None = None,
     ) -> dict[str, Any]:
         """Unified v3.0 Conversation FSM shared by /ws/voice and /api/preview/turn."""
         now_ms = time.time() * 1000.0
@@ -571,6 +580,7 @@ def create_app(
             pkt.inferred_causes.clear()
             pkt.recommended_actions.clear()
             pkt.citations.clear()
+            pkt.cited_codes_spoken.clear()
             sess.pending_confirm = None
             sess.state = "ASSET_RETIRED_RECOLLECT"
 
@@ -595,6 +605,7 @@ def create_app(
             pkt.inferred_causes.clear()
             pkt.recommended_actions.clear()
             pkt.citations.clear()
+            pkt.cited_codes_spoken.clear()
             sess.pending_confirm = PendingConfirmation(
                 local_confirm_id=secrets.token_hex(6),
                 asset_instance_id=pkt.asset_instance_id,
@@ -615,6 +626,10 @@ def create_app(
         # 10. New candidate model staged (either first drive or post-wrong-drive replacement)
         if norm.model and (norm.model != pkt.model or wrong_drive):
             is_replacement = pkt.asset_epoch > 0 or bool(sess.pending_confirm)
+            prior_models = {str(r.get("model", "")).lower() for r in pkt.retired_assets}
+            same_model_replacement = is_replacement and any(
+                norm.model.lower() in pm for pm in prior_models
+            )
             pkt.asset_instance_id += 1
             pkt.manufacturer = norm.manufacturer
             pkt.model = norm.model
@@ -626,7 +641,8 @@ def create_app(
             changed_fields = ["model"]
             if new_code:
                 changed_fields.append("code")
-            if unit_label:
+            # Only require restating unit_label when replacing with the SAME model (e.g., spare PF525 -> Line 2 PF525)
+            if same_model_replacement and unit_label:
                 changed_fields.append("unit_label")
             sess.pending_confirm = PendingConfirmation(
                 local_confirm_id=secrets.token_hex(6),
@@ -709,6 +725,7 @@ def create_app(
                     pkt,
                     style=sess.style,
                     recent_turns=sess.recent_turns,
+                    on_stage1=on_stage1,
                 )
                 return _finish(
                     res.direct_text,
@@ -726,7 +743,9 @@ def create_app(
         # 12. Confirmed troubleshooting turn (TROUBLESHOOT_REASON)
         if pkt.model and pkt.model_confirmed and (not pkt.fault_codes or pkt.code_confirmed):
             sess.state = "TROUBLESHOOT_REASON"
-            res = engine.process_turn(text, pkt, style=sess.style, recent_turns=sess.recent_turns)
+            res = engine.process_turn(
+                text, pkt, style=sess.style, recent_turns=sess.recent_turns, on_stage1=on_stage1
+            )
             return _finish(
                 res.direct_text,
                 res.coach_text,
@@ -876,6 +895,35 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
         call_sid = form_params.get("CallSid") or f"CALL-{secrets.token_hex(6)}"
         caller_phone = form_params.get("From") or "anonymous"
+
+        # Phase 4 Reliability: Caller allowlist, concurrency cap, and daily spend cap
+        allowed_raw = os.getenv("MIRA_VOICE_ALLOWED_CALLERS", "").strip()
+        if allowed_raw:
+            allowed = {p.strip() for p in allowed_raw.split(",") if p.strip()}
+            if caller_phone not in allowed:
+                twiml_deny = (
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    "<Response><Say>This MIRA Voice test line is restricted to authorized callers. Goodbye.</Say><Hangup/></Response>"
+                )
+                return Response(content=twiml_deny, media_type="application/xml")
+
+        max_concurrent = int(os.getenv("MIRA_VOICE_MAX_CONCURRENT_CALLS", "3"))
+        if len(active_sockets) >= max_concurrent:
+            twiml_busy = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                "<Response><Say>MIRA Voice is currently at maximum test call capacity. Please call back in a minute.</Say><Hangup/></Response>"
+            )
+            return Response(content=twiml_busy, media_type="application/xml")
+
+        daily_cap = float(os.getenv("MIRA_VOICE_DAILY_SPEND_CAP_USD", "1.90"))
+        est_daily = sum(s.packet.total_estimated_cost_usd for s in sessions.values())
+        if est_daily >= daily_cap:
+            twiml_cap = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                "<Response><Say>MIRA Voice has reached its authorized testing budget ceiling. Goodbye.</Say><Hangup/></Response>"
+            )
+            return Response(content=twiml_cap, media_type="application/xml")
+
         sess = _get_or_create_session(call_sid, caller_phone=caller_phone, ai_disclosed=False)
         token = mint_ws_token(call_sid=call_sid, caller_hash=sess.packet.caller_hash)
 
@@ -978,7 +1026,30 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             if sess is None:
                 call_sid = (claims or {}).get("call_sid") or f"anon-{int(time.time())}"
                 sess = _get_or_create_session(call_sid, ai_disclosed=True)
+            t_turn = time.perf_counter()
             gen_before = sess.generation_id
+            loop = asyncio.get_running_loop()
+            stage1_emitted: list[str] = []
+
+            def _emit_stage1(lead_txt: str) -> None:
+                if sess and sess.generation_id == gen_before:
+                    stage1_emitted.append(lead_txt)
+                    fut = asyncio.run_coroutine_threadsafe(
+                        ws.send_json(
+                            {
+                                "type": "text",
+                                "token": lead_txt.strip() + " ",
+                                "last": False,
+                                "interruptible": True,
+                            }
+                        ),
+                        loop,
+                    )
+                    try:
+                        fut.result(timeout=1.0)
+                    except Exception:
+                        pass
+
             out = await asyncio.to_thread(
                 _process_fsm_turn,
                 sess,
@@ -988,22 +1059,63 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                 None,
                 "",
                 env_id,
+                _emit_stage1,
             )
+            turn_ms = (time.perf_counter() - t_turn) * 1000.0
             if out.get("duplicate_ignored") or out.get("noise_ignored_in_wait"):
                 return
             if sess.generation_id != gen_before and not preempted_emergency:
                 return  # Stale ordinary turn cancelled by interrupt or emergency preemption
+            turn_latencies_ms.append(turn_ms)
+            sess.packet.mean_ttft_ms = sum(turn_latencies_ms) / len(turn_latencies_ms)
+            states_visited.append(str(out.get("conversation_state") or ""))
             interruptible = not bool(out.get("non_interruptible"))
+            spoken_rem = str(out.get("spoken_text") or "")
+            if stage1_emitted:
+                lead_prefix = stage1_emitted[0].strip()
+                if spoken_rem.startswith(lead_prefix):
+                    spoken_rem = spoken_rem[len(lead_prefix) :].strip()
+                if not spoken_rem:
+                    await ws.send_json(
+                        {"type": "text", "token": "", "last": True, "interruptible": interruptible}
+                    )
+                    return
             await _send_spoken_stream(
-                str(out.get("spoken_text") or ""),
+                spoken_rem,
                 expected_gen=gen_before,
                 interruptible=interruptible,
                 preempted_emergency=preempted_emergency,
             )
 
+        call_started_at = time.time()
+        max_call_sec = int(os.getenv("MIRA_VOICE_MAX_CALL_SECONDS", "900"))
+        turn_latencies_ms: list[float] = []
+        states_visited: list[str] = []
+        wait_checkin_sent = False
+
         try:
             while True:
-                raw = await ws.receive_text()
+                if time.time() - call_started_at >= max_call_sec:
+                    await _send_spoken_stream(
+                        "We have reached the maximum call length for this test session. Your job report is saved. Goodbye.",
+                        expected_gen=sess.generation_id if sess else 0,
+                        interruptible=True,
+                    )
+                    await ws.close(code=1000)
+                    break
+                try:
+                    raw = await asyncio.wait_for(ws.receive_text(), timeout=30.0)
+                except TimeoutError:
+                    # Handle WAITING_ON_TECH silence gently without hanging up
+                    if sess and sess.state == "WAITING_ON_TECH" and not wait_checkin_sent:
+                        wait_checkin_sent = True
+                        await _send_spoken_stream(
+                            "Take your time — I'm still here whenever you're ready.",
+                            expected_gen=sess.generation_id,
+                            interruptible=True,
+                        )
+                    continue
+                wait_checkin_sent = False
                 try:
                     event = json.loads(raw)
                 except json.JSONDecodeError:
@@ -1031,14 +1143,11 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     utterance = str(event.get("voicePrompt") or "").strip()
                     if not utterance:
                         continue
-                    # Fast synchronous <1ms safety check at ingress for immediate emergency preemption!
                     ingress_hazards = sess.packet.unresolved_hazards if sess else []
                     ingress_safety = assess_turn_safety(utterance, list(ingress_hazards))
                     is_emergency = ingress_safety.action == "BLOCK"
-                    # Cancel any queued/in-flight ordinary guidance immediately
                     await _cancel_active_speech()
                     if is_emergency:
-                        # Emit emergency preemption synchronously on the WS loop so zero ordinary frames interleave
                         await _handle_turn(
                             utterance=utterance, env_id=env_id, preempted_emergency=True
                         )
@@ -1060,9 +1169,38 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     logger.warning("ConversationRelay error event: %s", event.get("description"))
 
         except WebSocketDisconnect:
+            pass
+        finally:
             await _cancel_active_speech()
             if sess:
+                dur_s = round(max(1.0, time.time() - call_started_at), 1)
+                est_twilio = round((dur_s / 60.0) * 0.08, 4)
+                sess.packet.total_estimated_cost_usd = round(
+                    sess.packet.total_estimated_cost_usd + est_twilio, 4
+                )
                 store.save_packet(sess.packet)
+                # Append sanitized metrics line (zero PII, zero phone numbers, zero secrets)
+                try:
+                    _METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                    rec = {
+                        "ts": int(time.time()),
+                        "call_sid_tail": sess.packet.call_sid[-8:],
+                        "duration_s": dur_s,
+                        "turns": sess.packet.turn_count,
+                        "mean_response_ms": round(sess.packet.mean_ttft_ms, 1),
+                        "est_cost_usd": sess.packet.total_estimated_cost_usd,
+                        "equipment": f"{sess.packet.manufacturer} {sess.packet.model}".strip(),
+                        "fault_codes": list(sess.packet.fault_codes),
+                        "citations_count": len(sess.packet.citations),
+                        "safety_blocks": sum(
+                            1 for e in sess.packet.safety_events if e.get("action") == "BLOCK"
+                        ),
+                        "states": states_visited[-12:],
+                    }
+                    with _METRICS_FILE.open("a", encoding="utf-8") as mf:
+                        mf.write(json.dumps(rec) + "\n")
+                except Exception:
+                    pass
                 if active_sockets.get(sess.packet.call_sid) is ws:
                     active_sockets.pop(sess.packet.call_sid, None)
 

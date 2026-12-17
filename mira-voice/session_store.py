@@ -100,6 +100,7 @@ class WorkPacket:
     retired_assets: list[dict[str, Any]] = field(default_factory=list)
     retired_note: str = ""
     citations: list[dict[str, Any]] = field(default_factory=list)
+    cited_codes_spoken: list[str] = field(default_factory=list)
     technician_note: str = ""
     sms_consent: bool = False
     email_consent: bool = False
