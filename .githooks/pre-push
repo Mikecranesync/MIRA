@@ -14,5 +14,5 @@ while read -r source tip destination old extra; do
   fi
   echo "Checking $source -> $destination ($range)" >&2
   git rev-list "$range" >/dev/null
-  gitleaks git . --log-opts="$range" --redact --no-banner --config=.gitleaks.toml
+  gitleaks git . --log-opts="--diff-merges=first-parent $range" --redact --no-banner --config=.gitleaks.toml
 done

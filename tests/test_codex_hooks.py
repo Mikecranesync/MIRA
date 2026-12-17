@@ -443,3 +443,28 @@ def test_expected_git_guard_missing(tmp_path, name):
     (repo / ".githooks" / name).unlink()
     proc = _run(_gitleaks_cmd(), repo, payload)
     assert _is_denied(proc) and f"missing {name}" in proc.stderr
+
+
+def test_push_scans_merge_resolution(tmp_path):
+    repo = _repo(tmp_path, "resolution")
+    _fake_config(repo)
+    _git(repo, "commit", "-am", "fixture policy")
+    remote = tmp_path / "destination.git"
+    _git(tmp_path, "init", "--bare", str(remote))
+    _git(repo, "push", str(remote), "main")
+    original = _tip(repo)
+    _git(repo, "switch", "-c", "side")
+    _git(repo, "commit", "--allow-empty", "-m", "side")
+    _git(repo, "switch", "main")
+    _git(repo, "commit", "--allow-empty", "-m", "first parent")
+    (repo / "README.md").write_text(FAKE_TOKEN + "\n")
+    _git(repo, "add", "README.md")
+    tree = subprocess.check_output(["git", "write-tree"], cwd=repo, text=True).strip()
+    tip = subprocess.check_output(
+        ["git", "commit-tree", tree, "-p", "main", "-p", "side", "-m", "resolution fixture"],
+        cwd=repo,
+        text=True,
+    ).strip()
+    _install(repo)
+    assert "leaks found" in _blocked(repo, "push", str(remote), f"{tip}:refs/heads/main")
+    assert _tip(remote, "main") == original
