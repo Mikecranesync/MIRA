@@ -49,7 +49,10 @@ _SYSTEM_PROMPT_PREFIX = (
     "You are MIRA, an experienced industrial maintenance engineer AI speaking on a live telephone call "
     "with a technician on the plant floor. Never pretend to be human. "
     "Talk naturally, warmly, and directly like a trusted senior controls tech — never robotic or repetitive. "
-    "NEVER fabricate fault codes, page numbers, parameter numbers, torque specs, wait times, or voltages. "
+    "NEVER fabricate fault codes, fault definitions, page numbers, parameter numbers, torque specs, wait times, or voltages. "
+    "NEVER guess, define, or interpret any fault code, alarm, or mnemonic that is NOT explicitly defined in VERIFIED_EVIDENCE — "
+    "if a caller mentions an unrecognized or possibly misheard code, tell them you did not match it in the verified manual "
+    "and ask them to spell out the display characters. "
     "Use ONLY the verified OEM facts, OEM specs/parameters, Knowledge Graph causes, and caller-reported "
     "measurements provided in the context. If an OEM-specific number or code is missing from VERIFIED_EVIDENCE, "
     "say honestly that it isn't in your verified manual and offer safe general troubleshooting steps. "
@@ -58,6 +61,83 @@ _SYSTEM_PROMPT_PREFIX = (
     '{"safety_verdict": "ALLOW|WARN|BLOCK_ISOLATION|BLOCK_TERMINAL", "sentences": ["sentence 1", "sentence 2"]}. '
     "Keep each sentence natural for spoken telephone audio (no markdown, no bullets, no parenthetical URLs)."
 )
+
+_UNPARSED_CODE_STOPWORDS = frozenset(
+    {
+        "A",
+        "AN",
+        "THE",
+        "ON",
+        "AT",
+        "IN",
+        "UP",
+        "OUT",
+        "OFF",
+        "BY",
+        "TO",
+        "OF",
+        "IT",
+        "IS",
+        "NO",
+        "MY",
+        "OUR",
+        "THIS",
+        "THAT",
+        "WITH",
+        "FROM",
+        "LOAD",
+        "UNDER",
+        "STARTUP",
+        "START",
+        "RUN",
+        "RUNNING",
+        "STOP",
+        "FAULT",
+        "CODE",
+        "ERROR",
+        "ALARM",
+        "TRIP",
+        "DRIVE",
+        "MOTOR",
+        "LINE",
+        "POWER",
+        "BLANK",
+        "NOTHING",
+    }
+)
+_UNPARSED_CODE_RE = re.compile(
+    r"\b(?:fault|error|alarm|code|showing|display(?:ing)?|trip(?:ped|s)?\s+(?:with|on))\s+"
+    r"(?:code\s+)?(?:a\s+|an\s+|the\s+)?([A-Za-z]\s+[A-Za-z]|[A-Za-z]{1,4}\d{0,5}|\d{2,5})\b",
+    re.I,
+)
+
+
+def _detect_unparsed_fault_token(
+    utterance: str,
+    symptoms: list[str],
+    recent_turns: list[dict[str, str]] | None = None,
+) -> str:
+    """Detect a possible ASR-garbled or unrecognized fault token (e.g. 'trip with CA') when active_code is empty."""
+    low = (utterance or "").lower()
+    if any(p in low for p in ("no fault", "no code", "blank", "nothing on", "don't see")):
+        return ""
+    texts = [utterance]
+    if len(low.split()) <= 6:
+        if symptoms:
+            texts.extend(reversed(symptoms[-2:]))
+        if recent_turns:
+            caller_prev = [
+                str(t.get("caller") or t.get("text") or "")
+                for t in reversed(recent_turns[-2:])
+                if t.get("caller") or t.get("role") == "caller"
+            ]
+            texts.extend(caller_prev)
+    for text in texts:
+        for m in _UNPARSED_CODE_RE.finditer(text or ""):
+            tok = re.sub(r"\s+", "", m.group(1)).strip()
+            if len(tok) >= 2 and tok.upper() not in _UNPARSED_CODE_STOPWORDS:
+                return tok.upper()
+    return ""
 
 
 def _spoken_clean(text: str, max_chars: int = 440) -> str:
@@ -188,23 +268,24 @@ class VoiceIntelligenceEngine:
         evidence_parts: list[str] = []
 
         if self.pack_db_path and self.pack_db_path.is_file() and (model or fault_code):
-            try:
-                res = oem_pack_store.lookup_oem_fault(
-                    query=f"{manufacturer} {model} {fault_code}".strip(),
-                    manufacturer=manufacturer,
-                    model=model,
-                    code=fault_code,
-                    limit=3,
-                    db_path=self.pack_db_path,
-                )
-                oem_hits = list(res.get("hits") or [])
-                for h in oem_hits:
-                    evidence_parts.append(
-                        f"FAULT {h.get('series') or h.get('doc_id')} p.{h.get('pdf_page') or h.get('printed_page')}: "
-                        f"{h.get('code')} {h.get('title')} {json.dumps(h.get('structured_facts') or {})}"
+            if fault_code:
+                try:
+                    res = oem_pack_store.lookup_oem_fault(
+                        query=f"{manufacturer} {model} {fault_code}".strip(),
+                        manufacturer=manufacturer,
+                        model=model,
+                        code=fault_code,
+                        limit=3,
+                        db_path=self.pack_db_path,
                     )
-            except Exception:
-                oem_hits = []
+                    oem_hits = list(res.get("hits") or [])
+                    for h in oem_hits:
+                        evidence_parts.append(
+                            f"FAULT {h.get('series') or h.get('doc_id')} p.{h.get('pdf_page') or h.get('printed_page')}: "
+                            f"{h.get('code')} {h.get('title')} {json.dumps(h.get('structured_facts') or {})}"
+                        )
+                except Exception:
+                    oem_hits = []
 
             # Also pull relevant OEM specs/parameters (e.g. DC bus discharge wait time, accel time P01.12)
             try:
@@ -528,6 +609,34 @@ class VoiceIntelligenceEngine:
                 total_ms=(time.perf_counter() - t_start) * 1000.0,
             )
         else:
+            unparsed_tok = _detect_unparsed_fault_token(
+                utterance, packet.incident_symptoms, recent_turns
+            )
+            if packet.model and unparsed_tok:
+                clarify_direct = (
+                    f"I have {packet.manufacturer} {packet.model} confirmed, and I heard what sounded like code {unparsed_tok}, "
+                    f"which I do not see in my verified {packet.model} manual. "
+                    "I will not guess — could you spell out the exact letters or numbers shown on the display?"
+                )
+                clarify_coach = (
+                    f"{clarify_direct} Sometimes phone audio clips the first letter of a fault code, "
+                    "so spelling each character makes sure I pull the exact manual page."
+                )
+                spoken_cl = clarify_direct if style == "direct" else clarify_coach
+                return VoiceTurnResult(
+                    spoken_text=spoken_cl,
+                    spoken_chunks=[c for c in _SENTENCE_SPLIT_RE.split(spoken_cl) if c],
+                    safety_action=safety.action,
+                    hazard_tier=safety.hazard_tier,
+                    safety_verdict={"action": safety.action, "tier": safety.hazard_tier},
+                    normalized=norm,
+                    stage1_lead=clarify_direct,
+                    direct_text=clarify_direct,
+                    coach_text=clarify_coach,
+                    safety_ms=safety_ms,
+                    retrieval_ms=retrieval_ms,
+                    total_ms=(time.perf_counter() - t_start) * 1000.0,
+                )
             stage1_lead = (
                 f"Got it — logged for {packet.manufacturer} {packet.model}. "
                 "Tell me the fault code on the display or what measurement you are seeing."

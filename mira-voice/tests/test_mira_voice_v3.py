@@ -605,3 +605,42 @@ def test_daily_spend_cap_persists_across_app_restart_via_sqlite(tmp_path, monkey
     res = client.post("/twilio/voice", data={"CallSid": "CA-NEW-OVER-CAP", "From": "+15551112222"})
     assert res.status_code == 200
     assert "<Hangup/>" in res.text and "<ConversationRelay" not in res.text
+
+
+def test_misheard_asr_fault_token_never_hallucinates_definition(tmp_path, monkeypatch):
+    """Regression from live Call #5: Deepgram clipped 'OCA' -> 'CA'; MIRA must NOT invoke LLM to guess 'CA'."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=True)
+    called = []
+    app.state.engine._call_claude_haiku = lambda *a, **kw: (
+        called.append(True),
+        ("ALLOW", ["CA is typically a communication fault."], 0.0, 0.0),
+    )[1]
+    client = TestClient(app)
+    sid = "ASR-CLIP-CA"
+    client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid,
+            "utterance": "Hey MIRA, our DURApulse GS10 tripped with CA on startup.",
+        },
+    )
+    r = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert not called, (
+        "Stage-2 LLM MUST NOT invent a definition for an unrecognized/clipped ASR fault token!"
+    )
+    assert "CA" in r["spoken_text"]
+    assert "will not guess" in r["spoken_text"].lower()
+    assert "spell out" in r["spoken_text"].lower()
+    assert "DANGER" not in r["technician_view"]["supported_finding"]
+
+    # Following up with the spelled-out valid code stages confirmation, then bare 'Yes.' resolves GS10 ocA p.339!
+    r2 = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "It says O C A on the display."},
+    ).json()
+    assert r2["conversation_state"] == "CONFIRM_ASSET"
+    assert "ocA" in r2["spoken_text"]
+    r3 = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert "ocA" in r3["technician_view"]["supported_finding"]
+    assert "339" in r3["technician_view"]["supported_finding"]

@@ -695,6 +695,7 @@ def create_app(
             and new_code
             and (not pkt.fault_codes or new_code != pkt.fault_codes[-1])
         ):
+            had_prior_code = bool(pkt.fault_codes)
             pkt.code_epoch += 1
             pkt.code_confirmed = False
             pkt.fault_codes = [new_code]
@@ -712,11 +713,15 @@ def create_app(
                 code=new_code,
                 unit_label=pkt.unit_label,
                 changed_identity_fields=["code"],
-                requires_explicit_restatement=True,
+                requires_explicit_restatement=had_prior_code,
                 issued_turn=pkt.turn_count,
             )
             sess.state = "CONFIRM_ASSET"
-            base = f"Got it — same {pkt.manufacturer} {pkt.model}, switching to fault {new_code}. Say {new_code} to confirm."
+            base = (
+                f"Got it — same {pkt.manufacturer} {pkt.model}, switching to fault {new_code}. Say {new_code} to confirm."
+                if had_prior_code
+                else f"Got it — {pkt.manufacturer} {pkt.model} showing fault {new_code}, right?"
+            )
             d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
             return _finish(d, c, safety_ms=safety_ms)
 

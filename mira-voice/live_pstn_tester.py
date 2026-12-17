@@ -189,6 +189,17 @@ def run_live_call(
             (10, "Thanks."),
             (7, ""),
         ]
+    elif scenario == "call6_clipped_code_recovery_verify":
+        # Verify live fix for Call #5 ASR-clip finding:
+        # Deliberate clipped 'C A' -> zero LLM invention -> asks to spell -> 'O C A' -> verified GS10 ocA p.339 -> warm wrap-up.
+        script = [
+            (11, "Hey MIRA, our DuraPulse GS10 tripped with C A on startup."),
+            (9, "Yes."),
+            (11, "It says O C A on the display."),
+            (8, "Yes."),
+            (12, "Thanks."),
+            (7, ""),
+        ]
     else:
         raise ValueError(f"Unknown scenario: {scenario}")
 
