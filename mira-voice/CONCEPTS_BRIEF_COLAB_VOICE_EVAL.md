@@ -8,11 +8,12 @@
 
 ## 1. Problem Statement
 
-Short 4-to-8-turn automated PSTN smoke calls proved basic webhook routing, manual retrieval, and safety stops, yet failed to catch three defects that surfaced immediately during the first 14-turn human troubleshooting call:
+Short 4-to-8-turn automated PSTN smoke calls proved basic webhook routing, manual retrieval, and safety stops, yet failed to catch real-world human conversation and audio defects that surfaced across the first two unscripted human mobile calls (documented in full in [`HUMAN_CALL_AUDITS.md`](./HUMAN_CALL_AUDITS.md)):
 
-1. **Deep multi-turn measurement collisions:** Spoken electrical readings at Turn 10 (`"a hundred and twenty volts at the coil"`, transcribed by Deepgram as `"a 120 volts"`) collided with fault-code regexes (`A120`) and derailed an active diagnosis right before root-cause closure.
-2. **Human meter-reading cadence:** Real technicians pause `1.5–2.2 s` mid-sentence while probing terminals (`"Yeah, I'm getting uh..."` → `"looks like..."` → `"120 volts"`), causing aggressive endpointing to split one thought into three turns and talk over the caller.
-3. **Acoustic TTS defects invisible in text logs:** Text transcripts read `"PowerFlex 525"` and `"A120"`, while the actual audio pronounced `"PowerFlex five hundred and twenty-five"` and `"all one hundred twenty"`.
+1. **Deep multi-turn measurement collisions (Call 1, Turn 10):** Spoken electrical readings (`"a hundred and twenty volts at the coil"`, transcribed by Deepgram as `"a 120 volts"`) collided with fault-code regexes (`A120`) and derailed an active diagnosis right before root-cause closure (repaired in `753880096`).
+2. **Human meter-reading cadence & multi-sentence continuation splits (Call 1 Turns 8–10; Call 2 Turns 10–14):** Real technicians pause `1.5–2.2 s` mid-sentence while probing terminals and also speak multi-sentence updates (`"You're right, the breaker was actually tripped... Good job, buddy"`) where Deepgram emits an early `"You're right."` prompt and drops/splits follow-on clauses during barge-in preemption.
+3. **Rookie guidance & natural confirmation phrasing (Call 2 Turns 2 & 4):** Asking `"I'm brand new to this... How would I find out that?"` in `COLLECT_ASSET` hit a static model-prompt loop, and `"That's right."` missed `is_affirm`.
+4. **Acoustic TTS defects invisible in text logs (Call 1 & Call 2 `.m4a` audits):** Text transcripts looked clean while raw audio exposed literal hundred-expansion (`"PowerFlex five hundred and twenty-five"`, fixed in `6822566c7`), `240`-char sentence clipping (`"or did it."`, `"low resistanc."` in Call 2), and ElevenLabs em-dash (`—`) slurring (`"Good — with"` → `"Good aisle with"` in Call 2).
 
 Requiring a human founder to place manual phone calls after every code iteration does not scale to hundreds or thousands of diagnostic trees, accents, background noise profiles, and adversarial edge cases.
 
