@@ -57,6 +57,8 @@ _SYSTEM_PROMPT_PREFIX = (
     "measurements provided in the context. If an OEM-specific number or code is missing from VERIFIED_EVIDENCE, "
     "say honestly that it isn't in your verified manual and offer safe general troubleshooting steps. "
     "Ask at most ONE clear next question or give ONE practical physical check per turn. "
+    "When recommending a live voltage check on a drive or panel, check upstream disconnect/breaker status first "
+    "and include a brief reminder to use a CAT III-rated meter and PPE before probing live terminals. "
     "Respond ONLY as a JSON object with keys: "
     '{"safety_verdict": "ALLOW|WARN|BLOCK_ISOLATION|BLOCK_TERMINAL", "sentences": ["sentence 1", "sentence 2"]}. '
     "Keep each sentence natural for spoken telephone audio (no markdown, no bullets, no parenthetical URLs)."
@@ -279,6 +281,31 @@ class VoiceIntelligenceEngine:
                         db_path=self.pack_db_path,
                     )
                     oem_hits = list(res.get("hits") or [])
+                    # Prefer full shipped PDF pack hits carrying exact page numbers (e.g. Rockwell 'powerflex_525' p.161)
+                    if model and (
+                        not oem_hits
+                        or not (oem_hits[0].get("pdf_page") or oem_hits[0].get("printed_page"))
+                    ):
+                        alt = oem_pack_store.lookup_oem_fault(
+                            query=f"{model} {fault_code}".strip(),
+                            manufacturer="",
+                            model=model,
+                            code=fault_code,
+                            limit=5,
+                            db_path=self.pack_db_path,
+                        )
+                        alt_hits = list(alt.get("hits") or [])
+                        paged = [
+                            h
+                            for h in alt_hits
+                            if (h.get("pdf_page") or h.get("printed_page"))
+                            and model.lower().split()[-1]
+                            in f"{h.get('series', '')} {h.get('doc_id', '')}".lower()
+                        ]
+                        if paged:
+                            oem_hits = paged + [h for h in oem_hits if h not in paged]
+                        elif not oem_hits and alt_hits:
+                            oem_hits = alt_hits
                     for h in oem_hits:
                         evidence_parts.append(
                             f"FAULT {h.get('series') or h.get('doc_id')} p.{h.get('pdf_page') or h.get('printed_page')}: "
@@ -501,7 +528,8 @@ class VoiceIntelligenceEngine:
             if code not in packet.fault_codes:
                 packet.fault_codes.append(code)
         if re.search(
-            r"\b(\d+(?:\.\d+)?\s*(?:v|vac|vdc|volts?|amps?|a|ohms?|k\s*ohms?|megohms?|hz|seconds?|min(?:utes?)?))\b",
+            r"\b(\d+(?:\.\d+)?\s*(?:v|vac|vdc|volts?|amps?|a|ohms?|k\s*ohms?|megohms?|hz|seconds?|min(?:utes?)?)"
+            r"|(?:reading|getting|measured|measuring|shows?|showing)\s+(?:about\s+)?(?:zero|\d+(?:\.\d+)?))\b",
             utterance,
             re.I,
         ):

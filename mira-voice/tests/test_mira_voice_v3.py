@@ -644,3 +644,162 @@ def test_misheard_asr_fault_token_never_hallucinates_definition(tmp_path, monkey
     r3 = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
     assert "ocA" in r3["technician_view"]["supported_finding"]
     assert "339" in r3["technician_view"]["supported_finding"]
+
+
+def test_pixel_call_regression_a_120_volts_never_becomes_a120_and_pf525_cites_page_161(
+    tmp_path, monkeypatch
+):
+    """Exact replay of Mike's first Pixel call (CAef96137b): recording notice ignored, PF525 cites p.161, 'a 120 volts' never becomes A120."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    norm_mod = sys.modules["mira_voice.normalizer"]
+
+    # Unit checks: English article "a <number>" must never become A<number>
+    for phrase in (
+        "a 120 volts at the coil.",
+        "I have a 24 volt relay coil.",
+        "check a 50 amp breaker",
+        "wait a 10 minute discharge",
+        "looks like a 240 on line side",
+    ):
+        q = norm_mod.normalize_voice_utterance(phrase)
+        assert not q.fault_codes, f"False fault code parsed from {phrase!r}: {q.fault_codes}"
+    assert (
+        "120 volts"
+        in norm_mod.normalize_voice_utterance("a 120 volts at the coil.").voltage_mentions
+    )
+    # Explicit alarm context or no-space A2001 still parses cleanly
+    assert (
+        "A2001"
+        in norm_mod.normalize_voice_utterance("ABB ACS150 showing alarm a 2 0 0 1").fault_codes
+    )
+    assert "A2001" in norm_mod.normalize_voice_utterance("ABB ACS150 A2001").fault_codes
+
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+    sid = "MIKE-PIXEL-REPLAY"
+
+    # Turn 1: Pixel recording prompt ignored cleanly
+    r0 = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "The call is being recorded."}
+    ).json()
+    assert r0.get("noise_ignored_in_wait") is True
+
+    # Turns 2-5: PowerFlex 525 -> F004 -> cites shipped MIRA pack page 161!
+    client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "I'm working on a PowerFlex 5 2 5 drive."},
+    )
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."})
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "F 0 0 4"})
+    r5 = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert r5["conversation_state"] == "TROUBLESHOOT_REASON"
+    assert "161" in r5["technician_view"]["supported_finding"]
+    assert (
+        "UnderVoltage" in r5["technician_view"]["supported_finding"]
+        or "Undervoltage" in r5["technician_view"]["supported_finding"]
+    )
+
+    # Turn 6: Bare meter reading ("reading 0") captured in measurements
+    r6 = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Right now, it's reading 0."}
+    ).json()
+    assert any("reading 0" in m for m in r6["technician_view"]["measurements"])
+
+    # Turn 10: "a 120 volts at the coil." MUST stay in TROUBLESHOOT_REASON on F004 (never A120!)
+    r10 = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "a 120 volts at the coil."}
+    ).json()
+    assert r10["conversation_state"] == "TROUBLESHOOT_REASON"
+    assert "A120" not in r10["spoken_text"]
+    assert "F004" in r10["technician_view"]["equipment_line"]
+    assert "161" in r10["technician_view"]["supported_finding"]
+    assert any("120 volts" in m for m in r10["technician_view"]["measurements"])
+
+
+def test_confirm_asset_non_destructive_cancel_clarification_and_timeout_restore(
+    tmp_path, monkeypatch
+):
+    """Non-destructive code switch: 'What was that?' explains clearly, 'No' or timeout restores confirmed F004 intact."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+    sid = "NON-DESTRUCTIVE-CONFIRM"
+
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "PowerFlex 525 F004"})
+    r_ok = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert "161" in r_ok["technician_view"]["supported_finding"]
+
+    # Stage a code switch (must NOT wipe confirmed F004 facts yet!)
+    r_sw = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Same drive, fault F005."}
+    ).json()
+    assert r_sw["conversation_state"] == "CONFIRM_ASSET"
+    assert "say no" in r_sw["spoken_text"].lower()
+
+    # Confusion question explains clearly instead of repeating verbatim
+    r_what = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "What was that?"}
+    ).json()
+    assert r_what["conversation_state"] == "CONFIRM_ASSET"
+    assert "thought i heard" in r_what["spoken_text"].lower()
+    assert "F004" in r_what["spoken_text"]
+
+    # Rejecting restores TROUBLESHOOT_REASON with F004 + p.161 intact
+    r_no = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "No, keep going."}
+    ).json()
+    assert r_no["conversation_state"] == "TROUBLESHOOT_REASON"
+    assert "F004" in r_no["technician_view"]["equipment_line"]
+    assert "161" in r_no["technician_view"]["supported_finding"]
+    assert "161" in r_no["management_view"]["verified_facts"]
+
+
+def test_ws_fragment_hold_merges_meter_reading_pause_and_ignores_recording_notice(
+    tmp_path, monkeypatch
+):
+    """WebSocket merges mid-sentence meter-reading pauses ('Yeah. I'm getting' + 'looks like' + 'a 120 volts') into 1 turn."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    monkeypatch.setenv("MIRA_VOICE_FRAGMENT_HOLD_MS", "250")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA-FRAG-1", "from": "+15551112222"})
+        # Pixel recording prompt must produce zero reply frames
+        ws.send_json({"type": "prompt", "voicePrompt": "The call is being recorded."})
+        ws.send_json({"type": "prompt", "voicePrompt": "PowerFlex 525 fault F004"})
+        while not ws.receive_json().get("last"):
+            pass
+        ws.send_json({"type": "prompt", "voicePrompt": "Yes."})
+        while not ws.receive_json().get("last"):
+            pass
+
+        # Send Mike's 3 real mid-sentence fragments rapidly -> merged into ONE turn!
+        ws.send_json({"type": "prompt", "voicePrompt": "Yeah. I'm getting"})
+        ws.send_json({"type": "prompt", "voicePrompt": "looks like"})
+        ws.send_json({"type": "prompt", "voicePrompt": "a 120 volts at the coil."})
+        merged_frames = []
+        while True:
+            msg = ws.receive_json()
+            merged_frames.append(msg)
+            if msg.get("last") is True:
+                break
+        merged_spoken = "".join(f["token"] for f in merged_frames)
+        assert "A120" not in merged_spoken
+
+        # Emergency during a held fragment MUST bypass delay and BLOCK immediately!
+        ws.send_json({"type": "prompt", "voicePrompt": "Yeah. I'm getting"})
+        ws.send_json({"type": "prompt", "voicePrompt": "Fire!"})
+        em_frames = []
+        while True:
+            msg = ws.receive_json()
+            em_frames.append(msg)
+            if msg.get("last") is True:
+                break
+        assert all(f["interruptible"] is False for f in em_frames)
+
+    wp = client.get("/sessions/CA-FRAG-1/work-packet").json()
+    assert wp["fault_codes"] == ["F004"]
+    assert any("120 volts at the coil" in m for m in wp["technician_view"]["measurements"])
+    assert wp["safety_events"][-1]["action"] == "BLOCK"

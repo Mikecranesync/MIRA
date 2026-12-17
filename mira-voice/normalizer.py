@@ -249,7 +249,20 @@ class NormalizedVoiceQuery:
     voltage_mentions: tuple[str, ...]
 
 
-def _decode_spoken_code(match: re.Match[str]) -> str:
+_NON_CODE_AFTER_A_RE = re.compile(
+    r"^\s*(?:volts?|vac|vdc|v\b|amps?|ampere|ohms?|k\s*ohms?|megohms?|hz|hertz|watts?|hp|horsepower|"
+    r"seconds?|secs?|minutes?|mins?|hours?|phase|pole|wire|relay|breaker|fuse|motor|drive|panel|"
+    r"percent|degrees?|psi|rpm|mm|inches?|feet|foot|meters?)\b",
+    re.I,
+)
+_FAULT_CONTEXT_BEFORE_A_RE = re.compile(
+    r"(?:fault|alarm|warning|code|error|showing|display(?:ing)?|trip(?:ped|s)?(?:\s+(?:with|on))?|"
+    r"says|reads|parameter|switching\s+to|meant)\s*$",
+    re.I,
+)
+
+
+def _decode_spoken_code(match: re.Match[str], full_text: str = "") -> str:
     tokens = match.group(0).lower().split()
     prefix = _LETTER_WORD.get(tokens[0], tokens[0].upper())
     digits: list[str] = []
@@ -269,6 +282,14 @@ def _decode_spoken_code(match: re.Match[str]) -> str:
         elif tok.isdigit():
             digits.append(tok)
         i += 1
+    # Guard against English article "a <number>" (e.g., "a 120 volts at the coil", "a 24 volt relay")
+    if tokens[0] == "a":
+        after = full_text[match.end() :] if full_text else ""
+        before = full_text[: match.start()] if full_text else ""
+        if _NON_CODE_AFTER_A_RE.match(after):
+            return match.group(0)
+        if not _FAULT_CONTEXT_BEFORE_A_RE.search(before):
+            return match.group(0)
     # Avoid turning ordinary "a one" or "a two" into fault code A1/A2 unless multi-digit or F-prefix
     if prefix == "A" and len("".join(digits)) < 2:
         return match.group(0)
@@ -288,7 +309,7 @@ def normalize_voice_utterance(text: str) -> NormalizedVoiceQuery:
             voltage_mentions=(),
         )
 
-    normalized = _SPOKEN_CODE_RE.sub(_decode_spoken_code, cleaned)
+    normalized = _SPOKEN_CODE_RE.sub(lambda m: _decode_spoken_code(m, cleaned), cleaned)
     normalized = re.sub(r"\bfour\s+eighty\s+volts?\b", "480V", normalized, flags=re.I)
     normalized = re.sub(r"\btwo\s+forty\s+volts?\b", "240V", normalized, flags=re.I)
     normalized = re.sub(r"\btwo\s+oh\s+eight\s+volts?\b", "208V", normalized, flags=re.I)
@@ -326,7 +347,11 @@ def normalize_voice_utterance(text: str) -> NormalizedVoiceQuery:
             seen.add(tok)
             codes.append(tok)
 
-    voltages = tuple(sorted(set(re.findall(r"\b\d{2,4}\s*V(?:AC|DC)?\b", normalized, flags=re.I))))
+    voltages = tuple(
+        sorted(
+            set(re.findall(r"\b\d+(?:\.\d+)?\s*(?:v(?:ac|dc)?|volts?)\b", normalized, flags=re.I))
+        )
+    )
 
     return NormalizedVoiceQuery(
         raw_text=cleaned,

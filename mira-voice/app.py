@@ -182,6 +182,39 @@ def build_conversation_relay_twiml(
     )
 
 
+_SYSTEM_RECORDING_NOTICE_RE = re.compile(
+    r"^(?:the|this)\s+call\s+(?:is\s+(?:now\s+)?being|may\s+be)\s+recorded[.!?\s]*$"
+    r"|^call\s+recording\s+(?:started|has\s+started|ended|has\s+ended)[.!?\s]*$",
+    re.I,
+)
+_INCOMPLETE_FRAGMENT_TAIL_RE = re.compile(
+    r"(?:\b(?:i'?m\s+getting|i\s+am\s+getting|getting|looks\s+like|it\s+looks\s+like|"
+    r"it'?s\s+reading|i'?m\s+reading|reading|let\s+me\s+see|let\s+me\s+check|it\s+says|"
+    r"about|around|uh|um|uhh|umm|well|and|or|but|so|like|the|a|an|at|to|of|with|on|in|from))\s*[.,]*$",
+    re.I,
+)
+
+
+def _is_system_recording_notice(text: str) -> bool:
+    """Ignore Pixel/carrier automatic call-recording announcements so they don't trigger Turn 1."""
+    return bool(_SYSTEM_RECORDING_NOTICE_RE.match((text or "").strip()))
+
+
+def _is_incomplete_fragment(text: str) -> bool:
+    """Detect mid-sentence pauses (e.g. 'Yeah. I'm getting', 'looks like') while a tech reads a meter."""
+    s = (text or "").strip()
+    if not s or s.endswith(("?", "!")):
+        return False
+    words = s.split()
+    if len(words) > 7:
+        return False
+    low = s.lower().strip(".!,? ")
+    # Never delay crisp standalone confirmations, denials, greetings, or short closings
+    if low in ("yes", "yeah", "yep", "no", "nope", "ok", "okay", "thanks", "thank you", "bye"):
+        return False
+    return bool(_INCOMPLETE_FRAGMENT_TAIL_RE.search(s))
+
+
 @dataclass
 class PendingConfirmation:
     local_confirm_id: str
@@ -199,6 +232,11 @@ class PendingConfirmation:
     expires_after_turns: int = 1
     expires_after_ms: int = 30_000
     retry_count: int = 0
+    # Non-destructive snapshot so rejected/timed-out code switches restore prior confirmed work cleanly
+    is_code_only_switch: bool = False
+    prior_state: str = "COLLECT_ASSET"
+    prior_code_confirmed: bool = False
+    prior_fault_codes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -378,6 +416,10 @@ def create_app(
                     "turn_count": pkt.turn_count,
                 },
             }
+
+        # 0. Ignore Pixel/carrier automated recording announcements ("The call is being recorded.")
+        if not dtmf and _is_system_recording_notice(text):
+            return {"noise_ignored_in_wait": True, "conversation_state": sess.state}
 
         # 1. Layer 1 Deterministic Safety Barrier ALWAYS runs FIRST — even before WAITING_ON_TECH noise filter!
         # Guarantees single-word emergencies ("Fire", "Smoke", "Help") are NEVER dropped as noise.
@@ -693,17 +735,19 @@ def create_app(
             and pkt.model_confirmed
             and not norm.model
             and new_code
+            and not (
+                sess.state == "CONFIRM_ASSET"
+                and sess.pending_confirm
+                and sess.pending_confirm.code == new_code
+            )
             and (not pkt.fault_codes or new_code != pkt.fault_codes[-1])
         ):
             had_prior_code = bool(pkt.fault_codes)
+            prior_codes_snap = list(pkt.fault_codes)
+            prior_state_snap = sess.state
+            prior_code_conf_snap = pkt.code_confirmed
             pkt.code_epoch += 1
-            pkt.code_confirmed = False
-            pkt.fault_codes = [new_code]
-            pkt.confirmed_facts.clear()
-            pkt.inferred_causes.clear()
-            pkt.recommended_actions.clear()
-            pkt.citations.clear()
-            pkt.cited_codes_spoken.clear()
+            # Non-destructive staging: keep prior confirmed facts/citations/codes intact until confirmed!
             sess.pending_confirm = PendingConfirmation(
                 local_confirm_id=secrets.token_hex(6),
                 asset_instance_id=pkt.asset_instance_id,
@@ -715,10 +759,15 @@ def create_app(
                 changed_identity_fields=["code"],
                 requires_explicit_restatement=had_prior_code,
                 issued_turn=pkt.turn_count,
+                is_code_only_switch=True,
+                prior_state=prior_state_snap,
+                prior_code_confirmed=prior_code_conf_snap,
+                prior_fault_codes=prior_codes_snap,
             )
             sess.state = "CONFIRM_ASSET"
             base = (
-                f"Got it — same {pkt.manufacturer} {pkt.model}, switching to fault {new_code}. Say {new_code} to confirm."
+                f"Got it — same {pkt.manufacturer} {pkt.model}, switching to fault {new_code}. "
+                f"Say {new_code} to confirm, or say no to stay on {prior_codes_snap[-1]}."
                 if had_prior_code
                 else f"Got it — {pkt.manufacturer} {pkt.model} showing fault {new_code}, right?"
             )
@@ -790,20 +839,70 @@ def create_app(
         # 11. Active confirmation resolution (CONFIRM_ASSET)
         if sess.state == "CONFIRM_ASSET" and sess.pending_confirm:
             pc = sess.pending_confirm
+            prior_desc = (
+                f"{pkt.manufacturer} {pkt.model} {pc.prior_fault_codes[-1]}".strip()
+                if pc.prior_fault_codes
+                else f"{pkt.manufacturer} {pkt.model}".strip()
+            )
+            # Explicit cancel / rejection escape hatch (never trap a caller in CONFIRM_ASSET!)
+            if re.search(
+                r"^(?:no|nope|nah|never\s*mind|cancel|not\s+that|go\s+back|keep\s+going|stay\s+on)\b"
+                r"|\b(?:i\s+didn'?t\s+say|never\s*mind|stay\s+on\s+(?:the\s+)?(?:old|previous|same))\b",
+                text,
+                re.I,
+            ):
+                sess.pending_confirm = None
+                if pc.is_code_only_switch and pc.prior_state == "TROUBLESHOOT_REASON":
+                    pkt.code_confirmed = pc.prior_code_confirmed
+                    sess.state = "TROUBLESHOOT_REASON"
+                    base = (
+                        f"No problem — staying on {prior_desc}. Go ahead with what you're seeing."
+                    )
+                else:
+                    sess.state = "COLLECT_ASSET"
+                    base = "Got it — tell me the drive model and fault code you want to work on."
+                d, c = _format_style_pair(base, "ALLOW", bool(pkt.citations), pkt.model, sess.state)
+                return _finish(d, c, citations=pkt.citations[-1:], safety_ms=safety_ms)
+
+            # Clarification question ("What?", "What was that?", "Huh?") -> explain plainly instead of robotic loop
+            if re.search(
+                r"^(?:what(?:\s+was\s+that)?|huh|pardon|say\s+(?:that\s+)?again|come\s+again)[?!.\s]*$",
+                text,
+                re.I,
+            ):
+                pc.issued_turn = pkt.turn_count
+                pc.issued_at_ms = now_ms
+                if pc.is_code_only_switch and pc.prior_fault_codes:
+                    base = (
+                        f"Sorry — I thought I heard fault {pc.code} on {pc.model}. "
+                        f"Say {pc.code} to switch to it, or say no to keep working on {prior_desc}."
+                    )
+                else:
+                    code_part = f" fault {pc.code}" if pc.code else ""
+                    base = f"Sorry — I want to make sure we have the right manual: are we working on {pc.model}{code_part}?"
+                d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+
             expired = (pkt.turn_count - pc.issued_turn > pc.expires_after_turns + 2) or (
                 now_ms - pc.issued_at_ms > pc.expires_after_ms
             )
             if expired:
                 sess.pending_confirm = None
-                base = "That confirmation timed out. Tell me the drive model and fault code again so we stay on the right manual."
-                sess.state = "COLLECT_ASSET"
-                d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
-                return _finish(d, c, safety_ms=safety_ms)
+                if pc.is_code_only_switch and pc.prior_state == "TROUBLESHOOT_REASON":
+                    pkt.code_confirmed = pc.prior_code_confirmed
+                    sess.state = "TROUBLESHOOT_REASON"
+                    base = f"No problem — I'll keep us on {prior_desc}. Go ahead with what you're seeing."
+                else:
+                    base = "That confirmation timed out. Tell me the drive model and fault code again so we stay on the right manual."
+                    sess.state = "COLLECT_ASSET"
+                d, c = _format_style_pair(base, "ALLOW", bool(pkt.citations), pkt.model, sess.state)
+                return _finish(d, c, citations=pkt.citations[-1:], safety_ms=safety_ms)
 
             # Pre-confirmation code-only edit ("Yes, but F005")
             if new_code and pc.code and new_code != pc.code:
                 pkt.code_epoch += 1
-                pkt.fault_codes = [new_code]
+                if not pc.is_code_only_switch:
+                    pkt.fault_codes = [new_code]
                 pc.code = new_code
                 pc.code_epoch = pkt.code_epoch
                 pc.changed_identity_fields = ["code"]
@@ -831,13 +930,26 @@ def create_app(
                     confirmed = True
                 else:
                     pc.retry_count += 1
-                    base = f"To avoid a mix-up, please say {pc.model}{f' {pc.code}' if pc.code else ''} out loud to confirm."
+                    if pc.is_code_only_switch and pc.prior_fault_codes:
+                        base = (
+                            f"To avoid a mix-up, say {pc.code} to switch faults, "
+                            f"or say no to keep working on {prior_desc}."
+                        )
+                    else:
+                        base = f"To avoid a mix-up, please say {pc.model}{f' {pc.code}' if pc.code else ''} out loud to confirm."
                     d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
                     return _finish(d, c, safety_ms=safety_ms)
             elif is_affirm:
                 confirmed = True
 
             if confirmed:
+                if pc.is_code_only_switch and pc.code:
+                    pkt.fault_codes = [pc.code]
+                    pkt.confirmed_facts.clear()
+                    pkt.inferred_causes.clear()
+                    pkt.recommended_actions.clear()
+                    pkt.citations.clear()
+                    pkt.cited_codes_spoken.clear()
                 pkt.model_confirmed = True
                 pkt.code_confirmed = True
                 sess.pending_confirm = None
@@ -1239,9 +1351,36 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
         call_started_at = time.time()
         max_call_sec = int(os.getenv("MIRA_VOICE_MAX_CALL_SECONDS", "900"))
+        frag_hold_default = "0" if test_mode else "1500"
+        fragment_hold_ms = max(0, int(os.getenv("MIRA_VOICE_FRAGMENT_HOLD_MS", frag_hold_default)))
         turn_latencies_ms: list[float] = []
         states_visited: list[str] = []
         wait_checkin_sent = False
+        pending_fragments: list[str] = []
+        pending_env_id = ""
+        fragment_flush_task: asyncio.Task[None] | None = None
+
+        async def _cancel_fragment_timer() -> None:
+            nonlocal fragment_flush_task
+            if fragment_flush_task and not fragment_flush_task.done():
+                fragment_flush_task.cancel()
+                try:
+                    await fragment_flush_task
+                except asyncio.CancelledError:
+                    pass
+                fragment_flush_task = None
+
+        async def _flush_fragments_after(delay_s: float) -> None:
+            nonlocal active_task, pending_env_id
+            await asyncio.sleep(delay_s)
+            if not pending_fragments:
+                return
+            merged = " ".join(pending_fragments).strip()
+            ev_id = pending_env_id
+            pending_fragments.clear()
+            pending_env_id = ""
+            await _cancel_active_speech()
+            active_task = asyncio.create_task(_handle_turn(utterance=merged, env_id=ev_id))
 
         try:
             while True:
@@ -1291,19 +1430,34 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
                 elif ev_type == "prompt":
                     utterance = str(event.get("voicePrompt") or "").strip()
-                    if not utterance:
+                    if not utterance or _is_system_recording_notice(utterance):
                         continue
+                    merged_candidate = " ".join([*pending_fragments, utterance]).strip()
                     ingress_hazards = sess.packet.unresolved_hazards if sess else []
-                    ingress_safety = assess_turn_safety(utterance, list(ingress_hazards))
+                    ingress_safety = assess_turn_safety(merged_candidate, list(ingress_hazards))
                     is_emergency = ingress_safety.action == "BLOCK"
-                    await _cancel_active_speech()
+                    await _cancel_fragment_timer()
                     if is_emergency:
+                        pending_fragments.clear()
+                        pending_env_id = ""
+                        await _cancel_active_speech()
                         await _handle_turn(
-                            utterance=utterance, env_id=env_id, preempted_emergency=True
+                            utterance=merged_candidate, env_id=env_id, preempted_emergency=True
+                        )
+                    elif fragment_hold_ms > 0 and _is_incomplete_fragment(merged_candidate):
+                        # Hold briefly so natural meter-reading pauses ('Yeah. I'm getting' -> 'looks like' -> '120V') merge cleanly
+                        pending_fragments.append(utterance)
+                        pending_env_id = env_id
+                        await _cancel_active_speech()
+                        fragment_flush_task = asyncio.create_task(
+                            _flush_fragments_after(fragment_hold_ms / 1000.0)
                         )
                     else:
+                        pending_fragments.clear()
+                        pending_env_id = ""
+                        await _cancel_active_speech()
                         active_task = asyncio.create_task(
-                            _handle_turn(utterance=utterance, env_id=env_id)
+                            _handle_turn(utterance=merged_candidate, env_id=env_id)
                         )
 
                 elif ev_type == "interrupt":
@@ -1312,6 +1466,9 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                 elif ev_type == "dtmf":
                     digit = str(event.get("digit") or "").strip()
                     if digit:
+                        await _cancel_fragment_timer()
+                        pending_fragments.clear()
+                        pending_env_id = ""
                         await _cancel_active_speech()
                         active_task = asyncio.create_task(_handle_turn(dtmf=digit, env_id=env_id))
 
@@ -1321,6 +1478,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
         except WebSocketDisconnect:
             pass
         finally:
+            await _cancel_fragment_timer()
             await _cancel_active_speech()
             if sess:
                 dur_s = round(max(1.0, time.time() - call_started_at), 1)
