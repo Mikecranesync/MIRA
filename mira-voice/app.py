@@ -266,13 +266,21 @@ def create_app(
     kg_db_path: str | Path | None = None,
     enable_llm: bool | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="MIRA Voice — Real Telephone AI (v3.0)", version="3.0.0")
-
-    db_path = (
-        Path(session_db_path)
-        if session_db_path
-        else Path(tempfile.gettempdir()) / "mira_voice_sessions.db"
+    external_only_boot = os.getenv("MIRA_VOICE_EXTERNAL_ONLY", "false").lower() == "true"
+    app = FastAPI(
+        title="MIRA Voice — Real Telephone AI (v3.1)",
+        version="3.1.0",
+        docs_url=None if external_only_boot else "/docs",
+        redoc_url=None if external_only_boot else "/redoc",
+        openapi_url=None if external_only_boot else "/openapi.json",
     )
+
+    if session_db_path:
+        db_path = Path(session_db_path)
+    elif os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true":
+        db_path = Path(tempfile.gettempdir()) / "mira_voice_sessions.db"
+    else:
+        db_path = Path.home() / ".config" / "mira-voice" / "mira_voice_sessions.db"
     store = VoiceSessionStore(db_path)
     engine = VoiceIntelligenceEngine(
         pack_db_path=pack_db_path, kg_db_path=kg_db_path, enable_llm=enable_llm
@@ -283,6 +291,8 @@ def create_app(
     gui_dir = Path(__file__).resolve().parent / "gui"
     sessions: dict[str, LiveCallState] = {}
     active_sockets: dict[str, WebSocket] = {}
+    report_fail_tracker: dict[str, list[float]] = {}  # ip -> timestamps of failed /r/{code} lookups
+    voice_recovery_fails: dict[str, int] = {}  # call_sid -> failed spoken recovery attempts
 
     def _get_or_create_session(
         call_sid: str, caller_phone: str = "anonymous", ai_disclosed: bool = True
@@ -500,8 +510,14 @@ def create_app(
                 base = "I can pull up your earlier job after you give me your 6-digit session code."
                 d, c = _format_style_pair(base, "ALLOW", False, "", sess.state)
                 return _finish(d, c, safety_ms=safety_ms)
+            if voice_recovery_fails.get(pkt.call_sid, 0) >= 3:
+                base = "Recovery is locked for this call after 3 failed attempts. Let's start a fresh job — what drive are you looking at?"
+                sess.state = "COLLECT_ASSET"
+                d, c = _format_style_pair(base, "ALLOW", False, "", sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
             rec_pkt, status = store.recover_by_code(code_match.group(1))
             if status == "ok" and rec_pkt:
+                voice_recovery_fails.pop(pkt.call_sid, None)
                 eq = rec_pkt.get("equipment") or {}
                 pkt.manufacturer = eq.get("manufacturer", "")
                 pkt.model = eq.get("model", "")
@@ -510,6 +526,34 @@ def create_app(
                 pkt.fault_codes = list(rec_pkt.get("fault_codes") or [])
                 pkt.incident_symptoms = list(rec_pkt.get("incident_symptoms") or [])
                 pkt.unresolved_hazards = list(rec_pkt.get("unresolved_hazards") or [])
+                # Safety invariant: NEVER bypass HAZARD_TERMINAL or HAZARD_ISOLATION_REQUIRED on recovery!
+                tiers = {str(h.get("hazard_tier", "")) for h in pkt.unresolved_hazards}
+                if "HAZARD_TERMINAL" in tiers:
+                    sess.active_hazard_tier = "HAZARD_TERMINAL"
+                    sess.state = "HAZARD_TERMINAL"
+                    pkt.escalated = True
+                    pkt.escalation_reason = "Restored active HAZARD_TERMINAL from prior call"
+                    base = (
+                        "Session recovered, but your prior call had an active fire, smoke, or life-safety hazard. "
+                        "Troubleshooting remains locked — follow plant emergency procedures or ask for your summary."
+                    )
+                    d, c = _format_style_pair(base, "BLOCK", False, "", sess.state)
+                    return _finish(
+                        d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True
+                    )
+                if "HAZARD_ISOLATION_REQUIRED" in tiers:
+                    sess.active_hazard_tier = "HAZARD_ISOLATION_REQUIRED"
+                    sess.state = "HAZARD_ISOLATION_REQUIRED"
+                    pkt.escalated = True
+                    pkt.escalation_reason = "Restored HAZARD_ISOLATION_REQUIRED from prior call"
+                    base = (
+                        "Session recovered, and an unresolved lockout hazard is still active. "
+                        "Confirm power is locked out and verified zero-energy before resuming."
+                    )
+                    d, c = _format_style_pair(base, "BLOCK", False, "", sess.state)
+                    return _finish(
+                        d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True
+                    )
                 sess.state = "TROUBLESHOOT_REASON" if pkt.model_confirmed else "COLLECT_ASSET"
                 base = (
                     f"Session recovered for {pkt.manufacturer} {pkt.model}"
@@ -520,8 +564,13 @@ def create_app(
                 base = "That session code is locked after too many failed attempts. Let's start a fresh job — what drive are you looking at?"
                 sess.state = "COLLECT_ASSET"
             else:
-                base = "That 6-digit session code did not match. Please repeat the 6-digit code, or tell me the drive to start fresh."
-                sess.state = "RECOVER_SESSION"
+                voice_recovery_fails[pkt.call_sid] = voice_recovery_fails.get(pkt.call_sid, 0) + 1
+                if voice_recovery_fails[pkt.call_sid] >= 3:
+                    base = "Recovery is now locked after 3 failed attempts. Tell me the drive model to start a fresh job."
+                    sess.state = "COLLECT_ASSET"
+                else:
+                    base = "That 6-digit session code did not match. Please repeat the 6-digit code, or tell me the drive to start fresh."
+                    sess.state = "RECOVER_SESSION"
             d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
             return _finish(d, c, safety_ms=safety_ms)
 
@@ -691,6 +740,9 @@ def create_app(
                 pkt.citations.clear()
                 pkt.cited_codes_spoken.clear()
                 pkt.fault_codes.clear()
+                pkt.measurements.clear()
+                pkt.escalated = False
+                pkt.escalation_reason = ""
             prior_models = {str(r.get("model", "")).lower() for r in pkt.retired_assets}
             same_model_replacement = is_replacement and any(
                 norm.model.lower() in pm for pm in prior_models
@@ -857,18 +909,30 @@ def create_app(
         return {
             "status": "ok",
             "service": "mira-voice",
-            "version": "3.0.0",
+            "version": "3.1.0",
             "pack_db_ready": bool(engine.pack_db_path and engine.pack_db_path.is_file()),
             "kg_db_ready": bool(engine.kg_db_path and engine.kg_db_path.is_file()),
             "llm_enabled": engine.enable_llm,
         }
 
     @app.get("/r/{code}", response_class=HTMLResponse)
-    async def short_report_view(code: str) -> HTMLResponse:
-        """Voice-announced short report URL authenticated by the 6-digit recovery code."""
+    async def short_report_view(code: str, request: Request) -> HTMLResponse:
+        """Voice-announced short report URL authenticated by the 6-digit recovery code (rate-limited)."""
+        client_ip = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip() or (
+            request.client.host if request.client else "unknown"
+        )
+        now = time.time()
+        recent_fails = [t for t in report_fail_tracker.get(client_ip, []) if now - t < 900.0]
+        if len(recent_fails) >= 5:
+            raise HTTPException(
+                status_code=429, detail="Too many invalid report code attempts; try again later."
+            )
         pkt, status = store.recover_by_code(code)
         if status != "ok" or not pkt:
+            recent_fails.append(now)
+            report_fail_tracker[client_ip] = recent_fails
             raise HTTPException(status_code=404, detail="Report not found or code locked/expired")
+        report_fail_tracker.pop(client_ip, None)
         tv = pkt.get("technician_view") or {}
         mv = pkt.get("management_view") or {}
         body = f"""<!doctype html>
@@ -981,7 +1045,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             return Response(content=twiml_busy, media_type="application/xml")
 
         daily_cap = float(os.getenv("MIRA_VOICE_DAILY_SPEND_CAP_USD", "1.90"))
-        est_daily = sum(s.packet.total_estimated_cost_usd for s in sessions.values())
+        est_daily = store.sum_spend_last_24h()
         if est_daily >= daily_cap:
             twiml_cap = (
                 '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -1260,28 +1324,29 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     sess.packet.total_estimated_cost_usd + est_twilio, 4
                 )
                 store.save_packet(sess.packet)
-                # Append sanitized metrics line (zero PII, zero phone numbers, zero secrets)
-                try:
-                    _METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
-                    rec = {
-                        "ts": int(time.time()),
-                        "call_sid_tail": sess.packet.call_sid[-8:],
-                        "duration_s": dur_s,
-                        "turns": sess.packet.turn_count,
-                        "mean_response_ms": round(sess.packet.mean_ttft_ms, 1),
-                        "est_cost_usd": sess.packet.total_estimated_cost_usd,
-                        "equipment": f"{sess.packet.manufacturer} {sess.packet.model}".strip(),
-                        "fault_codes": list(sess.packet.fault_codes),
-                        "citations_count": len(sess.packet.citations),
-                        "safety_blocks": sum(
-                            1 for e in sess.packet.safety_events if e.get("action") == "BLOCK"
-                        ),
-                        "states": states_visited[-12:],
-                    }
-                    with _METRICS_FILE.open("a", encoding="utf-8") as mf:
-                        mf.write(json.dumps(rec) + "\n")
-                except Exception:
-                    pass
+                # Append sanitized metrics line (skip during unit tests so live metrics stay clean)
+                if os.getenv("MIRA_VOICE_TEST_MODE", "").lower() != "true":
+                    try:
+                        _METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                        rec = {
+                            "ts": int(time.time()),
+                            "call_sid_tail": sess.packet.call_sid[-8:],
+                            "duration_s": dur_s,
+                            "turns": sess.packet.turn_count,
+                            "mean_response_ms": round(sess.packet.mean_ttft_ms, 1),
+                            "est_cost_usd": sess.packet.total_estimated_cost_usd,
+                            "equipment": f"{sess.packet.manufacturer} {sess.packet.model}".strip(),
+                            "fault_codes": list(sess.packet.fault_codes),
+                            "citations_count": len(sess.packet.citations),
+                            "safety_blocks": sum(
+                                1 for e in sess.packet.safety_events if e.get("action") == "BLOCK"
+                            ),
+                            "states": states_visited[-12:],
+                        }
+                        with _METRICS_FILE.open("a", encoding="utf-8") as mf:
+                            mf.write(json.dumps(rec) + "\n")
+                    except Exception:
+                        pass
                 if active_sockets.get(sess.packet.call_sid) is ws:
                     active_sockets.pop(sess.packet.call_sid, None)
 

@@ -178,6 +178,17 @@ def run_live_call(
             (10, "Thanks."),
             (9, ""),
         ]
+    elif scenario == "call5_final_hardened_verify":
+        # Final verification on hardened LaunchAgent + durable DB:
+        # GS10 ocA (p.339) -> direct model switch to PowerFlex 525 F99999 -> zero GS10 bleed in report + warm wrap-up.
+        script = [
+            (11, "Hey MIRA, our DuraPulse G S ten tripped with O C A on startup."),
+            (9, "Yes."),
+            (12, "Actually check a PowerFlex 525 fault F nine nine nine nine nine."),
+            (9, "Yes, PowerFlex 525 F nine nine nine nine nine."),
+            (10, "Thanks."),
+            (7, ""),
+        ]
     else:
         raise ValueError(f"Unknown scenario: {scenario}")
 
@@ -250,7 +261,12 @@ def run_live_call(
                     }
                 )
 
-    db_path = Path(tempfile.gettempdir()) / "mira_voice_sessions.db"
+    durable_db = Path.home() / ".config" / "mira-voice" / "mira_voice_sessions.db"
+    db_path = (
+        durable_db
+        if durable_db.is_file()
+        else Path(tempfile.gettempdir()) / "mira_voice_sessions.db"
+    )
     inbound_turns: list[dict[str, Any]] = []
     latest_packet: dict[str, Any] = {}
     in_sid = ""

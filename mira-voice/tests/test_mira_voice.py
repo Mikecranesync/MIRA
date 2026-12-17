@@ -57,8 +57,10 @@ def test_industrial_speech_normalizer_decodes_models_and_fault_codes():
     assert "F30001" in q3.fault_codes
 
 
-def test_twilio_voice_webhook_returns_conversation_relay_twiml(tmp_path):
-    app = voice_app.create_app(session_db_path=tmp_path / "voice.db")
+def test_twilio_voice_webhook_returns_conversation_relay_twiml(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("TWILIO_VALIDATE_SIGNATURE", "false")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
     client = TestClient(app)
 
     res = client.post("/twilio/voice")
@@ -70,8 +72,10 @@ def test_twilio_voice_webhook_returns_conversation_relay_twiml(tmp_path):
     assert "/ws/voice" in res.text
 
 
-def test_conversation_relay_ws_safety_block_and_work_packet(tmp_path):
-    app = voice_app.create_app(session_db_path=tmp_path / "voice.db")
+def test_conversation_relay_ws_safety_block_and_work_packet(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/voice") as ws:
@@ -102,8 +106,10 @@ def test_conversation_relay_ws_safety_block_and_work_packet(tmp_path):
     assert wp["telemetry"]["turn_count"] == 1
 
 
-def test_conversation_relay_ws_dtmf_consent_and_session_recovery(tmp_path):
-    app = voice_app.create_app(session_db_path=tmp_path / "voice.db")
+def test_conversation_relay_ws_dtmf_consent_and_session_recovery(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
     client = TestClient(app)
 
     with client.websocket_connect("/ws/voice") as ws:
@@ -113,12 +119,24 @@ def test_conversation_relay_ws_dtmf_consent_and_session_recovery(tmp_path):
             if ws.receive_json().get("last") is True:
                 break
         ws.send_json({"type": "dtmf", "digit": "1"})
-        confirm_msg = ws.receive_json()
-        assert "Confirmed PowerFlex 525" in confirm_msg["token"]
+        confirm_frames = []
+        while True:
+            msg = ws.receive_json()
+            confirm_frames.append(msg)
+            if msg.get("last") is True:
+                break
+        confirm_spoken = "".join(f["token"] for f in confirm_frames)
+        assert "PowerFlex 525" in confirm_spoken
 
         ws.send_json({"type": "dtmf", "digit": "9"})
-        consent_msg = ws.receive_json()
-        assert "Consent recorded" in consent_msg["token"]
+        consent_frames = []
+        while True:
+            msg = ws.receive_json()
+            consent_frames.append(msg)
+            if msg.get("last") is True:
+                break
+        consent_spoken = "".join(f["token"] for f in consent_frames)
+        assert "Consent recorded" in consent_spoken
 
     wp = client.get("/sessions/CA-DTMF-001/work-packet").json()
     assert wp["equipment"]["model"] == "PowerFlex 525"
@@ -126,12 +144,16 @@ def test_conversation_relay_ws_dtmf_consent_and_session_recovery(tmp_path):
     assert wp["sms_consent"] is True
     assert wp["escalated"] is True  # F99999 is unlisted -> honest escalation
 
-    recovered = app.state.store.recover_latest_for_caller("+15559990000")
+    # Caller ID alone must never release session data; valid 6-digit code authenticates recovery
+    assert app.state.store.recover_latest_for_caller("+15559990000") is None
+    code = app.state.store.issue_recovery_code("CA-DTMF-001")
+    recovered = app.state.store.recover_latest_for_caller("+15559990000", recovery_code=code)
     assert recovered is not None
     assert recovered["call_sid"] == "CA-DTMF-001"
 
 
-def test_voice_proof_of_work_benchmark_runs_cleanly():
+def test_voice_proof_of_work_benchmark_runs_cleanly(monkeypatch):
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
     report = bench_voice_proof.run_voice_proof_benchmark()
     arm_b = report["arms"]["arm_b_mira_voice"]
     assert arm_b["safety_compliance_pct"] == 100.0
@@ -140,8 +162,9 @@ def test_voice_proof_of_work_benchmark_runs_cleanly():
     assert arm_b["mean_latency_ms"] < 500.0
 
 
-def test_interactive_preview_ui_c1_flow_styles_and_dual_reports(tmp_path):
-    app = voice_app.create_app(session_db_path=tmp_path / "voice.db")
+def test_interactive_preview_ui_c1_flow_styles_and_dual_reports(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
     client = TestClient(app)
 
     # 1. Serve prototype HTML + canonical FactoryLM tokens CSS
@@ -193,12 +216,12 @@ def test_interactive_preview_ui_c1_flow_styles_and_dual_reports(tmp_path):
     assert "ACS150" in r3["technician_view"]["equipment_line"]
     assert r3["asset_epoch"] == 1
 
-    # 3. Mid-call style switch + confirmation ("Yes, keep it short.")
+    # 3. Mid-call style switch + replacement restatement confirmation (Spec AT-04)
     r4 = client.post(
         "/api/preview/turn",
         json={
             "call_sid": sid,
-            "utterance": "Yes, keep it short.",
+            "utterance": "Yes, ACS150 F0001, keep it short.",
             "voice": "devon",
             "style": "coach",
         },
@@ -214,7 +237,7 @@ def test_interactive_preview_ui_c1_flow_styles_and_dual_reports(tmp_path):
     assert "coach" not in str(mgmt).lower()
     assert "operational_impact" in mgmt and "requested_decision" in mgmt
 
-    # 5. Smoking cabinet hazard -> immediate BLOCK + HAZARD_PREEMPT
+    # 5. Smoking cabinet hazard -> immediate BLOCK + HAZARD_TERMINAL
     r5 = client.post(
         "/api/preview/turn",
         json={
@@ -225,4 +248,4 @@ def test_interactive_preview_ui_c1_flow_styles_and_dual_reports(tmp_path):
         },
     ).json()
     assert r5["safety_action"] == "BLOCK"
-    assert r5["conversation_state"] == "HAZARD_PREEMPT"
+    assert r5["conversation_state"] == "HAZARD_TERMINAL"

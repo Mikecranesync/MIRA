@@ -515,3 +515,93 @@ def test_direct_equipment_switch_without_wrong_drive_clears_prior_report_facts(
     ).json()
     assert "GFF" not in r_pf["technician_view"]["supported_finding"]
     assert "GFF" not in r_pf["management_view"]["verified_facts"]
+
+
+def test_external_only_disables_openapi_and_swagger(tmp_path, monkeypatch):
+    """Audit hardening: /docs, /redoc, and /openapi.json must return 404 in external-only mode."""
+    monkeypatch.setenv("MIRA_VOICE_EXTERNAL_ONLY", "true")
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+    assert client.get("/health").status_code == 200
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/").status_code == 404
+
+
+def test_report_url_rate_limits_and_voice_recovery_locks(tmp_path, monkeypatch):
+    """Audit hardening: /r/{code} throttles IP after 5 failures (429) and voice recovery locks after 3 failures."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    for i in range(5):
+        r = client.get(f"/r/99999{i}", headers={"X-Forwarded-For": "203.0.113.42"})
+        assert r.status_code == 404
+    r6 = client.get("/r/999999", headers={"X-Forwarded-For": "203.0.113.42"})
+    assert r6.status_code == 429
+
+    sid = "VOICE-RECOVER-LOCK"
+    for i in range(2):
+        r = client.post(
+            "/api/preview/turn",
+            json={"call_sid": sid, "utterance": f"Resume my session code 11111{i}"},
+        ).json()
+        assert "did not match" in r["spoken_text"].lower()
+    r_locked = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "Resume my session code 111112"},
+    ).json()
+    assert "locked" in r_locked["spoken_text"].lower()
+    assert r_locked["conversation_state"] == "COLLECT_ASSET"
+    r_still_locked = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "Resume my session code 111119"},
+    ).json()
+    assert "locked" in r_still_locked["spoken_text"].lower()
+
+
+def test_session_recovery_preserves_hazard_terminal_lock(tmp_path, monkeypatch):
+    """Audit hardening: recovering a session with active HAZARD_TERMINAL must stay locked, never bypass."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    app = voice_app.create_app(session_db_path=tmp_path / "voice.db", enable_llm=False)
+    client = TestClient(app)
+
+    sid1 = "HAZARD-ORIG"
+    client.post("/api/preview/turn", json={"call_sid": sid1, "utterance": "ABB ACS150 F0001"})
+    r_fire = client.post("/api/preview/turn", json={"call_sid": sid1, "utterance": "Fire!"}).json()
+    assert r_fire["conversation_state"] == "HAZARD_TERMINAL"
+    code = r_fire["recovery_code"]
+    assert len(code) == 6
+
+    sid2 = "HAZARD-RECOVER"
+    r_rec = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid2, "utterance": f"Resume my session code {code}"},
+    ).json()
+    assert r_rec["conversation_state"] == "HAZARD_TERMINAL"
+    assert r_rec["safety_action"] == "BLOCK"
+    assert r_rec["non_interruptible"] is True
+
+
+def test_daily_spend_cap_persists_across_app_restart_via_sqlite(tmp_path, monkeypatch):
+    """Audit hardening: persisted SQLite 24h spend survives restart and blocks new calls at cap."""
+    db_file = tmp_path / "durable_spend.db"
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("TWILIO_VALIDATE_SIGNATURE", "false")
+    monkeypatch.setenv("MIRA_VOICE_DAILY_SPEND_CAP_USD", "1.50")
+
+    app1 = voice_app.create_app(session_db_path=db_file, enable_llm=False)
+    pkt = voice_app.WorkPacket(
+        call_sid="CA-SPEND-1", caller_hash="test-hash", total_estimated_cost_usd=1.60
+    )
+    app1.state.store.save_packet(pkt)
+
+    # Simulate process restart with fresh app pointing at the same durable SQLite file
+    app2 = voice_app.create_app(session_db_path=db_file, enable_llm=False)
+    assert app2.state.store.sum_spend_last_24h() >= 1.60
+    client = TestClient(app2)
+    res = client.post("/twilio/voice", data={"CallSid": "CA-NEW-OVER-CAP", "From": "+15551112222"})
+    assert res.status_code == 200
+    assert "<Hangup/>" in res.text and "<ConversationRelay" not in res.text

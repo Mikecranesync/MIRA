@@ -207,6 +207,8 @@ def main() -> int:
 
             if args.fixed_url:
                 current_tunnel_url = args.fixed_url.rstrip("/")
+                if not _health_ok(current_tunnel_url):
+                    logger.warning("External Funnel health check missed for %s", current_tunnel_url)
             else:
                 tunnel_dead = tunnel_proc is None or tunnel_proc.poll() is not None
                 if not tunnel_dead and current_tunnel_url:

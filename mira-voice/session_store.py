@@ -445,6 +445,23 @@ class VoiceSessionStore:
             )
             con.commit()
 
+    def sum_spend_last_24h(self) -> float:
+        """Sum persisted estimated call spend across the last 24h (survives server restarts)."""
+        cutoff = time.time() - 86400.0
+        total = 0.0
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT packet_json FROM voice_sessions WHERE updated_at >= ?",
+                (cutoff,),
+            ).fetchall()
+        for (raw,) in rows:
+            try:
+                pkt = json.loads(raw)
+                total += float((pkt.get("telemetry") or {}).get("total_estimated_cost_usd") or 0.0)
+            except Exception:
+                continue
+        return round(total, 6)
+
     def get_packet(self, call_sid: str) -> dict[str, Any] | None:
         with self._connect() as con:
             row = con.execute(
