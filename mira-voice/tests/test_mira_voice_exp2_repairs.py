@@ -1,0 +1,206 @@
+"""Focused TDD regression tests for MIRA Voice Experiment 2 application repairs (Repairs 1–7).
+
+Exercises public HTTP/WebSocket and engine/store interfaces without running the 10-case
+experimental conversation sweep ($0 spend, 0 experimental conversation slots consumed).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import sqlite3
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+_TESTS_DIR = Path(__file__).resolve().parent
+_VOICE_ROOT = _TESTS_DIR.parent
+_REPO_ROOT = _VOICE_ROOT.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
+def _load_fresh_voice_modules() -> tuple[Any, ...]:
+    def _ld(name: str, path: Path) -> Any:
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
+    pkg = _ld("mira_voice", _VOICE_ROOT / "__init__.py")
+    pkg.__path__ = [str(_VOICE_ROOT)]
+    norm_mod = _ld("mira_voice.normalizer", _VOICE_ROOT / "normalizer.py")
+    store_mod = _ld("mira_voice.session_store", _VOICE_ROOT / "session_store.py")
+    safety_mod = _ld("mira_voice.safety_layer", _VOICE_ROOT / "safety_layer.py")
+    intel_mod = _ld("mira_voice.intelligence", _VOICE_ROOT / "intelligence.py")
+    app_mod = _ld("mira_voice.app", _VOICE_ROOT / "app.py")
+    return norm_mod, store_mod, safety_mod, intel_mod, app_mod
+
+
+def test_repair1_ingress_turn_persistence_on_pre_frame_and_mid_stream_interrupts(
+    tmp_path, monkeypatch
+):
+    """Repair 1: Interrupted caller turns persist to SQLite at ingress and record only actually emitted speech."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    monkeypatch.setenv("MIRA_VOICE_FRAGMENT_HOLD_MS", "0")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-local-key")
+
+    _, store_mod, _, _, app_mod = _load_fresh_voice_modules()
+    db_path = tmp_path / "repair1.db"
+
+    async def _scenario() -> None:
+        app = app_mod.create_app(session_db_path=db_path, enable_llm=True)
+        app.state.engine._http_client.close()
+
+        in_provider = asyncio.Event()
+        release_provider = threading.Event()
+        hold_next_provider = True
+        loop = asyncio.get_running_loop()
+
+        def _stub(req: httpx.Request) -> httpx.Response:
+            nonlocal hold_next_provider
+            if hold_next_provider:
+                hold_next_provider = False
+                loop.call_soon_threadsafe(in_provider.set)
+                release_provider.wait(timeout=5.0)
+            payload = {
+                "safety_verdict": "ALLOW",
+                "sentences": ["First sentence emitted.", "Second sentence unsent."],
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+            )
+
+        app.state.engine._http_client = httpx.Client(transport=httpx.MockTransport(_stub))
+
+        in_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        out_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        accepted = asyncio.Event()
+        pause_after_first_frame = False
+        first_frame_seen = asyncio.Event()
+        release_stream = asyncio.Event()
+
+        async def _recv() -> dict[str, Any]:
+            return await in_q.get()
+
+        async def _send(msg: dict[str, Any]) -> None:
+            nonlocal pause_after_first_frame
+            if msg.get("type") == "websocket.accept":
+                accepted.set()
+                return
+            if msg.get("type") == "websocket.send" and msg.get("text"):
+                data = json.loads(msg["text"])
+                await out_q.put(data)
+                if pause_after_first_frame:
+                    pause_after_first_frame = False
+                    first_frame_seen.set()
+                    await release_stream.wait()
+
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "scheme": "ws",
+            "path": "/ws/voice",
+            "raw_path": b"/ws/voice",
+            "query_string": b"",
+            "headers": [(b"host", b"testserver")],
+            "client": ("127.0.0.1", 50000),
+            "server": ("testserver", 80),
+            "subprotocols": [],
+        }
+        await in_q.put({"type": "websocket.connect"})
+        task = asyncio.create_task(app(scope, _recv, _send))
+        await asyncio.wait_for(accepted.wait(), timeout=3.0)
+
+        async def _send_ws(obj: dict[str, Any]) -> None:
+            await in_q.put({"type": "websocket.receive", "text": json.dumps(obj)})
+
+        async def _drain_turn() -> None:
+            while True:
+                fr = await asyncio.wait_for(out_q.get(), timeout=3.0)
+                if fr.get("last") is True:
+                    return
+
+        await _send_ws(
+            {"type": "setup", "callSid": "CA-REP1", "from": "+15550001111", "event_id": "s0"}
+        )
+        await _send_ws(
+            {
+                "type": "prompt",
+                "event_id": "s1",
+                "voicePrompt": "The conveyor stopped. The drive is a PowerFlex 525.",
+            }
+        )
+        await _drain_turn()
+        hold_next_provider = False
+        await _send_ws({"type": "prompt", "event_id": "s2", "voicePrompt": "Yes."})
+        await _drain_turn()
+
+        # 1. Pre-first-frame interrupt: hold in provider, then interrupt before Frame 1
+        hold_next_provider = True
+        await _send_ws(
+            {
+                "type": "prompt",
+                "event_id": "e1-pre",
+                "voicePrompt": "The breaker was tripped and the drive powered up.",
+            }
+        )
+        await asyncio.wait_for(in_provider.wait(), timeout=3.0)
+        await _send_ws({"type": "interrupt", "event_id": "int-1"})
+        await asyncio.sleep(0.03)
+        release_provider.set()
+        await asyncio.sleep(0.05)
+
+        # 2. Mid-stream interrupt: pause right after Frame 1, then interrupt before Frame 2
+        pause_after_first_frame = True
+        await _send_ws(
+            {"type": "prompt", "event_id": "e2-mid", "voicePrompt": "The cooling fan is off."}
+        )
+        await asyncio.wait_for(first_frame_seen.wait(), timeout=3.0)
+        _ = await asyncio.wait_for(out_q.get(), timeout=1.0)
+        await _send_ws({"type": "interrupt", "event_id": "int-2"})
+        await asyncio.sleep(0.03)
+        release_stream.set()
+        await asyncio.sleep(0.05)
+
+        await in_q.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(task, timeout=3.0)
+        app.state.engine._http_client.close()
+
+    asyncio.run(_scenario())
+
+    with sqlite3.connect(db_path) as con:
+        rows = [
+            json.loads(r[0])
+            for r in con.execute(
+                "SELECT turn_json FROM voice_turns WHERE call_sid = 'CA-REP1' ORDER BY id ASC"
+            ).fetchall()
+        ]
+
+    caller_texts = [r["caller_raw"] for r in rows]
+    assert "The breaker was tripped and the drive powered up." in caller_texts
+    assert "The cooling fan is off." in caller_texts
+
+    pre_row = next(
+        r for r in rows if r["caller_raw"] == "The breaker was tripped and the drive powered up."
+    )
+    assert pre_row["source_event_ids"] == ["e1-pre"]
+    assert pre_row["interrupted"] is True
+    assert pre_row["spoken_reply"] == ""
+
+    mid_row = next(r for r in rows if r["caller_raw"] == "The cooling fan is off.")
+    assert mid_row["source_event_ids"] == ["e2-mid"]
+    assert mid_row["interrupted"] is True
+    assert "First sentence emitted." in mid_row["spoken_reply"]
+    assert "Second sentence unsent." not in mid_row["spoken_reply"]

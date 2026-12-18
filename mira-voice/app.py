@@ -317,10 +317,11 @@ class LiveCallState:
     style: str = "direct"
     voice: str = "morgan"
     generation_id: int = 0
+    accepted_turn_seq: int = 0
     pending_confirm: PendingConfirmation | None = None
     active_hazard_tier: str = "NONE"
     prior_state_before_wait: str = "COLLECT_ASSET"
-    recent_turns: list[dict[str, str]] = field(default_factory=list)
+    recent_turns: list[dict[str, Any]] = field(default_factory=list)
     seen_envelopes: dict[str, float] = field(default_factory=dict)
 
 
@@ -418,6 +419,28 @@ def create_app(
             )
         return sessions[call_sid]
 
+    def _is_wait_noise_only(sess: LiveCallState, utterance: str) -> bool:
+        text = (utterance or "").strip()
+        if not text:
+            return False
+        if _is_system_recording_notice(text):
+            return True
+        if sess.state != "WAITING_ON_TECH":
+            return False
+        if (
+            assess_turn_safety(text, pkt_hazards := list(sess.packet.unresolved_hazards)).action
+            == "BLOCK"
+        ):
+            return False
+        _ = pkt_hazards
+        tokens = re.findall(r"[a-zA-Z0-9']+", text)
+        wake_phrase = bool(
+            re.search(
+                r"\b(i'?m\s+back|mira|got\s+it|ready|reading|volts?|amps?|ohms?)\b", text, re.I
+            )
+        )
+        return len(tokens) < 2 and not wake_phrase
+
     def _process_fsm_turn(
         sess: LiveCallState,
         utterance: str = "",
@@ -427,6 +450,7 @@ def create_app(
         technician_note: str = "",
         envelope_id: str | None = None,
         on_stage1: Any | None = None,
+        ingress_persisted: bool = False,
     ) -> dict[str, Any]:
         """Unified v3.0 Conversation FSM shared by /ws/voice and /api/preview/turn."""
         now_ms = time.time() * 1000.0
@@ -448,6 +472,15 @@ def create_app(
             sess.seen_envelopes[envelope_id] = time.time()
 
         text = (utterance or "").strip()
+        prior_recent_turns = (
+            list(sess.recent_turns[:-1])
+            if (
+                ingress_persisted
+                and sess.recent_turns
+                and str(sess.recent_turns[-1].get("caller") or "") == text
+            )
+            else list(sess.recent_turns)
+        )
 
         def _finish(
             direct: str,
@@ -462,7 +495,7 @@ def create_app(
             store.save_packet(pkt)
             tech_v, mgmt_v = pkt.build_dual_views()
             spoken = direct if sess.style == "direct" else coach
-            if text:
+            if text and not ingress_persisted:
                 sess.recent_turns.append({"caller": text, "mira": spoken})
                 sess.recent_turns = sess.recent_turns[-12:]
             return {
@@ -1031,7 +1064,7 @@ def create_app(
                     f"{pkt.manufacturer} {pkt.model} {pkt.fault_codes[-1] if pkt.fault_codes else ''} {text}".strip(),
                     pkt,
                     style=sess.style,
-                    recent_turns=sess.recent_turns,
+                    recent_turns=prior_recent_turns,
                     on_stage1=on_stage1,
                 )
                 return _finish(
@@ -1051,7 +1084,7 @@ def create_app(
         if pkt.model and pkt.model_confirmed and (not pkt.fault_codes or pkt.code_confirmed):
             sess.state = "TROUBLESHOOT_REASON"
             res = engine.process_turn(
-                text, pkt, style=sess.style, recent_turns=sess.recent_turns, on_stage1=on_stage1
+                text, pkt, style=sess.style, recent_turns=prior_recent_turns, on_stage1=on_stage1
             )
             return _finish(
                 res.direct_text,
@@ -1327,30 +1360,39 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             expected_gen: int,
             interruptible: bool = True,
             preempted_emergency: bool = False,
-        ) -> None:
-            tts_text = format_tts_speech(text)
-            chunks = [c for c in re.split(r"(?<=[.!?])\s+", tts_text.strip()) if c] or [tts_text]
-            for idx, chunk in enumerate(chunks):
+            emitted_raw_chunks: list[str] | None = None,
+        ) -> bool:
+            raw_chunks = [c for c in re.split(r"(?<=[.!?])\s+", text.strip()) if c] or (
+                [text.strip()] if text.strip() else []
+            )
+            if not raw_chunks:
+                return True
+            for idx, raw_chunk in enumerate(raw_chunks):
                 # Never allow stale ordinary guidance frames to escape after preemption/interrupt
                 if sess and sess.generation_id != expected_gen and not preempted_emergency:
-                    return
-                is_last = idx == len(chunks) - 1
+                    return False
+                is_last = idx == len(raw_chunks) - 1
+                tts_chunk = format_tts_speech(raw_chunk)
+                if emitted_raw_chunks is not None:
+                    emitted_raw_chunks.append(raw_chunk)
                 await ws.send_json(
                     {
                         "type": "text",
-                        "token": chunk + ("" if is_last else " "),
+                        "token": tts_chunk + ("" if is_last else " "),
                         "last": is_last,
                         "interruptible": interruptible,
                     }
                 )
                 if not is_last:
                     await asyncio.sleep(0)
+            return True
 
         async def _handle_turn(
             utterance: str = "",
             dtmf: str = "",
             env_id: str = "",
             preempted_emergency: bool = False,
+            source_event_ids: list[str] | None = None,
         ) -> None:
             nonlocal sess
             if sess is None:
@@ -1360,15 +1402,64 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             gen_before = sess.generation_id
             loop = asyncio.get_running_loop()
             stage1_emitted: list[str] = []
+            emitted_raw_chunks: list[str] = []
+
+            short_eid = env_id.split(":", 1)[-1] if ":" in env_id else env_id
+            if source_event_ids:
+                clean_src_ids = [
+                    (s.split(":", 1)[-1] if ":" in s else s) for s in source_event_ids if s
+                ]
+            elif short_eid:
+                clean_src_ids = [short_eid]
+            else:
+                clean_src_ids = []
+
+            is_dup_precheck = bool(env_id and env_id in sess.seen_envelopes)
+            is_noise_precheck = (not dtmf) and _is_wait_noise_only(sess, utterance)
+            turn_seq: int | None = None
+            ram_turn_entry: dict[str, Any] | None = None
+
+            if not is_dup_precheck and not is_noise_precheck and (utterance or dtmf):
+                turn_seq = sess.accepted_turn_seq + 1
+                sess.accepted_turn_seq = turn_seq
+                caller_display = utterance or f"[DTMF {dtmf}]"
+                store.append_turn(
+                    sess.packet.call_sid,
+                    VoiceTurnRecord(
+                        turn_index=turn_seq,
+                        caller_raw=caller_display,
+                        caller_normalized=utterance,
+                        spoken_reply="",
+                        safety_action="BLOCK" if preempted_emergency else "ALLOW",
+                        ttft_ms=0.0,
+                        retrieval_ms=0.0,
+                        safety_ms=0.0,
+                        estimated_cost_usd=0.0,
+                        interrupted=False,
+                        playback_status="pending_response",
+                        citations=[],
+                        source_event_ids=list(clean_src_ids),
+                    ),
+                )
+                caller_for_ram = utterance or ("Yes." if dtmf == "1" else f"[DTMF {dtmf}]")
+                ram_turn_entry = {
+                    "caller": caller_for_ram,
+                    "mira": "",
+                    "source_event_ids": list(clean_src_ids),
+                }
+                sess.recent_turns.append(ram_turn_entry)
+                sess.recent_turns = sess.recent_turns[-12:]
 
             def _emit_stage1(lead_txt: str) -> None:
                 if sess and sess.generation_id == gen_before:
-                    stage1_emitted.append(lead_txt)
+                    clean_lead = lead_txt.strip()
+                    stage1_emitted.append(clean_lead)
+                    emitted_raw_chunks.append(clean_lead)
                     fut = asyncio.run_coroutine_threadsafe(
                         ws.send_json(
                             {
                                 "type": "text",
-                                "token": format_tts_speech(lead_txt.strip()) + " ",
+                                "token": format_tts_speech(clean_lead) + " ",
                                 "last": False,
                                 "interruptible": True,
                             }
@@ -1380,58 +1471,95 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     except Exception:
                         pass
 
-            out = await asyncio.to_thread(
-                _process_fsm_turn,
-                sess,
-                utterance,
-                dtmf,
-                None,
-                None,
-                "",
-                env_id,
-                _emit_stage1,
-            )
-            turn_ms = (time.perf_counter() - t_turn) * 1000.0
-            if out.get("duplicate_ignored") or out.get("noise_ignored_in_wait"):
-                return
-            if sess.generation_id != gen_before and not preempted_emergency:
-                return  # Stale ordinary turn cancelled by interrupt or emergency preemption
-            turn_latencies_ms.append(turn_ms)
-            sess.packet.mean_ttft_ms = sum(turn_latencies_ms) / len(turn_latencies_ms)
-            states_visited.append(str(out.get("conversation_state") or ""))
-            store.append_turn(
-                sess.packet.call_sid,
-                VoiceTurnRecord(
-                    turn_index=sess.packet.turn_count,
-                    caller_raw=utterance or f"[DTMF {dtmf}]",
-                    caller_normalized=utterance,
-                    spoken_reply=str(out.get("spoken_text") or ""),
-                    safety_action=str(out.get("safety_action") or "ALLOW"),
-                    ttft_ms=round(turn_ms, 2),
-                    retrieval_ms=float((out.get("telemetry") or {}).get("retrieval_ms", 0.0)),
-                    safety_ms=float((out.get("telemetry") or {}).get("safety_ms", 0.0)),
-                    estimated_cost_usd=0.0,
-                    interrupted=False,
-                    citations=list(out.get("citations") or []),
-                ),
-            )
-            interruptible = not bool(out.get("non_interruptible"))
-            spoken_rem = str(out.get("spoken_text") or "")
-            if stage1_emitted:
-                lead_prefix = stage1_emitted[0].strip()
-                if spoken_rem.startswith(lead_prefix):
-                    spoken_rem = spoken_rem[len(lead_prefix) :].strip()
-                if not spoken_rem:
-                    await ws.send_json(
-                        {"type": "text", "token": "", "last": True, "interruptible": interruptible}
-                    )
+            was_cancelled = False
+            stream_completed = False
+            out: dict[str, Any] = {}
+            turn_ms = 0.0
+            try:
+                out = await asyncio.to_thread(
+                    _process_fsm_turn,
+                    sess,
+                    utterance,
+                    dtmf,
+                    None,
+                    None,
+                    "",
+                    env_id,
+                    _emit_stage1,
+                    turn_seq is not None,
+                )
+                turn_ms = (time.perf_counter() - t_turn) * 1000.0
+                if out.get("duplicate_ignored") or out.get("noise_ignored_in_wait"):
                     return
-            await _send_spoken_stream(
-                spoken_rem,
-                expected_gen=gen_before,
-                interruptible=interruptible,
-                preempted_emergency=preempted_emergency,
-            )
+                if sess.generation_id != gen_before and not preempted_emergency:
+                    was_cancelled = True
+                    return  # Stale ordinary turn cancelled by interrupt or emergency preemption
+                turn_latencies_ms.append(turn_ms)
+                sess.packet.mean_ttft_ms = sum(turn_latencies_ms) / len(turn_latencies_ms)
+                states_visited.append(str(out.get("conversation_state") or ""))
+                interruptible = not bool(out.get("non_interruptible"))
+                spoken_rem = str(out.get("spoken_text") or "")
+                if stage1_emitted:
+                    lead_prefix = stage1_emitted[0].strip()
+                    if spoken_rem.startswith(lead_prefix):
+                        spoken_rem = spoken_rem[len(lead_prefix) :].strip()
+                    if not spoken_rem:
+                        await ws.send_json(
+                            {
+                                "type": "text",
+                                "token": "",
+                                "last": True,
+                                "interruptible": interruptible,
+                            }
+                        )
+                        stream_completed = True
+                        return
+                stream_completed = await _send_spoken_stream(
+                    spoken_rem,
+                    expected_gen=gen_before,
+                    interruptible=interruptible,
+                    preempted_emergency=preempted_emergency,
+                    emitted_raw_chunks=emitted_raw_chunks,
+                )
+                if not stream_completed:
+                    was_cancelled = True
+            except asyncio.CancelledError:
+                was_cancelled = True
+                raise
+            finally:
+                if turn_seq is not None and not (
+                    out.get("duplicate_ignored") or out.get("noise_ignored_in_wait")
+                ):
+                    delivered_reply = " ".join(
+                        c.strip() for c in emitted_raw_chunks if c.strip()
+                    ).strip()
+                    is_interrupted = bool(was_cancelled or not stream_completed)
+                    if is_interrupted:
+                        p_status = (
+                            "interrupted_mid_speech"
+                            if delivered_reply
+                            else "interrupted_before_speech"
+                        )
+                    else:
+                        p_status = "completed"
+                    if ram_turn_entry is not None:
+                        ram_turn_entry["mira"] = delivered_reply
+                    telem = out.get("telemetry") or {}
+                    store.update_turn_delivery(
+                        sess.packet.call_sid,
+                        turn_seq,
+                        spoken_reply=delivered_reply,
+                        interrupted=is_interrupted,
+                        playback_status=p_status,
+                        safety_action=str(
+                            out.get("safety_action")
+                            or ("BLOCK" if preempted_emergency else "ALLOW")
+                        ),
+                        ttft_ms=turn_ms if turn_ms > 0 else 0.0,
+                        retrieval_ms=float(telem.get("retrieval_ms", 0.0)),
+                        safety_ms=float(telem.get("safety_ms", 0.0)),
+                        citations=list(out.get("citations") or []),
+                    )
 
         call_started_at = time.time()
         max_call_sec = int(os.getenv("MIRA_VOICE_MAX_CALL_SECONDS", "900"))
