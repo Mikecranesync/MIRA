@@ -530,7 +530,13 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run bounded <= $0.50 F7 controlled phone calibration")
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--suffix", default="0010")
-    ap.add_argument("--port", type=int, default=8098)
+    ap.add_argument("--port", type=int, default=8096)
+    ap.add_argument(
+        "--use-existing-ingress",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Pause LaunchAgent on --port, run candidate behind existing TLS ingress, and restore LaunchAgent in finally.",
+    )
     ap.add_argument("--max-spend-usd", type=float, default=0.50)
     ap.add_argument(
         "--output-json",
@@ -614,35 +620,74 @@ def main(argv: list[str] | None = None) -> int:
         server_proc: subprocess.Popen[bytes] | None = None
         cf_proc: subprocess.Popen[bytes] | None = None
         route_switched = False
+        launchagent_paused = False
         rollback_confirmed = False
-        restored_url_readback = ""
+        restored_url_readback = prior_voice_url
+        plist_path = (
+            Path.home() / "Library" / "LaunchAgents" / "com.factorylm.mira-voice-watchdog.plist"
+        )
+        gui_domain = f"gui/{os.getuid()}"
 
         try:
             # 1. Start isolated candidate server on 127.0.0.1:{args.port} with enable_llm=False ($0 Anthropic spend)
             pack_db = "/Users/charlienode/MIRA/.planning/competitive-advantage-v2/mira_offline_packs_v2_external.db"
             kg_db = "/Users/charlienode/MIRA/.planning/competitive-advantage-v2/mira_deterministic_kg_v1.db"
-            cf_bin = shutil.which("cloudflared") or "/opt/homebrew/bin/cloudflared"
-            cf_log_fh = cf_log.open("wb")
-            cf_proc = subprocess.Popen(
-                [cf_bin, "tunnel", "--url", f"http://127.0.0.1:{args.port}", "--no-autoupdate"],
-                stdout=cf_log_fh,
-                stderr=subprocess.STDOUT,
-            )
-
-            tunnel_url = ""
-            t_cf_deadline = time.time() + 35.0
-            while time.time() < t_cf_deadline:
-                if cf_log.is_file():
-                    txt = cf_log.read_text(encoding="utf-8", errors="ignore")
-                    m = _TRYCF_RE.search(txt)
-                    if m and "Registered tunnel connection" in txt:
-                        tunnel_url = m.group(0)
-                        break
-                time.sleep(0.5)
-            if not tunnel_url:
-                raise RuntimeError(
-                    "Failed to establish isolated Cloudflare Quick Tunnel for F7 check."
+            if args.use_existing_ingress:
+                if (
+                    not prior_voice_url.startswith("https://")
+                    or "/twilio/voice" not in prior_voice_url
+                ):
+                    raise RuntimeError(
+                        "Existing VoiceUrl is not an https://.../twilio/voice ingress."
+                    )
+                tunnel_url = prior_voice_url.rsplit("/twilio/voice", 1)[0]
+                if plist_path.is_file():
+                    subprocess.run(
+                        ["/bin/launchctl", "bootout", gui_domain, str(plist_path)],
+                        capture_output=True,
+                        check=False,
+                    )
+                    launchagent_paused = True
+                time.sleep(1.2)
+                subprocess.run(
+                    [
+                        "/usr/bin/pkill",
+                        "-TERM",
+                        "-f",
+                        "feat-mira-voice-hackathon/mira-voice/run_server.py",
+                    ],
+                    capture_output=True,
+                    check=False,
                 )
+                for _ in range(20):
+                    try:
+                        httpx.get(f"http://127.0.0.1:{args.port}/health", timeout=0.5)
+                        time.sleep(0.3)
+                    except Exception:
+                        break
+            else:
+                cf_bin = shutil.which("cloudflared") or "/opt/homebrew/bin/cloudflared"
+                cf_log_fh = cf_log.open("wb")
+                cf_proc = subprocess.Popen(
+                    [cf_bin, "tunnel", "--url", f"http://127.0.0.1:{args.port}", "--no-autoupdate"],
+                    stdout=cf_log_fh,
+                    stderr=subprocess.STDOUT,
+                )
+
+                tunnel_url = ""
+                t_cf_deadline = time.time() + 35.0
+                while time.time() < t_cf_deadline:
+                    if cf_log.is_file():
+                        txt = cf_log.read_text(encoding="utf-8", errors="ignore")
+                        m = _TRYCF_RE.search(txt)
+                        if m and "Registered tunnel connection" in txt:
+                            tunnel_url = m.group(0)
+                            break
+                    time.sleep(0.5)
+                if not tunnel_url:
+                    raise RuntimeError(
+                        "Failed to establish isolated Cloudflare Quick Tunnel for F7 check."
+                    )
 
             ws_url = tunnel_url.replace("https://", "wss://") + "/ws/voice"
             srv_env = os.environ.copy()
@@ -688,7 +733,13 @@ def main(argv: list[str] | None = None) -> int:
                     pass
                 time.sleep(0.4)
 
-            if not _wait_dns_and_health(tunnel_url, timeout_s=50.0):
+            if args.use_existing_ingress:
+                r_ext = httpx.get(f"{tunnel_url}/health", timeout=10.0)
+                if r_ext.status_code != 200 or not r_ext.json().get("pack_db_ready"):
+                    raise RuntimeError(
+                        f"Existing external ingress /health failed: HTTP {r_ext.status_code}"
+                    )
+            elif not _wait_dns_and_health(tunnel_url, timeout_s=50.0):
                 raise RuntimeError(
                     "Isolated calibration tunnel did not pass external DNS + /health preflight."
                 )
@@ -703,14 +754,15 @@ def main(argv: list[str] | None = None) -> int:
             if r_clip_check.status_code != 200 or len(r_clip_check.content) < 1000:
                 raise RuntimeError(f"Clip hosting check failed: HTTP {r_clip_check.status_code}")
 
-            # 2. Point ***0010 temporarily to isolated candidate tunnel & place ONE controlled dual-channel call
+            # 2. Place ONE controlled dual-channel call
             with httpx.Client(auth=(sid, tok), timeout=25.0) as tw_client:
-                upd = tw_client.post(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{num_sid}.json",
-                    data={"VoiceUrl": target_voice_url, "VoiceMethod": "POST"},
-                )
-                upd.raise_for_status()
-                route_switched = True
+                if not args.use_existing_ingress:
+                    upd = tw_client.post(
+                        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{num_sid}.json",
+                        data={"VoiceUrl": target_voice_url, "VoiceMethod": "POST"},
+                    )
+                    upd.raise_for_status()
+                    route_switched = True
 
                 # Build TwiML playing the 6 frozen reference WAV clips:
                 # Note: 2s pause between clip_02 and clip_03 ensures clip_03 barges in WHILE MIRA is speaking
@@ -757,18 +809,18 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         break
 
-                # Immediately restore prior VoiceUrl right after the single call completes!
-                rb = tw_client.post(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{num_sid}.json",
-                    data={"VoiceUrl": prior_voice_url, "VoiceMethod": prior_voice_method},
-                )
-                rb.raise_for_status()
-                rb_check = tw_client.get(
-                    f"https://api.twilio.com/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{num_sid}.json"
-                ).json()
-                restored_url_readback = str(rb_check.get("voice_url") or "")
-                rollback_confirmed = restored_url_readback == prior_voice_url
-                route_switched = False
+                if route_switched:
+                    rb = tw_client.post(
+                        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{num_sid}.json",
+                        data={"VoiceUrl": prior_voice_url, "VoiceMethod": prior_voice_method},
+                    )
+                    rb.raise_for_status()
+                    rb_check = tw_client.get(
+                        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/IncomingPhoneNumbers/{num_sid}.json"
+                    ).json()
+                    restored_url_readback = str(rb_check.get("voice_url") or "")
+                    rollback_confirmed = restored_url_readback == prior_voice_url
+                    route_switched = False
 
                 # Wait briefly for dual-channel recording & WebSocket close trace
                 wav_bytes = b""
@@ -891,6 +943,13 @@ def main(argv: list[str] | None = None) -> int:
             measured_spend_usd = max(balance_delta, leg_sum)
 
         finally:
+            for proc in (server_proc, cf_proc):
+                if proc and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5.0)
+                    except Exception:
+                        proc.kill()
             if route_switched:
                 try:
                     with httpx.Client(auth=(sid, tok), timeout=15.0) as tw_rb:
@@ -905,13 +964,21 @@ def main(argv: list[str] | None = None) -> int:
                         rollback_confirmed = restored_url_readback == prior_voice_url
                 except Exception:
                     pass
-            for proc in (server_proc, cf_proc):
-                if proc and proc.poll() is None:
-                    proc.terminate()
+            if launchagent_paused and plist_path.is_file():
+                subprocess.run(
+                    ["/bin/launchctl", "bootstrap", gui_domain, str(plist_path)],
+                    capture_output=True,
+                    check=False,
+                )
+                for _ in range(30):
                     try:
-                        proc.wait(timeout=5.0)
+                        rh = httpx.get(f"http://127.0.0.1:{args.port}/health", timeout=2.0)
+                        if rh.status_code == 200 and rh.json().get("pack_db_ready"):
+                            rollback_confirmed = True
+                            break
                     except Exception:
-                        proc.kill()
+                        pass
+                    time.sleep(0.5)
 
     # Scrub sensitive tokens from relay trace before saving receipt
     relay_events = list(trace_data.get("relay_clock_events") or [])
