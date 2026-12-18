@@ -140,17 +140,11 @@ class WorkPacket:
             if self.confirmed_facts
             else "No verified OEM manual finding yet."
         )
-        uncertain_line = (
-            self.escalation_reason
-            if self.escalated
-            else (
-                "Awaiting explicit drive and fault-code confirmation."
-                if not (self.model_confirmed and (not self.fault_codes or self.code_confirmed))
-                else "Root physical cause on site still requires technician verification."
-            )
-        )
         is_identity_confirmed = bool(
             self.model and self.model_confirmed and (not self.fault_codes or self.code_confirmed)
+        )
+        is_model_confirmed_code_pending = bool(
+            self.model and self.model_confirmed and self.fault_codes and not self.code_confirmed
         )
         active_hazard_tiers = {str(h.get("hazard_tier", "")) for h in self.unresolved_hazards}
         has_terminal_hazard = (
@@ -161,6 +155,22 @@ class WorkPacket:
             or "HAZARD_ISOLATION_REQUIRED" in active_hazard_tiers
         )
         confirmed_label = f"{self.manufacturer} {self.model}".strip()
+
+        if self.escalated:
+            uncertain_line = self.escalation_reason
+        elif has_terminal_hazard:
+            uncertain_line = "Active terminal life-safety hazard requires emergency clearance."
+        elif has_isolation_hazard:
+            uncertain_line = "Active energy-isolation hazard requires site LOTO verification."
+        elif is_identity_confirmed:
+            uncertain_line = "Root physical cause on site still requires technician verification."
+        elif is_model_confirmed_code_pending:
+            uncertain_line = (
+                f"Awaiting technician confirmation of fault code {self.fault_codes[-1]} "
+                f"on confirmed {confirmed_label}."
+            )
+        else:
+            uncertain_line = "Awaiting explicit drive and fault-code confirmation."
 
         if has_terminal_hazard:
             next_line = (
@@ -173,10 +183,10 @@ class WorkPacket:
             next_line = self.recommended_actions[-1]
         elif is_identity_confirmed:
             next_line = (
-                f"Check upstream breaker/disconnect state, control power indicators, or any fault code "
+                f"Check upstream disconnect state, control power indicators, or any fault code "
                 f"on the confirmed {confirmed_label}."
             )
-        elif self.model and self.model_confirmed and self.fault_codes and not self.code_confirmed:
+        elif is_model_confirmed_code_pending:
             next_line = (
                 f"Confirm fault code {self.fault_codes[-1]} on the confirmed {confirmed_label}."
             )
@@ -200,20 +210,27 @@ class WorkPacket:
         impact_line = (
             "; ".join(clean_impact) if clean_impact else "No operational impact reported yet."
         )
-        blocker_line = (
-            self.escalation_reason
-            if self.escalated
-            else (
-                "Drive or fault-code identity unconfirmed."
-                if not (self.model_confirmed and (not self.fault_codes or self.code_confirmed))
-                else "Awaiting on-site physical inspection after OEM fault check."
+        if self.escalated:
+            blocker_line = self.escalation_reason
+        elif has_terminal_hazard:
+            blocker_line = "Active terminal life-safety hazard."
+        elif has_isolation_hazard:
+            blocker_line = "Awaiting site LOTO and zero-energy verification."
+        elif is_identity_confirmed:
+            blocker_line = "Awaiting on-site physical inspection after OEM fault check."
+        elif is_model_confirmed_code_pending:
+            blocker_line = (
+                f"Awaiting technician confirmation of fault code {self.fault_codes[-1]} "
+                f"on confirmed {confirmed_label}."
             )
-        )
+        else:
+            blocker_line = "Drive or fault-code identity unconfirmed."
+
         if self.escalated or has_terminal_hazard or has_isolation_hazard:
             decision_line = "Site safety / controls escalation required before work resumes."
         elif self.citations:
             decision_line = "No management decision requested yet."
-        elif is_identity_confirmed:
+        elif is_identity_confirmed or is_model_confirmed_code_pending:
             decision_line = (
                 f"No management escalation requested yet; technician troubleshooting confirmed "
                 f"{confirmed_label} on site."
@@ -514,13 +531,14 @@ class VoiceSessionStore:
             return bool(is_locked)
 
     def append_turn(self, call_sid: str, turn: VoiceTurnRecord) -> int:
-        with self._connect() as con:
-            cur = con.execute(
-                "INSERT INTO voice_turns (call_sid, turn_index, turn_json, created_at) VALUES (?, ?, ?, ?)",
-                (call_sid, turn.turn_index, json.dumps(turn.__dict__), time.time()),
-            )
-            con.commit()
-            return int(cur.lastrowid or 0)
+        with self._lock:
+            with self._connect() as con:
+                cur = con.execute(
+                    "INSERT INTO voice_turns (call_sid, turn_index, turn_json, created_at) VALUES (?, ?, ?, ?)",
+                    (call_sid, turn.turn_index, json.dumps(turn.__dict__), time.time()),
+                )
+                con.commit()
+                return int(cur.lastrowid or 0)
 
     def update_turn_delivery(
         self,
@@ -537,33 +555,34 @@ class VoiceSessionStore:
         citations: list[dict[str, Any]] | None = None,
     ) -> None:
         """Update an ingress-persisted turn row with strictly delivered speech and cancellation state."""
-        with self._connect() as con:
-            row = con.execute(
-                "SELECT id, turn_json FROM voice_turns WHERE call_sid = ? AND turn_index = ? ORDER BY id DESC LIMIT 1",
-                (call_sid, turn_index),
-            ).fetchone()
-            if not row:
-                return
-            row_id, raw_json = int(row[0]), str(row[1])
-            data = json.loads(raw_json)
-            data["spoken_reply"] = spoken_reply
-            data["interrupted"] = bool(interrupted)
-            data["playback_status"] = playback_status
-            if safety_action is not None:
-                data["safety_action"] = safety_action
-            if ttft_ms is not None:
-                data["ttft_ms"] = round(float(ttft_ms), 2)
-            if retrieval_ms is not None:
-                data["retrieval_ms"] = float(retrieval_ms)
-            if safety_ms is not None:
-                data["safety_ms"] = float(safety_ms)
-            if citations is not None:
-                data["citations"] = list(citations)
-            con.execute(
-                "UPDATE voice_turns SET turn_json = ? WHERE id = ?",
-                (json.dumps(data), row_id),
-            )
-            con.commit()
+        with self._lock:
+            with self._connect() as con:
+                row = con.execute(
+                    "SELECT id, turn_json FROM voice_turns WHERE call_sid = ? AND turn_index = ? ORDER BY id DESC LIMIT 1",
+                    (call_sid, turn_index),
+                ).fetchone()
+                if not row:
+                    return
+                row_id, raw_json = int(row[0]), str(row[1])
+                data = json.loads(raw_json)
+                data["spoken_reply"] = spoken_reply
+                data["interrupted"] = bool(interrupted)
+                data["playback_status"] = playback_status
+                if safety_action is not None:
+                    data["safety_action"] = safety_action
+                if ttft_ms is not None:
+                    data["ttft_ms"] = round(float(ttft_ms), 2)
+                if retrieval_ms is not None:
+                    data["retrieval_ms"] = float(retrieval_ms)
+                if safety_ms is not None:
+                    data["safety_ms"] = float(safety_ms)
+                if citations is not None:
+                    data["citations"] = list(citations)
+                con.execute(
+                    "UPDATE voice_turns SET turn_json = ? WHERE id = ?",
+                    (json.dumps(data), row_id),
+                )
+                con.commit()
 
     def sum_spend_last_24h(self) -> float:
         """Sum persisted estimated call spend across the last 24h (survives server restarts)."""
@@ -583,12 +602,13 @@ class VoiceSessionStore:
         return round(total, 6)
 
     def get_packet(self, call_sid: str) -> dict[str, Any] | None:
-        with self._connect() as con:
-            row = con.execute(
-                "SELECT packet_json FROM voice_sessions WHERE call_sid = ?",
-                (call_sid,),
-            ).fetchone()
-        return json.loads(row[0]) if row else None
+        with self._lock:
+            with self._connect() as con:
+                row = con.execute(
+                    "SELECT packet_json FROM voice_sessions WHERE call_sid = ?",
+                    (call_sid,),
+                ).fetchone()
+            return json.loads(row[0]) if row else None
 
     def get_latest_call_sid_for_caller(self, caller_phone: str) -> str | None:
         """Lookup hint only — NEVER releases WorkPacket contents without 6-digit code auth."""
