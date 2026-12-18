@@ -488,6 +488,8 @@ def create_app(
 
     if session_db_path:
         db_path = Path(session_db_path)
+    elif os.getenv("MIRA_VOICE_SESSION_DB", "").strip():
+        db_path = Path(os.getenv("MIRA_VOICE_SESSION_DB", "").strip())
     elif os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true":
         db_path = Path(tempfile.gettempdir()) / "mira_voice_sessions.db"
     else:

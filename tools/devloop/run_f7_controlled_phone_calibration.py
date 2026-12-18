@@ -695,6 +695,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "MIRA_OEM_PACK_DB": pack_db,
                     "MIRA_KG_DB": kg_db,
+                    "MIRA_VOICE_SESSION_DB": str(cal_db),
                     "MIRA_VOICE_ENABLE_LLM": "false",
                     "MIRA_VOICE_MAX_CALL_SECONDS": "110",
                     "MIRA_VOICE_PUBLIC_URL": f"{tunnel_url}/twilio/voice",
@@ -703,35 +704,39 @@ def main(argv: list[str] | None = None) -> int:
                     "MIRA_VOICE_CAL_TRACE_FILE": str(trace_file),
                 }
             )
-            boot_code = (
-                "import uvicorn, sys; "
-                f"sys.path.insert(0, {str(_REPO_ROOT)!r}); "
-                "import importlib.util; "
-                f"spec = importlib.util.spec_from_file_location('mira_voice_cal', {str(_REPO_ROOT / 'mira-voice' / '__init__.py')!r}, submodule_search_locations=[{str(_REPO_ROOT / 'mira-voice')!r}]); "
-                "pkg = importlib.util.module_from_spec(spec); sys.modules['mira_voice_cal'] = pkg; spec.loader.exec_module(pkg); "
-                "for s in ('normalizer','safety_layer','session_store','intelligence','app'): "
-                f"  sp = importlib.util.spec_from_file_location('mira_voice_cal.'+s, {str(_REPO_ROOT / 'mira-voice')!r}+'/'+s+'.py'); "
-                "  m = importlib.util.module_from_spec(sp); sys.modules['mira_voice_cal.'+s] = m; sp.loader.exec_module(m); "
-                f"app = sys.modules['mira_voice_cal.app'].create_app(session_db_path={str(cal_db)!r}, enable_llm=False); "
-                f"uvicorn.run(app, host='127.0.0.1', port={int(args.port)}, log_level='warning')"
-            )
             srv_log_fh = server_log.open("wb")
             server_proc = subprocess.Popen(
-                [sys.executable, "-c", boot_code],
+                [
+                    "/opt/homebrew/bin/python3",
+                    str(_REPO_ROOT / "mira-voice" / "run_server.py"),
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    str(args.port),
+                ],
                 cwd=str(_REPO_ROOT),
                 env=srv_env,
                 stdout=srv_log_fh,
                 stderr=subprocess.STDOUT,
             )
 
-            for _ in range(25):
+            local_ready = False
+            for _ in range(30):
                 try:
                     r_h = httpx.get(f"http://127.0.0.1:{args.port}/health", timeout=2.0)
                     if r_h.status_code == 200 and r_h.json().get("pack_db_ready"):
+                        local_ready = True
                         break
                 except Exception:
                     pass
                 time.sleep(0.4)
+            if not local_ready:
+                err_tail = (
+                    server_log.read_text(encoding="utf-8", errors="ignore")[-600:]
+                    if server_log.is_file()
+                    else "no server log"
+                )
+                raise RuntimeError(f"Local candidate server failed /health boot: {err_tail}")
 
             if args.use_existing_ingress:
                 r_ext = httpx.get(f"{tunnel_url}/health", timeout=10.0)
