@@ -10,7 +10,7 @@
 
 ## 1. Executive Summary (Plain English)
 
-**Agent starting point · Dec 18** — Read §15 before taking work. Mike selected ATI Precision Manufacturing, Twilio Track 1 and MACHINE AGE for planning. Start by reconciling existing owners and evidence. §12–13 implementation holds remain in force.
+**Agent starting point · Dec 18** — Read §§15–16 before taking work. The next Antigravity prompt is in §16.2. Mike selected ATI Precision Manufacturing, Twilio Track 1 and MACHINE AGE for planning. Start by reconciling existing owners and evidence. §12–13 implementation holds remain in force.
 
 **What MIRA Voice is:** A real telephone number that any industrial maintenance technician can dial from an ordinary phone at 3 AM and have a natural, unscripted conversation with an AI maintenance engineer — no app to install, no screen to look at, no keypad menu to fight, and no setup required before getting help.
 
@@ -445,7 +445,7 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
   9. **Cost, Margin, Compaction & Test-Budget Realism (`BLOCKER`s & `HIGH`s):** Aligned §1 & §9 (`45%–63%` Primary / `66%–77%` Scale; `$0.45/$1.35/$2.70/$5.40` base), added fixed-prefix `<=6,000`-token compaction, 60 s rounding, toll-free sensitivity, ElevenLabs fallback, Tier 1 `$0` WS Sim + Tier 2 budgeted PSTN split, dual-channel WAV RMS cutoff formula, 3-number QA plan, `$50–$75` cash ceiling, standalone hackathon repo provenance, and private judge-number protection (§1, §5, §9, §10, §11).
   10. **Open Owner Decisions & Draft 5 C1 Completeness (`HIGH`):** Added complete `C1-D1`–`C1-D3` & `D1`–`D5` table (§13.1), `changed_identity_fields[]` + noisy-floor fallback, and first-time fault code arrival transition (§6.2–6.3).
 
-- **3.0-draft.3 (Dec 18, 2026 · Current)** — Added §15 to draft.2 at `5206465462202862331215368a3da0d873e43dd8`. Proposed competition plan pending independent review. No change to the runtime contract, acceptance thresholds or authorizations.
+- **3.0-draft.3 (Dec 18, 2026 · Current)** — Added §§15–16 to draft.2 at `5206465462202862331215368a3da0d873e43dd8`. Proposed competition plan pending independent review. No change to the runtime contract, acceptance thresholds or authorizations.
 
 ## 15. One maintenance incident across three 2027 competitions
 
@@ -501,3 +501,31 @@ Rules checked Dec 18, 2026. Dates below are in 2027. Internal targets leave time
 No named entrant in our category was verified on Dec 18. [Aquant](https://www.aquant.ai/solutions/field-technicians) advertises voice support and equipment history. [MaintainX](https://www.getmaintainx.com/use-cases/ai-powered-maintenance-operations) draws on manuals and prior work orders. [Augury](https://www.augury.com/lp/the-solution/) combines machine sensing and diagnostics. These are market references. Avoid unsupported claims of uniqueness or superiority.
 
 Ask the reviewer to interrupt the answer, correct the asset, attempt an unauthorized callback and then resume with authorization. Can they verify, from the permitted evidence, why the citation changed, which warning survived and what the next shift may rely on? Report the first failed step, requirement ID, build, owner and next action. Keep §13 decisions open until Mike resolves them.
+
+## 16. Next revision brief for Antigravity
+
+**Target · 3.0-draft.4 for independent review.** The next draft should answer one question. Can a reviewer follow a corrected equipment identity from what the caller says to what the caller hears and what the next authorized technician receives? Keep §15's three entry packages and one implementation. This brief is part of draft.3. Draft.4 has not been approved or built.
+
+### 16.1 Review order and exit criteria
+
+| Order | Proposed change for draft.4 | Evidence required for review |
+|---|---|---|
+| 1 · Protect the caller | Reconcile the §2 diagram and §3 immediate output with §§6–7. A confirmed database hit cannot override a pending safety verdict. Prepare the lead clause locally, release ordinary facts only after applicable safety and claim checks, and recheck current asset/code/generation at emission. Preserve immediate deterministic emergency preemption. | Show sequences for pending or failed verdict, hazard during speech, corrected drive with a late retrieval result, and F4 warning longer than the speech limit. Explicitly handle already queued audio. If the safety path increases latency, measure the miss without weakening the gate. |
+| 2 · Prove what was heard | Replace the invalid §11.1 bidirectional both-tracks assumption. Separate the known test stimulus, observed return audio and server event timestamps. Keep a real device check for acoustic claims. | Diagram each leg, direction, time origin, clock alignment, calibration, noise control and consent. Demonstrate how AT-03 distinguishes interruption from a natural pause. If alignment or audio is missing, mark the result inconclusive. Keep server and audible cutoffs separate. |
+| 3 · Protect recovery | Compare §§6.1–6.3 and 8.2 with the F8 candidate's capability-based design. Separate callback recovery from report authorization. Remove unsupported reliability guarantees. | Trace wrong, expired, replayed and cross-tenant access, successful authorized recovery and one saved report. Show that neither a copied link nor caller ID alone grants access. Document any conflict for Mike before changing the contract. |
+| 4 · Make the run feasible | Reconcile the §4 two-minute spike with its 300-second silence check, §8.3 cap with AT-01 and wrap-up, and §11 minutes with F6/F7. Distinguish automated qualification from Mike's blind call. | Provide a minutes and cost table by leg and scenario including retries, rounding, judging reserve and prior setup. Show how legitimate judges get free access without removing abuse controls. Flag any budget or access exception for decision. Do not infer consent from the estimate. |
+| 5 · Make the entry defensible | Verify the §15.4 evidence package for each contest and reconcile dates in §12 with completed setup. | Return a rights-cleared fixture inventory, earliest credible ATI case, Twilio clean-install and judge-access checklist, and dated MACHINE AGE baseline plus genuinely new capability. Record missing evidence and fallback for each. |
+
+**Technical sources** — [Twilio Media Streams](https://www.twilio.com/docs/voice/media-streams) limits bidirectional reception to the inbound track. A unidirectional stream can receive both tracks but cannot inject audio. For an automated caller, consider logging the injected stimulus locally and capturing the return channel on that caller leg. Validate synchronization before using the result. [ConversationRelay messages](https://www.twilio.com/docs/voice/conversationrelay/websocket-messages) distinguish caller interruption from application preemption. Specify both behaviors and verify them independently. A server transmission timestamp alone cannot establish audible playback.
+
+### 16.2 Copy-ready AG prompt
+
+> Antigravity, prepare the next **documentation-only** revision of MIRA_VOICE_SPEC.md on the existing docs/mira-voice-specification branch in PR #6592. Target 3.0-draft.4. Refresh the remote head first. Read the full current spec, PR reviews, DELIVERY.md, active #5232 ownership, and the sources in §§15–16. Preserve concurrent edits. If another writer owns this revision, send the proposed changes through the designated orchestrator instead of competing.
+>
+> First complete §15.2's reuse table. Compare the prototype, isolated F8 candidate, actual report routes, warning truncation path, existing scorer and #6593 setup record. For each disputed behavior cite the commit, file and test or mark it unverified. Keep local results separate from deployed and caller-audible evidence. Do not recreate existing modules or tests.
+>
+> Work through §16.1 in order. Edit the affected sections and diagrams in place. Preserve requirement IDs, owner decisions, original thresholds and revision history. Where a decision is unresolved, show the recommended option, downside, owner and test that would settle it. Map Google's four evaluation levels to existing AT and F checks with one concrete redacted sample receipt marked illustrative. Never fabricate a passing result.
+>
+> Make one simulated machining-cell case traceable across all three entries. Include a separate terminal-hazard branch. Show what is shared, what was built in each eligibility window, and what cannot yet be claimed. Use the official sources in §15.4. Prioritize the ATI application evidence and Twilio live-call blockers. Defer new cross-shift development to the approved MACHINE AGE window.
+>
+> Check every changed diagram against the prose, validate references and table structure, and confirm only MIRA_VOICE_SPEC.md changed. Record the draft on the existing spec branch. Return the revision, changes by requirement, reuse table, unresolved decisions and first proposed implementation step for independent review. Stop there. No runtime edits, new repos, deployments, phone calls, paid tools, registrations, submissions or merges.
