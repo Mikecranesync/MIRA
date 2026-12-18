@@ -677,3 +677,83 @@ def test_repair5_false_fault_code_was_eliminated_with_positive_and_negative_cont
     assert "The display was dark." in captured_payloads[-1]
     assert "The display is lit now." in captured_payloads[-1]
     app.state.engine._http_client.close()
+
+
+def test_repair6_complete_phrasal_clauses_not_delayed_and_merged_fragments_preserve_source_event_ids(
+    tmp_path, monkeypatch
+):
+    """Repair 6: 'It came back on.' responds immediately without 2.2s hold, while 'I'm getting' + 'a blank display.' merges with both event IDs."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    monkeypatch.setenv("MIRA_VOICE_FRAGMENT_HOLD_MS", "2200")
+
+    _, _, _, _, app_mod = _load_fresh_voice_modules()
+
+    # 1. Phrasal verb / state clauses ending in 'on.' or 'in.' are complete (False), while real prefixes stay True
+    for complete_clause in (
+        "It came back on.",
+        "The drive powered on.",
+        "The display turned on.",
+        "Power is on.",
+        "The contactor kicked in.",
+    ):
+        assert app_mod._is_incomplete_fragment(complete_clause) is False, complete_clause
+
+    for incomplete_frag in (
+        "I'm getting",
+        "Yeah. I'm getting",
+        "looks like",
+        "working on",
+        "tripped on",
+        "reading about",
+    ):
+        assert app_mod._is_incomplete_fragment(incomplete_frag) is True, incomplete_frag
+
+    # 2. WebSocket integration: 'It came back on.' finishes in <500ms under 2200ms hold,
+    # and 'I'm getting' + 'a blank display.' merges with source_event_ids == ['frag-1', 'frag-2']
+    import time as std_time
+
+    db_path = tmp_path / "repair6.db"
+    app = app_mod.create_app(session_db_path=db_path, enable_llm=False)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json(
+            {"type": "setup", "callSid": "CA-REP6", "from": "+15550006666", "event_id": "s0"}
+        )
+        ws.send_json(
+            {
+                "type": "prompt",
+                "event_id": "s1",
+                "voicePrompt": "The conveyor stopped. The drive is a PowerFlex 525.",
+            }
+        )
+        while not ws.receive_json().get("last"):
+            pass
+        ws.send_json({"type": "prompt", "event_id": "s2", "voicePrompt": "Yes."})
+        while not ws.receive_json().get("last"):
+            pass
+
+        t0 = std_time.monotonic()
+        ws.send_json({"type": "prompt", "event_id": "fast-on", "voicePrompt": "It came back on."})
+        while not ws.receive_json().get("last"):
+            pass
+        elapsed_ms = (std_time.monotonic() - t0) * 1000.0
+        assert elapsed_ms < 500.0, (
+            f"'It came back on.' suffered false fragment delay: {elapsed_ms:.1f}ms"
+        )
+
+        ws.send_json({"type": "prompt", "event_id": "frag-1", "voicePrompt": "I'm getting"})
+        ws.send_json({"type": "prompt", "event_id": "frag-2", "voicePrompt": "a blank display."})
+        while not ws.receive_json().get("last"):
+            pass
+
+    rows = [
+        json.loads(r[0])
+        for r in sqlite3.connect(db_path)
+        .execute("SELECT turn_json FROM voice_turns WHERE call_sid = 'CA-REP6' ORDER BY id ASC")
+        .fetchall()
+    ]
+    merged_row = next(r for r in rows if r["caller_raw"] == "I'm getting a blank display.")
+    assert merged_row["source_event_ids"] == ["frag-1", "frag-2"]
