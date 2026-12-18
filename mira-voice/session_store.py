@@ -15,7 +15,9 @@ import json
 import os
 import secrets
 import sqlite3
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -111,6 +113,7 @@ class WorkPacket:
     escalation_reason: str = ""
     conversation_state: str = "GREET_DISCLOSE"
     turn_count: int = 0
+    last_committed_gen: int = 0
     total_estimated_cost_usd: float = 0.0
     mean_ttft_ms: float = 0.0
     updated_at: float = field(default_factory=time.time)
@@ -248,6 +251,7 @@ class WorkPacket:
                 "mean_ttft_ms": round(self.mean_ttft_ms, 2),
                 "total_estimated_cost_usd": round(self.total_estimated_cost_usd, 6),
             },
+            "last_committed_gen": self.last_committed_gen,
             "updated_at": self.updated_at,
         }
 
@@ -258,6 +262,8 @@ class VoiceSessionStore:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._committed_gens: dict[str, int] = {}
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
@@ -316,25 +322,52 @@ class VoiceSessionStore:
             )
             con.commit()
 
-    def save_packet(self, packet: WorkPacket) -> None:
-        packet.updated_at = time.time()
-        with self._connect() as con:
-            con.execute(
-                """
-                INSERT INTO voice_sessions (call_sid, caller_hash, packet_json, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(call_sid) DO UPDATE SET
-                    packet_json = excluded.packet_json,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    packet.call_sid,
-                    packet.caller_hash,
-                    json.dumps(packet.to_dict()),
-                    packet.updated_at,
-                ),
-            )
-            con.commit()
+    def save_packet(
+        self, packet: WorkPacket, *, commit_guard: Callable[[], bool] | None = None
+    ) -> bool:
+        """Atomically persist WorkPacket if and only if its generation/hazard fence is current."""
+        with self._lock:
+            if commit_guard is not None and not commit_guard():
+                return False
+            csid = packet.call_sid
+            in_gen = int(getattr(packet, "last_committed_gen", 0))
+            cur_max = self._committed_gens.get(csid, -1)
+            with self._connect() as con:
+                existing_row = con.execute(
+                    "SELECT packet_json FROM voice_sessions WHERE call_sid = ?",
+                    (csid,),
+                ).fetchone()
+                if existing_row:
+                    try:
+                        ex_pkt = json.loads(existing_row[0])
+                        cur_max = max(cur_max, int(ex_pkt.get("last_committed_gen", 0)))
+                        if ex_pkt.get("conversation_state") == "HAZARD_TERMINAL" and (
+                            packet.conversation_state not in ("HAZARD_TERMINAL", "WRAP_UP_REPORT")
+                        ):
+                            return False
+                    except Exception:
+                        pass
+                if in_gen < cur_max:
+                    return False
+                packet.updated_at = time.time()
+                con.execute(
+                    """
+                    INSERT INTO voice_sessions (call_sid, caller_hash, packet_json, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(call_sid) DO UPDATE SET
+                        packet_json = excluded.packet_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        packet.call_sid,
+                        packet.caller_hash,
+                        json.dumps(packet.to_dict()),
+                        packet.updated_at,
+                    ),
+                )
+                con.commit()
+                self._committed_gens[csid] = max(cur_max, in_gen)
+                return True
 
     def issue_recovery_code(self, call_sid: str, ttl_seconds: int = _RECOVERY_TTL_SECONDS) -> str:
         """Issue and store a salted HMAC-hashed 6-digit recovery code for a session."""

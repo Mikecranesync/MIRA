@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hashlib
 import hmac
 import html
@@ -27,6 +28,7 @@ import os
 import re
 import secrets
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -323,6 +325,7 @@ class LiveCallState:
     prior_state_before_wait: str = "COLLECT_ASSET"
     recent_turns: list[dict[str, Any]] = field(default_factory=list)
     seen_envelopes: dict[str, float] = field(default_factory=dict)
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
 def _format_style_pair(
@@ -442,7 +445,7 @@ def create_app(
         return len(tokens) < 2 and not wake_phrase
 
     def _process_fsm_turn(
-        sess: LiveCallState,
+        live_sess: LiveCallState,
         utterance: str = "",
         dtmf: str = "",
         requested_style: str | None = None,
@@ -451,25 +454,47 @@ def create_app(
         envelope_id: str | None = None,
         on_stage1: Any | None = None,
         ingress_persisted: bool = False,
+        expected_gen: int | None = None,
     ) -> dict[str, Any]:
-        """Unified v3.0 Conversation FSM shared by /ws/voice and /api/preview/turn."""
+        """Unified v3.0 Conversation FSM operating on an isolated snapshot and committing under generation/hazard fences."""
         now_ms = time.time() * 1000.0
-        pkt = sess.packet
+        with live_sess.lock:
+            if expected_gen is not None and live_sess.generation_id != expected_gen:
+                return {"cancelled_obsolete": True}
+            # Transport-envelope deduplication (never deduplicate by bare transcript text!)
+            if envelope_id:
+                cutoff = time.time() - 300.0
+                live_sess.seen_envelopes = {
+                    k: v for k, v in live_sess.seen_envelopes.items() if v >= cutoff
+                }
+                if envelope_id in live_sess.seen_envelopes:
+                    return {"duplicate_ignored": True}
+                live_sess.seen_envelopes[envelope_id] = time.time()
+
+            pkt = copy.deepcopy(live_sess.packet)
+            if expected_gen is not None:
+                pkt.last_committed_gen = expected_gen
+            sess = LiveCallState(
+                packet=pkt,
+                recovery_code=live_sess.recovery_code,
+                state=live_sess.state,
+                style=live_sess.style,
+                voice=live_sess.voice,
+                generation_id=live_sess.generation_id,
+                accepted_turn_seq=live_sess.accepted_turn_seq,
+                pending_confirm=copy.deepcopy(live_sess.pending_confirm),
+                active_hazard_tier=live_sess.active_hazard_tier,
+                prior_state_before_wait=live_sess.prior_state_before_wait,
+                recent_turns=[dict(rt) for rt in live_sess.recent_turns],
+                seen_envelopes=dict(live_sess.seen_envelopes),
+            )
+
         if technician_note:
             pkt.technician_note = technician_note
         if requested_style in ("direct", "coach"):
             sess.style = requested_style
         if requested_voice in ("morgan", "devon"):
             sess.voice = requested_voice
-
-        # Transport-envelope deduplication (never deduplicate by bare transcript text!)
-        if envelope_id:
-            # Prune envelopes older than 5 min
-            cutoff = time.time() - 300.0
-            sess.seen_envelopes = {k: v for k, v in sess.seen_envelopes.items() if v >= cutoff}
-            if envelope_id in sess.seen_envelopes:
-                return {"duplicate_ignored": True}
-            sess.seen_envelopes[envelope_id] = time.time()
 
         text = (utterance or "").strip()
         prior_recent_turns = (
@@ -491,13 +516,57 @@ def create_app(
             retrieval_ms: float = 0.0,
             non_interruptible: bool = False,
         ) -> dict[str, Any]:
+            if ingress_persisted:
+                pkt.turn_count = max(pkt.turn_count, live_sess.accepted_turn_seq)
             pkt.conversation_state = sess.state
-            store.save_packet(pkt)
+            if expected_gen is not None:
+                pkt.last_committed_gen = expected_gen
+                with live_sess.lock:
+                    if live_sess.generation_id != expected_gen:
+                        return {"cancelled_obsolete": True}
+                    if live_sess.state == "HAZARD_TERMINAL" and sess.state not in (
+                        "HAZARD_TERMINAL",
+                        "WRAP_UP_REPORT",
+                    ):
+                        return {"cancelled_obsolete": True}
+
+            def _commit_guard() -> bool:
+                if expected_gen is None:
+                    return True
+                with live_sess.lock:
+                    if live_sess.generation_id != expected_gen:
+                        return False
+                    if live_sess.state == "HAZARD_TERMINAL" and sess.state not in (
+                        "HAZARD_TERMINAL",
+                        "WRAP_UP_REPORT",
+                    ):
+                        return False
+                    return True
+
+            saved = store.save_packet(pkt, commit_guard=_commit_guard)
+            if saved is False:
+                return {"cancelled_obsolete": True}
+
             tech_v, mgmt_v = pkt.build_dual_views()
             spoken = direct if sess.style == "direct" else coach
-            if text and not ingress_persisted:
-                sess.recent_turns.append({"caller": text, "mira": spoken})
-                sess.recent_turns = sess.recent_turns[-12:]
+            with live_sess.lock:
+                if expected_gen is not None and live_sess.generation_id != expected_gen:
+                    return {"cancelled_obsolete": True}
+                if live_sess.state == "HAZARD_TERMINAL" and sess.state not in (
+                    "HAZARD_TERMINAL",
+                    "WRAP_UP_REPORT",
+                ):
+                    return {"cancelled_obsolete": True}
+                live_sess.packet = pkt
+                live_sess.state = sess.state
+                live_sess.style = sess.style
+                live_sess.voice = sess.voice
+                live_sess.pending_confirm = sess.pending_confirm
+                live_sess.active_hazard_tier = sess.active_hazard_tier
+                live_sess.prior_state_before_wait = sess.prior_state_before_wait
+                if text and not ingress_persisted:
+                    live_sess.recent_turns.append({"caller": text, "mira": spoken})
+                    live_sess.recent_turns = live_sess.recent_turns[-12:]
             return {
                 "active_style": sess.style,
                 "active_voice": sess.voice,
@@ -1200,7 +1269,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
         call_sid = str(payload.get("call_sid") or "PREVIEW-DEFAULT")
         sess = _get_or_create_session(call_sid, caller_phone=call_sid, ai_disclosed=True)
         out = _process_fsm_turn(
-            sess=sess,
+            live_sess=sess,
             utterance=str(payload.get("utterance") or ""),
             dtmf=str(payload.get("dtmf") or ""),
             requested_style=str(payload.get("style") or "").lower() or None,
@@ -1346,7 +1415,8 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             """Explicitly bump generation_id and cancel any queued/in-flight ordinary guidance."""
             nonlocal active_task
             if sess:
-                sess.generation_id += 1
+                with sess.lock:
+                    sess.generation_id += 1
             if active_task and not active_task.done():
                 active_task.cancel()
                 try:
@@ -1399,7 +1469,6 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                 call_sid = (claims or {}).get("call_sid") or f"anon-{int(time.time())}"
                 sess = _get_or_create_session(call_sid, ai_disclosed=True)
             t_turn = time.perf_counter()
-            gen_before = sess.generation_id
             loop = asyncio.get_running_loop()
             stage1_emitted: list[str] = []
             emitted_raw_chunks: list[str] = []
@@ -1414,14 +1483,25 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             else:
                 clean_src_ids = []
 
-            is_dup_precheck = bool(env_id and env_id in sess.seen_envelopes)
-            is_noise_precheck = (not dtmf) and _is_wait_noise_only(sess, utterance)
             turn_seq: int | None = None
             ram_turn_entry: dict[str, Any] | None = None
+            with sess.lock:
+                gen_before = sess.generation_id
+                is_dup_precheck = bool(env_id and env_id in sess.seen_envelopes)
+                is_noise_precheck = (not dtmf) and _is_wait_noise_only(sess, utterance)
+                if not is_dup_precheck and not is_noise_precheck and (utterance or dtmf):
+                    turn_seq = sess.accepted_turn_seq + 1
+                    sess.accepted_turn_seq = turn_seq
+                    caller_for_ram = utterance or ("Yes." if dtmf == "1" else f"[DTMF {dtmf}]")
+                    ram_turn_entry = {
+                        "caller": caller_for_ram,
+                        "mira": "",
+                        "source_event_ids": list(clean_src_ids),
+                    }
+                    sess.recent_turns.append(ram_turn_entry)
+                    sess.recent_turns = sess.recent_turns[-12:]
 
-            if not is_dup_precheck and not is_noise_precheck and (utterance or dtmf):
-                turn_seq = sess.accepted_turn_seq + 1
-                sess.accepted_turn_seq = turn_seq
+            if turn_seq is not None:
                 caller_display = utterance or f"[DTMF {dtmf}]"
                 store.append_turn(
                     sess.packet.call_sid,
@@ -1441,14 +1521,6 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                         source_event_ids=list(clean_src_ids),
                     ),
                 )
-                caller_for_ram = utterance or ("Yes." if dtmf == "1" else f"[DTMF {dtmf}]")
-                ram_turn_entry = {
-                    "caller": caller_for_ram,
-                    "mira": "",
-                    "source_event_ids": list(clean_src_ids),
-                }
-                sess.recent_turns.append(ram_turn_entry)
-                sess.recent_turns = sess.recent_turns[-12:]
 
             def _emit_stage1(lead_txt: str) -> None:
                 if sess and sess.generation_id == gen_before:
@@ -1487,15 +1559,19 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     env_id,
                     _emit_stage1,
                     turn_seq is not None,
+                    expected_gen=gen_before,
                 )
                 turn_ms = (time.perf_counter() - t_turn) * 1000.0
                 if out.get("duplicate_ignored") or out.get("noise_ignored_in_wait"):
                     return
-                if sess.generation_id != gen_before and not preempted_emergency:
+                if out.get("cancelled_obsolete") or (
+                    sess.generation_id != gen_before and not preempted_emergency
+                ):
                     was_cancelled = True
                     return  # Stale ordinary turn cancelled by interrupt or emergency preemption
-                turn_latencies_ms.append(turn_ms)
-                sess.packet.mean_ttft_ms = sum(turn_latencies_ms) / len(turn_latencies_ms)
+                with sess.lock:
+                    turn_latencies_ms.append(turn_ms)
+                    sess.packet.mean_ttft_ms = sum(turn_latencies_ms) / len(turn_latencies_ms)
                 states_visited.append(str(out.get("conversation_state") or ""))
                 interruptible = not bool(out.get("non_interruptible"))
                 spoken_rem = str(out.get("spoken_text") or "")
@@ -1543,7 +1619,8 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     else:
                         p_status = "completed"
                     if ram_turn_entry is not None:
-                        ram_turn_entry["mira"] = delivered_reply
+                        with sess.lock:
+                            ram_turn_entry["mira"] = delivered_reply
                     telem = out.get("telemetry") or {}
                     store.update_turn_delivery(
                         sess.packet.call_sid,
@@ -1693,12 +1770,15 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             await _cancel_fragment_timer()
             await _cancel_active_speech()
             if sess:
-                dur_s = round(max(1.0, time.time() - call_started_at), 1)
-                est_twilio = round((dur_s / 60.0) * 0.08, 4)
-                sess.packet.total_estimated_cost_usd = round(
-                    sess.packet.total_estimated_cost_usd + est_twilio, 4
-                )
-                store.save_packet(sess.packet)
+                with sess.lock:
+                    dur_s = round(max(1.0, time.time() - call_started_at), 1)
+                    est_twilio = round((dur_s / 60.0) * 0.08, 4)
+                    sess.packet.total_estimated_cost_usd = round(
+                        sess.packet.total_estimated_cost_usd + est_twilio, 4
+                    )
+                    sess.packet.last_committed_gen = sess.generation_id
+                    final_pkt = copy.deepcopy(sess.packet)
+                store.save_packet(final_pkt)
                 # Append sanitized metrics line (skip during unit tests so live metrics stay clean)
                 if os.getenv("MIRA_VOICE_TEST_MODE", "").lower() != "true":
                     try:
