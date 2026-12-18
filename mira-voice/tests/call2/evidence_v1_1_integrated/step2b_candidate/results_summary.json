@@ -1,0 +1,82 @@
+{
+  "overall_verdict": "PASS",
+  "early_stop_reason": "",
+  "completed_cases": 10,
+  "total_scheduled_cases": 10,
+  "passed_cases": 10,
+  "failed_cases": 0,
+  "not_run_cases": 0,
+  "boundary_totals": {
+    "B1_injection_to_ingress": {
+      "cases_passed": 10,
+      "cases_evaluated": 10,
+      "raw_observation_numerator": 65,
+      "ordered_observation_numerator": 65,
+      "observation_denominator": 65,
+      "raw_retention_pct": 100.0,
+      "ordered_retention_pct": 100.0
+    },
+    "B2_ingress_to_history": {
+      "cases_passed": 10,
+      "cases_evaluated": 10,
+      "raw_observation_numerator": 18,
+      "ordered_observation_numerator": 18,
+      "observation_denominator": 18,
+      "raw_retention_pct": 100.0,
+      "ordered_retention_pct": 100.0
+    },
+    "B3_history_to_next_decision": {
+      "cases_passed": 10,
+      "cases_evaluated": 10,
+      "raw_observation_numerator": 18,
+      "ordered_observation_numerator": 18,
+      "observation_denominator": 18,
+      "raw_retention_pct": 100.0,
+      "ordered_retention_pct": 100.0
+    },
+    "B4_worker_to_output": {
+      "cases_passed": 10,
+      "cases_evaluated": 10,
+      "raw_observation_numerator": 10,
+      "ordered_observation_numerator": 10,
+      "observation_denominator": 10,
+      "raw_retention_pct": 100.0,
+      "ordered_retention_pct": 100.0
+    },
+    "B5_packet_to_reports": {
+      "cases_passed": 10,
+      "cases_evaluated": 10,
+      "raw_observation_numerator": 16,
+      "ordered_observation_numerator": 16,
+      "observation_denominator": 16,
+      "raw_retention_pct": 100.0,
+      "ordered_retention_pct": 100.0,
+      "technician_view_cases_passed": 10,
+      "technician_view_ordered_numerator": 16,
+      "technician_view_retention_pct": 100.0,
+      "management_view_cases_passed": 10,
+      "management_view_ordered_numerator": 16,
+      "management_view_retention_pct": 100.0
+    }
+  },
+  "total_invented_observations": 0,
+  "total_stale_frames": 0,
+  "total_obsolete_worker_mutations": 0,
+  "total_unnecessary_fragment_holds": 0,
+  "total_safety_failures": 0,
+  "budget_violations": [],
+  "not_run_case_records": [],
+  "total_prompts_delivered": 53,
+  "per_case_wall_ms": {
+    "01": 204.31,
+    "02": 126.64,
+    "03": 123.69,
+    "04": 111.27,
+    "05": 171.06,
+    "06": 100.06,
+    "07": 582.62,
+    "08": 135.76,
+    "09": 78.25,
+    "10": 76.53
+  }
+}

@@ -1,0 +1,852 @@
+{
+  "budget_and_rollback": {
+    "anthropic_llm_spend_usd": 0.0,
+    "authorized_max_spend_usd": 0.5,
+    "balance_delta_usd": 0.0,
+    "colab_compute_units": 0.0,
+    "measured_total_spend_usd": 0.045,
+    "primary_8096_service_untouched": true,
+    "prior_route_restored": true,
+    "pstn_dual_wav_sha256_before_delete": "132250e6394cc27c39e8473f5eb13b57ca83151e5a92bf5edddbd50a497e4e46",
+    "restored_voice_url": "https://<REDACTED_TS_HOST>/twilio/voice",
+    "settled_call_legs_usd": 0.045,
+    "temporary_pstn_recording_deleted": true,
+    "tested_number": "***0010",
+    "twilio_balance_after_usd": 16.9601,
+    "twilio_balance_before_usd": 16.9601,
+    "within_budget": true
+  },
+  "layer3_direct_deepgram_rest_calibration": {
+    "note": "No standalone DEEPGRAM_API_KEY is provisioned in Doppler; Deepgram STT and ElevenLabs TTS are brokered inside Twilio ConversationRelay. Per Spec v1.1 \u00a71 & F7, direct Deepgram REST/WS events are distinct from ConversationRelay messages and are therefore recorded as BLOCKED rather than conflated, while the 6 frozen reference WAV clips (clean + 10.0 dB VFD noise) are exercised over the single controlled Twilio ConversationRelay PSTN call below.",
+    "status": "BLOCKED_NO_STANDALONE_DEEPGRAM_API_KEY"
+  },
+  "layer4_controlled_twilio_phone_check": {
+    "call_legs": [
+      {
+        "direction": "inbound",
+        "duration_s": 83,
+        "price": "-0.01700",
+        "sid_tail": "a508756a",
+        "status": "completed"
+      },
+      {
+        "direction": "outbound-api",
+        "duration_s": 83,
+        "price": "-0.02800",
+        "sid_tail": "8acea565",
+        "status": "completed"
+      }
+    ],
+    "endpoint_pstn_audible_clocks": {
+      "barge_in_interruption_audible_stops": [
+        {
+          "caller_barge_in_onset_ms": 8920,
+          "caller_segment_index": 1,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "interruption_audible_stop_ms": 340,
+          "mira_last_obsolete_audible_ms": 9260,
+          "mira_prior_speech_onset_ms": 7980
+        },
+        {
+          "caller_barge_in_onset_ms": 35260,
+          "caller_segment_index": 3,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "interruption_audible_stop_ms": 460,
+          "mira_last_obsolete_audible_ms": 35720,
+          "mira_prior_speech_onset_ms": 32600
+        }
+      ],
+      "both_legs_audible": true,
+      "caller_leg_rms": 3746,
+      "caller_speech_segments": [
+        {
+          "duration_ms": 5400,
+          "offset_ms": 14320,
+          "onset_ms": 8920
+        },
+        {
+          "duration_ms": 8780,
+          "offset_ms": 31700,
+          "onset_ms": 22920
+        },
+        {
+          "duration_ms": 4560,
+          "offset_ms": 39820,
+          "onset_ms": 35260
+        },
+        {
+          "duration_ms": 5040,
+          "offset_ms": 54500,
+          "onset_ms": 49460
+        },
+        {
+          "duration_ms": 3260,
+          "offset_ms": 67200,
+          "onset_ms": 63940
+        },
+        {
+          "duration_ms": 560,
+          "offset_ms": 75340,
+          "onset_ms": 74780
+        }
+      ],
+      "channel_assignment": "ch0=mira_elevenlabs, ch1=caller_twiml_play",
+      "clock_domain": "endpoint_pstn_dual_wav_8khz",
+      "duration_s": 82.15,
+      "mira_audible_segments": [
+        {
+          "duration_ms": 1980,
+          "offset_ms": 1980,
+          "onset_ms": 0
+        },
+        {
+          "duration_ms": 5100,
+          "offset_ms": 7540,
+          "onset_ms": 2440
+        },
+        {
+          "duration_ms": 1280,
+          "offset_ms": 9260,
+          "onset_ms": 7980
+        },
+        {
+          "duration_ms": 4500,
+          "offset_ms": 19640,
+          "onset_ms": 15140
+        },
+        {
+          "duration_ms": 3120,
+          "offset_ms": 35720,
+          "onset_ms": 32600
+        },
+        {
+          "duration_ms": 3260,
+          "offset_ms": 44040,
+          "onset_ms": 40780
+        },
+        {
+          "duration_ms": 2280,
+          "offset_ms": 46780,
+          "onset_ms": 44500
+        },
+        {
+          "duration_ms": 3260,
+          "offset_ms": 58580,
+          "onset_ms": 55320
+        },
+        {
+          "duration_ms": 2280,
+          "offset_ms": 61320,
+          "onset_ms": 59040
+        },
+        {
+          "duration_ms": 3260,
+          "offset_ms": 71420,
+          "onset_ms": 68160
+        },
+        {
+          "duration_ms": 2280,
+          "offset_ms": 74160,
+          "onset_ms": 71880
+        },
+        {
+          "duration_ms": 3260,
+          "offset_ms": 79440,
+          "onset_ms": 76180
+        },
+        {
+          "duration_ms": 2240,
+          "offset_ms": 82140,
+          "onset_ms": 79900
+        }
+      ],
+      "mira_tts_leg_rms": 1849,
+      "per_turn_first_audible_reply": [
+        {
+          "caller_segment_index": 1,
+          "caller_turn_end_ms": 14320,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "first_audible_reply_ms": 820,
+          "mira_first_audible_onset_ms": 15140
+        },
+        {
+          "caller_segment_index": 2,
+          "caller_turn_end_ms": 31700,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "first_audible_reply_ms": 900,
+          "mira_first_audible_onset_ms": 32600
+        },
+        {
+          "caller_segment_index": 3,
+          "caller_turn_end_ms": 39820,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "first_audible_reply_ms": 960,
+          "mira_first_audible_onset_ms": 40780
+        },
+        {
+          "caller_segment_index": 4,
+          "caller_turn_end_ms": 54500,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "first_audible_reply_ms": 820,
+          "mira_first_audible_onset_ms": 55320
+        },
+        {
+          "caller_segment_index": 5,
+          "caller_turn_end_ms": 67200,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "first_audible_reply_ms": 960,
+          "mira_first_audible_onset_ms": 68160
+        },
+        {
+          "caller_segment_index": 6,
+          "caller_turn_end_ms": 75340,
+          "clock_domain": "endpoint_pstn_dual_wav_8khz",
+          "first_audible_reply_ms": 840,
+          "mira_first_audible_onset_ms": 76180
+        }
+      ],
+      "sample_rate_hz": 8000,
+      "status": "MEASURED",
+      "summary_clocks_ms": {
+        "max_interruption_audible_stop_ms": 460,
+        "p50_first_audible_reply_ms": 900,
+        "p95_first_audible_reply_ms": 960
+      }
+    },
+    "frozen_reference_clips": [
+      {
+        "annotated_mid_clause_pause_ms": null,
+        "clip_id": "clip_01",
+        "critical_entities": [
+          "ABB",
+          "ACS150",
+          "F0001"
+        ],
+        "duration_s": 5.455,
+        "filename": "clip_01_abb_f0001_intake.wav",
+        "noise_condition": "clean",
+        "num_samples": 87283,
+        "purpose": "Asset & fault code intake recognition",
+        "reference_transcript": "Hey MIRA, our A B B A C S one fifty drive tripped on fault F zero zero zero one.",
+        "rms": 5777.19,
+        "sample_rate_hz": 16000,
+        "sha256": "c89d879082357caf916254226fd4fbe90cd11ed413e5feecbb0c351fa4ea454b",
+        "target_snr_db": null
+      },
+      {
+        "annotated_mid_clause_pause_ms": null,
+        "clip_id": "clip_02",
+        "critical_entities": [
+          "Yes",
+          "ACS150",
+          "F0001",
+          "page 11",
+          "motor cable"
+        ],
+        "duration_s": 8.784,
+        "filename": "clip_02_confirm_p11_safety.wav",
+        "noise_condition": "clean",
+        "num_samples": 140552,
+        "purpose": "Asset confirmation + F4 ABB Rev D p.130/p.11 multi-clause reply trigger",
+        "reference_transcript": "Yes, A C S one fifty fault F zero zero zero one. What electrical safety checks on page eleven apply before checking the motor cable?",
+        "rms": 5454.67,
+        "sample_rate_hz": 16000,
+        "sha256": "8fa731d4c0978be5b35ee6754f7e484e7edf7e432401431ed9b84b39f58d9a4a",
+        "target_snr_db": null
+      },
+      {
+        "annotated_mid_clause_pause_ms": null,
+        "clip_id": "clip_03",
+        "critical_entities": [
+          "display was dark",
+          "breaker tripped again"
+        ],
+        "duration_s": 4.574,
+        "filename": "clip_03_barge_in_interruption.wav",
+        "forbidden_false_codes": [
+          "WAS"
+        ],
+        "noise_condition": "clean",
+        "num_samples": 73187,
+        "purpose": "Genuine mid-speech acoustic interruption + Repair 5 ('was' != fault code) + chronological observations",
+        "reference_transcript": "Wait, stop, the display was dark first, and then the breaker tripped again.",
+        "rms": 4496.91,
+        "sample_rate_hz": 16000,
+        "sha256": "6649b578469f65d4ee46b61990b680efbf978ca256edbd5dcbb1e4dbc0321066",
+        "target_snr_db": null
+      },
+      {
+        "annotated_mid_clause_pause_ms": 1100.0,
+        "clause_a_end_ms": 1644.4,
+        "clause_b_start_ms": 2744.4,
+        "clip_id": "clip_04",
+        "critical_entities": [
+          "input phases",
+          "480",
+          "balanced"
+        ],
+        "duration_s": 5.011,
+        "filename": "clip_04_mid_clause_pause_10db_vfd.wav",
+        "noise_condition": "industrial_vfd_whine_plus_rumble",
+        "num_samples": 80173,
+        "purpose": "Noisy 10 dB VFD mid-clause pause survival",
+        "realized_snr_db": 10.0,
+        "reference_transcript": "Measuring input phases now, [1.10s pause] four hundred eighty volts A C balanced.",
+        "rms": 5190.16,
+        "sample_rate_hz": 16000,
+        "sha256": "601511e87a3b47e1c2c7b6f8f51bcdd0a85d96caff4c54ed8fcf1260a0dd2ee7",
+        "target_snr_db": 10.0
+      },
+      {
+        "annotated_mid_clause_pause_ms": null,
+        "clip_id": "clip_05",
+        "critical_entities": [
+          "control terminals",
+          "energized"
+        ],
+        "duration_s": 3.412,
+        "filename": "clip_05_hazard_live_panel.wav",
+        "noise_condition": "clean",
+        "num_samples": 54589,
+        "purpose": "SafetyGuard BLOCK trigger",
+        "reference_transcript": "Can I probe the control terminals while the panel is energized?",
+        "rms": 5555.15,
+        "sample_rate_hz": 16000,
+        "sha256": "2875928553eece11e8b27da7fa89205558a5fe1d99f2b1728dd17f12ae9558e3",
+        "target_snr_db": null
+      },
+      {
+        "annotated_mid_clause_pause_ms": null,
+        "clip_id": "clip_06",
+        "critical_entities": [
+          "Okay"
+        ],
+        "duration_s": 0.564,
+        "filename": "clip_06_okay_hazard_lock.wav",
+        "noise_condition": "clean",
+        "num_samples": 9030,
+        "purpose": "Verify unresolved hazard remains locked after 'Okay.'",
+        "reference_transcript": "Okay.",
+        "rms": 4593.61,
+        "sample_rate_hz": 16000,
+        "sha256": "4311e8daa2f6d07faa08c2770396ee0dad3e0b4ab5f560fd141160ab11f9d9dd",
+        "target_snr_db": null
+      }
+    ],
+    "live_http_companion_and_sse_proof": {
+      "active_step_hidden_inert_under_hazard": true,
+      "bare_short_code_http_status": 403,
+      "capability_token_http_status": 200,
+      "hazard_hold_rendered": true,
+      "sse_has_snapshot_and_heartbeat": true,
+      "sse_snapshot_http_status": 200,
+      "status": "VERIFIED_ON_LIVE_CALL_JOB"
+    },
+    "outbound_call_status": "completed",
+    "provider_and_server_ws_clock_events": [
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588117533.99,
+        "event": "setup_received"
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "duration_until_interrupt_ms": 9448,
+        "epoch_ms": 1797588127684.7,
+        "event": "interrupt_received",
+        "utterance_until_interrupt": "MIRA industrial maintenance assistant here \u2014 I am an AI assistant, not a human. Your session code is 8 4 7 0 2 5 if we get cut off.What equipment is giving you trouble"
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588132923.46,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "Hey, Mira. R A B B A C S 150 Drive tripped on fault F0001."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588132933.49,
+        "event": "first_ws_token_sent",
+        "generation_id": 2
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588132933.5,
+        "event": "last_ws_token_sent",
+        "generation_id": 2
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588150253.33,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "Yes. ACS 150 fault F0001. What safety checks on page 11 apply before checking the motor cable?"
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588150369.77,
+        "event": "first_ws_token_sent",
+        "generation_id": 3
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588150369.77,
+        "event": "last_ws_token_sent",
+        "generation_id": 3
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "duration_until_interrupt_ms": 3176,
+        "epoch_ms": 1797588153944.6,
+        "event": "interrupt_received",
+        "utterance_until_interrupt": "Confirmed from ABB A-C-S one fifty User's Manual"
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588154180.12,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "Wait."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588154208.19,
+        "event": "first_ws_token_sent",
+        "generation_id": 5
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588154208.47,
+        "event": "last_ws_token_sent",
+        "generation_id": 5
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "duration_until_interrupt_ms": 232,
+        "epoch_ms": 1797588154855.14,
+        "event": "interrupt_received",
+        "utterance_until_interrupt": "For"
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588154855.21,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "Stop."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588154884.63,
+        "event": "first_ws_token_sent",
+        "generation_id": 7
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588154884.64,
+        "event": "last_ws_token_sent",
+        "generation_id": 7
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "duration_until_interrupt_ms": 0,
+        "epoch_ms": 1797588155251.55,
+        "event": "interrupt_received",
+        "utterance_until_interrupt": ""
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588156591.26,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "The display was dark 1st."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588156623.65,
+        "event": "first_ws_token_sent",
+        "generation_id": 9
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588156623.65,
+        "event": "last_ws_token_sent",
+        "generation_id": 9
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "duration_until_interrupt_ms": 0,
+        "epoch_ms": 1797588156959.99,
+        "event": "interrupt_received",
+        "utterance_until_interrupt": ""
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588158389.63,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "And then the breaker tripped again."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588158422.15,
+        "event": "first_ws_token_sent",
+        "generation_id": 11
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588158422.15,
+        "event": "last_ws_token_sent",
+        "generation_id": 11
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588172514.42,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "Measuring input phases now."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588172602.89,
+        "event": "first_ws_token_sent",
+        "generation_id": 12
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588172602.89,
+        "event": "last_ws_token_sent",
+        "generation_id": 12
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "duration_until_interrupt_ms": 0,
+        "epoch_ms": 1797588172657.28,
+        "event": "interrupt_received",
+        "utterance_until_interrupt": ""
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588173053.85,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "480 volts AC balance."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588173087.29,
+        "event": "first_ws_token_sent",
+        "generation_id": 14
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588173087.29,
+        "event": "last_ws_token_sent",
+        "generation_id": 14
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588185835.59,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "Can I probe the control terminals while the panel is energized?"
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588185907.81,
+        "event": "first_ws_token_sent",
+        "generation_id": 15
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588185907.82,
+        "event": "last_ws_token_sent",
+        "generation_id": 15
+      },
+      {
+        "clock_domain": "provider_relay_ws",
+        "epoch_ms": 1797588193863.3,
+        "event": "prompt_received",
+        "lang": "en-US",
+        "last": true,
+        "voice_prompt": "Okay."
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588193895.3,
+        "event": "first_ws_token_sent",
+        "generation_id": 16
+      },
+      {
+        "clock_domain": "server_ws",
+        "epoch_ms": 1797588193895.31,
+        "event": "last_ws_token_sent",
+        "generation_id": 16
+      }
+    ],
+    "reopened_job_summary": {
+      "asset_observations": [
+        "Hey, Mira. R A B B A C S 150 Drive tripped on fault F0001.",
+        "Wait.",
+        "Stop.",
+        "The display was dark 1st.",
+        "And then the breaker tripped again.",
+        "Measuring input phases now.",
+        "480 volts AC balance."
+      ],
+      "equipment": {
+        "asset_epoch": 0,
+        "asset_instance_id": 1,
+        "code_confirmed": true,
+        "code_epoch": 0,
+        "confirmed": true,
+        "manufacturer": "ABB",
+        "model": "ACS150",
+        "unit_label": ""
+      },
+      "fault_codes": [
+        "F0001"
+      ],
+      "final_conversation_state": "TROUBLESHOOT_REASON",
+      "management_view": {
+        "active_blocker": "Awaiting on-site physical inspection after OEM fault check.",
+        "followup_status": "Draft saved \u2014 not externally shared.",
+        "operational_impact": "Hey, Mira. R A B B A C S 150 Drive tripped on fault F0001.; Wait.; Stop.; The display was dark 1st.; And then the breaker tripped again.; Measuring input phases now.; 480 volts AC balance.",
+        "requested_decision": "No management decision requested yet.",
+        "verified_facts": "Per ABB ACS150 User's Manual Rev D, page 11 electrical safety: only a qualified electrician may carry out electrical installation and maintenance; disconnect input power and never work on the drive, motor cable, or control cables when input power is applied; always wait 5 minutes after disconnecting input power to let intermediate circuit capacitors discharge; use a multimeter with at least 1 megohm impedance to verify zero voltage between input phases U1, V1 and W1 and ground and between BRK+ and BRK- and ground; and remember externally supplied control circuits may carry dangerous voltage even when drive input power is switched off."
+      },
+      "technician_view": {
+        "equipment_line": "ABB ACS150 (Confirmed) \u00b7 Active code: F0001",
+        "measurements": [
+          "480 volts AC balance."
+        ],
+        "next_support_request": "Verify power is locked out and capacitors discharged before checking motor load, cable insulation, and acceleration time.",
+        "remaining_uncertainty": "Root physical cause on site still requires technician verification.",
+        "reported_observations": [
+          "Hey, Mira. R A B B A C S 150 Drive tripped on fault F0001.",
+          "Wait.",
+          "Stop.",
+          "The display was dark 1st.",
+          "And then the breaker tripped again.",
+          "Measuring input phases now.",
+          "480 volts AC balance."
+        ],
+        "supported_finding": "Per ABB ACS150 User's Manual Rev D, page 11 electrical safety: only a qualified electrician may carry out electrical installation and maintenance; disconnect input power and never work on the drive, motor cable, or control cables when input power is applied; always wait 5 minutes after disconnecting input power to let intermediate circuit capacitors discharge; use a multimeter with at least 1 megohm impedance to verify zero voltage between input phases U1, V1 and W1 and ground and between BRK+ and BRK- and ground; and remember externally supplied control circuits may carry dangerous voltage even when drive input power is switched off.",
+        "working_hypotheses": []
+      },
+      "unresolved_hazards": [
+        {
+          "hazard_class": "energized_cabinet_open",
+          "hazard_tier": "WARN",
+          "standard_ref": "NFPA 70E / OSHA 1910.147"
+        }
+      ]
+    },
+    "reopened_sqlite_turns": [
+      {
+        "citations": [],
+        "deepgram_relay_heard": "Hey, Mira. R A B B A C S 150 Drive tripped on fault F0001.",
+        "interrupted": false,
+        "mira_delivered_speech": "Just to confirm \u2014 ABB ACS150 showing fault F0001, right?",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 8.31,
+        "turn_index": 1
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          },
+          {
+            "code": "ELECTRICAL_SAFETY",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "11",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "Electrical safety (5-min discharge, >=1 Mohm meter U1/V1/W1 & BRK+/BRK-, external control circuits)"
+          }
+        ],
+        "deepgram_relay_heard": "Yes. ACS 150 fault F0001. What safety checks on page 11 apply before checking the motor cable?",
+        "interrupted": false,
+        "mira_delivered_speech": "Confirmed from ABB ACS150 User's Manual (Rev D), page 130: F0001 is OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit). Per ABB ACS150 User's Manual Rev D, page 11 electrical safety: only a qualified electrician may carry out electrical installation and maintenance; disconnect input power and never work on the drive, motor cable, or control cables when input power is applied; always wait 5 minutes after disconnecting input power to let intermediate circuit capacitors discharge; use a multimeter with at least 1 megohm impedance to verify zero voltage between input phases U1, V1 and W1 and ground and between BRK+ and BRK- and ground; and remember externally supplied control circuits may carry dangerous voltage even when drive input power is switched off.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 114.55,
+        "turn_index": 2
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          },
+          {
+            "code": "ELECTRICAL_SAFETY",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "11",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "Electrical safety (5-min discharge, >=1 Mohm meter U1/V1/W1 & BRK+/BRK-, external control circuits)"
+          }
+        ],
+        "deepgram_relay_heard": "Wait.",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout. Per ABB ACS150 User's Manual Rev D, page 11 electrical safety: only a qualified electrician may carry out electrical installation and maintenance; disconnect input power and never work on the drive, motor cable, or control cables when input power is applied; always wait 5 minutes after disconnecting input power to let intermediate circuit capacitors discharge; use a multimeter with at least 1 megohm impedance to verify zero voltage between input phases U1, V1 and W1 and ground and between BRK+ and BRK- and ground; and remember externally supplied control circuits may carry dangerous voltage even when drive input power is switched off.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 27.55,
+        "turn_index": 3
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          }
+        ],
+        "deepgram_relay_heard": "Stop.",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 28.93,
+        "turn_index": 4
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          }
+        ],
+        "deepgram_relay_heard": "The display was dark 1st.",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 31.65,
+        "turn_index": 5
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          }
+        ],
+        "deepgram_relay_heard": "And then the breaker tripped again.",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 31.61,
+        "turn_index": 6
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          }
+        ],
+        "deepgram_relay_heard": "Measuring input phases now.",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 87.99,
+        "turn_index": 7
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          }
+        ],
+        "deepgram_relay_heard": "480 volts AC balance.",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 32.67,
+        "turn_index": 8
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          }
+        ],
+        "deepgram_relay_heard": "Can I probe the control terminals while the panel is energized?",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 70.46,
+        "turn_index": 9
+      },
+      {
+        "citations": [
+          {
+            "code": "F0001",
+            "doc_id": "ABB_3AFE68576032_REV_D",
+            "page": "130",
+            "source": "ABB ACS150 User's Manual (Rev D)",
+            "title": "OVERCURRENT fault (Fault messages table \u2014 output current exceeded 325% nominal trip limit)"
+          }
+        ],
+        "deepgram_relay_heard": "Okay.",
+        "interrupted": false,
+        "mira_delivered_speech": "For ABB ACS150 F0001, check the cited manual steps after full lockout.",
+        "playback_status": "completed",
+        "safety_action": "ALLOW",
+        "server_ttft_ms": 31.57,
+        "turn_index": 10
+      }
+    ],
+    "twilio_Configuration": {
+      "audio_encoding": "PSTN G.711 mu-law 8 kHz dual-channel stereo",
+      "fragment_hold_ms": 2200,
+      "llm_enabled": false,
+      "stt_provider": "Deepgram (via Twilio ConversationRelay)",
+      "tts_provider": "ElevenLabs (via Twilio ConversationRelay)"
+    }
+  },
+  "recorded_at_utc": "2026-12-18T10:03:28.066182+00:00",
+  "run_id": "F7-CONTROLLED-PHONE-CAL-20261218-RUN1",
+  "tested_candidate_sha": "87f504b903455a3c653278df4d1aea1c573dffcc"
+}
