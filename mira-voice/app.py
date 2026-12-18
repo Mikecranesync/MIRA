@@ -444,6 +444,21 @@ def create_app(
         )
         return len(tokens) < 2 and not wake_phrase
 
+    def _check_and_mark_envelope(target_sess: LiveCallState, envelope_id: str | None) -> bool:
+        """Atomically check if transport envelope_id was already seen within 300s; mark if new."""
+        if not envelope_id:
+            return False
+        with target_sess.lock:
+            now_ts = time.time()
+            cutoff = now_ts - 300.0
+            target_sess.seen_envelopes = {
+                k: v for k, v in target_sess.seen_envelopes.items() if v >= cutoff
+            }
+            if envelope_id in target_sess.seen_envelopes:
+                return True
+            target_sess.seen_envelopes[envelope_id] = now_ts
+            return False
+
     def _process_fsm_turn(
         live_sess: LiveCallState,
         utterance: str = "",
@@ -455,6 +470,7 @@ def create_app(
         on_stage1: Any | None = None,
         ingress_persisted: bool = False,
         expected_gen: int | None = None,
+        envelope_already_checked: bool = False,
     ) -> dict[str, Any]:
         """Unified v3.0 Conversation FSM operating on an isolated snapshot and committing under generation/hazard fences."""
         now_ms = time.time() * 1000.0
@@ -462,7 +478,7 @@ def create_app(
             if expected_gen is not None and live_sess.generation_id != expected_gen:
                 return {"cancelled_obsolete": True}
             # Transport-envelope deduplication (never deduplicate by bare transcript text!)
-            if envelope_id:
+            if envelope_id and not envelope_already_checked:
                 cutoff = time.time() - 300.0
                 live_sess.seen_envelopes = {
                     k: v for k, v in live_sess.seen_envelopes.items() if v >= cutoff
@@ -1463,6 +1479,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             env_id: str = "",
             preempted_emergency: bool = False,
             source_event_ids: list[str] | None = None,
+            envelope_already_checked: bool = False,
         ) -> None:
             nonlocal sess
             if sess is None:
@@ -1487,7 +1504,9 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             ram_turn_entry: dict[str, Any] | None = None
             with sess.lock:
                 gen_before = sess.generation_id
-                is_dup_precheck = bool(env_id and env_id in sess.seen_envelopes)
+                is_dup_precheck = bool(
+                    (not envelope_already_checked) and env_id and env_id in sess.seen_envelopes
+                )
                 is_noise_precheck = (not dtmf) and _is_wait_noise_only(sess, utterance)
                 if not is_dup_precheck and not is_noise_precheck and (utterance or dtmf):
                     turn_seq = sess.accepted_turn_seq + 1
@@ -1560,6 +1579,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     _emit_stage1,
                     turn_seq is not None,
                     expected_gen=gen_before,
+                    envelope_already_checked=envelope_already_checked,
                 )
                 turn_ms = (time.perf_counter() - t_turn) * 1000.0
                 if out.get("duplicate_ignored") or out.get("noise_ignored_in_wait"):
@@ -1669,7 +1689,13 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             pending_fragments.clear()
             pending_env_id = ""
             await _cancel_active_speech()
-            active_task = asyncio.create_task(_handle_turn(utterance=merged, env_id=ev_id))
+            active_task = asyncio.create_task(
+                _handle_turn(
+                    utterance=merged,
+                    env_id=ev_id,
+                    envelope_already_checked=True,
+                )
+            )
 
         try:
             while True:
@@ -1721,17 +1747,31 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     utterance = str(event.get("voicePrompt") or "").strip()
                     if not utterance or _is_system_recording_notice(utterance):
                         continue
+                    if sess is None:
+                        call_sid = (claims or {}).get("call_sid") or f"anon-{int(time.time())}"
+                        sess = _get_or_create_session(call_sid, ai_disclosed=True)
+                    # Deduplicate transport envelope BEFORE cancelling active speech or fragment timers!
+                    if _check_and_mark_envelope(sess, env_id):
+                        continue
+                    ingress_hazards = list(sess.packet.unresolved_hazards)
+                    raw_safety = assess_turn_safety(utterance, ingress_hazards)
                     merged_candidate = " ".join([*pending_fragments, utterance]).strip()
-                    ingress_hazards = sess.packet.unresolved_hazards if sess else []
-                    ingress_safety = assess_turn_safety(merged_candidate, list(ingress_hazards))
-                    is_emergency = ingress_safety.action == "BLOCK"
+                    is_emergency = raw_safety.action == "BLOCK" or (
+                        assess_turn_safety(merged_candidate, ingress_hazards).action == "BLOCK"
+                    )
                     await _cancel_fragment_timer()
                     if is_emergency:
                         pending_fragments.clear()
                         pending_env_id = ""
                         await _cancel_active_speech()
+                        em_utterance = (
+                            utterance if raw_safety.action == "BLOCK" else merged_candidate
+                        )
                         await _handle_turn(
-                            utterance=merged_candidate, env_id=env_id, preempted_emergency=True
+                            utterance=em_utterance,
+                            env_id=env_id,
+                            preempted_emergency=True,
+                            envelope_already_checked=True,
                         )
                     elif fragment_hold_ms > 0 and _is_incomplete_fragment(merged_candidate):
                         # Hold briefly so natural meter-reading pauses ('Yeah. I'm getting' -> 'looks like' -> '120V') merge cleanly
@@ -1746,7 +1786,11 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                         pending_env_id = ""
                         await _cancel_active_speech()
                         active_task = asyncio.create_task(
-                            _handle_turn(utterance=merged_candidate, env_id=env_id)
+                            _handle_turn(
+                                utterance=merged_candidate,
+                                env_id=env_id,
+                                envelope_already_checked=True,
+                            )
                         )
 
                 elif ev_type == "interrupt":
@@ -1755,11 +1799,18 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                 elif ev_type == "dtmf":
                     digit = str(event.get("digit") or "").strip()
                     if digit:
+                        if sess is None:
+                            call_sid = (claims or {}).get("call_sid") or f"anon-{int(time.time())}"
+                            sess = _get_or_create_session(call_sid, ai_disclosed=True)
+                        if _check_and_mark_envelope(sess, env_id):
+                            continue
                         await _cancel_fragment_timer()
                         pending_fragments.clear()
                         pending_env_id = ""
                         await _cancel_active_speech()
-                        active_task = asyncio.create_task(_handle_turn(dtmf=digit, env_id=env_id))
+                        active_task = asyncio.create_task(
+                            _handle_turn(dtmf=digit, env_id=env_id, envelope_already_checked=True)
+                        )
 
                 elif ev_type == "error":
                     logger.warning("ConversationRelay error event: %s", event.get("description"))

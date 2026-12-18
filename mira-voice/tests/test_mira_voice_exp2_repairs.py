@@ -387,3 +387,132 @@ def test_repair2_cancelled_and_preempted_workers_never_mutate_ram_packet_or_sqli
     )
     assert pkt_final["conversation_state"] == "HAZARD_TERMINAL"
     assert any("480 volts" in m for m in pkt_final["measurements"])
+
+
+def test_repair3_duplicate_envelope_deduplicated_at_ingress_without_cancelling_inflight_turn(
+    tmp_path, monkeypatch
+):
+    """Repair 3: Second identical event_id while first is in flight must NOT cancel first turn or double-persist."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    monkeypatch.setenv("MIRA_VOICE_FRAGMENT_HOLD_MS", "0")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-local-key")
+
+    _, _, _, _, app_mod = _load_fresh_voice_modules()
+    db_path = tmp_path / "repair3.db"
+
+    async def _scenario() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        app = app_mod.create_app(session_db_path=db_path, enable_llm=True)
+        app.state.engine._http_client.close()
+
+        in_provider = asyncio.Event()
+        release_provider = threading.Event()
+        hold_dup = False
+        loop = asyncio.get_running_loop()
+
+        def _stub(req: httpx.Request) -> httpx.Response:
+            nonlocal hold_dup
+            if hold_dup:
+                hold_dup = False
+                loop.call_soon_threadsafe(in_provider.set)
+                release_provider.wait(timeout=5.0)
+            payload = {"safety_verdict": "ALLOW", "sentences": ["Breaker trip logged cleanly."]}
+            return httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+            )
+
+        app.state.engine._http_client = httpx.Client(transport=httpx.MockTransport(_stub))
+
+        in_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        out_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        accepted = asyncio.Event()
+
+        async def _recv() -> dict[str, Any]:
+            return await in_q.get()
+
+        async def _send(msg: dict[str, Any]) -> None:
+            if msg.get("type") == "websocket.accept":
+                accepted.set()
+            elif msg.get("type") == "websocket.send" and msg.get("text"):
+                await out_q.put(json.loads(msg["text"]))
+
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "scheme": "ws",
+            "path": "/ws/voice",
+            "raw_path": b"/ws/voice",
+            "query_string": b"",
+            "headers": [(b"host", b"testserver")],
+            "client": ("127.0.0.1", 50000),
+            "server": ("testserver", 80),
+            "subprotocols": [],
+        }
+        await in_q.put({"type": "websocket.connect"})
+        task = asyncio.create_task(app(scope, _recv, _send))
+        await asyncio.wait_for(accepted.wait(), timeout=3.0)
+
+        async def _send_ws(obj: dict[str, Any]) -> None:
+            await in_q.put({"type": "websocket.receive", "text": json.dumps(obj)})
+
+        async def _drain_turn() -> list[dict[str, Any]]:
+            frames: list[dict[str, Any]] = []
+            while True:
+                fr = await asyncio.wait_for(out_q.get(), timeout=3.0)
+                frames.append(fr)
+                if fr.get("last") is True:
+                    return frames
+
+        await _send_ws(
+            {"type": "setup", "callSid": "CA-REP3", "from": "+15550003333", "event_id": "s0"}
+        )
+        await _send_ws(
+            {
+                "type": "prompt",
+                "event_id": "s1",
+                "voicePrompt": "The conveyor stopped. The drive is a PowerFlex 525.",
+            }
+        )
+        await _drain_turn()
+        await _send_ws({"type": "prompt", "event_id": "s2", "voicePrompt": "Yes."})
+        await _drain_turn()
+
+        # Deliver duplicate envelope ID while first delivery is in flight
+        hold_dup = True
+        await _send_ws(
+            {"type": "prompt", "event_id": "dup-01", "voicePrompt": "The breaker tripped."}
+        )
+        await asyncio.wait_for(in_provider.wait(), timeout=3.0)
+        await _send_ws(
+            {"type": "prompt", "event_id": "dup-01", "voicePrompt": "The breaker tripped."}
+        )
+        await asyncio.sleep(0.03)
+        release_provider.set()
+
+        # First delivery MUST still emit its completed response (not self-cancelled!)
+        dup_frames = await _drain_turn()
+
+        await in_q.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(task, timeout=3.0)
+        app.state.engine._http_client.close()
+
+        with sqlite3.connect(db_path) as con:
+            rows = [
+                json.loads(r[0])
+                for r in con.execute(
+                    "SELECT turn_json FROM voice_turns WHERE call_sid = 'CA-REP3' ORDER BY id ASC"
+                ).fetchall()
+            ]
+        return dup_frames, rows
+
+    dup_frames, rows = asyncio.run(_scenario())
+    assert len(dup_frames) == 1
+    assert "Breaker trip logged cleanly." in dup_frames[0]["token"]
+    breaker_rows = [r for r in rows if r["caller_raw"] == "The breaker tripped."]
+    assert len(breaker_rows) == 1
+    assert breaker_rows[0]["interrupted"] is False
+    assert breaker_rows[0]["playback_status"] == "completed"
