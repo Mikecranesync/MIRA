@@ -1,6 +1,8 @@
 # PROJECT MIRA VOICE — Twilio Voice AI Hackathon 2027
 ## Verified Asset Inventory, 4-Team Execution Plan & Proof-of-Work Benchmark
 
+> **Historical planning record · superseded December 18, 2026.** Use the [current Twilio Track 1 plan](2026-12-18-mira-voice-twilio-track-1-qualification.md) and [owner decision #6594](https://github.com/Mikecranesync/MIRA/issues/6594). Claude retired December 15. Antigravity builds after approval. Codex designs and reviews. Voice targets the direct OpenAI API using eligible project credits. This earlier inventory, schedule and benchmark carry no authorization to build, call or spend.
+
 **Mission Owner:** Mike (FactoryLM)  
 **Date:** 2026-12-16  
 **Track:** Track 1 — The Voice AI Agent (`https://twilio.devpost.com/`)  
@@ -66,6 +68,6 @@ Metrics reported per arm on every run: **Fault/Spec Accuracy %**, **Verified OEM
 
 - **Dec 16–20 (Sprint 1 — Live Vertical Slice):** Ship `mira-voice/` ConversationRelay server, deterministic intelligence core, work-packet persistence, and `bench_voice_proof.py` (in progress now on `feat/mira-voice-conversationrelay`). Mount `corpus_v3` SQLite packs + `kg_v3` read-only bundle.
 - **Dec 21–Jan 4 (Sprint 2 — Live Telephony & Field Hardening):** Provision Twilio phone number + WSS endpoint, tune ConversationRelay STT/TTS voices, industrial vocabulary hints, background-noise resilience, SMS work-packet consent delivery, and live call latency/cost telemetry.
-- **Jan 5–14 (Sprint 3 — Proof-of-Work Benchmark & Blind Call Testing):** Run Arm A vs. MIRA Voice benchmark across affordable low-latency models (`gpt-4o-mini`, `claude-haiku`, local `qwen3`), run 20+ real noisy-shop-floor phone calls + barge-in stress tests.
+- **Sprint 3 — proposed comparison only.** After separate approval, compare the same pinned, eligible OpenAI model with and without FactoryLM evidence using isolated synthetic cases. Preserve safety controls in both arms. The approved run manifest governs test count and cost. Record gross usage, credits applied and Twilio charges separately.
 - **Jan 15–18 (Internal Freeze):** Freeze judging deployment, record <3 min live-call YouTube demo, verify public open-source repo + dial-in number + architecture write-up.
 - **Jan 25, 8 PM ET:** Official Devpost submission. **Feb 4–16:** Keep judging phone number & telemetry healthy.
