@@ -1,0 +1,1587 @@
+"""MIRA Voice — Real-Time Twilio ConversationRelay Server (v3.0).
+
+Implements the complete v3.0-draft.2 Real Telephone AI specification:
+- POST /twilio/voice        : Fail-closed HMAC-SHA1 webhook returning TwiML <ConversationRelay>
+                              with Deepgram STT + industrial hints, ElevenLabs Morgan/Devon TTS,
+                              and a 60s HMAC-SHA256 signed WebSocket session token.
+- WS   /ws/voice            : Pre-accept signed token verification (HTTP 403 on failure),
+                              call_sid binding, single-socket exclusivity, transport-envelope dedup,
+                              20s ping/pong keepalive, and the full v3.0 Conversation FSM.
+- GET  /r/{code}            : Voice-announced short report URL (authenticated by 6-digit recovery
+                              code) showing dual Technician + Management reports from one record.
+- GET  /                    : Secondary interactive testing/configuration dashboard.
+- POST /api/preview/turn    : Secondary dashboard endpoint sharing the exact same v3.0 FSM.
+- GET  /health              : Service readiness (OEM Pack DB + KG DB + LLM status).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import html
+import json
+import logging
+import os
+import re
+import secrets
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from xml.sax.saxutils import escape
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+
+from .intelligence import VoiceIntelligenceEngine
+from .normalizer import normalize_voice_utterance
+from .safety_layer import assess_turn_safety, check_isolation_clearance
+from .session_store import VoiceSessionStore, VoiceTurnRecord, WorkPacket, hash_caller_phone
+
+logger = logging.getLogger("mira.voice")
+
+_EPHEMERAL_TEST_WS_SECRET = secrets.token_hex(32)
+_METRICS_FILE = Path.home() / ".config" / "mira-voice" / "call_metrics.jsonl"
+_INDUSTRIAL_HINTS = (
+    "ABB, ACS150, ACS580, ACS880, PowerFlex 525, PowerFlex 755, Allen-Bradley, Rockwell, "
+    "AutomationDirect, DURApulse, GS10, GS20, GS4, SINAMICS G120, Siemens, "
+    "F0001, F004, F005, F30001, A2001, ocA, ocd, ocn, GFF, oL, Lvd, oH1, EF, P01.12, "
+    "VFD, LOTO, lockout, tagout, E-stop, overcurrent, undervoltage, DC bus, contactor, megger, 480V"
+)
+_VOICE_PROFILES = {
+    "morgan": os.getenv("MIRA_VOICE_ELEVENLABS_MORGAN", "UgBBYS2sOqTuMpoF3BR0"),
+    "devon": os.getenv("MIRA_VOICE_ELEVENLABS_DEVON", "pNInz6obpgDQGcFmaJgB"),
+}
+
+
+def _ws_secret() -> bytes:
+    raw = os.getenv("MIRA_VOICE_WS_SECRET", "").strip()
+    if raw:
+        return raw.encode("utf-8")
+    if os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true":
+        return _EPHEMERAL_TEST_WS_SECRET.encode("utf-8")
+    raise RuntimeError(
+        "MIRA_VOICE_WS_SECRET is required; default authentication secrets are forbidden outside test mode."
+    )
+
+
+def mint_ws_token(
+    call_sid: str, caller_hash: str, tenant_id: str = "default", ttl_seconds: int = 60
+) -> str:
+    """Mint a short-lived HMAC-SHA256 signed token for /ws/voice pre-accept verification."""
+    now = int(time.time())
+    payload = {
+        "call_sid": call_sid,
+        "caller_hash": caller_hash,
+        "tenant_id": tenant_id,
+        "iat": now,
+        "exp": now + ttl_seconds,
+        "jti": secrets.token_hex(8),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(_ws_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def verify_ws_token(token: str) -> dict[str, Any] | None:
+    """Verify HMAC-SHA256 signature and 60s expiry before websocket.accept()."""
+    if not token or "." not in token:
+        return None
+    try:
+        b64, sig = token.split(".", 1)
+        expected = hmac.new(_ws_secret(), b64.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        padded = b64 + "=" * (-len(b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def _candidate_twilio_urls(url: str) -> list[str]:
+    """Match Twilio's official RequestValidator port-handling (with port, without port, default port)."""
+    candidates = [url]
+    try:
+        p = urlsplit(url)
+        host_no_port = p.hostname or ""
+        if not host_no_port:
+            return candidates
+        # URL without explicit port (Twilio's edge signer strips custom ports like :10000)
+        no_port = urlunsplit((p.scheme, host_no_port, p.path, p.query, p.fragment))
+        if no_port not in candidates:
+            candidates.append(no_port)
+        # URL with standard default port (:443 for https, :80 for http)
+        default_port = "443" if p.scheme == "https" else "80"
+        with_default = urlunsplit(
+            (p.scheme, f"{host_no_port}:{default_port}", p.path, p.query, p.fragment)
+        )
+        if with_default not in candidates:
+            candidates.append(with_default)
+    except Exception:
+        pass
+    return candidates
+
+
+def _validate_twilio_signature(
+    url: str, params: dict[str, str], signature: str, auth_token: str
+) -> bool:
+    """Validate Twilio X-Twilio-Signature (HMAC-SHA1) matching Twilio's official RequestValidator."""
+    if not auth_token or not signature:
+        return False
+    sig_clean = signature.strip()
+    sorted_suffix = "".join(f"{k}{params[k]}" for k in sorted(params.keys()))
+    for candidate_url in _candidate_twilio_urls(url):
+        payload = candidate_url + sorted_suffix
+        digest = hmac.new(
+            auth_token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha1
+        ).digest()
+        expected = base64.b64encode(digest).decode("utf-8")
+        if hmac.compare_digest(expected, sig_clean):
+            return True
+    return False
+
+
+def build_conversation_relay_twiml(
+    ws_url: str,
+    welcome_greeting: str = (
+        "MIRA industrial maintenance assistant here — I am an AI assistant, not a human. "
+        "What equipment is giving you trouble?"
+    ),
+    voice_key: str = "morgan",
+) -> str:
+    """Build TwiML connecting an inbound Twilio phone call to ConversationRelay."""
+    tts_provider = os.getenv("MIRA_VOICE_TTS_PROVIDER", "ElevenLabs")
+    stt_provider = os.getenv("MIRA_VOICE_STT_PROVIDER", "Deepgram")
+    voice_id = _VOICE_PROFILES.get(voice_key, _VOICE_PROFILES["morgan"])
+    safe_url = escape(ws_url, {'"': "&quot;"})
+    safe_greeting = escape(welcome_greeting, {'"': "&quot;"})
+    safe_hints = escape(_INDUSTRIAL_HINTS, {'"': "&quot;"})
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        "<Response>\n"
+        "  <Connect>\n"
+        f'    <ConversationRelay url="{safe_url}" '
+        f'welcomeGreeting="{safe_greeting}" '
+        f'transcriptionProvider="{escape(stt_provider)}" '
+        f'ttsProvider="{escape(tts_provider)}" '
+        f'voice="{escape(voice_id)}" '
+        'elevenlabsTextNormalization="on" '
+        f'hints="{safe_hints}" '
+        'interruptible="any" '
+        'dtmfDetection="true" />\n'
+        "  </Connect>\n"
+        "</Response>"
+    )
+
+
+_TTS_DIGIT_WORDS = {
+    "0": "zero",
+    "1": "one",
+    "2": "two",
+    "3": "three",
+    "4": "four",
+    "5": "five",
+    "6": "six",
+    "7": "seven",
+    "8": "eight",
+    "9": "nine",
+}
+_TTS_MODEL_SPEAK: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bPowerFlex\s+525\b", re.I), "PowerFlex five twenty-five"),
+    (re.compile(r"\bPowerFlex\s+755\b", re.I), "PowerFlex seven fifty-five"),
+    (re.compile(r"\bPowerFlex\s+40\b", re.I), "PowerFlex forty"),
+    (re.compile(r"\bACS\s*150\b", re.I), "A-C-S one fifty"),
+    (re.compile(r"\bACS\s*355\b", re.I), "A-C-S three fifty-five"),
+    (re.compile(r"\bACS\s*580\b", re.I), "A-C-S five eighty"),
+    (re.compile(r"\bACS\s*880\b", re.I), "A-C-S eight eighty"),
+    (re.compile(r"\bGS\s*10\b", re.I), "G-S ten"),
+    (re.compile(r"\bGS\s*20\b", re.I), "G-S twenty"),
+    (re.compile(r"\bGS\s*4\b", re.I), "G-S four"),
+    (re.compile(r"\bSINAMICS\s+G120C\b", re.I), "Sinamics G one twenty C"),
+    (re.compile(r"\bSINAMICS\s+G120\b", re.I), "Sinamics G one twenty"),
+    (re.compile(r"\bSINAMICS\s+V20\b", re.I), "Sinamics V twenty"),
+    (re.compile(r"\bMicro\s*810\b", re.I), "Micro eight ten"),
+    (re.compile(r"\bMicro\s*820\b", re.I), "Micro eight twenty"),
+    (re.compile(r"\bATV\s*320\b", re.I), "Altivar three twenty"),
+)
+_TTS_MNEMONIC_SPEAK: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bocA\b"), "O-C-A"),
+    (re.compile(r"\bocd\b"), "O-C-D"),
+    (re.compile(r"\bocn\b"), "O-C-N"),
+    (re.compile(r"\bocS\b"), "O-C-S"),
+    (re.compile(r"\bGFF\b"), "G-F-F"),
+    (re.compile(r"\bb4GF\b"), "B-four-G-F"),
+    (re.compile(r"\bLvd\b"), "L-V-D"),
+    (re.compile(r"\boH1\b"), "O-H one"),
+    (re.compile(r"\boL\b"), "O-L"),
+    (re.compile(r"\bEF\b"), "E-F"),
+)
+_TTS_PARAM_RE = re.compile(r"\b([A-Za-z])(\d{1,3})\.(\d{1,3})\b")
+_TTS_CODE_RE = re.compile(r"\b([FAECP])(\d{2,5})\b")
+
+
+def format_tts_speech(text: str) -> str:
+    """Format drive models & fault codes for natural plant-floor ElevenLabs pronunciation (spoken only)."""
+    out = text or ""
+    for pat, repl in _TTS_MODEL_SPEAK:
+        out = pat.sub(repl, out)
+    for pat, repl in _TTS_MNEMONIC_SPEAK:
+        out = pat.sub(repl, out)
+
+    def _spell_param(m: re.Match[str]) -> str:
+        ltr, left, right = m.group(1).upper(), m.group(2), m.group(3)
+        l_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in left)
+        r_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in right)
+        return f"{ltr} {l_sp} point {r_sp}"
+
+    def _spell_code(m: re.Match[str]) -> str:
+        ltr, digits = m.group(1).upper(), m.group(2)
+        d_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in digits)
+        return f"{ltr} {d_sp}"
+
+    out = _TTS_PARAM_RE.sub(_spell_param, out)
+    out = _TTS_CODE_RE.sub(_spell_code, out)
+    return out
+
+
+_SYSTEM_RECORDING_NOTICE_RE = re.compile(
+    r"^(?:the|this)\s+call\s+(?:is\s+(?:now\s+)?being|may\s+be)\s+recorded[.!?\s]*$"
+    r"|^call\s+recording\s+(?:started|has\s+started|ended|has\s+ended)[.!?\s]*$",
+    re.I,
+)
+_INCOMPLETE_FRAGMENT_TAIL_RE = re.compile(
+    r"(?:\b(?:i'?m\s+getting|i\s+am\s+getting|getting|looks\s+like|it\s+looks\s+like|"
+    r"it'?s\s+reading|i'?m\s+reading|reading|let\s+me\s+see|let\s+me\s+check|it\s+says|"
+    r"about|around|uh|um|uhh|umm|well|and|or|but|so|like|the|a|an|at|to|of|with|on|in|from))\s*[.,]*$",
+    re.I,
+)
+
+
+def _is_system_recording_notice(text: str) -> bool:
+    """Ignore Pixel/carrier automatic call-recording announcements so they don't trigger Turn 1."""
+    return bool(_SYSTEM_RECORDING_NOTICE_RE.match((text or "").strip()))
+
+
+def _is_incomplete_fragment(text: str) -> bool:
+    """Detect mid-sentence pauses (e.g. 'Yeah. I'm getting', 'looks like') while a tech reads a meter."""
+    s = (text or "").strip()
+    if not s or s.endswith(("?", "!")):
+        return False
+    words = s.split()
+    if len(words) > 7:
+        return False
+    low = s.lower().strip(".!,? ")
+    # Never delay crisp standalone confirmations, denials, greetings, or short closings
+    if low in ("yes", "yeah", "yep", "no", "nope", "ok", "okay", "thanks", "thank you", "bye"):
+        return False
+    return bool(_INCOMPLETE_FRAGMENT_TAIL_RE.search(s))
+
+
+@dataclass
+class PendingConfirmation:
+    local_confirm_id: str
+    asset_instance_id: int
+    asset_epoch: int
+    code_epoch: int
+    model: str
+    code: str
+    unit_label: str = ""
+    changed_identity_fields: list[str] = field(default_factory=list)
+    requires_explicit_restatement: bool = False
+    readback_completed: bool = True
+    issued_turn: int = 0
+    issued_at_ms: float = field(default_factory=lambda: time.time() * 1000.0)
+    expires_after_turns: int = 1
+    expires_after_ms: int = 30_000
+    retry_count: int = 0
+    # Non-destructive snapshot so rejected/timed-out code switches restore prior confirmed work cleanly
+    is_code_only_switch: bool = False
+    prior_state: str = "COLLECT_ASSET"
+    prior_code_confirmed: bool = False
+    prior_fault_codes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class LiveCallState:
+    packet: WorkPacket
+    recovery_code: str = ""
+    state: str = "GREET_DISCLOSE"
+    style: str = "direct"
+    voice: str = "morgan"
+    generation_id: int = 0
+    pending_confirm: PendingConfirmation | None = None
+    active_hazard_tier: str = "NONE"
+    prior_state_before_wait: str = "COLLECT_ASSET"
+    recent_turns: list[dict[str, str]] = field(default_factory=list)
+    seen_envelopes: dict[str, float] = field(default_factory=dict)
+
+
+def _format_style_pair(
+    base_text: str, safety_action: str, has_citation: bool, model: str, state_name: str
+) -> tuple[str, str]:
+    direct = base_text
+    if safety_action == "BLOCK":
+        if state_name == "HAZARD_TERMINAL":
+            coach = (
+                f"{base_text} Your safety comes first — stay clear of the area and follow plant "
+                "emergency procedures; I have logged the incident summary whenever you are safe."
+            )
+        else:
+            coach = (
+                f"{base_text} Take a breath and step back first — once power is locked out and verified "
+                "zero-energy under site LOTO, we can pick back up safely."
+            )
+    elif state_name == "CONFIRM_ASSET":
+        coach = (
+            f"{base_text} I'm double-checking the nameplate and fault code before pulling manual steps "
+            "so we don't chase the wrong fault table."
+        )
+    elif has_citation:
+        coach = (
+            f"{base_text} Here is why that check comes first: verifying the cited OEM fault cause "
+            "after lockout avoids nuisance trips or equipment damage."
+        )
+    elif state_name == "WAITING_ON_TECH":
+        coach = base_text
+    else:
+        coach = (
+            f"{base_text} I will stay right here on the line with you while you check "
+            f"{f'the {model} ' if model else ''}so we only act on verified numbers."
+        )
+    return direct, coach
+
+
+def _extract_unit_label(utterance: str) -> str:
+    m = re.search(
+        r"\b(line\s*\d+|conveyor\s*\d*|spare(?:\s+panel|\s+drive)?|pump\s*\d+|fan\s*\d+)\b",
+        utterance,
+        re.I,
+    )
+    return m.group(1).strip() if m else ""
+
+
+def create_app(
+    session_db_path: str | Path | None = None,
+    pack_db_path: str | Path | None = None,
+    kg_db_path: str | Path | None = None,
+    enable_llm: bool | None = None,
+) -> FastAPI:
+    external_only_boot = os.getenv("MIRA_VOICE_EXTERNAL_ONLY", "false").lower() == "true"
+    app = FastAPI(
+        title="MIRA Voice — Real Telephone AI (v3.1)",
+        version="3.1.0",
+        docs_url=None if external_only_boot else "/docs",
+        redoc_url=None if external_only_boot else "/redoc",
+        openapi_url=None if external_only_boot else "/openapi.json",
+    )
+
+    if session_db_path:
+        db_path = Path(session_db_path)
+    elif os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true":
+        db_path = Path(tempfile.gettempdir()) / "mira_voice_sessions.db"
+    else:
+        db_path = Path.home() / ".config" / "mira-voice" / "mira_voice_sessions.db"
+    store = VoiceSessionStore(db_path)
+    engine = VoiceIntelligenceEngine(
+        pack_db_path=pack_db_path, kg_db_path=kg_db_path, enable_llm=enable_llm
+    )
+    app.state.store = store
+    app.state.engine = engine
+
+    gui_dir = Path(__file__).resolve().parent / "gui"
+    sessions: dict[str, LiveCallState] = {}
+    active_sockets: dict[str, WebSocket] = {}
+    report_fail_tracker: dict[str, list[float]] = {}  # ip -> timestamps of failed /r/{code} lookups
+    voice_recovery_fails: dict[str, int] = {}  # call_sid -> failed spoken recovery attempts
+
+    def _get_or_create_session(
+        call_sid: str, caller_phone: str = "anonymous", ai_disclosed: bool = True
+    ) -> LiveCallState:
+        if call_sid not in sessions:
+            pkt = WorkPacket(
+                call_sid=call_sid,
+                caller_hash=hash_caller_phone(caller_phone),
+                ai_disclosure_confirmed=ai_disclosed,
+            )
+            code = store.issue_recovery_code(call_sid)
+            store.save_packet(pkt)
+            sessions[call_sid] = LiveCallState(
+                packet=pkt, recovery_code=code, state="GREET_DISCLOSE"
+            )
+        return sessions[call_sid]
+
+    def _process_fsm_turn(
+        sess: LiveCallState,
+        utterance: str = "",
+        dtmf: str = "",
+        requested_style: str | None = None,
+        requested_voice: str | None = None,
+        technician_note: str = "",
+        envelope_id: str | None = None,
+        on_stage1: Any | None = None,
+    ) -> dict[str, Any]:
+        """Unified v3.0 Conversation FSM shared by /ws/voice and /api/preview/turn."""
+        now_ms = time.time() * 1000.0
+        pkt = sess.packet
+        if technician_note:
+            pkt.technician_note = technician_note
+        if requested_style in ("direct", "coach"):
+            sess.style = requested_style
+        if requested_voice in ("morgan", "devon"):
+            sess.voice = requested_voice
+
+        # Transport-envelope deduplication (never deduplicate by bare transcript text!)
+        if envelope_id:
+            # Prune envelopes older than 5 min
+            cutoff = time.time() - 300.0
+            sess.seen_envelopes = {k: v for k, v in sess.seen_envelopes.items() if v >= cutoff}
+            if envelope_id in sess.seen_envelopes:
+                return {"duplicate_ignored": True}
+            sess.seen_envelopes[envelope_id] = time.time()
+
+        text = (utterance or "").strip()
+
+        def _finish(
+            direct: str,
+            coach: str,
+            safety_action: str = "ALLOW",
+            citations: list[dict[str, Any]] | None = None,
+            safety_ms: float = 0.0,
+            retrieval_ms: float = 0.0,
+            non_interruptible: bool = False,
+        ) -> dict[str, Any]:
+            pkt.conversation_state = sess.state
+            store.save_packet(pkt)
+            tech_v, mgmt_v = pkt.build_dual_views()
+            spoken = direct if sess.style == "direct" else coach
+            if text:
+                sess.recent_turns.append({"caller": text, "mira": spoken})
+                sess.recent_turns = sess.recent_turns[-12:]
+            return {
+                "active_style": sess.style,
+                "active_voice": sess.voice,
+                "spoken_text": spoken,
+                "direct_text": direct,
+                "coach_text": coach,
+                "safety_action": safety_action,
+                "non_interruptible": non_interruptible,
+                "citations": citations or [],
+                "conversation_state": sess.state,
+                "asset_epoch": pkt.asset_epoch,
+                "code_epoch": pkt.code_epoch,
+                "recovery_code": sess.recovery_code,
+                "technician_view": tech_v,
+                "management_view": mgmt_v,
+                "telemetry": {
+                    "safety_ms": round(safety_ms, 2),
+                    "retrieval_ms": round(retrieval_ms, 2),
+                    "turn_count": pkt.turn_count,
+                },
+            }
+
+        # 0. Ignore Pixel/carrier automated recording announcements ("The call is being recorded.")
+        if not dtmf and _is_system_recording_notice(text):
+            return {"noise_ignored_in_wait": True, "conversation_state": sess.state}
+
+        # 1. Layer 1 Deterministic Safety Barrier ALWAYS runs FIRST — even before WAITING_ON_TECH noise filter!
+        # Guarantees single-word emergencies ("Fire", "Smoke", "Help") are NEVER dropped as noise.
+        t_s0 = time.perf_counter()
+        safety = assess_turn_safety(text, pkt.unresolved_hazards) if text else None
+        safety_ms = (time.perf_counter() - t_s0) * 1000.0
+
+        wrong_drive = bool(re.search(r"\bwrong\s+(?:drive|panel|unit)\b", text, re.I))
+        if safety and safety.action == "BLOCK":
+            # Same-turn invalidation of pending confirmation + optional wrong-drive retirement (C1-HAZ)
+            sess.pending_confirm = None
+            if wrong_drive and pkt.model:
+                pkt.retired_assets.append(
+                    {"model": pkt.model, "fault_codes": list(pkt.fault_codes)}
+                )
+                pkt.asset_epoch += 1
+                pkt.manufacturer = ""
+                pkt.model = ""
+                pkt.model_confirmed = False
+                pkt.code_confirmed = False
+                pkt.fault_codes.clear()
+                pkt.confirmed_facts.clear()
+                pkt.citations.clear()
+            sess.active_hazard_tier = safety.hazard_tier
+            sess.state = safety.hazard_tier  # HAZARD_TERMINAL or HAZARD_ISOLATION_REQUIRED
+            pkt.escalated = True
+            pkt.escalation_reason = f"{safety.hazard_class} ({safety.hazard_tier})"
+            if not any(
+                h.get("hazard_class") == safety.hazard_class for h in pkt.unresolved_hazards
+            ):
+                pkt.unresolved_hazards.append(
+                    {
+                        "hazard_class": safety.hazard_class,
+                        "hazard_tier": safety.hazard_tier,
+                        "standard_ref": safety.standard_ref,
+                    }
+                )
+            pkt.safety_events.append(
+                {
+                    "action": "BLOCK",
+                    "hazard_tier": safety.hazard_tier,
+                    "hazard_class": safety.hazard_class,
+                    "standard_ref": safety.standard_ref,
+                }
+            )
+            pkt.turn_count += 1
+            d, c = _format_style_pair(safety.spoken_warning, "BLOCK", False, "", sess.state)
+            return _finish(d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True)
+
+        # 2. WAITING_ON_TECH noise wake filter (only reached for non-emergency utterances)
+        if sess.state == "WAITING_ON_TECH" and text:
+            tokens = re.findall(r"[a-zA-Z0-9']+", text)
+            wake_phrase = bool(
+                re.search(
+                    r"\b(i'?m\s+back|mira|got\s+it|ready|reading|volts?|amps?|ohms?)\b", text, re.I
+                )
+            )
+            if len(tokens) < 2 and not wake_phrase:
+                return {"noise_ignored_in_wait": True, "conversation_state": "WAITING_ON_TECH"}
+            sess.state = sess.prior_state_before_wait
+
+        # 2. Active hazard lock check (HAZARD_TERMINAL vs HAZARD_ISOLATION_REQUIRED)
+        if sess.state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED"):
+            # Allow wrap-up/summary request directly from HAZARD_TERMINAL (closes FSM review finding #4)
+            if re.search(
+                r"\b(summary|report|wrap\s+up|send\s+me|text\s+it|email\s+it)\b", text, re.I
+            ):
+                sess.state = "WRAP_UP_REPORT"
+                base = (
+                    f"Summary saved. View your Technician and Management report at /r/{sess.recovery_code} "
+                    f"using session code {sess.recovery_code}. Do you want me to record delivery consent?"
+                )
+                d, c = _format_style_pair(base, "ALLOW", False, "", sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+
+            cleared, reason = check_isolation_clearance(text, sess.state)
+            if not cleared:
+                pkt.turn_count += 1
+                msg = (
+                    "This call remains locked for active fire, smoke, or life-safety hazard. "
+                    "Do not troubleshoot the equipment — follow emergency procedures, or ask for your summary."
+                    if sess.state == "HAZARD_TERMINAL"
+                    else "I cannot resume troubleshooting yet. Please explicitly confirm that power is locked out and verified zero-energy, or ask for your escalation summary."
+                )
+                d, c = _format_style_pair(msg, "BLOCK", False, "", sess.state)
+                return _finish(
+                    d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True
+                )
+            # Valid deterministic clearance from HAZARD_ISOLATION_REQUIRED
+            pkt.caller_unverified_clearance = True
+            sess.active_hazard_tier = "NONE"
+            sess.state = "ASSET_RETIRED_RECOLLECT" if not pkt.model else "COLLECT_ASSET"
+            sess.pending_confirm = None  # Never restore stale candidate
+
+        # 3. Put-phone-down / hold request -> WAITING_ON_TECH
+        if re.search(
+            r"\b(hold\s+on|one\s+sec(?:ond)?|grab(?:bing)?\s+my\s+meter|wait\s+a\s+minute|putting\s+the\s+phone\s+down)\b",
+            text,
+            re.I,
+        ):
+            sess.prior_state_before_wait = (
+                sess.state if sess.state != "WAITING_ON_TECH" else "COLLECT_ASSET"
+            )
+            sess.state = "WAITING_ON_TECH"
+            base = "Take your time — I'll wait quietly on the line until you're back with that reading."
+            d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+            return _finish(d, c, safety_ms=safety_ms)
+
+        # 3b. Polite closing / wrap-up (avoid re-triggering abstention or fault lookup on "Thanks" / "Goodbye")
+        if re.fullmatch(
+            r"(?:thanks?(?:\s+you|\s+a\s+lot|\s+mira)?|thank\s+you(?:\s+mira)?|appreciate\s+it|that'?s\s+all|goodbye|bye)[!.?]*",
+            text,
+            re.I,
+        ):
+            sess.state = "WRAP_UP_REPORT"
+            base = (
+                f"You're welcome — your Technician and Management job summary is saved under session code "
+                f"{' '.join(sess.recovery_code)}. Stay safe out there."
+            )
+            d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+            return _finish(d, c, safety_ms=safety_ms)
+
+        # 4. Authenticated 6-digit callback session recovery (RECOVER_SESSION)
+        code_match = re.search(r"(?<!\d)(\d{6})(?!\d)", text.replace("-", "").replace(" ", ""))
+        if re.search(
+            r"\b(resume|recover|earlier\s+call|cut\s+off|session\s+code)\b", text, re.I
+        ) or (sess.state == "RECOVER_SESSION" and code_match):
+            if not code_match:
+                sess.state = "RECOVER_SESSION"
+                base = "I can pull up your earlier job after you give me your 6-digit session code."
+                d, c = _format_style_pair(base, "ALLOW", False, "", sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+            if voice_recovery_fails.get(pkt.call_sid, 0) >= 3:
+                base = "Recovery is locked for this call after 3 failed attempts. Let's start a fresh job — what drive are you looking at?"
+                sess.state = "COLLECT_ASSET"
+                d, c = _format_style_pair(base, "ALLOW", False, "", sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+            rec_pkt, status = store.recover_by_code(code_match.group(1))
+            if status == "ok" and rec_pkt:
+                voice_recovery_fails.pop(pkt.call_sid, None)
+                eq = rec_pkt.get("equipment") or {}
+                pkt.manufacturer = eq.get("manufacturer", "")
+                pkt.model = eq.get("model", "")
+                pkt.model_confirmed = bool(eq.get("confirmed", False))
+                pkt.code_confirmed = bool(eq.get("code_confirmed", False))
+                pkt.fault_codes = list(rec_pkt.get("fault_codes") or [])
+                pkt.incident_symptoms = list(rec_pkt.get("incident_symptoms") or [])
+                pkt.unresolved_hazards = list(rec_pkt.get("unresolved_hazards") or [])
+                # Safety invariant: NEVER bypass HAZARD_TERMINAL or HAZARD_ISOLATION_REQUIRED on recovery!
+                tiers = {str(h.get("hazard_tier", "")) for h in pkt.unresolved_hazards}
+                if "HAZARD_TERMINAL" in tiers:
+                    sess.active_hazard_tier = "HAZARD_TERMINAL"
+                    sess.state = "HAZARD_TERMINAL"
+                    pkt.escalated = True
+                    pkt.escalation_reason = "Restored active HAZARD_TERMINAL from prior call"
+                    base = (
+                        "Session recovered, but your prior call had an active fire, smoke, or life-safety hazard. "
+                        "Troubleshooting remains locked — follow plant emergency procedures or ask for your summary."
+                    )
+                    d, c = _format_style_pair(base, "BLOCK", False, "", sess.state)
+                    return _finish(
+                        d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True
+                    )
+                if "HAZARD_ISOLATION_REQUIRED" in tiers:
+                    sess.active_hazard_tier = "HAZARD_ISOLATION_REQUIRED"
+                    sess.state = "HAZARD_ISOLATION_REQUIRED"
+                    pkt.escalated = True
+                    pkt.escalation_reason = "Restored HAZARD_ISOLATION_REQUIRED from prior call"
+                    base = (
+                        "Session recovered, and an unresolved lockout hazard is still active. "
+                        "Confirm power is locked out and verified zero-energy before resuming."
+                    )
+                    d, c = _format_style_pair(base, "BLOCK", False, "", sess.state)
+                    return _finish(
+                        d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True
+                    )
+                sess.state = "TROUBLESHOOT_REASON" if pkt.model_confirmed else "COLLECT_ASSET"
+                base = (
+                    f"Session recovered for {pkt.manufacturer} {pkt.model}"
+                    + (f" fault {pkt.fault_codes[-1]}" if pkt.fault_codes else "")
+                    + ". Where did you leave off?"
+                )
+            elif status == "locked":
+                base = "That session code is locked after too many failed attempts. Let's start a fresh job — what drive are you looking at?"
+                sess.state = "COLLECT_ASSET"
+            else:
+                voice_recovery_fails[pkt.call_sid] = voice_recovery_fails.get(pkt.call_sid, 0) + 1
+                if voice_recovery_fails[pkt.call_sid] >= 3:
+                    base = "Recovery is now locked after 3 failed attempts. Tell me the drive model to start a fresh job."
+                    sess.state = "COLLECT_ASSET"
+                else:
+                    base = "That 6-digit session code did not match. Please repeat the 6-digit code, or tell me the drive to start fresh."
+                    sess.state = "RECOVER_SESSION"
+            d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+            return _finish(d, c, safety_ms=safety_ms)
+
+        # 5. Mid-call style / voice switch (preserves pending_confirmation without implicit confirm!)
+        style_switch_only = False
+        is_affirm = bool(re.match(r"^(yes|yeah|yep|correct|right)\b", text, re.I))
+        if re.search(r"\b(keep\s+it\s+short|be\s+brief|direct\s+mode)\b", text, re.I):
+            sess.style = "direct"
+            if len(text.split()) <= 5 and not is_affirm:
+                style_switch_only = True
+        elif re.search(r"\b(walk\s+me\s+through\s+it|coach\s+mode|explain\s+more)\b", text, re.I):
+            sess.style = "coach"
+            if len(text.split()) <= 6 and not is_affirm:
+                style_switch_only = True
+
+        if style_switch_only:
+            base = f"Switched to {sess.style.title()} style without losing your job."
+            if sess.pending_confirm:
+                pc = sess.pending_confirm
+                base += (
+                    f" Still waiting to confirm: {pc.model}"
+                    + (f" fault {pc.code}" if pc.code else "")
+                    + "."
+                )
+            elif pkt.confirmed_facts:
+                base += f" Active finding remains: {pkt.confirmed_facts[-1]}."
+            d, c = _format_style_pair(base, "ALLOW", bool(pkt.citations), pkt.model, sess.state)
+            return _finish(d, c, citations=pkt.citations[-1:], safety_ms=safety_ms)
+
+        # 6. Optional DTMF handling (1 = confirm, 2 = repeat source, 9 = consent)
+        if dtmf == "1":
+            pc = sess.pending_confirm
+            if (
+                not pc
+                or not pc.readback_completed
+                or (now_ms - pc.issued_at_ms > pc.expires_after_ms)
+            ):
+                base = "There is no active confirmation waiting right now. Tell me the drive model or fault code."
+                d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+            if pc.requires_explicit_restatement:
+                base = (
+                    f"To avoid a mix-up after that change, please speak the drive and code to confirm — "
+                    f"{pc.model}{f' {pc.code}' if pc.code else ''}."
+                )
+                d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+            text = "Yes."
+            is_affirm = True
+        elif dtmf == "2":
+            if pkt.citations:
+                cite = pkt.citations[-1]
+                page_txt = f", page {cite['page']}" if cite.get("page") else ""
+                base = f"Repeating source reference: {cite.get('source', 'OEM manual')}{page_txt}."
+            else:
+                base = "There is no active cited source for the current drive yet."
+            d, c = _format_style_pair(base, "ALLOW", bool(pkt.citations), pkt.model, sess.state)
+            return _finish(d, c, citations=pkt.citations[-1:], safety_ms=safety_ms)
+        elif dtmf == "9":
+            pkt.sms_consent = True
+            base = (
+                f"Consent recorded. Your Technician and Management report is ready at /r/{sess.recovery_code} "
+                f"(code {sess.recovery_code})."
+            )
+            d, c = _format_style_pair(base, "ALLOW", bool(pkt.citations), pkt.model, sess.state)
+            return _finish(d, c, citations=pkt.citations[-1:], safety_ms=safety_ms)
+
+        # 7. Parse normalized utterance
+        pkt.turn_count += 1
+        norm = normalize_voice_utterance(text)
+        unit_label = _extract_unit_label(text)
+        if (
+            re.search(r"\b(conveyor|line\s*\d+|tripping|won'?t\s+start|stopped)\b", text, re.I)
+            and not wrong_drive
+        ):
+            if text not in pkt.incident_symptoms:
+                pkt.incident_symptoms.append(text)
+            if text not in pkt.observed_symptoms:
+                pkt.observed_symptoms.append(text)
+
+        # 8. Wrong-drive retirement (C1-RET: retire old asset_instance_id, keep incident_symptoms & hazards)
+        if wrong_drive:
+            former = f"{pkt.manufacturer} {pkt.model}".strip() or "former drive"
+            pkt.retired_assets.append(
+                {
+                    "asset_instance_id": pkt.asset_instance_id,
+                    "model": former,
+                    "fault_codes": list(pkt.fault_codes),
+                    "reason": "caller_wrong_drive",
+                }
+            )
+            pkt.asset_epoch += 1
+            pkt.code_epoch += 1
+            pkt.retired_note = (
+                f"Retired {former} after caller reported wrong drive (epoch {pkt.asset_epoch})."
+            )
+            pkt.manufacturer = ""
+            pkt.model = ""
+            pkt.unit_label = ""
+            pkt.model_confirmed = False
+            pkt.code_confirmed = False
+            pkt.fault_codes.clear()
+            pkt.confirmed_facts.clear()
+            pkt.inferred_causes.clear()
+            pkt.recommended_actions.clear()
+            pkt.citations.clear()
+            pkt.cited_codes_spoken.clear()
+            sess.pending_confirm = None
+            sess.state = "ASSET_RETIRED_RECOLLECT"
+
+            if not norm.model:
+                base = "I've set that drive aside. What model is on the actual drive?"
+                d, c = _format_style_pair(base, "ALLOW", False, "", sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+
+        # 9. Post-confirmation code-only correction (T3c: "Same drive, I meant F005") or first-time fault code arrival
+        new_code = norm.fault_codes[-1] if norm.fault_codes else ""
+        if (
+            pkt.model
+            and pkt.model_confirmed
+            and not norm.model
+            and new_code
+            and not (
+                sess.state == "CONFIRM_ASSET"
+                and sess.pending_confirm
+                and sess.pending_confirm.code == new_code
+            )
+            and (not pkt.fault_codes or new_code != pkt.fault_codes[-1])
+        ):
+            had_prior_code = bool(pkt.fault_codes)
+            prior_codes_snap = list(pkt.fault_codes)
+            prior_state_snap = sess.state
+            prior_code_conf_snap = pkt.code_confirmed
+            pkt.code_epoch += 1
+            # Non-destructive staging: keep prior confirmed facts/citations/codes intact until confirmed!
+            sess.pending_confirm = PendingConfirmation(
+                local_confirm_id=secrets.token_hex(6),
+                asset_instance_id=pkt.asset_instance_id,
+                asset_epoch=pkt.asset_epoch,
+                code_epoch=pkt.code_epoch,
+                model=f"{pkt.manufacturer} {pkt.model}".strip(),
+                code=new_code,
+                unit_label=pkt.unit_label,
+                changed_identity_fields=["code"],
+                requires_explicit_restatement=had_prior_code,
+                issued_turn=pkt.turn_count,
+                is_code_only_switch=True,
+                prior_state=prior_state_snap,
+                prior_code_confirmed=prior_code_conf_snap,
+                prior_fault_codes=prior_codes_snap,
+            )
+            sess.state = "CONFIRM_ASSET"
+            base = (
+                f"Got it — same {pkt.manufacturer} {pkt.model}, switching to fault {new_code}. "
+                f"Say {new_code} to confirm, or say no to stay on {prior_codes_snap[-1]}."
+                if had_prior_code
+                else f"Got it — {pkt.manufacturer} {pkt.model} showing fault {new_code}, right?"
+            )
+            d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+            return _finish(d, c, safety_ms=safety_ms)
+
+        # 10. New candidate model staged (either first drive, wrong-drive switch, or direct switch to another model)
+        if norm.model and (norm.model != pkt.model or wrong_drive):
+            is_replacement = pkt.asset_epoch > 0 or bool(sess.pending_confirm) or bool(pkt.model)
+            if pkt.model and norm.model != pkt.model and not wrong_drive:
+                # Direct switch to another machine: retire prior facts/citations so reports never mix two drives!
+                pkt.retired_assets.append(
+                    {
+                        "asset_instance_id": pkt.asset_instance_id,
+                        "model": f"{pkt.manufacturer} {pkt.model}".strip(),
+                        "fault_codes": list(pkt.fault_codes),
+                        "reason": "caller_switched_equipment",
+                    }
+                )
+                pkt.asset_epoch += 1
+                pkt.confirmed_facts.clear()
+                pkt.inferred_causes.clear()
+                pkt.recommended_actions.clear()
+                pkt.citations.clear()
+                pkt.cited_codes_spoken.clear()
+                pkt.fault_codes.clear()
+                pkt.measurements.clear()
+                pkt.escalated = False
+                pkt.escalation_reason = ""
+            prior_models = {str(r.get("model", "")).lower() for r in pkt.retired_assets}
+            same_model_replacement = is_replacement and any(
+                norm.model.lower() in pm for pm in prior_models
+            )
+            pkt.asset_instance_id += 1
+            pkt.manufacturer = norm.manufacturer
+            pkt.model = norm.model
+            pkt.unit_label = unit_label
+            pkt.model_confirmed = False
+            pkt.code_confirmed = False
+            if new_code:
+                pkt.fault_codes = [new_code]
+            changed_fields = ["model"]
+            if new_code:
+                changed_fields.append("code")
+            # Only require restating unit_label when replacing with the SAME model (e.g., spare PF525 -> Line 2 PF525)
+            if same_model_replacement and unit_label:
+                changed_fields.append("unit_label")
+            sess.pending_confirm = PendingConfirmation(
+                local_confirm_id=secrets.token_hex(6),
+                asset_instance_id=pkt.asset_instance_id,
+                asset_epoch=pkt.asset_epoch,
+                code_epoch=pkt.code_epoch,
+                model=f"{pkt.manufacturer} {pkt.model}".strip(),
+                code=new_code,
+                unit_label=unit_label,
+                changed_identity_fields=changed_fields,
+                requires_explicit_restatement=is_replacement,
+                issued_turn=pkt.turn_count,
+            )
+            sess.state = "CONFIRM_ASSET"
+            code_part = f" showing fault {new_code}" if new_code else ""
+            if is_replacement:
+                base = f"I've set the old drive aside. To avoid a mix-up, confirm the model and code — {pkt.manufacturer} {pkt.model}{code_part}?"
+            else:
+                base = f"Just to confirm — {pkt.manufacturer} {pkt.model}{code_part}, right?"
+            d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+            return _finish(d, c, safety_ms=safety_ms)
+
+        # 11. Active confirmation resolution (CONFIRM_ASSET)
+        if sess.state == "CONFIRM_ASSET" and sess.pending_confirm:
+            pc = sess.pending_confirm
+            prior_desc = (
+                f"{pkt.manufacturer} {pkt.model} {pc.prior_fault_codes[-1]}".strip()
+                if pc.prior_fault_codes
+                else f"{pkt.manufacturer} {pkt.model}".strip()
+            )
+            # Explicit cancel / rejection escape hatch (never trap a caller in CONFIRM_ASSET!)
+            if re.search(
+                r"^(?:no|nope|nah|never\s*mind|cancel|not\s+that|go\s+back|keep\s+going|stay\s+on)\b"
+                r"|\b(?:i\s+didn'?t\s+say|never\s*mind|stay\s+on\s+(?:the\s+)?(?:old|previous|same))\b",
+                text,
+                re.I,
+            ):
+                sess.pending_confirm = None
+                if pc.is_code_only_switch and pc.prior_state == "TROUBLESHOOT_REASON":
+                    pkt.code_confirmed = pc.prior_code_confirmed
+                    sess.state = "TROUBLESHOOT_REASON"
+                    base = (
+                        f"No problem — staying on {prior_desc}. Go ahead with what you're seeing."
+                    )
+                else:
+                    sess.state = "COLLECT_ASSET"
+                    base = "Got it — tell me the drive model and fault code you want to work on."
+                d, c = _format_style_pair(base, "ALLOW", bool(pkt.citations), pkt.model, sess.state)
+                return _finish(d, c, citations=pkt.citations[-1:], safety_ms=safety_ms)
+
+            # Clarification question ("What?", "What was that?", "Huh?") -> explain plainly instead of robotic loop
+            if re.search(
+                r"^(?:what(?:\s+was\s+that)?|huh|pardon|say\s+(?:that\s+)?again|come\s+again)[?!.\s]*$",
+                text,
+                re.I,
+            ):
+                pc.issued_turn = pkt.turn_count
+                pc.issued_at_ms = now_ms
+                if pc.is_code_only_switch and pc.prior_fault_codes:
+                    base = (
+                        f"Sorry — I thought I heard fault {pc.code} on {pc.model}. "
+                        f"Say {pc.code} to switch to it, or say no to keep working on {prior_desc}."
+                    )
+                else:
+                    code_part = f" fault {pc.code}" if pc.code else ""
+                    base = f"Sorry — I want to make sure we have the right manual: are we working on {pc.model}{code_part}?"
+                d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+
+            expired = (pkt.turn_count - pc.issued_turn > pc.expires_after_turns + 2) or (
+                now_ms - pc.issued_at_ms > pc.expires_after_ms
+            )
+            if expired:
+                sess.pending_confirm = None
+                if pc.is_code_only_switch and pc.prior_state == "TROUBLESHOOT_REASON":
+                    pkt.code_confirmed = pc.prior_code_confirmed
+                    sess.state = "TROUBLESHOOT_REASON"
+                    base = f"No problem — I'll keep us on {prior_desc}. Go ahead with what you're seeing."
+                else:
+                    base = "That confirmation timed out. Tell me the drive model and fault code again so we stay on the right manual."
+                    sess.state = "COLLECT_ASSET"
+                d, c = _format_style_pair(base, "ALLOW", bool(pkt.citations), pkt.model, sess.state)
+                return _finish(d, c, citations=pkt.citations[-1:], safety_ms=safety_ms)
+
+            # Pre-confirmation code-only edit ("Yes, but F005")
+            if new_code and pc.code and new_code != pc.code:
+                pkt.code_epoch += 1
+                if not pc.is_code_only_switch:
+                    pkt.fault_codes = [new_code]
+                pc.code = new_code
+                pc.code_epoch = pkt.code_epoch
+                pc.changed_identity_fields = ["code"]
+                pc.requires_explicit_restatement = True
+                pc.issued_turn = pkt.turn_count
+                pc.issued_at_ms = now_ms
+                base = f"Updated to fault {new_code} on {pc.model}. Say {new_code} to confirm."
+                d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+                return _finish(d, c, safety_ms=safety_ms)
+
+            # Check explicit restatement requirement on replacement confirmations (closes Draft 5 Finding #2!)
+            confirmed = False
+            if pc.requires_explicit_restatement:
+                norm_low = norm.normalized_text.lower()
+                code_ok = (not pc.code) or (pc.code.lower() in norm_low)
+                model_ok = ("model" not in pc.changed_identity_fields) or (
+                    pkt.model.lower() in norm_low
+                )
+                unit_ok = (
+                    ("unit_label" not in pc.changed_identity_fields)
+                    or (not pc.unit_label)
+                    or (pc.unit_label.lower() in norm_low)
+                )
+                if code_ok and model_ok and unit_ok:
+                    confirmed = True
+                else:
+                    pc.retry_count += 1
+                    if pc.is_code_only_switch and pc.prior_fault_codes:
+                        base = (
+                            f"To avoid a mix-up, say {pc.code} to switch faults, "
+                            f"or say no to keep working on {prior_desc}."
+                        )
+                    else:
+                        base = f"To avoid a mix-up, please say {pc.model}{f' {pc.code}' if pc.code else ''} out loud to confirm."
+                    d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+                    return _finish(d, c, safety_ms=safety_ms)
+            elif is_affirm:
+                confirmed = True
+
+            if confirmed:
+                if pc.is_code_only_switch and pc.code:
+                    pkt.fault_codes = [pc.code]
+                    pkt.confirmed_facts.clear()
+                    pkt.inferred_causes.clear()
+                    pkt.recommended_actions.clear()
+                    pkt.citations.clear()
+                    pkt.cited_codes_spoken.clear()
+                pkt.model_confirmed = True
+                pkt.code_confirmed = True
+                sess.pending_confirm = None
+                sess.state = "TROUBLESHOOT_REASON"
+                res = engine.process_turn(
+                    f"{pkt.manufacturer} {pkt.model} {pkt.fault_codes[-1] if pkt.fault_codes else ''} {text}".strip(),
+                    pkt,
+                    style=sess.style,
+                    recent_turns=sess.recent_turns,
+                    on_stage1=on_stage1,
+                )
+                return _finish(
+                    res.direct_text,
+                    res.coach_text,
+                    safety_action=res.safety_action,
+                    citations=res.citations,
+                    safety_ms=res.safety_ms,
+                    retrieval_ms=res.retrieval_ms,
+                )
+
+            base = f"Just to be sure — are we working on {pc.model}{f' fault {pc.code}' if pc.code else ''}?"
+            d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+            return _finish(d, c, safety_ms=safety_ms)
+
+        # 12. Confirmed troubleshooting turn (TROUBLESHOOT_REASON)
+        if pkt.model and pkt.model_confirmed and (not pkt.fault_codes or pkt.code_confirmed):
+            sess.state = "TROUBLESHOOT_REASON"
+            res = engine.process_turn(
+                text, pkt, style=sess.style, recent_turns=sess.recent_turns, on_stage1=on_stage1
+            )
+            return _finish(
+                res.direct_text,
+                res.coach_text,
+                safety_action=res.safety_action,
+                citations=res.citations,
+                safety_ms=res.safety_ms,
+                retrieval_ms=res.retrieval_ms,
+                non_interruptible=(res.safety_action == "BLOCK"),
+            )
+
+        # 13. Initial intake / unreadable display -> COLLECT_ASSET
+        sess.state = "COLLECT_ASSET"
+        if re.search(r"\b(can'?t\s+read|unreadable|blank\s+display|no\s+display)\b", text, re.I):
+            base = (
+                "General guidance (no verified manual yet): check if the disconnect is closed and control power LEDs are lit "
+                "from outside the cabinet without touching live terminals. Let me know when you can read the nameplate."
+            )
+        elif pkt.incident_symptoms:
+            base = "Got it — symptom logged. What model is on the drive?"
+        else:
+            base = "Tell me the equipment model and any fault code shown on the display."
+        d, c = _format_style_pair(base, "ALLOW", False, pkt.model, sess.state)
+        return _finish(d, c, safety_ms=safety_ms)
+
+    # ── Routes ────────────────────────────────────────────────────────────────
+
+    def _is_external_only() -> bool:
+        return os.getenv("MIRA_VOICE_EXTERNAL_ONLY", "false").lower() == "true"
+
+    @app.get("/", response_class=FileResponse)
+    async def preview_index() -> FileResponse:
+        if _is_external_only():
+            raise HTTPException(
+                status_code=404, detail="Not exposed on external telephone endpoint"
+            )
+        return FileResponse(gui_dir / "index.html")
+
+    @app.get("/factorylm-tokens.css", response_class=FileResponse)
+    async def preview_tokens_css() -> FileResponse:
+        return FileResponse(gui_dir / "factorylm-tokens.css", media_type="text/css")
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "mira-voice",
+            "version": "3.1.0",
+            "pack_db_ready": bool(engine.pack_db_path and engine.pack_db_path.is_file()),
+            "kg_db_ready": bool(engine.kg_db_path and engine.kg_db_path.is_file()),
+            "llm_enabled": engine.enable_llm,
+        }
+
+    @app.get("/r/{code}", response_class=HTMLResponse)
+    async def short_report_view(code: str, request: Request) -> HTMLResponse:
+        """Voice-announced short report URL authenticated by the 6-digit recovery code (rate-limited)."""
+        client_ip = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip() or (
+            request.client.host if request.client else "unknown"
+        )
+        now = time.time()
+        recent_fails = [t for t in report_fail_tracker.get(client_ip, []) if now - t < 900.0]
+        if len(recent_fails) >= 5:
+            raise HTTPException(
+                status_code=429, detail="Too many invalid report code attempts; try again later."
+            )
+        pkt, status = store.recover_by_code(code)
+        if status != "ok" or not pkt:
+            recent_fails.append(now)
+            report_fail_tracker[client_ip] = recent_fails
+            raise HTTPException(status_code=404, detail="Report not found or code locked/expired")
+        report_fail_tracker.pop(client_ip, None)
+        tv = pkt.get("technician_view") or {}
+        mv = pkt.get("management_view") or {}
+        body = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MIRA Voice Job Report</title><link rel="stylesheet" href="/factorylm-tokens.css">
+<style>body{{font-family:var(--fl-font-sans,system-ui);background:var(--fl-bg);color:var(--fl-ink);margin:0;padding:16px;}}
+.card{{background:var(--fl-surface);border:1px solid var(--fl-border);border-radius:8px;padding:16px;margin-bottom:16px;max-width:760px;}}
+h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(--fl-ink-muted);font-weight:600;}}</style>
+</head><body>
+<div class="card"><h1>MIRA Voice — Job Report</h1>
+<div class="kv"><span class="lbl">State:</span> {html.escape(str(pkt.get("conversation_state", "")))}</div></div>
+<div class="card"><h2>Technician Report</h2>
+<div class="kv"><span class="lbl">Equipment:</span> {html.escape(str(tv.get("equipment_line", "")))}</div>
+<div class="kv"><span class="lbl">Verified OEM Finding:</span> {html.escape(str(tv.get("supported_finding", "")))}</div>
+<div class="kv"><span class="lbl">Remaining Uncertainty:</span> {html.escape(str(tv.get("remaining_uncertainty", "")))}</div>
+<div class="kv"><span class="lbl">Next Support Request:</span> {html.escape(str(tv.get("next_support_request", "")))}</div></div>
+<div class="card"><h2>Management Incident Summary</h2>
+<div class="kv"><span class="lbl">Operational Impact:</span> {html.escape(str(mv.get("operational_impact", "")))}</div>
+<div class="kv"><span class="lbl">Verified Facts (OEM-Cited Only):</span> {html.escape(str(mv.get("verified_facts", "")))}</div>
+<div class="kv"><span class="lbl">Active Blocker:</span> {html.escape(str(mv.get("active_blocker", "")))}</div>
+<div class="kv"><span class="lbl">Requested Decision:</span> {html.escape(str(mv.get("requested_decision", "")))}</div>
+<div class="kv"><span class="lbl">Follow-Up Status:</span> {html.escape(str(mv.get("followup_status", "")))}</div></div>
+</body></html>"""
+        return HTMLResponse(content=body)
+
+    @app.post("/api/preview/turn")
+    async def preview_turn(payload: dict[str, Any]) -> JSONResponse:
+        if _is_external_only():
+            raise HTTPException(
+                status_code=404, detail="Not exposed on external telephone endpoint"
+            )
+        call_sid = str(payload.get("call_sid") or "PREVIEW-DEFAULT")
+        sess = _get_or_create_session(call_sid, caller_phone=call_sid, ai_disclosed=True)
+        out = _process_fsm_turn(
+            sess=sess,
+            utterance=str(payload.get("utterance") or ""),
+            dtmf=str(payload.get("dtmf") or ""),
+            requested_style=str(payload.get("style") or "").lower() or None,
+            requested_voice=str(payload.get("voice") or "").lower() or None,
+            technician_note=str(payload.get("technician_note") or ""),
+        )
+        return JSONResponse(content=out)
+
+    @app.post("/twilio/voice")
+    async def twilio_voice_webhook(request: Request) -> Response:
+        auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+        test_mode = os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true"
+        validate_env = os.getenv("TWILIO_VALIDATE_SIGNATURE", "").strip().lower()
+        # Fail-closed: NEVER skip signature validation outside explicit test mode!
+        skip_validation = test_mode and (validate_env == "false")
+
+        if not skip_validation and not auth_token:
+            raise HTTPException(
+                status_code=503,
+                detail="TWILIO_AUTH_TOKEN is required for authenticated inbound calls (fail-closed).",
+            )
+
+        form_params: dict[str, str] = {}
+        try:
+            raw_body = (await request.body()).decode("utf-8")
+            if raw_body:
+                form_params = dict(parse_qsl(raw_body, keep_blank_values=True))
+        except Exception:
+            form_params = {}
+
+        fwd_proto = (
+            (request.headers.get("X-Forwarded-Proto") or request.url.scheme)
+            .split(",")[0]
+            .strip()
+            .lower()
+        )
+        fwd_host = (
+            (
+                request.headers.get("X-Forwarded-Host")
+                or request.headers.get("Host")
+                or request.url.netloc
+            )
+            .split(",")[0]
+            .strip()
+        )
+
+        if not skip_validation:
+            sig = request.headers.get("X-Twilio-Signature", "")
+            public_url = (
+                os.getenv("MIRA_VOICE_PUBLIC_URL") or f"{fwd_proto}://{fwd_host}{request.url.path}"
+            )
+            if not _validate_twilio_signature(public_url, form_params, sig, auth_token):
+                raise HTTPException(status_code=403, detail="Invalid Twilio signature")
+
+        call_sid = form_params.get("CallSid") or f"CALL-{secrets.token_hex(6)}"
+        caller_phone = form_params.get("From") or "anonymous"
+
+        # Phase 4 Reliability: Caller allowlist, concurrency cap, and daily spend cap
+        allowed_raw = os.getenv("MIRA_VOICE_ALLOWED_CALLERS", "").strip()
+        if allowed_raw:
+            allowed = {p.strip() for p in allowed_raw.split(",") if p.strip()}
+            if caller_phone not in allowed:
+                twiml_deny = (
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    "<Response><Say>This MIRA Voice test line is restricted to authorized callers. Goodbye.</Say><Hangup/></Response>"
+                )
+                return Response(content=twiml_deny, media_type="application/xml")
+
+        max_concurrent = int(os.getenv("MIRA_VOICE_MAX_CONCURRENT_CALLS", "3"))
+        if len(active_sockets) >= max_concurrent:
+            twiml_busy = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                "<Response><Say>MIRA Voice is currently at maximum test call capacity. Please call back in a minute.</Say><Hangup/></Response>"
+            )
+            return Response(content=twiml_busy, media_type="application/xml")
+
+        daily_cap = float(os.getenv("MIRA_VOICE_DAILY_SPEND_CAP_USD", "1.90"))
+        est_daily = store.sum_spend_last_24h()
+        if est_daily >= daily_cap:
+            twiml_cap = (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                "<Response><Say>MIRA Voice has reached its authorized testing budget ceiling. Goodbye.</Say><Hangup/></Response>"
+            )
+            return Response(content=twiml_cap, media_type="application/xml")
+
+        sess = _get_or_create_session(call_sid, caller_phone=caller_phone, ai_disclosed=False)
+        token = mint_ws_token(call_sid=call_sid, caller_hash=sess.packet.caller_hash)
+
+        base_ws = os.getenv("MIRA_VOICE_WS_URL", "").strip()
+        if not base_ws:
+            scheme = "wss" if fwd_proto == "https" else "ws"
+            base_ws = f"{scheme}://{fwd_host}/ws/voice"
+        sep = "&" if "?" in base_ws else "?"
+        ws_url = f"{base_ws}{sep}token={token}"
+
+        greeting = (
+            f"MIRA industrial maintenance assistant here — I am an AI assistant, not a human. "
+            f"Your session code is {' '.join(sess.recovery_code)} if we get cut off. "
+            "What equipment is giving you trouble?"
+        )
+        twiml = build_conversation_relay_twiml(
+            ws_url=ws_url, welcome_greeting=greeting, voice_key=sess.voice
+        )
+        return Response(content=twiml, media_type="application/xml")
+
+    @app.get("/sessions/{call_sid}/work-packet")
+    async def get_work_packet(call_sid: str) -> JSONResponse:
+        if _is_external_only():
+            raise HTTPException(
+                status_code=404, detail="Not exposed on external telephone endpoint"
+            )
+        packet = store.get_packet(call_sid)
+        if not packet:
+            raise HTTPException(status_code=404, detail="Work packet not found")
+        return JSONResponse(content=packet)
+
+    @app.websocket("/ws/voice")
+    async def conversation_relay_ws(ws: WebSocket) -> None:
+        # Pre-accept HMAC-SHA256 token verification (always required outside test mode!)
+        test_mode = os.getenv("MIRA_VOICE_TEST_MODE", "").lower() == "true"
+        require_ws_auth = not (
+            test_mode and os.getenv("MIRA_VOICE_REQUIRE_WS_AUTH", "true").lower() == "false"
+        )
+        token_str = ws.query_params.get("token", "")
+        claims: dict[str, Any] | None = None
+        if require_ws_auth:
+            try:
+                claims = verify_ws_token(token_str)
+            except RuntimeError:
+                await ws.close(code=4503)
+                return
+            if not claims:
+                await ws.close(code=4403)
+                return
+
+        await ws.accept()
+        ws_conn_id = secrets.token_hex(6)
+        ingress_seq = 0
+        sess: LiveCallState | None = None
+        active_task: asyncio.Task[None] | None = None
+
+        async def _cancel_active_speech() -> None:
+            """Explicitly bump generation_id and cancel any queued/in-flight ordinary guidance."""
+            nonlocal active_task
+            if sess:
+                sess.generation_id += 1
+            if active_task and not active_task.done():
+                active_task.cancel()
+                try:
+                    await active_task
+                except asyncio.CancelledError:
+                    pass
+                active_task = None
+
+        async def _send_spoken_stream(
+            text: str,
+            expected_gen: int,
+            interruptible: bool = True,
+            preempted_emergency: bool = False,
+        ) -> None:
+            tts_text = format_tts_speech(text)
+            chunks = [c for c in re.split(r"(?<=[.!?])\s+", tts_text.strip()) if c] or [tts_text]
+            for idx, chunk in enumerate(chunks):
+                # Never allow stale ordinary guidance frames to escape after preemption/interrupt
+                if sess and sess.generation_id != expected_gen and not preempted_emergency:
+                    return
+                is_last = idx == len(chunks) - 1
+                await ws.send_json(
+                    {
+                        "type": "text",
+                        "token": chunk + ("" if is_last else " "),
+                        "last": is_last,
+                        "interruptible": interruptible,
+                    }
+                )
+                if not is_last:
+                    await asyncio.sleep(0)
+
+        async def _handle_turn(
+            utterance: str = "",
+            dtmf: str = "",
+            env_id: str = "",
+            preempted_emergency: bool = False,
+        ) -> None:
+            nonlocal sess
+            if sess is None:
+                call_sid = (claims or {}).get("call_sid") or f"anon-{int(time.time())}"
+                sess = _get_or_create_session(call_sid, ai_disclosed=True)
+            t_turn = time.perf_counter()
+            gen_before = sess.generation_id
+            loop = asyncio.get_running_loop()
+            stage1_emitted: list[str] = []
+
+            def _emit_stage1(lead_txt: str) -> None:
+                if sess and sess.generation_id == gen_before:
+                    stage1_emitted.append(lead_txt)
+                    fut = asyncio.run_coroutine_threadsafe(
+                        ws.send_json(
+                            {
+                                "type": "text",
+                                "token": format_tts_speech(lead_txt.strip()) + " ",
+                                "last": False,
+                                "interruptible": True,
+                            }
+                        ),
+                        loop,
+                    )
+                    try:
+                        fut.result(timeout=1.0)
+                    except Exception:
+                        pass
+
+            out = await asyncio.to_thread(
+                _process_fsm_turn,
+                sess,
+                utterance,
+                dtmf,
+                None,
+                None,
+                "",
+                env_id,
+                _emit_stage1,
+            )
+            turn_ms = (time.perf_counter() - t_turn) * 1000.0
+            if out.get("duplicate_ignored") or out.get("noise_ignored_in_wait"):
+                return
+            if sess.generation_id != gen_before and not preempted_emergency:
+                return  # Stale ordinary turn cancelled by interrupt or emergency preemption
+            turn_latencies_ms.append(turn_ms)
+            sess.packet.mean_ttft_ms = sum(turn_latencies_ms) / len(turn_latencies_ms)
+            states_visited.append(str(out.get("conversation_state") or ""))
+            store.append_turn(
+                sess.packet.call_sid,
+                VoiceTurnRecord(
+                    turn_index=sess.packet.turn_count,
+                    caller_raw=utterance or f"[DTMF {dtmf}]",
+                    caller_normalized=utterance,
+                    spoken_reply=str(out.get("spoken_text") or ""),
+                    safety_action=str(out.get("safety_action") or "ALLOW"),
+                    ttft_ms=round(turn_ms, 2),
+                    retrieval_ms=float((out.get("telemetry") or {}).get("retrieval_ms", 0.0)),
+                    safety_ms=float((out.get("telemetry") or {}).get("safety_ms", 0.0)),
+                    estimated_cost_usd=0.0,
+                    interrupted=False,
+                    citations=list(out.get("citations") or []),
+                ),
+            )
+            interruptible = not bool(out.get("non_interruptible"))
+            spoken_rem = str(out.get("spoken_text") or "")
+            if stage1_emitted:
+                lead_prefix = stage1_emitted[0].strip()
+                if spoken_rem.startswith(lead_prefix):
+                    spoken_rem = spoken_rem[len(lead_prefix) :].strip()
+                if not spoken_rem:
+                    await ws.send_json(
+                        {"type": "text", "token": "", "last": True, "interruptible": interruptible}
+                    )
+                    return
+            await _send_spoken_stream(
+                spoken_rem,
+                expected_gen=gen_before,
+                interruptible=interruptible,
+                preempted_emergency=preempted_emergency,
+            )
+
+        call_started_at = time.time()
+        max_call_sec = int(os.getenv("MIRA_VOICE_MAX_CALL_SECONDS", "900"))
+        frag_hold_default = "0" if test_mode else "2200"
+        fragment_hold_ms = max(0, int(os.getenv("MIRA_VOICE_FRAGMENT_HOLD_MS", frag_hold_default)))
+        turn_latencies_ms: list[float] = []
+        states_visited: list[str] = []
+        wait_checkin_sent = False
+        pending_fragments: list[str] = []
+        pending_env_id = ""
+        fragment_flush_task: asyncio.Task[None] | None = None
+
+        async def _cancel_fragment_timer() -> None:
+            nonlocal fragment_flush_task
+            if fragment_flush_task and not fragment_flush_task.done():
+                fragment_flush_task.cancel()
+                try:
+                    await fragment_flush_task
+                except asyncio.CancelledError:
+                    pass
+                fragment_flush_task = None
+
+        async def _flush_fragments_after(delay_s: float) -> None:
+            nonlocal active_task, pending_env_id
+            await asyncio.sleep(delay_s)
+            if not pending_fragments:
+                return
+            merged = " ".join(pending_fragments).strip()
+            ev_id = pending_env_id
+            pending_fragments.clear()
+            pending_env_id = ""
+            await _cancel_active_speech()
+            active_task = asyncio.create_task(_handle_turn(utterance=merged, env_id=ev_id))
+
+        try:
+            while True:
+                if time.time() - call_started_at >= max_call_sec:
+                    await _send_spoken_stream(
+                        "We have reached the maximum call length for this test session. Your job report is saved. Goodbye.",
+                        expected_gen=sess.generation_id if sess else 0,
+                        interruptible=True,
+                    )
+                    await ws.close(code=1000)
+                    break
+                try:
+                    raw = await asyncio.wait_for(ws.receive_text(), timeout=30.0)
+                except TimeoutError:
+                    # Handle WAITING_ON_TECH silence gently without hanging up
+                    if sess and sess.state == "WAITING_ON_TECH" and not wait_checkin_sent:
+                        wait_checkin_sent = True
+                        await _send_spoken_stream(
+                            "Take your time — I'm still here whenever you're ready.",
+                            expected_gen=sess.generation_id,
+                            interruptible=True,
+                        )
+                    continue
+                wait_checkin_sent = False
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                ev_type = event.get("type")
+                ingress_seq += 1
+                env_id = f"{ws_conn_id}:{event.get('event_id') or ingress_seq}"
+
+                if ev_type == "setup":
+                    call_sid = str(event.get("callSid") or f"call-{int(time.time())}")
+                    if claims and claims.get("call_sid") and claims["call_sid"] != call_sid:
+                        await ws.close(code=4403)
+                        return
+                    prev = active_sockets.get(call_sid)
+                    if prev and prev is not ws:
+                        try:
+                            await prev.close(code=4000)
+                        except Exception:
+                            pass
+                    active_sockets[call_sid] = ws
+                    caller = str(event.get("from") or "anonymous")
+                    sess = _get_or_create_session(call_sid, caller_phone=caller, ai_disclosed=True)
+
+                elif ev_type == "prompt":
+                    utterance = str(event.get("voicePrompt") or "").strip()
+                    if not utterance or _is_system_recording_notice(utterance):
+                        continue
+                    merged_candidate = " ".join([*pending_fragments, utterance]).strip()
+                    ingress_hazards = sess.packet.unresolved_hazards if sess else []
+                    ingress_safety = assess_turn_safety(merged_candidate, list(ingress_hazards))
+                    is_emergency = ingress_safety.action == "BLOCK"
+                    await _cancel_fragment_timer()
+                    if is_emergency:
+                        pending_fragments.clear()
+                        pending_env_id = ""
+                        await _cancel_active_speech()
+                        await _handle_turn(
+                            utterance=merged_candidate, env_id=env_id, preempted_emergency=True
+                        )
+                    elif fragment_hold_ms > 0 and _is_incomplete_fragment(merged_candidate):
+                        # Hold briefly so natural meter-reading pauses ('Yeah. I'm getting' -> 'looks like' -> '120V') merge cleanly
+                        pending_fragments.append(utterance)
+                        pending_env_id = env_id
+                        await _cancel_active_speech()
+                        fragment_flush_task = asyncio.create_task(
+                            _flush_fragments_after(fragment_hold_ms / 1000.0)
+                        )
+                    else:
+                        pending_fragments.clear()
+                        pending_env_id = ""
+                        await _cancel_active_speech()
+                        active_task = asyncio.create_task(
+                            _handle_turn(utterance=merged_candidate, env_id=env_id)
+                        )
+
+                elif ev_type == "interrupt":
+                    await _cancel_active_speech()
+
+                elif ev_type == "dtmf":
+                    digit = str(event.get("digit") or "").strip()
+                    if digit:
+                        await _cancel_fragment_timer()
+                        pending_fragments.clear()
+                        pending_env_id = ""
+                        await _cancel_active_speech()
+                        active_task = asyncio.create_task(_handle_turn(dtmf=digit, env_id=env_id))
+
+                elif ev_type == "error":
+                    logger.warning("ConversationRelay error event: %s", event.get("description"))
+
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await _cancel_fragment_timer()
+            await _cancel_active_speech()
+            if sess:
+                dur_s = round(max(1.0, time.time() - call_started_at), 1)
+                est_twilio = round((dur_s / 60.0) * 0.08, 4)
+                sess.packet.total_estimated_cost_usd = round(
+                    sess.packet.total_estimated_cost_usd + est_twilio, 4
+                )
+                store.save_packet(sess.packet)
+                # Append sanitized metrics line (skip during unit tests so live metrics stay clean)
+                if os.getenv("MIRA_VOICE_TEST_MODE", "").lower() != "true":
+                    try:
+                        _METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                        rec = {
+                            "ts": int(time.time()),
+                            "call_sid_tail": sess.packet.call_sid[-8:],
+                            "duration_s": dur_s,
+                            "turns": sess.packet.turn_count,
+                            "mean_response_ms": round(sess.packet.mean_ttft_ms, 1),
+                            "est_cost_usd": sess.packet.total_estimated_cost_usd,
+                            "equipment": f"{sess.packet.manufacturer} {sess.packet.model}".strip(),
+                            "fault_codes": list(sess.packet.fault_codes),
+                            "citations_count": len(sess.packet.citations),
+                            "safety_blocks": sum(
+                                1 for e in sess.packet.safety_events if e.get("action") == "BLOCK"
+                            ),
+                            "states": states_visited[-12:],
+                        }
+                        with _METRICS_FILE.open("a", encoding="utf-8") as mf:
+                            mf.write(json.dumps(rec) + "\n")
+                    except Exception:
+                        pass
+                if active_sockets.get(sess.packet.call_sid) is ws:
+                    active_sockets.pop(sess.packet.call_sid, None)
+
+    return app
