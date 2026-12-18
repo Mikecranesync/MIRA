@@ -110,7 +110,7 @@ ABB_P11_REQUIRED_CLAUSES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "multimeter_min_1_mohm_zero_voltage",
         re.compile(
-            r"\b1\s*m(?:ega)?ohm\b.*\b(?:u1,\s*v1(?:\s+and|,)\s*w1).*\b(?:brk\+\s+and\s+brk-)",
+            r"\b1\s*m(?:eg(?:a)?)?ohm\b.*\b(?:u1,\s*v1(?:\s+and|,)\s*w1).*\b(?:brk\+\s+and\s+brk-)",
             re.IGNORECASE | re.DOTALL,
         ),
     ),

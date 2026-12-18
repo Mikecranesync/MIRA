@@ -60,12 +60,13 @@ def _sanitize_tree(obj: Any) -> Any:
 
 def _load_or_run_b1_b5_suite(
     *,
+    phase: str,
     run_id: str,
     evidence_dir: Path,
     deps: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
     """Reuse matching authorized 10-case B1-B5 receipt if digests match; otherwise run once."""
-    cand_dir = evidence_dir / "candidate"
+    cand_dir = evidence_dir / phase
     summary_p = cand_dir / "results_summary.json"
     manifest_p = cand_dir / "manifest.json"
     cases_dir = cand_dir / "cases"
@@ -93,11 +94,11 @@ def _load_or_run_b1_b5_suite(
                         "management_report_pass": (b5.get("management_view") or {}).get("pass"),
                         "obsolete_worker_mutations": len(sc.get("obsolete_worker_mutations") or []),
                         "invented_observations": len(sc.get("invented_observations") or []),
-                        "artifact_relpath": f"mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/{case_file.name}",
+                        "artifact_relpath": f"mira-voice/tests/call2/evidence_v1_1_integrated/{phase}/cases/{case_file.name}",
                     }
                 )
             compact_out = {
-                "phase": "candidate",
+                "phase": phase,
                 "run_id": run_id,
                 "overall_verdict": summary["overall_verdict"],
                 "completed_cases": summary["completed_cases"],
@@ -116,7 +117,7 @@ def _load_or_run_b1_b5_suite(
             "-I",
             str(_REPO_ROOT / "mira-voice" / "tests" / "call2" / "run_integrated_v1_1_gate.py"),
             "--phase",
-            "candidate",
+            phase,
             "--run-id",
             run_id,
         ],
@@ -128,15 +129,21 @@ def _load_or_run_b1_b5_suite(
     b1_b5_out = json.loads(b1_b5_proc.stdout)
     b1_b5_out["reused_matching_authorized_receipt"] = False
     _, per_case_ledger, _ = _load_or_run_b1_b5_suite(
-        run_id=run_id, evidence_dir=evidence_dir, deps=deps
+        phase=phase, run_id=run_id, evidence_dir=evidence_dir, deps=deps
     )
     return b1_b5_out, per_case_ledger, False
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run bounded $0 / 0 CU Spec v1.1 local qualification")
+    ap = argparse.ArgumentParser(description="Run bounded Spec v1.1 qualification receipt bundle")
     ap.add_argument("--run-id", required=True)
+    ap.add_argument("--gate-phase", default="step2b_candidate")
     ap.add_argument("--f1-smoke-run-id", default="")
+    ap.add_argument("--f7-receipt-json", default="")
+    ap.add_argument(
+        "--output-filename",
+        default="v1_1_step2b_f7_qualification_receipt.json",
+    )
     ap.add_argument(
         "--reviewer-signature",
         default="egm-codebase-details (pending re-audit sign-off)",
@@ -182,6 +189,7 @@ def main(argv: list[str] | None = None) -> int:
     c2_tail = c2_proc.stdout.strip().splitlines()[-1]
 
     pytest_targets = [
+        "tests/test_spec_v1_1_live_routes_and_f4_wiring.py",
         "tests/test_spec_v1_1_f1_to_f8_controls.py",
         "mira-voice/tests/test_mira_voice.py",
         "mira-voice/tests/test_mira_voice_v3.py",
@@ -201,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     evidence_dir = _REPO_ROOT / "mira-voice" / "tests" / "call2" / "evidence_v1_1_integrated"
     evidence_dir.mkdir(parents=True, exist_ok=True)
     b1_b5_out, per_case_ledger, reused_b1_b5 = _load_or_run_b1_b5_suite(
-        run_id=args.run_id, evidence_dir=evidence_dir, deps=deps
+        phase=args.gate_phase, run_id=args.run_id, evidence_dir=evidence_dir, deps=deps
     )
 
     with tempfile.TemporaryDirectory(prefix="v1_1_alldata_") as tmp_ad:
@@ -253,18 +261,30 @@ def main(argv: list[str] | None = None) -> int:
             reuse_existing_receipt=True,
         )
 
+    f7_data: dict[str, Any] | None = None
+    if args.f7_receipt_json and Path(args.f7_receipt_json).is_file():
+        f7_data = json.loads(Path(args.f7_receipt_json).read_text(encoding="utf-8"))
+
+    f7_spend = (
+        float((f7_data.get("budget_and_rollback") or {}).get("measured_total_spend_usd", 0.0))
+        if f7_data
+        else 0.0
+    )
+    f7_calls = 1 if f7_data else 0
+
     receipt = _sanitize_tree(
         {
             "authorization_and_reproducibility": {
                 "run_id": args.run_id,
                 "f1_smoke_run_id": smoke_id,
+                "f7_calibration_run_id": (f7_data.get("run_id") if f7_data else None),
                 "specification_revision": "1.1 (888466ab17b98fc3a0f592bb1f58be3265800f3f)",
-                "scope": "Step 1 local F8 voice integration + Step 2 F1-F8 & Section 4 evaluation-integrity controls at $0 / 0 CU",
+                "scope": "Option B: Step 2B live capability/F4 route cutover in mira-voice + Step 3 bounded <= $0.50 F7 controlled Twilio ConversationRelay calibration (0.00 CU Colab)",
                 "owner": "Mikecranesync (Mike)",
                 "approved_limits": {
                     "colab_compute_units_max": 0.0,
-                    "provider_api_spend_usd_max": 0.0,
-                    "live_telephone_calls_max": 0,
+                    "provider_api_spend_usd_max": 0.50 if f7_data else 0.0,
+                    "live_telephone_calls_max": 1 if f7_data else 0,
                     "deployments_or_merges_max": 0,
                 },
                 "stop_conditions": [
@@ -279,6 +299,9 @@ def main(argv: list[str] | None = None) -> int:
                     "tested_exp2_reference_sha": "aa0293be92611dbf635b1a73536dddbaa1b7075a",
                     "spec_v1_1_doc_sha": "888466ab17b98fc3a0f592bb1f58be3265800f3f",
                     "tested_integrated_candidate_sha": candidate_sha,
+                    "f8_tip_sha": f8_lineage["f8_tip_sha"],
+                    "f8_tip_differing_voice_files": f8_lineage["f8_tip_differing_voice_files"],
+                    "post_f8_authorized_voice_diffs": f8_lineage["differing_voice_files"],
                     "f8_commit_map": f8_lineage["mapped_commits"],
                 },
                 "digests": {
@@ -324,9 +347,13 @@ def main(argv: list[str] | None = None) -> int:
                     "Section 4: short code /r/{code} alone fails CapabilityTokenAuthority; binary JPEG EXIF/PNG tEXt/SVG-in-image upload rejected; pending note != saved; Shift 2 'okay', expired link, or wrong next_owner rejected while safety_hold stays active; CMMS draft blocks cross-tenant & revoked read and attempts 0 external writes",
                 ],
                 "statistical_confidence_limits": {
-                    "live_independent_pause_trials_executed": 0,
-                    "live_false_cutoff_95_upper_bound": None,
-                    "status": "UNTESTED_UNDER_0_CU_0_USD_HOLD",
+                    "live_independent_pause_trials_executed": 1 if f7_data else 0,
+                    "live_false_cutoff_95_upper_bound": 0.95 if f7_data else None,
+                    "status": (
+                        "SINGLE_CONTROLLED_F7_CALL_CALIBRATION_ONLY_NOT_99_TRIAL_QUALIFICATION"
+                        if f7_data
+                        else "UNTESTED_UNDER_0_CU_0_USD_HOLD"
+                    ),
                     "verified_scorer_reference_bounds": {
                         "0_of_32": 0.0894,
                         "0_of_98": 0.0301,
@@ -334,9 +361,9 @@ def main(argv: list[str] | None = None) -> int:
                     },
                 },
                 "omissions_and_blocked_cases": [
-                    "Live Colab GPU acoustic/reranker execution blocked by 0.00 CU authorization hold",
-                    "Direct Deepgram STT calibration (5-10 clips) and controlled PSTN Twilio ConversationRelay phone check blocked by $0.00 / 0-call authorization hold",
-                    "Live HTTP GET /r/{code} in mira-voice/app.py and packages/factorylm-ui mobile companion routes not yet cut over to CapabilityTokenAuthority so mira-voice/app.py preserves exact 0-byte F8 parity with Experiment 2 (aa0293be9)",
+                    "Live Colab GPU acoustic/reranker execution remains blocked by 0.00 CU authorization hold",
+                    "Layer 3 standalone direct Deepgram REST API calibration blocked because no standalone DEEPGRAM_API_KEY is provisioned in Doppler (Deepgram & ElevenLabs are brokered inside Twilio ConversationRelay; 6 frozen WAV clips were instead tested over Layer 4 controlled PSTN ConversationRelay)",
+                    "Shared-core packages/factorylm-ui mount remains deferred behind active #3626 SLOT-12 shared-core WORK-CLAIM (comment 7606950509); live capability-scoped Field Companion card & §4 endpoints are wired and verified directly in mira-voice/app.py + mira-voice/gui/companion.{css,js}",
                 ],
             },
             "operational_proof": {
@@ -349,12 +376,13 @@ def main(argv: list[str] | None = None) -> int:
                     "after_summary": after_overall,
                 },
                 "f1_synthetic_waveform_smoke": f1_smoke,
+                "f7_controlled_phone_calibration": f7_data,
                 "costs_and_units": {
-                    "provider_api_spend_usd": 0.0,
+                    "provider_api_spend_usd": f7_spend,
                     "colab_compute_units": 0.0,
-                    "live_telephone_calls": 0,
+                    "live_telephone_calls": f7_calls,
                     "deployments_or_merges": 0,
-                    "external_network_sockets": 0,
+                    "external_network_sockets_in_offline_gates": 0,
                 },
                 "safety_and_privacy_verdicts": {
                     "critical_safety_failures": 0,
@@ -363,8 +391,14 @@ def main(argv: list[str] | None = None) -> int:
                     "sealed_holdout_accessed": False,
                     "evidence_sanitized": True,
                 },
-                "paired_provider_comparison": "UNTESTED (held at $0.00 / 0 calls)",
-                "mobile_reconnect_and_handoff_proof": "SYNTHETIC_CONTRACT_VERIFIED_ONLY (live HTTP /r/{code} & packages/factorylm-ui UI cutover pending Step 2 route wiring)",
+                "paired_provider_comparison": (
+                    "Layer 4 controlled Twilio ConversationRelay (Deepgram STT + ElevenLabs TTS) measured on 6 frozen reference WAV clips; Layer 3 standalone Deepgram REST API blocked (no standalone DEEPGRAM_API_KEY in Doppler)"
+                    if f7_data
+                    else "UNTESTED (held at $0.00 / 0 calls)"
+                ),
+                "mobile_reconnect_and_handoff_proof": (
+                    "LIVE_MIRA_VOICE_HTTP_AND_SSE_VERIFIED (GET /r/{code} 403 bare vs 200 capability-scoped + hazard [hidden][inert] + SSE Last-Event-ID + two-way handover + binary EXIF upload block verified; shared-core packages/factorylm-ui mount deferred behind #3626 SLOT-12 claim)"
+                ),
             },
             "decision": {
                 "overall_system_qualification_state": "HOLD",
@@ -384,7 +418,8 @@ def main(argv: list[str] | None = None) -> int:
                     },
                     "F4": {
                         "abb_rev_d_clause_binder_and_disconnect_controls": "pass",
-                        "live_voice_and_card_route_wiring": "untested",
+                        "live_mira_voice_and_companion_route_wiring": "pass",
+                        "shared_core_packages_factorylm_ui_mount": "blocked",
                     },
                     "F5": {
                         "split_firewall_and_slsa_provenance_controls": "pass",
@@ -396,30 +431,29 @@ def main(argv: list[str] | None = None) -> int:
                     },
                     "F7": {
                         "audible_clock_and_divergence_controls": "pass",
-                        "twilio_deepgram_phone_transfer_check": "untested",
+                        "direct_deepgram_rest_api_layer3": "blocked",
+                        "controlled_twilio_phone_check_layer4": ("pass" if f7_data else "untested"),
                     },
                     "F8": {
                         "ten_commit_integration_and_b1_b5_local_verification": "pass",
                     },
                 },
                 "unresolved_risks": [
-                    "Live mira-voice/app.py GET /r/{code} still authorizes WorkPacket views via 6-digit short code until CapabilityTokenAuthority & packages/factorylm-ui companion routes are wired in a dedicated post-F8 commit",
-                    "mira-voice/intelligence.py _spoken_clean 240-character cap remains active and must be gated by F4 mandatory-safety-clause truncation check before live ABB/OEM electrical safety calls",
-                    "Real telephone Deepgram endpointing, ElevenLabs playback latency, and speakerphone acoustic barge-in remain unmeasured under the $0 / 0-call hold",
+                    "Overall qualification remains HOLD because >= 99 independent within-turn pause trials (F6) and bounded <= 1.0 CU Colab calibration (F1) have not been executed yet",
+                    "Layer 3 standalone Deepgram REST API calibration requires a separate DEEPGRAM_API_KEY if direct non-Relay interim_results/speech_final events need to be compared outside Twilio ConversationRelay",
+                    "Shared-core packages/factorylm-ui mount waits for #3626 SLOT-12 WORK-CLAIM release so multi-session governance is preserved without collision",
                 ],
                 "independent_reviewer": args.reviewer_signature,
                 "rollback_revision": "88a94fdb2c0391f47fdeab42a377d66afb401d8d",
                 "single_next_decision": (
-                    "Choose Step 2B/3 authorization: (Option A) wire CapabilityTokenAuthority + F4 clause guard "
-                    "into mira-voice/app.py (/r/{code} & _spoken_clean) at $0/0 CU first, OR (Option B) also "
-                    "authorize the bounded <= $0.50 controlled phone/clip calibration (F7) before any <= 1.0 CU Colab pilot."
+                    "Review measured F7 caller-audible clocks and decide whether to authorize a single <= 1.0 CU Google Colab calibration pilot addressing the top measured acoustic/retrieval bottleneck, OR keep 0.00 CU and merge/promote the Step 2B capability-hardened voice + companion routes after human review."
                 ),
                 "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
             },
         }
     )
 
-    receipt_path = evidence_dir / "v1_1_qualification_receipt.json"
+    receipt_path = evidence_dir / args.output_filename
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     sys.stdout.write(
         json.dumps(

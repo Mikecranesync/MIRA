@@ -196,10 +196,12 @@ def test_at06_at08_at09_at11_abstention_wait_recovery_and_short_report_url(tmp_p
         or "no verified" in r_conf["technician_view"]["remaining_uncertainty"].lower()
     )
 
-    # AT-09 & AT-11: Short report URL /r/{code} + cross-number recovery + 3-attempt lockout
+    # AT-09 & AT-11: Short report URL /r/{code} requires capability token (§4) + cross-number recovery + 3-attempt lockout
     code = r_conf["recovery_code"]
     assert len(code) == 6 and code.isdigit()
-    rep = client.get(f"/r/{code}")
+    rep_bare = client.get(f"/r/{code}")
+    assert rep_bare.status_code == 403
+    rep = client.get(f"/r/{code}", headers={"X-Mira-Capability": r_conf["capability_view_token"]})
     assert rep.status_code == 200
     assert "Technician Report" in rep.text and "Management Incident Summary" in rep.text
     assert "coach" not in rep.text.lower()
@@ -538,7 +540,7 @@ def test_report_url_rate_limits_and_voice_recovery_locks(tmp_path, monkeypatch):
 
     for i in range(5):
         r = client.get(f"/r/99999{i}", headers={"X-Forwarded-For": "203.0.113.42"})
-        assert r.status_code == 404
+        assert r.status_code == 403
     r6 = client.get("/r/999999", headers={"X-Forwarded-For": "203.0.113.42"})
     assert r6.status_code == 429
 

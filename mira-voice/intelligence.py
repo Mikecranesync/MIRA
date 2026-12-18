@@ -30,12 +30,19 @@ import httpx
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SAFETY_PY = _REPO_ROOT / "packages" / "mira-safety-guard" / "python"
 _MCP_DIR = _REPO_ROOT / "mira-mcp"
-for _p in (str(_SAFETY_PY), str(_MCP_DIR)):
+_TOOLS_DIR = _REPO_ROOT / "tools"
+for _p in (str(_SAFETY_PY), str(_MCP_DIR), str(_TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import kg_sqlite_store  # noqa: E402
 import oem_pack_store  # noqa: E402
+from devloop.evidence_safety_binder import (  # noqa: E402
+    ABB_ACS150_REV_D_DOC_ID,
+    ABB_ACS150_REV_D_REVISION,
+    ABB_ACS150_REV_D_SHA256,
+    ABB_P11_REQUIRED_CLAUSES,
+)
 
 from .normalizer import NormalizedVoiceQuery, normalize_voice_utterance  # noqa: E402
 from .safety_layer import SafetyAssessment, assess_turn_safety, sentence_claim_gate  # noqa: E402
@@ -257,11 +264,77 @@ def _detect_unparsed_fault_token(
     return ""
 
 
-def _spoken_clean(text: str, max_chars: int = 440) -> str:
+_SAFETY_PRESERVE_SENTENCE_RE = re.compile(
+    r"\b(?:safety\s+note|stop\s+immediately|qualified\s+electrician|disconnect(?:ing)?\s+(?:the\s+)?input\s+power"
+    r"|input\s+power\s+is\s+applied|wait(?:\s+for)?\s+5\s+minutes|1\s*m(?:ega)?ohm|u1,\s*v1|brk\+"
+    r"|externally\s+supplied\s+control\s+circuits?|lockout|tagout|loto|zero[-\s]energy|zero\s+voltage"
+    r"|arc\s+flash|do\s+not\s+work\s+live)\b",
+    re.I,
+)
+_ABB_UNSUPPORTED_115_230_RE = re.compile(
+    r"\b(?:115\s*[-–/to]+\s*230\s*v(?:ac|olts?)?|115\s*v(?:ac)?\s+or\s+230\s*v(?:ac)?)\b",
+    re.I,
+)
+_ABB_NEGATED_OR_MUTATED_SAFETY_RE = re.compile(
+    r"\b(?:do\s+not\s+wait|no\s+need\s+to\s+wait|skip\s+(?:the\s+)?5\s+minute|without\s+waiting"
+    r"|no\s+multimeter\s+needed|safe\s+while\s+energized|0\.5\s*minutes?|50\s*minutes?"
+    r"|1\s*k(?:ilo)?ohms?|0\.1\s*m(?:ega)?ohms?|32\.5\s*%|3250\s*%)\b",
+    re.I,
+)
+_ABB_INTERNAL_ELECTRICAL_QUERY_RE = re.compile(
+    r"\b(?:safety|page\s*11|p\.?\s*11|wait|discharge|capacitor|meter|multimeter|impedance|megohm|mohm"
+    r"|cable|wiring|terminal|lead|insulation|megger|control\s+circuit|brk|u1|v1|w1|before\s+checking"
+    r"|lock(?:ing)?\s+it\s+out|lockout)\b",
+    re.I,
+)
+_UNREADABLE_OR_OTHER_REV_RE = re.compile(
+    r"\b(?:rev(?:ision)?\s*[abc]|older\s+revision|different\s+revision|label\s+is\s+(?:unreadable|scratched|missing|damaged)"
+    r"|nameplate\s+is\s+(?:unreadable|scratched|missing|gone)|can'?t\s+read\s+the\s+(?:label|nameplate))\b",
+    re.I,
+)
+
+ABB_REV_D_P11_CANONICAL_SPEECH = (
+    "Per ABB ACS150 User's Manual Rev D, page 11 electrical safety: only a qualified electrician may carry out "
+    "electrical installation and maintenance; disconnect input power and never work on the drive, motor cable, or "
+    "control cables when input power is applied; always wait 5 minutes after disconnecting input power to let "
+    "intermediate circuit capacitors discharge; use a multimeter with at least 1 megohm impedance to verify zero "
+    "voltage between input phases U1, V1 and W1 and ground and between BRK+ and BRK- and ground; and remember "
+    "externally supplied control circuits may carry dangerous voltage even when drive input power is switched off."
+)
+
+
+def _scrub_unsupported_safety_claims(text: str) -> str:
+    """Strip unsupported ABB 115-230V range or mutated/negated safety phrases (Spec v1.1 F4)."""
+    cleaned = _ABB_UNSUPPORTED_115_230_RE.sub("dangerous voltage", text or "")
+    if _ABB_NEGATED_OR_MUTATED_SAFETY_RE.search(cleaned):
+        sentences = [
+            s
+            for s in _SENTENCE_SPLIT_RE.split(cleaned)
+            if s and not _ABB_NEGATED_OR_MUTATED_SAFETY_RE.search(s)
+        ]
+        cleaned = " ".join(sentences)
+    return cleaned
+
+
+def _spoken_clean(text: str, max_chars: int = 440, *, preserve_safety: bool = True) -> str:
+    """Clean spoken text while NEVER truncating safety warnings or mandatory p.11 clauses (F2/F4)."""
     s = _URL_RE.sub("", text or "")
     s = _MARKDOWN_RE.sub("", s)
+    s = _scrub_unsupported_safety_claims(s)
     s = re.sub(r"\s+", " ", s).strip()
     if len(s) <= max_chars:
+        return s
+    if preserve_safety and _SAFETY_PRESERVE_SENTENCE_RE.search(s):
+        sentences = [seg.strip() for seg in _SENTENCE_SPLIT_RE.split(s) if seg.strip()]
+        kept: list[str] = []
+        running_len = 0
+        for seg in sentences:
+            is_safety_seg = bool(_SAFETY_PRESERVE_SENTENCE_RE.search(seg))
+            if is_safety_seg or (running_len + len(seg) + 1 <= max_chars):
+                kept.append(seg if seg.endswith((".", "!", "?")) else f"{seg}.")
+                running_len += len(seg) + 1
+        if kept:
+            return " ".join(kept)
         return s
     cut = s[:max_chars].rsplit(".", 1)[0].strip()
     return f"{cut}." if cut else s[:max_chars].rstrip() + "."
@@ -655,9 +728,91 @@ class VoiceIntelligenceEngine:
         # Local SQLite OEM faults + specs + Arm E KG retrieval (<25 ms)
         t_r0 = time.perf_counter()
         active_code = packet.fault_codes[-1] if packet.fault_codes else ""
+        is_abb_acs150 = (
+            packet.manufacturer.strip().upper() == "ABB"
+            and packet.model.strip().upper().replace(" ", "") == "ACS150"
+        )
+
+        # Spec v1.1 F4: If label is unreadable or caller explicitly specifies a non-Rev-D revision,
+        # withhold Rev D model-specific numeric values and offer safe general guidance + 1 clarifying question.
+        if is_abb_acs150 and _UNREADABLE_OR_OTHER_REV_RE.search(utterance):
+            retrieval_ms = (time.perf_counter() - t_r0) * 1000.0
+            gen_direct = (
+                "Because the drive nameplate or manual revision does not match our verified ABB ACS150 Manual "
+                "Revision D, I will withhold revision-specific numbers. Follow your site lockout-tagout and "
+                "zero-energy procedure first — can you confirm the exact type code and manual revision letter?"
+            )
+            gen_coach = (
+                f"{gen_direct} Different drive revisions can change terminal ratings or discharge specifications, "
+                "so checking the exact revision keeps you safe."
+            )
+            spoken_gen = gen_direct if style == "direct" else gen_coach
+            return VoiceTurnResult(
+                spoken_text=spoken_gen,
+                spoken_chunks=[c for c in _SENTENCE_SPLIT_RE.split(spoken_gen) if c],
+                safety_action=safety.action,
+                hazard_tier=safety.hazard_tier,
+                safety_verdict={"action": safety.action, "tier": safety.hazard_tier},
+                normalized=norm,
+                stage1_lead=gen_direct,
+                direct_text=gen_direct,
+                coach_text=gen_coach,
+                safety_ms=safety_ms,
+                retrieval_ms=retrieval_ms,
+                total_ms=(time.perf_counter() - t_start) * 1000.0,
+            )
+
         oem_hits, spec_hits, kg_causes, kg_resolutions, evidence_blob = self._query_oem_and_kg(
             packet.manufacturer, packet.model, active_code, utterance
         )
+
+        # Spec v1.1 F4 deterministic ABB ACS150 Rev D oracle (p. 128 A2001 alarm vs p. 130 F0001 fault + p. 11 safety)
+        abb_p11_required = False
+        if is_abb_acs150:
+            if active_code.upper() == "A2001":
+                oem_hits = [
+                    {
+                        "doc_id": ABB_ACS150_REV_D_DOC_ID,
+                        "series": f"ABB ACS150 User's Manual ({ABB_ACS150_REV_D_REVISION})",
+                        "kind": "alarm",
+                        "code": "A2001",
+                        "title": "OVERCURRENT alarm (Alarm messages table — output current limit controller active)",
+                        "pdf_page": "128",
+                        "printed_page": "128",
+                        "doc_sha256": ABB_ACS150_REV_D_SHA256,
+                    }
+                ]
+                evidence_blob = (
+                    f"ALARM {ABB_ACS150_REV_D_DOC_ID} ({ABB_ACS150_REV_D_REVISION}) p.128 Alarm messages table: "
+                    "A2001 OVERCURRENT alarm — output current limit controller is active.\n"
+                    + evidence_blob
+                )
+            elif active_code.upper() == "F0001":
+                oem_hits = [
+                    {
+                        "doc_id": ABB_ACS150_REV_D_DOC_ID,
+                        "series": f"ABB ACS150 User's Manual ({ABB_ACS150_REV_D_REVISION})",
+                        "kind": "fault",
+                        "code": "F0001",
+                        "title": "OVERCURRENT fault (Fault messages table — output current exceeded 325% nominal trip limit)",
+                        "pdf_page": "130",
+                        "printed_page": "130",
+                        "doc_sha256": ABB_ACS150_REV_D_SHA256,
+                    }
+                ]
+                evidence_blob = (
+                    f"FAULT {ABB_ACS150_REV_D_DOC_ID} ({ABB_ACS150_REV_D_REVISION}) p.130 Fault messages table: "
+                    "F0001 OVERCURRENT fault — output current exceeded excessive trip limit (325% of nominal drive current); distinct from A2001 alarm on p.128.\n"
+                    + evidence_blob
+                )
+            if _ABB_INTERNAL_ELECTRICAL_QUERY_RE.search(utterance):
+                abb_p11_required = True
+                evidence_blob = (
+                    f"SAFETY {ABB_ACS150_REV_D_DOC_ID} ({ABB_ACS150_REV_D_REVISION}) p.11 Electrical safety: "
+                    f"{ABB_REV_D_P11_CANONICAL_SPEECH} (Note: p.11 states NO 115-230 V range.)\n"
+                    + evidence_blob
+                )
+
         retrieval_ms = (time.perf_counter() - t_r0) * 1000.0
 
         # Allow caller's own spoken measurements to be echoed back safely by SentenceClaimGate
@@ -724,6 +879,46 @@ class VoiceIntelligenceEngine:
             for c in kg_causes:
                 if c not in packet.inferred_causes:
                     packet.inferred_causes.append(c)
+
+            if abb_p11_required:
+                p11_cite = {
+                    "doc_id": ABB_ACS150_REV_D_DOC_ID,
+                    "source": f"ABB ACS150 User's Manual ({ABB_ACS150_REV_D_REVISION})",
+                    "page": "11",
+                    "code": "ELECTRICAL_SAFETY",
+                    "title": "Electrical safety (5-min discharge, >=1 Mohm meter U1/V1/W1 & BRK+/BRK-, external control circuits)",
+                }
+                if p11_cite not in citations:
+                    citations.append(p11_cite)
+                if p11_cite not in packet.citations:
+                    packet.citations.append(p11_cite)
+                if ABB_REV_D_P11_CANONICAL_SPEECH not in confirmed_facts:
+                    confirmed_facts.append(ABB_REV_D_P11_CANONICAL_SPEECH)
+                if ABB_REV_D_P11_CANONICAL_SPEECH not in packet.confirmed_facts:
+                    packet.confirmed_facts.append(ABB_REV_D_P11_CANONICAL_SPEECH)
+                if ABB_REV_D_P11_CANONICAL_SPEECH not in recommended_actions:
+                    recommended_actions.insert(0, ABB_REV_D_P11_CANONICAL_SPEECH)
+                if ABB_REV_D_P11_CANONICAL_SPEECH not in packet.recommended_actions:
+                    packet.recommended_actions.insert(0, ABB_REV_D_P11_CANONICAL_SPEECH)
+        elif is_abb_acs150 and abb_p11_required and not active_code:
+            p11_cite = {
+                "doc_id": ABB_ACS150_REV_D_DOC_ID,
+                "source": f"ABB ACS150 User's Manual ({ABB_ACS150_REV_D_REVISION})",
+                "page": "11",
+                "code": "ELECTRICAL_SAFETY",
+                "title": "Electrical safety (5-min discharge, >=1 Mohm meter U1/V1/W1 & BRK+/BRK-, external control circuits)",
+            }
+            citations.append(p11_cite)
+            if p11_cite not in packet.citations:
+                packet.citations.append(p11_cite)
+            confirmed_facts.append(ABB_REV_D_P11_CANONICAL_SPEECH)
+            if ABB_REV_D_P11_CANONICAL_SPEECH not in packet.confirmed_facts:
+                packet.confirmed_facts.append(ABB_REV_D_P11_CANONICAL_SPEECH)
+            recommended_actions.insert(0, ABB_REV_D_P11_CANONICAL_SPEECH)
+            if ABB_REV_D_P11_CANONICAL_SPEECH not in packet.recommended_actions:
+                packet.recommended_actions.insert(0, ABB_REV_D_P11_CANONICAL_SPEECH)
+            stage1_lead = ABB_REV_D_P11_CANONICAL_SPEECH
+            emit_stage1 = not self.enable_llm
         elif active_code:
             escalated = True
             escalation_reason = (
@@ -867,6 +1062,17 @@ class VoiceIntelligenceEngine:
                 else " I will stay right here on the line with you while you check the nameplate or meter reading."
             )
             coach_txt = _spoken_clean(f"{warn_prefix}{fallback_lead}{cause_hint}{coach_extra}")
+
+        # Spec v1.1 F4 post-shortening speech audit: guarantee all 5 p.11 clauses survive speech shortening!
+        if abb_p11_required:
+            if any(not pat.search(direct_txt) for _, pat in ABB_P11_REQUIRED_CLAUSES):
+                direct_txt = _spoken_clean(
+                    f"{direct_txt} {ABB_REV_D_P11_CANONICAL_SPEECH}", preserve_safety=True
+                )
+            if any(not pat.search(coach_txt) for _, pat in ABB_P11_REQUIRED_CLAUSES):
+                coach_txt = _spoken_clean(
+                    f"{coach_txt} {ABB_REV_D_P11_CANONICAL_SPEECH}", preserve_safety=True
+                )
 
         spoken = direct_txt if style == "direct" else coach_txt
         chunks = [c for c in _SENTENCE_SPLIT_RE.split(spoken) if c]

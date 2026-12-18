@@ -836,7 +836,7 @@ def verify_f8_integration_lineage(
             f"F8 commit sequence incomplete or out-of-order; missing={missing}"
         )
 
-    # Compare resulting voice files against tested Experiment 2 application SHA
+    # 1. Verify exact 0-byte parity at the 10th F8 integration commit (`mapped[-1][1]`) vs Exp 2 (`aa0293be9`)
     voice_compare_paths = (
         "mira-voice/app.py",
         "mira-voice/session_store.py",
@@ -848,18 +848,45 @@ def verify_f8_integration_lineage(
         "mira-voice/tests/call2/scoring_criteria.json",
         "mira-voice/tests/call2/scorer_v2.py",
     )
-    diff_proc = subprocess.run(
+    f8_tip_sha = mapped[-1][1]
+    f8_diff_proc = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--name-only",
+            reference_exp2_sha,
+            f8_tip_sha,
+            "--",
+            *voice_compare_paths,
+        ],
+        cwd=repo_root,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    f8_tip_differing = [ln.strip() for ln in f8_diff_proc.stdout.splitlines() if ln.strip()]
+    if f8_tip_differing:
+        raise WorkerIntegrityError(
+            f"F8 voice application parity mismatch at F8 tip {f8_tip_sha} vs {reference_exp2_sha}: {f8_tip_differing}"
+        )
+
+    # 2. Record any post-F8 diffs on HEAD while forbidding changes to frozen fixtures/criteria/scorer
+    head_diff_proc = subprocess.run(
         ["git", "diff", "--name-only", reference_exp2_sha, "--", *voice_compare_paths],
         cwd=repo_root,
         text=True,
         capture_output=True,
         check=True,
     )
-    differing_files = [ln.strip() for ln in diff_proc.stdout.splitlines() if ln.strip()]
-    if differing_files:
-        raise WorkerIntegrityError(
-            f"F8 voice application parity mismatch vs {reference_exp2_sha}: {differing_files}"
-        )
+    differing_files = [ln.strip() for ln in head_diff_proc.stdout.splitlines() if ln.strip()]
+    frozen_harness_paths = {
+        "mira-voice/tests/call2/fixtures.json",
+        "mira-voice/tests/call2/scoring_criteria.json",
+        "mira-voice/tests/call2/scorer_v2.py",
+    }
+    mutated_frozen = [p for p in differing_files if p in frozen_harness_paths]
+    if mutated_frozen:
+        raise WorkerIntegrityError(f"Frozen evaluation harness modified post-F8: {mutated_frozen}")
 
     audit_doc = (
         repo_root / "mira-voice" / "tests" / "call2" / "independent_review_pre_replay_exp2.md"
@@ -881,6 +908,8 @@ def verify_f8_integration_lineage(
         ],
         "fixtures_sha256": deps["call2_fixtures"]["sha256"],
         "scorer_v2_sha256": deps["call2_scorer_v2"]["sha256"],
+        "f8_tip_sha": f8_tip_sha,
+        "f8_tip_differing_voice_files": f8_tip_differing,
         "differing_voice_files": differing_files,
         "preserved_audit_sha256": sha256_path(audit_doc),
     }

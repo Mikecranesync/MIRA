@@ -132,6 +132,41 @@ class CapabilityTokenAuthority:
             )
         return grant
 
+    def verify_for_short_code(
+        self,
+        *,
+        short_code: str,
+        capability_token: str | None,
+        required_op: str,
+        now_ms: int,
+    ) -> dict[str, Any]:
+        """Verify high-entropy capability token first and resolve its bound (tenant_id, job_id)."""
+        if (
+            not capability_token
+            or not capability_token.startswith("cap_")
+            or len(capability_token) < 28
+        ):
+            raise FieldSecurityOrHandoverError(
+                "Short code alone cannot authorize access; high-entropy capability token required."
+            )
+        digest = hmac.new(
+            self.signing_key, capability_token.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        grant = self._grants.get(digest)
+        if grant is None:
+            raise FieldSecurityOrHandoverError("Unknown or forged capability token.")
+        if grant["grant_id"] in self._revoked_ids:
+            raise FieldSecurityOrHandoverError("Capability token has been revoked.")
+        if now_ms >= int(grant["expires_at_ms"]):
+            raise FieldSecurityOrHandoverError("Capability token has expired.")
+        if grant["short_code"] != short_code:
+            raise FieldSecurityOrHandoverError("Short code does not match capability binding.")
+        if required_op not in grant["allowed_ops"]:
+            raise FieldSecurityOrHandoverError(
+                f"Operation {required_op!r} not permitted by capability scope {sorted(grant['allowed_ops'])}."
+            )
+        return grant
+
 
 def validate_photo_upload(
     *,

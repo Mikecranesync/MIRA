@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 import tempfile
 import threading
 import time
@@ -39,10 +40,30 @@ from xml.sax.saxutils import escape
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
-from .intelligence import VoiceIntelligenceEngine
+from .intelligence import ABB_REV_D_P11_CANONICAL_SPEECH, VoiceIntelligenceEngine
 from .normalizer import normalize_voice_utterance
 from .safety_layer import assess_turn_safety, check_isolation_clearance
 from .session_store import VoiceSessionStore, VoiceTurnRecord, WorkPacket, hash_caller_phone
+
+_REPO_ROOT_FOR_TOOLS = Path(__file__).resolve().parent.parent
+_TOOLS_DIR_FOR_APP = _REPO_ROOT_FOR_TOOLS / "tools"
+if str(_TOOLS_DIR_FOR_APP) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR_FOR_APP))
+
+from devloop.evidence_safety_binder import (  # noqa: E402
+    ABB_ACS150_REV_D_DOC_ID,
+    ABB_ACS150_REV_D_REVISION,
+)
+from devloop.field_deliverable_contract import (  # noqa: E402
+    CapabilityTokenAuthority,
+    CMMSLocalDraftStore,
+    FieldSecurityOrHandoverError,
+    JobObservationLedger,
+    ShiftHandoverState,
+    classify_ten_second_capture,
+    redact_capability_tokens,
+    validate_photo_upload,
+)
 
 logger = logging.getLogger("mira.voice")
 
@@ -386,6 +407,12 @@ class PendingConfirmation:
 class LiveCallState:
     packet: WorkPacket
     recovery_code: str = ""
+    tenant_id: str = "tenant-default"
+    view_grant_id: str = ""
+    view_capability_token: str = ""
+    tech_grant_id: str = ""
+    tech_capability_token: str = ""
+    safety_version: int = 1
     state: str = "GREET_DISCLOSE"
     style: str = "direct"
     voice: str = "morgan"
@@ -396,6 +423,7 @@ class LiveCallState:
     prior_state_before_wait: str = "COLLECT_ASSET"
     recent_turns: list[dict[str, Any]] = field(default_factory=list)
     seen_envelopes: dict[str, float] = field(default_factory=dict)
+    relay_clock_events: list[dict[str, Any]] = field(default_factory=list)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
@@ -471,25 +499,109 @@ def create_app(
     app.state.store = store
     app.state.engine = engine
 
+    def _cap_signing_key() -> bytes:
+        cap_secret_raw = (
+            os.getenv("MIRA_VOICE_HMAC_SECRET", "").strip()
+            or os.getenv("MIRA_INTERNAL_SECRET", "").strip()
+        )
+        if cap_secret_raw:
+            return hashlib.sha256(f"cap-v1:{cap_secret_raw}".encode("utf-8")).digest()
+        return hashlib.sha256(b"cap-v1:" + _ws_secret()).digest()
+
+    capability_authority = CapabilityTokenAuthority(
+        signing_key=(
+            hashlib.sha256(
+                f"cap-v1:{os.getenv('MIRA_VOICE_HMAC_SECRET', '').strip() or os.getenv('MIRA_INTERNAL_SECRET', '').strip() or _EPHEMERAL_TEST_WS_SECRET}".encode(
+                    "utf-8"
+                )
+            ).digest()
+        )
+    )
+    field_ledgers: dict[str, JobObservationLedger] = {}
+    field_handovers: dict[str, ShiftHandoverState] = {}
+    field_cmms_drafts = CMMSLocalDraftStore()
+    field_photos: dict[str, list[dict[str, Any]]] = {}
+    field_fix_records: dict[str, list[dict[str, Any]]] = {}
+
+    app.state.capability_authority = capability_authority
+    app.state.field_ledgers = field_ledgers
+    app.state.field_handovers = field_handovers
+    app.state.field_cmms_drafts = field_cmms_drafts
+    app.state.field_photos = field_photos
+    app.state.field_fix_records = field_fix_records
+
     gui_dir = Path(__file__).resolve().parent / "gui"
     sessions: dict[str, LiveCallState] = {}
+    app.state.sessions = sessions
     active_sockets: dict[str, WebSocket] = {}
     report_fail_tracker: dict[str, list[float]] = {}  # ip -> timestamps of failed /r/{code} lookups
     voice_recovery_fails: dict[str, int] = {}  # call_sid -> failed spoken recovery attempts
+    default_tenant_id = os.getenv("MIRA_TENANT_ID", "tenant-default").strip() or "tenant-default"
+
+    def _mint_companion_token(
+        *,
+        call_sid: str,
+        short_code: str,
+        tenant_id: str | None = None,
+        subject_user_id: str = "tech-session",
+        allowed_ops: set[str] | frozenset[str] = frozenset({"view"}),
+        ttl_ms: int = 8 * 3600 * 1000,
+    ) -> tuple[str, str]:
+        capability_authority.signing_key = _cap_signing_key()
+        eff_tenant = (tenant_id or default_tenant_id).strip()
+        now_ms = int(time.time() * 1000)
+        return capability_authority.mint(
+            short_code=short_code,
+            tenant_id=eff_tenant,
+            job_id=call_sid,
+            subject_user_id=subject_user_id,
+            allowed_ops=frozenset(allowed_ops),
+            expires_at_ms=now_ms + ttl_ms,
+        )
+
+    app.state.mint_companion_token = _mint_companion_token
+
+    def _get_or_create_ledger(call_sid: str, tenant_id: str) -> JobObservationLedger:
+        if call_sid not in field_ledgers:
+            field_ledgers[call_sid] = JobObservationLedger(job_id=call_sid, tenant_id=tenant_id)
+        return field_ledgers[call_sid]
 
     def _get_or_create_session(
         call_sid: str, caller_phone: str = "anonymous", ai_disclosed: bool = True
     ) -> LiveCallState:
         if call_sid not in sessions:
+            c_hash = hash_caller_phone(caller_phone)
             pkt = WorkPacket(
                 call_sid=call_sid,
-                caller_hash=hash_caller_phone(caller_phone),
+                caller_hash=c_hash,
                 ai_disclosure_confirmed=ai_disclosed,
             )
             code = store.issue_recovery_code(call_sid)
             store.save_packet(pkt)
+            v_gid, v_tok = _mint_companion_token(
+                call_sid=call_sid,
+                short_code=code,
+                tenant_id=default_tenant_id,
+                subject_user_id=f"viewer-{c_hash[:10]}",
+                allowed_ops=frozenset({"view"}),
+            )
+            t_gid, t_tok = _mint_companion_token(
+                call_sid=call_sid,
+                short_code=code,
+                tenant_id=default_tenant_id,
+                subject_user_id=f"tech-{c_hash[:10]}",
+                allowed_ops=frozenset({"view", "upload", "edit", "handoff"}),
+            )
+            _get_or_create_ledger(call_sid, default_tenant_id)
             sessions[call_sid] = LiveCallState(
-                packet=pkt, recovery_code=code, state="GREET_DISCLOSE"
+                packet=pkt,
+                recovery_code=code,
+                tenant_id=default_tenant_id,
+                view_grant_id=v_gid,
+                view_capability_token=v_tok,
+                tech_grant_id=t_gid,
+                tech_capability_token=t_tok,
+                state="GREET_DISCLOSE",
             )
         return sessions[call_sid]
 
@@ -561,6 +673,9 @@ def create_app(
             and clean_obs not in pkt_target.incident_symptoms
         ):
             pkt_target.incident_symptoms.append(clean_obs)
+        ledger = _get_or_create_ledger(pkt_target.call_sid, default_tenant_id)
+        idem = f"voice-{pkt_target.call_sid}-{len(pkt_target.asset_observations)}-{hashlib.sha256(clean_obs.encode('utf-8')).hexdigest()[:10]}"
+        ledger.commit_observation_or_correction(idempotency_key=idem, text=clean_obs)
 
     def _is_wait_noise_only(sess: LiveCallState, utterance: str) -> bool:
         text = (utterance or "").strip()
@@ -713,6 +828,15 @@ def create_app(
                     "WRAP_UP_REPORT",
                 ):
                     return {"cancelled_obsolete": True}
+                if (
+                    safety_action == "BLOCK"
+                    or live_sess.state != sess.state
+                    and (
+                        sess.state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED")
+                        or live_sess.state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED")
+                    )
+                ):
+                    live_sess.safety_version += 1
                 live_sess.packet = pkt
                 live_sess.state = sess.state
                 live_sess.style = sess.style
@@ -730,6 +854,7 @@ def create_app(
                 "direct_text": direct,
                 "coach_text": coach,
                 "safety_action": safety_action,
+                "safety_version": live_sess.safety_version,
                 "non_interruptible": non_interruptible,
                 "citations": citations or [],
                 "conversation_state": sess.state,
@@ -1377,6 +1502,26 @@ def create_app(
     async def preview_tokens_css() -> FileResponse:
         return FileResponse(gui_dir / "factorylm-tokens.css", media_type="text/css")
 
+    @app.get("/companion.css", response_class=FileResponse)
+    async def companion_css() -> FileResponse:
+        return FileResponse(gui_dir / "companion.css", media_type="text/css")
+
+    @app.get("/companion.js", response_class=FileResponse)
+    async def companion_js() -> FileResponse:
+        return FileResponse(gui_dir / "companion.js", media_type="application/javascript")
+
+    @app.get("/cal-clips/{clip_name}", response_class=FileResponse)
+    async def controlled_cal_clip(clip_name: str) -> FileResponse:
+        """Serve allowlisted synthetic reference WAV clips ONLY when MIRA_VOICE_CAL_CLIPS_DIR is set."""
+        clips_dir_raw = os.getenv("MIRA_VOICE_CAL_CLIPS_DIR", "").strip()
+        if not clips_dir_raw or not re.fullmatch(r"clip_[0-9]{2}_[a-z0-9_]+\.wav", clip_name):
+            raise HTTPException(status_code=404, detail="Not found")
+        clips_dir = Path(clips_dir_raw).resolve()
+        target = (clips_dir / clip_name).resolve()
+        if target.parent != clips_dir or not target.is_file():
+            raise HTTPException(status_code=404, detail="Clip not found")
+        return FileResponse(target, media_type="audio/wav")
+
     @app.get("/health")
     async def health() -> dict[str, Any]:
         return {
@@ -1388,9 +1533,19 @@ def create_app(
             "llm_enabled": engine.enable_llm,
         }
 
-    @app.get("/r/{code}", response_class=HTMLResponse)
-    async def short_report_view(code: str, request: Request) -> HTMLResponse:
-        """Voice-announced short report URL authenticated by the 6-digit recovery code (rate-limited)."""
+    def _extract_capability_token(request: Request) -> str | None:
+        hdr = (request.headers.get("X-Mira-Capability") or "").strip()
+        if hdr:
+            return hdr
+        auth_hdr = (request.headers.get("Authorization") or "").strip()
+        if auth_hdr.lower().startswith("bearer "):
+            cand = auth_hdr[7:].strip()
+            if cand.startswith("cap_"):
+                return cand
+        q_tok = (request.query_params.get("t") or "").strip()
+        return q_tok or None
+
+    def _check_rate_limit_or_429(request: Request) -> tuple[str, list[float], float]:
         client_ip = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip() or (
             request.client.host if request.client else "unknown"
         )
@@ -1398,39 +1553,511 @@ def create_app(
         recent_fails = [t for t in report_fail_tracker.get(client_ip, []) if now - t < 900.0]
         if len(recent_fails) >= 5:
             raise HTTPException(
-                status_code=429, detail="Too many invalid report code attempts; try again later."
+                status_code=429, detail="Too many invalid report attempts; try again later."
             )
-        pkt, status = store.recover_by_code(code)
-        if status != "ok" or not pkt:
+        return client_ip, recent_fails, now
+
+    def _is_packet_hazard_active(
+        pkt: dict[str, Any], live: LiveCallState | None
+    ) -> tuple[bool, str, int]:
+        conv_state = str(pkt.get("conversation_state") or (live.state if live else ""))
+        unresolved = list(pkt.get("unresolved_hazards") or [])
+        s_ver = int(live.safety_version if live else 1)
+        if conv_state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED") or unresolved:
+            reasons = [
+                f"{h.get('hazard_class', 'HAZARD')} ({h.get('hazard_tier', conv_state)})"
+                for h in unresolved
+            ] or [conv_state]
+            return True, "; ".join(reasons), s_ver
+        return False, "", s_ver
+
+    @app.get("/r/{code}", response_class=HTMLResponse)
+    async def short_report_view(code: str, request: Request) -> HTMLResponse:
+        """Capability-authenticated Field Companion Card (Spec v1.1 §4 & F4).
+
+        A short 6-digit code alone NEVER authorizes confidential access (returns 403).
+        """
+        client_ip, recent_fails, now = _check_rate_limit_or_429(request)
+        cap_tok = _extract_capability_token(request)
+        now_ms = int(now * 1000)
+        try:
+            capability_authority.signing_key = _cap_signing_key()
+            grant = capability_authority.verify_for_short_code(
+                short_code=code,
+                capability_token=cap_tok,
+                required_op="view",
+                now_ms=now_ms,
+            )
+        except (FieldSecurityOrHandoverError, RuntimeError) as exc:
             recent_fails.append(now)
             report_fail_tracker[client_ip] = recent_fails
-            raise HTTPException(status_code=404, detail="Report not found or code locked/expired")
+            safe_detail = redact_capability_tokens(str(exc))
+            raise HTTPException(status_code=403, detail=safe_detail) from exc
+
+        job_id = str(grant["job_id"])
+        pkt = store.get_packet(job_id)
+        if not pkt:
+            recent_fails.append(now)
+            report_fail_tracker[client_ip] = recent_fails
+            raise HTTPException(status_code=404, detail="Job record not found")
         report_fail_tracker.pop(client_ip, None)
+
+        live = sessions.get(job_id)
+        hazard_active, hazard_reason, safety_ver = _is_packet_hazard_active(pkt, live)
+        heartbeat_exp_ms = now_ms + 15_000
+        ledger = _get_or_create_ledger(job_id, str(grant["tenant_id"]))
+
         tv = pkt.get("technician_view") or {}
         mv = pkt.get("management_view") or {}
-        body = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MIRA Voice Job Report</title><link rel="stylesheet" href="/factorylm-tokens.css">
-<style>body{{font-family:var(--fl-font-sans,system-ui);background:var(--fl-bg);color:var(--fl-ink);margin:0;padding:16px;}}
-.card{{background:var(--fl-surface);border:1px solid var(--fl-border);border-radius:8px;padding:16px;margin-bottom:16px;max-width:760px;}}
-h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(--fl-ink-muted);font-weight:600;}}</style>
-</head><body>
-<div class="card"><h1>MIRA Voice — Job Report</h1>
-<div class="kv"><span class="lbl">State:</span> {html.escape(str(pkt.get("conversation_state", "")))}</div></div>
-<div class="card"><h2>Technician Report</h2>
-<div class="kv"><span class="lbl">Equipment:</span> {html.escape(str(tv.get("equipment_line", "")))}</div>
-<div class="kv"><span class="lbl">Reported Observations:</span> {html.escape("; ".join(tv.get("reported_observations") or []) or "None recorded yet.")}</div>
-<div class="kv"><span class="lbl">Verified OEM Finding:</span> {html.escape(str(tv.get("supported_finding", "")))}</div>
-<div class="kv"><span class="lbl">Remaining Uncertainty:</span> {html.escape(str(tv.get("remaining_uncertainty", "")))}</div>
-<div class="kv"><span class="lbl">Next Support Request:</span> {html.escape(str(tv.get("next_support_request", "")))}</div></div>
-<div class="card"><h2>Management Incident Summary</h2>
-<div class="kv"><span class="lbl">Operational Impact:</span> {html.escape(str(mv.get("operational_impact", "")))}</div>
-<div class="kv"><span class="lbl">Verified Facts (OEM-Cited Only):</span> {html.escape(str(mv.get("verified_facts", "")))}</div>
-<div class="kv"><span class="lbl">Active Blocker:</span> {html.escape(str(mv.get("active_blocker", "")))}</div>
-<div class="kv"><span class="lbl">Requested Decision:</span> {html.escape(str(mv.get("requested_decision", "")))}</div>
-<div class="kv"><span class="lbl">Follow-Up Status:</span> {html.escape(str(mv.get("followup_status", "")))}</div></div>
-</body></html>"""
+        cites = list(pkt.get("citations") or [])
+        cite_items_html = (
+            "".join(
+                f"<li><code>{html.escape(str(c.get('code') or 'REF'))}</code> — "
+                f"{html.escape(str(c.get('source') or 'OEM Manual'))}"
+                f"{', p. ' + html.escape(str(c.get('page'))) if c.get('page') else ''}: "
+                f"{html.escape(str(c.get('title') or ''))}</li>"
+                for c in cites
+            )
+            or "<li>No verified OEM manual citation bound yet.</li>"
+        )
+
+        ledger_hist = ledger.full_history()
+        if ledger_hist:
+            obs_items_html = "".join(
+                f'<li class="{"fl-superseded" if not row.get("active", True) else ""}">'
+                f"[{'Saved' if row.get('ui_display_state') == 'saved' else 'Pending retry — not yet saved'}] "
+                f"{html.escape(str(row.get('text') or ''))}"
+                f"{' (supersedes ' + html.escape(str(row.get('supersedes'))) + ')' if row.get('supersedes') else ''}"
+                f"</li>"
+                for row in ledger_hist
+            )
+        else:
+            rep_obs = list(tv.get("reported_observations") or [])
+            obs_items_html = (
+                "".join(f"<li>[Saved] {html.escape(str(o))}</li>" for o in rep_obs)
+                or "<li>None recorded yet.</li>"
+            )
+
+        hypotheses = list(pkt.get("inferred_causes") or [])
+        hyp_html = "".join(f"<li>{html.escape(str(h))}</li>" for h in hypotheses) or (
+            "<li>No unverified hypotheses open.</li>"
+        )
+        haz_hidden_attr = "" if hazard_active else " hidden"
+        step_hidden_attr = " hidden inert" if hazard_active else ""
+
+        body = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Job {html.escape(code)} Field Companion | MIRA Voice</title>
+  <link rel="stylesheet" href="/factorylm-tokens.css">
+  <link rel="stylesheet" href="/companion.css">
+  <script src="/companion.js" defer></script>
+</head>
+<body class="fl-companion">
+  <header class="fl-companion__header">
+    <h1>MIRA Voice — Field Companion &amp; Job Report</h1>
+    <span class="fl-companion__meta">Session {html.escape(code)} · Safety v{safety_ver}</span>
+  </header>
+  <main id="companion-root" class="fl-companion__main"
+        data-job-id="{html.escape(job_id)}"
+        data-short-code="{html.escape(code)}"
+        data-safety-version="{safety_ver}"
+        data-hazard-active="{"true" if hazard_active else "false"}"
+        data-heartbeat-expires-at-ms="{heartbeat_exp_ms}">
+    <div id="hazard-hold-banner" role="alert" class="fl-banner fl-banner--hazard"{haz_hidden_attr}>
+      HAZARD HOLD ACTIVE: {html.escape(hazard_reason or "Verify lockout/tagout and zero energy before touching equipment.")}
+    </div>
+    <div id="stale-connection-banner" role="alert" class="fl-banner fl-banner--stale" hidden>
+      STALE CONNECTION HOLD: Live server contact lost. Active troubleshooting actions are hidden until an authorized fresh snapshot arrives.
+    </div>
+
+    <section class="fl-card" aria-labelledby="safety-heading">
+      <h2 id="safety-heading">1. Safety &amp; Isolation Status</h2>
+      <div class="fl-kv"><span class="fl-lbl">Call State:</span> {html.escape(str(pkt.get("conversation_state", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Equipment:</span> {html.escape(str(tv.get("equipment_line", "")))}</div>
+    </section>
+
+    <section id="active-step-section" class="fl-card" aria-labelledby="next-step-heading"{step_hidden_attr}>
+      <h2 id="next-step-heading">2. Current Check / Next Question</h2>
+      <div class="fl-kv">{html.escape(str(tv.get("next_support_request", "")))}</div>
+    </section>
+
+    <section class="fl-card" aria-labelledby="citations-heading">
+      <h2 id="citations-heading">3. Cited OEM Manual Evidence</h2>
+      <ul class="fl-list">{cite_items_html}</ul>
+    </section>
+
+    <section class="fl-card" aria-labelledby="observations-heading">
+      <h2 id="observations-heading">4. Confirmed Observations &amp; Correction History</h2>
+      <ul id="observation-ledger-list" class="fl-list">{obs_items_html}</ul>
+      <form id="field-note-form" aria-labelledby="observations-heading">
+        <div class="fl-form-group">
+          <label for="field-note-text">Add field measurement or note</label>
+          <span id="field-note-hint" class="fl-hint">Staged locally as pending until server confirms durable save.</span>
+          <input id="field-note-text" name="note_text" type="text" class="fl-input" aria-describedby="field-note-hint">
+        </div>
+        <button type="submit" class="fl-btn fl-btn--primary">Record Note</button>
+      </form>
+      <p id="companion-live-status" role="status" aria-live="polite" class="fl-hint"></p>
+    </section>
+
+    <section class="fl-card" aria-labelledby="tech-report-heading">
+      <h2 id="tech-report-heading">Technician Report</h2>
+      <div class="fl-kv"><span class="fl-lbl">Equipment:</span> {html.escape(str(tv.get("equipment_line", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Reported Observations:</span> {html.escape("; ".join(tv.get("reported_observations") or []) or "None recorded yet.")}</div>
+      <div class="fl-kv"><span class="fl-lbl">Verified OEM Finding:</span> {html.escape(str(tv.get("supported_finding", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Open Hypotheses:</span><ul class="fl-list">{hyp_html}</ul></div>
+      <div class="fl-kv"><span class="fl-lbl">Remaining Uncertainty:</span> {html.escape(str(tv.get("remaining_uncertainty", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Next Support Request:</span> {html.escape(str(tv.get("next_support_request", "")))}</div>
+    </section>
+
+    <section class="fl-card" aria-labelledby="mgmt-report-heading">
+      <h2 id="mgmt-report-heading">Management Incident Summary</h2>
+      <div class="fl-kv"><span class="fl-lbl">Operational Impact:</span> {html.escape(str(mv.get("operational_impact", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Verified Facts (OEM-Cited Only):</span> {html.escape(str(mv.get("verified_facts", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Active Blocker:</span> {html.escape(str(mv.get("active_blocker", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Requested Decision:</span> {html.escape(str(mv.get("requested_decision", "")))}</div>
+      <div class="fl-kv"><span class="fl-lbl">Follow-Up Status:</span> {html.escape(str(mv.get("followup_status", "")))}</div>
+    </section>
+  </main>
+  <footer class="fl-companion__footer">
+    Read-only equipment boundary enforced. Site lockout-tagout and qualified personnel procedures govern all physical work.
+  </footer>
+</body>
+</html>"""
         return HTMLResponse(content=body)
+
+    def _authorize_field_op(
+        request: Request,
+        *,
+        short_code: str,
+        expected_job_id: str,
+        expected_tenant_id: str,
+        required_op: str,
+    ) -> dict[str, Any]:
+        cap_tok = _extract_capability_token(request)
+        now_ms = int(time.time() * 1000)
+        try:
+            return capability_authority.verify(
+                short_code=short_code,
+                capability_token=cap_tok,
+                expected_tenant_id=expected_tenant_id,
+                expected_job_id=expected_job_id,
+                required_op=required_op,
+                now_ms=now_ms,
+            )
+        except FieldSecurityOrHandoverError as exc:
+            raise HTTPException(status_code=403, detail=redact_capability_tokens(str(exc))) from exc
+
+    @app.get("/api/field/sources/{doc_id}/passage")
+    async def field_source_passage(
+        doc_id: str,
+        request: Request,
+        code: str = "",
+        job_id: str = "",
+        page: int = 0,
+        tenant_id: str = "",
+    ) -> JSONResponse:
+        eff_tenant = (tenant_id or default_tenant_id).strip()
+        _authorize_field_op(
+            request,
+            short_code=code,
+            expected_job_id=job_id,
+            expected_tenant_id=eff_tenant,
+            required_op="view",
+        )
+        if doc_id == ABB_ACS150_REV_D_DOC_ID and page in (11, 128, 130):
+            excerpts = {
+                11: ABB_REV_D_P11_CANONICAL_SPEECH,
+                128: "Alarm messages table (p. 128): A2001 OVERCURRENT alarm — output current limit controller is active.",
+                130: "Fault messages table (p. 130): F0001 OVERCURRENT fault — output current exceeded excessive trip limit (325% of nominal drive current).",
+            }
+            return JSONResponse(
+                content={
+                    "doc_id": ABB_ACS150_REV_D_DOC_ID,
+                    "revision": ABB_ACS150_REV_D_REVISION,
+                    "page": page,
+                    "excerpt": excerpts[page],
+                }
+            )
+        pkt = store.get_packet(job_id) or {}
+        for c in pkt.get("citations") or []:
+            if str(c.get("doc_id")) == doc_id and (not page or str(c.get("page")) == str(page)):
+                return JSONResponse(content={"doc_id": doc_id, "citation": c})
+        raise HTTPException(status_code=404, detail="Bound source passage not found for job")
+
+    @app.post("/api/field/sheets/{job_id}/photos")
+    async def field_upload_photo(job_id: str, request: Request) -> JSONResponse:
+        code = (
+            request.query_params.get("code") or request.headers.get("X-Mira-Short-Code") or ""
+        ).strip()
+        eff_tenant = (request.headers.get("X-Mira-Tenant") or default_tenant_id).strip()
+        filename = (request.headers.get("X-Upload-Filename") or "upload.jpg").strip()
+        declared_mime = (
+            (request.headers.get("Content-Type") or "application/octet-stream")
+            .split(";")[0]
+            .strip()
+        )
+        stripped_hdr = (request.headers.get("X-Metadata-Stripped") or "").strip().lower() == "true"
+        raw_bytes = await request.body()
+        cap_tok = _extract_capability_token(request)
+        try:
+            verdict = validate_photo_upload(
+                authority=capability_authority,
+                short_code=code,
+                capability_token=cap_tok,
+                tenant_id=eff_tenant,
+                job_id=job_id,
+                now_ms=int(time.time() * 1000),
+                filename=filename,
+                declared_mime=declared_mime,
+                raw_bytes=raw_bytes,
+                metadata_stripped=stripped_hdr,
+            )
+        except FieldSecurityOrHandoverError as exc:
+            raise HTTPException(
+                status_code=400
+                if (
+                    cap_tok
+                    and "token" not in str(exc).lower()
+                    and "short code" not in str(exc).lower()
+                    and "permitted" not in str(exc).lower()
+                    and "mismatch" not in str(exc).lower()
+                )
+                else 403,
+                detail=redact_capability_tokens(str(exc)),
+            ) from exc
+        field_photos.setdefault(job_id, []).append(verdict)
+        return JSONResponse(content=verdict)
+
+    @app.post("/api/field/sheets/{job_id}/observations")
+    async def field_commit_observation(
+        job_id: str, payload: dict[str, Any], request: Request
+    ) -> JSONResponse:
+        code = str(payload.get("short_code") or "").strip()
+        eff_tenant = str(payload.get("tenant_id") or default_tenant_id).strip()
+        _authorize_field_op(
+            request,
+            short_code=code,
+            expected_job_id=job_id,
+            expected_tenant_id=eff_tenant,
+            required_op="edit",
+        )
+        idem = str(payload.get("idempotency_key") or "").strip()
+        txt = str(payload.get("text") or "").strip()
+        sup = payload.get("supersedes_entry_id")
+        if not idem or not txt:
+            raise HTTPException(status_code=422, detail="idempotency_key and text are required")
+        ledger = _get_or_create_ledger(job_id, eff_tenant)
+        try:
+            committed = ledger.commit_observation_or_correction(
+                idempotency_key=idem,
+                text=txt,
+                supersedes_entry_id=str(sup) if sup else None,
+            )
+        except FieldSecurityOrHandoverError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse(
+            content={
+                "committed": committed,
+                "active_observations": ledger.active_observations(),
+                "history": ledger.full_history(),
+            }
+        )
+
+    @app.post("/api/field/fixes")
+    async def field_ten_second_fix(payload: dict[str, Any], request: Request) -> JSONResponse:
+        job_id = str(payload.get("job_id") or "").strip()
+        code = str(payload.get("short_code") or "").strip()
+        eff_tenant = str(payload.get("tenant_id") or default_tenant_id).strip()
+        grant = _authorize_field_op(
+            request,
+            short_code=code,
+            expected_job_id=job_id,
+            expected_tenant_id=eff_tenant,
+            required_op="edit",
+        )
+        try:
+            captured = classify_ten_second_capture(
+                what_changed=str(payload.get("what_changed") or ""),
+                what_proved_recovery=str(payload.get("what_proved_recovery") or ""),
+                independent_cause_confirmed=bool(payload.get("independent_cause_confirmed", False)),
+                cause_evidence_note=str(payload.get("cause_evidence_note") or ""),
+                submitted_by_tech_id=str(grant["subject_user_id"]),
+                tenant_id=eff_tenant,
+                equipment_entity_id=str(payload.get("equipment_entity_id") or job_id),
+            )
+        except FieldSecurityOrHandoverError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        field_fix_records.setdefault(eff_tenant, []).append(captured["asset_fix_record"])
+        return JSONResponse(content=captured)
+
+    @app.post("/api/field/sheets/{job_id}/handover")
+    async def field_shift_handover(
+        job_id: str, payload: dict[str, Any], request: Request
+    ) -> JSONResponse:
+        code = str(payload.get("short_code") or "").strip()
+        eff_tenant = str(payload.get("tenant_id") or default_tenant_id).strip()
+        action = str(payload.get("action") or "accept").strip().lower()
+        if action == "initiate":
+            grant = _authorize_field_op(
+                request,
+                short_code=code,
+                expected_job_id=job_id,
+                expected_tenant_id=eff_tenant,
+                required_op="handoff",
+            )
+            pkt = store.get_packet(job_id) or {}
+            live = sessions.get(job_id)
+            haz_active, haz_reason, _ = _is_packet_hazard_active(pkt, live)
+            op_status = (
+                "safety_hold"
+                if haz_active
+                else str(payload.get("operational_status") or "monitoring")
+            )
+            haz_tuple = tuple(
+                payload.get("unresolved_hazards") or ([haz_reason] if haz_reason else [])
+            )
+            checks_tuple = tuple(payload.get("open_questions_and_checks") or ["verify zero energy"])
+            st = ShiftHandoverState(
+                job_id=job_id,
+                tenant_id=eff_tenant,
+                outgoing_tech_id=str(grant["subject_user_id"]),
+                operational_status=op_status,
+                unresolved_hazards=haz_tuple,
+                open_questions_and_checks=checks_tuple,
+                next_owner_id=str(payload.get("next_owner_id") or ""),
+            )
+            field_handovers[job_id] = st
+            return JSONResponse(
+                content={
+                    "initiated": True,
+                    "job_id": job_id,
+                    "operational_status": st.operational_status,
+                    "next_owner_id": st.next_owner_id,
+                }
+            )
+
+        st_existing = field_handovers.get(job_id)
+        if st_existing is None:
+            raise HTTPException(
+                status_code=404, detail="No active shift handover initiated for job"
+            )
+        try:
+            verdict = st_existing.accept_incoming_handover(
+                authority=capability_authority,
+                short_code=code,
+                capability_token=_extract_capability_token(request),
+                now_ms=int(time.time() * 1000),
+                incoming_tech_id=str(payload.get("incoming_tech_id") or ""),
+                readback_text=str(payload.get("readback_text") or ""),
+            )
+        except FieldSecurityOrHandoverError as exc:
+            raise HTTPException(status_code=403, detail=redact_capability_tokens(str(exc))) from exc
+        return JSONResponse(content=verdict)
+
+    @app.post("/api/field/sheets/{job_id}/cmms-draft")
+    async def field_save_cmms_draft(
+        job_id: str, payload: dict[str, Any], request: Request
+    ) -> JSONResponse:
+        code = str(payload.get("short_code") or "").strip()
+        eff_tenant = str(payload.get("tenant_id") or default_tenant_id).strip()
+        try:
+            draft = field_cmms_drafts.save_draft(
+                authority=capability_authority,
+                short_code=code,
+                capability_token=_extract_capability_token(request),
+                tenant_id=eff_tenant,
+                job_id=job_id,
+                now_ms=int(time.time() * 1000),
+                idempotency_key=str(payload.get("idempotency_key") or f"cmms-{job_id}"),
+                symptom=str(payload.get("symptom") or ""),
+                fault_code=str(payload.get("fault_code") or ""),
+                action_taken=str(payload.get("action_taken") or ""),
+                actual_outcome=str(payload.get("actual_outcome") or ""),
+                epistemic_outcome=str(payload.get("epistemic_outcome") or "unverified"),
+            )
+        except FieldSecurityOrHandoverError as exc:
+            raise HTTPException(status_code=403, detail=redact_capability_tokens(str(exc))) from exc
+        return JSONResponse(content=draft)
+
+    @app.get("/api/field/sheets/{job_id}/cmms-draft/{draft_id}")
+    async def field_read_cmms_draft(
+        job_id: str, draft_id: str, request: Request, code: str = "", tenant_id: str = ""
+    ) -> JSONResponse:
+        eff_tenant = (tenant_id or default_tenant_id).strip()
+        try:
+            draft = field_cmms_drafts.read_draft(
+                authority=capability_authority,
+                short_code=code,
+                capability_token=_extract_capability_token(request),
+                tenant_id=eff_tenant,
+                job_id=job_id,
+                draft_id=draft_id,
+                now_ms=int(time.time() * 1000),
+            )
+        except FieldSecurityOrHandoverError as exc:
+            raise HTTPException(status_code=403, detail=redact_capability_tokens(str(exc))) from exc
+        return JSONResponse(content=draft)
+
+    @app.get("/api/field/sheets/{job_id}/events")
+    async def field_sse_events(
+        job_id: str, request: Request, code: str = "", tenant_id: str = ""
+    ) -> Response:
+        """WHATWG SSE endpoint with capability verification and Last-Event-ID recovery (§4 & F4)."""
+        eff_tenant = (tenant_id or default_tenant_id).strip()
+        _authorize_field_op(
+            request,
+            short_code=code,
+            expected_job_id=job_id,
+            expected_tenant_id=eff_tenant,
+            required_op="view",
+        )
+        raw_last = (
+            request.headers.get("Last-Event-ID") or request.query_params.get("last_event_id") or ""
+        ).strip()
+        last_id = int(raw_last) if raw_last.isdigit() else None
+        ledger = _get_or_create_ledger(job_id, eff_tenant)
+        pkt = store.get_packet(job_id) or {}
+        live = sessions.get(job_id)
+        haz_active, haz_reason, s_ver = _is_packet_hazard_active(pkt, live)
+        now_ms = int(time.time() * 1000)
+        resumed = ledger.resume_sse(last_event_id=last_id)
+
+        frames: list[str] = []
+        if resumed["mode"] == "FULL_VERSIONED_SNAPSHOT":
+            snap_payload = {
+                "mode": resumed["mode"],
+                "gap_detected": resumed["gap_detected"],
+                "snapshot_version": resumed["snapshot_version"],
+                "safety_version": s_ver,
+                "hazard_active": haz_active,
+                "hazard_reason": haz_reason,
+                "heartbeat_expires_at_ms": now_ms + 15_000,
+                "active_observations": resumed["active_observations"],
+                "history": resumed["history"],
+            }
+            frames.append(
+                f"id: {resumed['snapshot_version']}\nevent: snapshot\ndata: {json.dumps(snap_payload)}\n\n"
+            )
+        else:
+            for ev in resumed["delta_events"]:
+                frames.append(
+                    f"id: {ev['event_id']}\nevent: observation\ndata: {json.dumps(ev)}\n\n"
+                )
+        hb_payload = {
+            "safety_version": s_ver,
+            "hazard_active": haz_active,
+            "heartbeat_expires_at_ms": now_ms + 15_000,
+        }
+        frames.append(f"event: heartbeat\ndata: {json.dumps(hb_payload)}\n\n")
+        return Response(
+            content="".join(frames),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.post("/api/preview/turn")
     async def preview_turn(payload: dict[str, Any]) -> JSONResponse:
@@ -1448,6 +2075,8 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
             requested_voice=str(payload.get("voice") or "").lower() or None,
             technician_note=str(payload.get("technician_note") or ""),
         )
+        out["capability_view_token"] = sess.view_capability_token
+        out["capability_tech_token"] = sess.tech_capability_token
         return JSONResponse(content=out)
 
     @app.post("/twilio/voice")
@@ -1625,6 +2254,26 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                         "interruptible": interruptible,
                     }
                 )
+                if idx == 0 and sess is not None:
+                    with sess.lock:
+                        sess.relay_clock_events.append(
+                            {
+                                "clock_domain": "server_ws",
+                                "event": "first_ws_token_sent",
+                                "epoch_ms": round(time.time() * 1000.0, 2),
+                                "generation_id": expected_gen,
+                            }
+                        )
+                if is_last and sess is not None:
+                    with sess.lock:
+                        sess.relay_clock_events.append(
+                            {
+                                "clock_domain": "server_ws",
+                                "event": "last_ws_token_sent",
+                                "epoch_ms": round(time.time() * 1000.0, 2),
+                                "generation_id": expected_gen,
+                            }
+                        )
                 if not is_last:
                     await asyncio.sleep(0)
             return True
@@ -1915,6 +2564,14 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     active_sockets[call_sid] = ws
                     caller = str(event.get("from") or "anonymous")
                     sess = _get_or_create_session(call_sid, caller_phone=caller, ai_disclosed=True)
+                    with sess.lock:
+                        sess.relay_clock_events.append(
+                            {
+                                "clock_domain": "server_ws",
+                                "event": "setup_received",
+                                "epoch_ms": round(time.time() * 1000.0, 2),
+                            }
+                        )
 
                 elif ev_type == "prompt":
                     utterance = str(event.get("voicePrompt") or "").strip()
@@ -1926,6 +2583,17 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     # Deduplicate transport envelope BEFORE cancelling active speech or fragment timers!
                     if _check_and_mark_envelope(sess, env_id):
                         continue
+                    with sess.lock:
+                        sess.relay_clock_events.append(
+                            {
+                                "clock_domain": "provider_relay_ws",
+                                "event": "prompt_received",
+                                "epoch_ms": round(time.time() * 1000.0, 2),
+                                "voice_prompt": utterance,
+                                "lang": str(event.get("lang") or ""),
+                                "last": bool(event.get("last", True)),
+                            }
+                        )
                     ingress_hazards = list(sess.packet.unresolved_hazards)
                     raw_safety = assess_turn_safety(utterance, ingress_hazards)
                     merged_candidate = " ".join([*pending_fragments, utterance]).strip()
@@ -1973,6 +2641,21 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                         )
 
                 elif ev_type == "interrupt":
+                    if sess is not None:
+                        with sess.lock:
+                            sess.relay_clock_events.append(
+                                {
+                                    "clock_domain": "provider_relay_ws",
+                                    "event": "interrupt_received",
+                                    "epoch_ms": round(time.time() * 1000.0, 2),
+                                    "utterance_until_interrupt": str(
+                                        event.get("utteranceUntilInterrupt") or ""
+                                    ),
+                                    "duration_until_interrupt_ms": event.get(
+                                        "durationUntilInterruptMs"
+                                    ),
+                                }
+                            )
                     await _cancel_active_speech()
 
                 elif ev_type == "dtmf":
@@ -2014,6 +2697,24 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     sess.packet.last_committed_gen = sess.generation_id
                     final_pkt = copy.deepcopy(sess.packet)
                 store.save_packet(final_pkt)
+                cal_trace_path = os.getenv("MIRA_VOICE_CAL_TRACE_FILE", "").strip()
+                if cal_trace_path:
+                    try:
+                        with sess.lock:
+                            trace_payload = {
+                                "call_sid_tail": sess.packet.call_sid[-8:],
+                                "call_sid": sess.packet.call_sid,
+                                "recovery_code": sess.recovery_code,
+                                "view_capability_token": sess.view_capability_token,
+                                "tech_capability_token": sess.tech_capability_token,
+                                "safety_version": sess.safety_version,
+                                "relay_clock_events": list(sess.relay_clock_events),
+                            }
+                        Path(cal_trace_path).write_text(
+                            json.dumps(trace_payload, indent=2) + "\n", encoding="utf-8"
+                        )
+                    except Exception:
+                        pass
                 # Append sanitized metrics line (skip during unit tests so live metrics stay clean)
                 if os.getenv("MIRA_VOICE_TEST_MODE", "").lower() != "true":
                     try:

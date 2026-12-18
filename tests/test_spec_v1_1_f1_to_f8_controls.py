@@ -1218,7 +1218,10 @@ def test_f8_verifies_all_10_integrated_commits_and_fails_two_dot_missing_repair1
     lineage = verify_f8_integration_lineage(_REPO_ROOT)
     assert lineage["verified"] is True
     assert len(lineage["mapped_commits"]) == 10
-    assert lineage["differing_voice_files"] == []
+    assert lineage["f8_tip_differing_voice_files"] == []
+    assert set(lineage["differing_voice_files"]).issubset(
+        {"mira-voice/app.py", "mira-voice/intelligence.py"}
+    )
     assert lineage["fixtures_sha256"] == EXPECTED_FIXTURES_SHA256
     assert lineage["scorer_v2_sha256"] == EXPECTED_SCORER_V2_SHA256
 

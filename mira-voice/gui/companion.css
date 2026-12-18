@@ -1,0 +1,227 @@
+/* FactoryLM MIRA Voice Field Companion Stylesheet (Spec v1.1 §4 & F4)
+ * Strictly uses canonical var(--fl-*) tokens from /factorylm-tokens.css (zero raw color literals).
+ */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body.fl-companion {
+  margin: 0;
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font-family: var(--fl-font);
+  font-size: var(--fl-fs-body);
+  line-height: 1.5;
+}
+
+.fl-companion__header {
+  background: var(--fl-header);
+  color: var(--fl-header-ink);
+  padding: var(--fl-space-3) var(--fl-space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fl-space-2);
+}
+
+.fl-companion__header h1 {
+  margin: 0;
+  font-size: var(--fl-fs-title);
+  font-weight: 700;
+}
+
+.fl-companion__meta {
+  color: var(--fl-header-muted);
+  font-size: var(--fl-fs-sm);
+  font-family: var(--fl-mono);
+}
+
+.fl-companion__main {
+  max-inline-size: 48rem;
+  margin-inline: auto;
+  padding: var(--fl-space-4);
+  display: grid;
+  gap: var(--fl-space-4);
+}
+
+.fl-companion__footer {
+  max-inline-size: 48rem;
+  margin-inline: auto;
+  padding: var(--fl-space-3) var(--fl-space-4) var(--fl-space-6);
+  color: var(--fl-muted);
+  font-size: var(--fl-fs-sm);
+}
+
+.fl-card {
+  background: var(--fl-surface);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius);
+  padding: var(--fl-space-4);
+  box-shadow: var(--fl-shadow);
+}
+
+.fl-card h2 {
+  margin: 0 0 var(--fl-space-2) 0;
+  font-size: var(--fl-fs-body);
+  font-weight: 700;
+}
+
+.fl-banner {
+  border-radius: var(--fl-radius);
+  padding: var(--fl-space-3) var(--fl-space-4);
+  border: 1px solid var(--fl-line-strong);
+  font-weight: 600;
+}
+
+.fl-banner--hazard {
+  background: var(--fl-fault-bg);
+  border-color: var(--fl-fault);
+  color: var(--fl-fault);
+}
+
+.fl-banner--stale {
+  background: var(--fl-warn-bg);
+  border-color: var(--fl-warn);
+  color: var(--fl-warn);
+}
+
+.fl-banner--ok {
+  background: var(--fl-ok-bg);
+  border-color: var(--fl-ok);
+  color: var(--fl-ok-ink);
+}
+
+.fl-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--fl-space-1) var(--fl-space-2);
+  border-radius: var(--fl-radius-pill);
+  font-size: var(--fl-fs-xs);
+  font-weight: 600;
+  border: 1px solid var(--fl-line-strong);
+  background: var(--fl-bg);
+  color: var(--fl-muted);
+}
+
+.fl-pill--ok {
+  background: var(--fl-ok-bg);
+  border-color: var(--fl-ok);
+  color: var(--fl-ok-ink);
+}
+
+.fl-pill--warn {
+  background: var(--fl-warn-bg);
+  border-color: var(--fl-warn);
+  color: var(--fl-warn);
+}
+
+.fl-pill--fault {
+  background: var(--fl-fault-bg);
+  border-color: var(--fl-fault);
+  color: var(--fl-fault);
+}
+
+.fl-kv {
+  margin-block: var(--fl-space-2);
+  font-size: var(--fl-fs);
+}
+
+.fl-lbl {
+  color: var(--fl-muted);
+  font-weight: 600;
+}
+
+.fl-list {
+  margin: var(--fl-space-2) 0 0 0;
+  padding-inline-start: var(--fl-space-6);
+}
+
+.fl-list li {
+  margin-block-end: var(--fl-space-1);
+}
+
+.fl-superseded {
+  color: var(--fl-muted);
+  text-decoration: line-through;
+}
+
+.fl-form-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-1);
+  margin-block-end: var(--fl-space-3);
+}
+
+.fl-form-group label {
+  font-size: var(--fl-fs);
+  font-weight: 600;
+  color: var(--fl-ink);
+}
+
+.fl-hint {
+  font-size: var(--fl-fs-sm);
+  color: var(--fl-muted);
+}
+
+.fl-input,
+.fl-textarea {
+  font: inherit;
+  font-size: max(1rem, 1em);
+  min-block-size: 3rem;
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius-sm);
+  background: var(--fl-surface);
+  color: var(--fl-ink);
+}
+
+.fl-textarea {
+  min-block-size: 4.5rem;
+  resize: vertical;
+}
+
+.fl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 3rem;
+  min-inline-size: 3rem;
+  padding-inline: var(--fl-space-4);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius-sm);
+  background: var(--fl-surface);
+  color: var(--fl-ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fl-btn--primary {
+  background: var(--fl-accent);
+  border-color: var(--fl-accent);
+  color: var(--fl-header-ink);
+}
+
+.fl-btn--primary:hover:not(:disabled) {
+  background: var(--fl-accent-hover);
+}
+
+:where(.fl-btn, .fl-input, .fl-textarea, a:any-link):focus-visible {
+  outline: 3px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .fl-btn,
+  .fl-input {
+    min-block-size: 3.25rem;
+  }
+}
+
+[inert],
+[inert] * {
+  opacity: 0.5;
+  cursor: default;
+  user-select: none;
+}

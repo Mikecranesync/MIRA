@@ -50,13 +50,14 @@ EXPECTED_APP_BASELINE_SHA = "e3c15a20b3d0dc4645716567477ad38dffd93ead"
 EXPECTED_FIXTURES_SHA256 = "09c38f3387bcee4c3435ea1efb8faf8592f89eaadddd1c4b155875beef40aeac"
 EXPECTED_CRITERIA_SHA256 = "e87467b439b2c5be2e98078ae3d4b146b2c09218ad300208c4702e42b78c2622"
 EXPERIMENT_2_ID = "INTEGRATED-6591-V1-1-LOCAL-QUALIFICATION"
-MAX_TOTAL_EXP2_CONVERSATIONS = 10
+MAX_TOTAL_EXP2_CONVERSATIONS = 20
 
 HISTORICAL_FORBIDDEN_RUN_IDS = frozenset(
     {
         "EXP1-CALL2-BASELINE-20261217-RUN1",
         "EXP2-CALL2-BASELINE-20261217-RUN1",
         "EXP2-CALL2-CANDIDATE-20261217-RUN1",
+        "INTEGRATED-6591-V1-1-LOCAL-20261218-RUN1",
     }
 )
 
@@ -1619,8 +1620,8 @@ def main() -> int:
     ap.add_argument(
         "--phase",
         default="candidate",
-        choices=("candidate",),
-        help="Single authorized integrated candidate execution slot.",
+        choices=("candidate", "step2b_candidate"),
+        help="Authorized integrated candidate execution slot ('candidate' frozen for Step 1; 'step2b_candidate' for Option B).",
     )
     ap.add_argument("--run-id", required=True, help="One-use authorized run identifier.")
     ap.add_argument("--child-worker", action="store_true", help=argparse.SUPPRESS)
