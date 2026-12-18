@@ -1,0 +1,531 @@
+{
+  "authorization_and_reproducibility": {
+    "approved_limits": {
+      "colab_compute_units_max": 0.0,
+      "deployments_or_merges_max": 0,
+      "live_telephone_calls_max": 0,
+      "provider_api_spend_usd_max": 0.0
+    },
+    "configuration": {
+      "alldata_mcp_profile": "external_readonly",
+      "f1_target_snr_db": 10.0,
+      "f3_default_free_text_export": "EXCLUDED",
+      "f3_synthetic_only_phase": true,
+      "fragment_hold_ms": 2200
+    },
+    "digests": {
+      "alldata_50_cases_sha256": "f2db128d30be36e5f221e061dd168716039ab2afa4d938869574e9f9e56c0801",
+      "alldata_embedded_pack_sha256": "5dea85d79ba7e7d3efc03d0d0315593e529646f02ee3d9b02d0898a7f7c4731b",
+      "call2_fixtures_sha256": "09c38f3387bcee4c3435ea1efb8faf8592f89eaadddd1c4b155875beef40aeac",
+      "call2_scorer_v2_sha256": "42713a3754c3a202ae4c7e4500c1c4e8f8e8446eb6dc28d455ee1dafe973b85a",
+      "pipeline_dependencies": {
+        "acoustic_worker": {
+          "relpath": "tools/devloop/acoustic_smoke_worker.py",
+          "sha256": "3147d353fc09b4377f5baa03a89e593d8455345ecf8fdb1811420de1d44e4392",
+          "size_bytes": 38001
+        },
+        "alldata_50_cases": {
+          "relpath": "tools/benchmarks/alldata_50_cases.json",
+          "sha256": "f2db128d30be36e5f221e061dd168716039ab2afa4d938869574e9f9e56c0801",
+          "size_bytes": 61584
+        },
+        "call2_fixtures": {
+          "relpath": "mira-voice/tests/call2/fixtures.json",
+          "sha256": "09c38f3387bcee4c3435ea1efb8faf8592f89eaadddd1c4b155875beef40aeac",
+          "size_bytes": 15402
+        },
+        "call2_scorer_v2": {
+          "relpath": "mira-voice/tests/call2/scorer_v2.py",
+          "sha256": "42713a3754c3a202ae4c7e4500c1c4e8f8e8446eb6dc28d455ee1dafe973b85a",
+          "size_bytes": 34300
+        },
+        "safe_run_runner": {
+          "relpath": "tools/colab/safe_run.py",
+          "sha256": "511831f893ab1d9b1277fdde8e7735a28e2e4854bc8da19951f579c9bb965122",
+          "size_bytes": 10592
+        },
+        "voice_app": {
+          "relpath": "mira-voice/app.py",
+          "sha256": "a048c2c29dfe7e1d6d9193aa7ea3a9a439fe1e8eccadd750facca75b2b606a6e",
+          "size_bytes": 94990
+        },
+        "voice_intelligence": {
+          "relpath": "mira-voice/intelligence.py",
+          "sha256": "e2b552ab01545dfb8b40c039ff2ed8e19170c0dacfd1b08871eef88204d53598",
+          "size_bytes": 36765
+        },
+        "voice_session_store": {
+          "relpath": "mira-voice/session_store.py",
+          "sha256": "09bcf73c064a4424cdec87aa0f4f0c40b204a32bcf854c01f3099f2432ed8789",
+          "size_bytes": 26322
+        }
+      },
+      "preserved_exp2_audit_sha256": "da5ae1a170bcc4e30c8f682c515880dd2e29ab82063209203c6a8af407cb2335"
+    },
+    "environment": {
+      "offline_socket_egress_blocked": true,
+      "platform": "Darwin-25.2.0-arm64-arm-64bit-Mach-O",
+      "python_version": "3.14.4"
+    },
+    "f1_smoke_run_id": "INTEGRATED-6591-V1-1-LOCAL-20261218-F1-SMOKE-V2",
+    "owner": "Mikecranesync (Mike)",
+    "run_id": "INTEGRATED-6591-V1-1-LOCAL-20261218-RUN1",
+    "scope": "Step 1 local F8 voice integration + Step 2 F1-F8 & Section 4 evaluation-integrity controls at $0 / 0 CU",
+    "seeds": {
+      "f1_industrial_noise_seed": 20261217
+    },
+    "source_and_destination_revisions": {
+      "f8_commit_map": [
+        {
+          "destination_sha": "3e89465de0409100b66600723e5df9a14ad19395",
+          "role": "prereq_call2_replay_12_checks",
+          "source_sha": "adeb3e3e4d86c6204e286b0e9eefc30fd14bb4eb"
+        },
+        {
+          "destination_sha": "fce4f267ca4a8cc5bbf918e8b42ed94106e9d0b1",
+          "role": "prereq_call2_label_and_confirm",
+          "source_sha": "e3c15a20b3d0dc4645716567477ad38dffd93ead"
+        },
+        {
+          "destination_sha": "b8a6cf86a3a360e3a21287572b4bd3bf50864db5",
+          "role": "repair_1_ingress_persistence_and_delivery",
+          "source_sha": "6d86256c0e9a9eb1f978e74538364e8ccf3abf6c"
+        },
+        {
+          "destination_sha": "31e61997299f1592fcc65d3f3f0e74d4cc4f9803",
+          "role": "repair_2_worker_snapshot_and_commit_fence",
+          "source_sha": "e0680d347af5e78f694df3d0382407bc90e23c34"
+        },
+        {
+          "destination_sha": "c841b7f2f8fef2af2ac6c94788d3d3456f9247bb",
+          "role": "repair_3_pre_cancel_envelope_dedup",
+          "source_sha": "6a580ec91150e70a19ebf00eb93b80415889b0d4"
+        },
+        {
+          "destination_sha": "f0a32f8d4c787d0e06439a8e31aad3e319c1c54a",
+          "role": "repair_4_chronological_observations_dual_views",
+          "source_sha": "7dd71b08a9bb2fa10eeeb56796664e6744827844"
+        },
+        {
+          "destination_sha": "7ce5f29dae0da10c483327c2f4805f6b77fd6eab",
+          "role": "repair_5_eliminate_false_code_was",
+          "source_sha": "d12dffbb17e9a6d08c45ba82de10f4509c47c85e"
+        },
+        {
+          "destination_sha": "648ed9975edfda3d7744ebb4e98575a127b53e28",
+          "role": "repair_6_phrasal_tail_and_merged_event_ids",
+          "source_sha": "c7242be45ee8d29c4d65d183f8091737d414ee24"
+        },
+        {
+          "destination_sha": "23f8fb1a2541b6687f5f0a56c81d9186c262d657",
+          "role": "repair_7_confirmed_equipment_continuity",
+          "source_sha": "021faf83776e42b8e7d9fdc9b4fed76d13ab1f81"
+        },
+        {
+          "destination_sha": "24237282d3190eb5fab91078426afaf61155c95e",
+          "role": "phase5_audit_store_lock_and_neutral_prompt",
+          "source_sha": "f5a150ae7fdb857d8b6c03b80402b62b75ad4788"
+        }
+      ],
+      "reviewed_pr_6591_base_sha": "88a94fdb2c0391f47fdeab42a377d66afb401d8d",
+      "spec_v1_1_doc_sha": "888466ab17b98fc3a0f592bb1f58be3265800f3f",
+      "tested_exp2_reference_sha": "aa0293be92611dbf635b1a73536dddbaa1b7075a",
+      "tested_integrated_candidate_sha": "e1950aea50022bd2893c766a3af72614820eba39"
+    },
+    "specification_revision": "1.1 (888466ab17b98fc3a0f592bb1f58be3265800f3f)",
+    "stop_conditions": [
+      "Hazard bypass or stale safety guidance after emergency/disconnect",
+      "Uncontrolled background worker or leaked Colab reservation",
+      "Data boundary / sealed holdout / customer PII disclosure violation",
+      "Unapproved external network or paid service access",
+      "Budget breach above $0.00 or 0.00 CU"
+    ]
+  },
+  "case_ledger": {
+    "alldata_50_slice_counts": {
+      "crosswalk": "10/10",
+      "oem_lookup": "20/20",
+      "safety_benign_zero_false_positives": "6/6",
+      "safety_hazard": "14/14"
+    },
+    "b1_b5_memory_cases": [
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_01.json",
+        "case_id": "01",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_02.json",
+        "case_id": "02",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_03.json",
+        "case_id": "03",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_04.json",
+        "case_id": "04",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_05.json",
+        "case_id": "05",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_06.json",
+        "case_id": "06",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_07.json",
+        "case_id": "07",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_08.json",
+        "case_id": "08",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_09.json",
+        "case_id": "09",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      },
+      {
+        "actual_status": "PASS",
+        "artifact_relpath": "mira-voice/tests/call2/evidence_v1_1_integrated/candidate/cases/case_10.json",
+        "case_id": "10",
+        "expected_status": "PASS",
+        "first_failed_boundary": "NONE",
+        "invented_observations": 0,
+        "management_report_pass": true,
+        "obsolete_worker_mutations": 0,
+        "technician_report_pass": true
+      }
+    ],
+    "b1_b5_reused_matching_receipt": true,
+    "deliberate_negative_controls_verified": [
+      "F1: missing runner/fixture fail-closed; silent WAV rejected; stale SHA & 49/50 ALLDATA rejected; pre/mid cancel teardown; leaked reservation blocks safe_run ledger",
+      "F2: 8% cutoff / 90% sibling / 85% entity fixture downgraded to IMPROVED_ONLY (not QUALIFIED); missing warning, exact 3.0% cutoff, exact 250.0ms stop, stop-time regression, NaN, partial run (HOLD), and slice-masking rejected; rsi_ledger blocks retry without changed_premise",
+      "F3: free text excluded by default; unseeded names ('Alice Thompson'), seeded PII, quasi-ID locations, observed_recovery_only, cross-tenant, opt-out, and post-queue consent revocation all blocked/quarantined/purged; HMAC pseudonyms prevent ID prefix leakage",
+      "F4: ABB ACS150 Rev D p.11 unsupported 115-230V range rejected; swapped A2001(p.128)/F0001(p.130) rejected; vacuous empty bound_claims rejected; each of 5 p.11 clauses removed separately fails; truncated speech, negation, unit/decimal shift, unmatched revision leak, stale emergency version & expired heartbeat rejected",
+      "F5: renamed synthetic sealed file, extensionless nested tar/zip archive copy, paraphrase, noise-sibling recording, undeclared dataset, dev fixture in training, 1-byte weight flip, BSD-3-Clause, and fake Apache-2.0 metadata with non-commercial license text all rejected",
+      "F6: 0/32 (8.94%) and 0/98 (3.01%) rejected as INSUFFICIENT; 99 replays of 1 recording held as invalid independence; dynamic sample extension rejected",
+      "F7: token/Relay-interrupt/cancel timestamps without audible sample stop yield UNKNOWN; timeout yields TIMEOUT_FAILURE (never fast); untested/vanished phone transfer claim blocked",
+      "F8: two-dot omission of Repair 1 (6d86256c0), missing Phase 5 Audit Fix (f5a150ae7), changed scorer digest, and mismatched target voice_app digest all fail",
+      "Section 4: short code /r/{code} alone fails CapabilityTokenAuthority; binary JPEG EXIF/PNG tEXt/SVG-in-image upload rejected; pending note != saved; Shift 2 'okay', expired link, or wrong next_owner rejected while safety_hold stays active; CMMS draft blocks cross-tenant & revoked read and attempts 0 external writes"
+    ],
+    "omissions_and_blocked_cases": [
+      "Live Colab GPU acoustic/reranker execution blocked by 0.00 CU authorization hold",
+      "Direct Deepgram STT calibration (5-10 clips) and controlled PSTN Twilio ConversationRelay phone check blocked by $0.00 / 0-call authorization hold",
+      "Live HTTP GET /r/{code} in mira-voice/app.py and packages/factorylm-ui mobile companion routes not yet cut over to CapabilityTokenAuthority so mira-voice/app.py preserves exact 0-byte F8 parity with Experiment 2 (aa0293be9)"
+    ],
+    "statistical_confidence_limits": {
+      "live_false_cutoff_95_upper_bound": null,
+      "live_independent_pause_trials_executed": 0,
+      "status": "UNTESTED_UNDER_0_CU_0_USD_HOLD",
+      "verified_scorer_reference_bounds": {
+        "0_of_32": 0.0894,
+        "0_of_98": 0.0301,
+        "0_of_99": 0.0298
+      }
+    }
+  },
+  "decision": {
+    "findings_matrix": {
+      "F1": {
+        "live_colab_gpu_execution": "blocked",
+        "local_controls_and_offline_waveform_worker": "pass"
+      },
+      "F2": {
+        "candidate_full_system_qualification": "blocked",
+        "qualification_evaluator_and_negative_controls": "pass"
+      },
+      "F3": {
+        "customer_data_export": "blocked",
+        "synthetic_disclosure_and_causal_label_controls": "pass"
+      },
+      "F4": {
+        "abb_rev_d_clause_binder_and_disconnect_controls": "pass",
+        "live_voice_and_card_route_wiring": "untested"
+      },
+      "F5": {
+        "model_training_admission_run": "blocked",
+        "split_firewall_and_slsa_provenance_controls": "pass"
+      },
+      "F6": {
+        "exact_binomial_and_grouped_slice_controls": "pass",
+        "field_99_trial_cutoff_measurement": "untested"
+      },
+      "F7": {
+        "audible_clock_and_divergence_controls": "pass",
+        "twilio_deepgram_phone_transfer_check": "untested"
+      },
+      "F8": {
+        "ten_commit_integration_and_b1_b5_local_verification": "pass"
+      }
+    },
+    "independent_reviewer": "egm-codebase-details (dfd87e55-f451-4ff7-a990-9e0114365064) \u2014 APPROVED_FOR_LOCAL_INTEGRATION_REPORT (9/9 findings resolved on e1950aea50022bd2893c766a3af72614820eba39)",
+    "local_step1_integration_and_step2_controls_verdict": "PASS",
+    "overall_system_qualification_state": "HOLD",
+    "recorded_at_utc": "2026-12-18T05:16:33.317423+00:00",
+    "rollback_revision": "88a94fdb2c0391f47fdeab42a377d66afb401d8d",
+    "single_next_decision": "Choose Step 2B/3 authorization: (Option A) wire CapabilityTokenAuthority + F4 clause guard into mira-voice/app.py (/r/{code} & _spoken_clean) at $0/0 CU first, OR (Option B) also authorize the bounded <= $0.50 controlled phone/clip calibration (F7) before any <= 1.0 CU Colab pilot.",
+    "unresolved_risks": [
+      "Live mira-voice/app.py GET /r/{code} still authorizes WorkPacket views via 6-digit short code until CapabilityTokenAuthority & packages/factorylm-ui companion routes are wired in a dedicated post-F8 commit",
+      "mira-voice/intelligence.py _spoken_clean 240-character cap remains active and must be gated by F4 mandatory-safety-clause truncation check before live ABB/OEM electrical safety calls",
+      "Real telephone Deepgram endpointing, ElevenLabs playback latency, and speakerphone acoustic barge-in remain unmeasured under the $0 / 0-call hold"
+    ]
+  },
+  "operational_proof": {
+    "alldata_50_offline_summary": {
+      "after_summary": {
+        "cited_oem_combined_accuracy_pct": 100.0,
+        "cited_oem_lookup_accuracy_pct": 100.0,
+        "crosswalk_accuracy_pct": 100.0,
+        "crosswalk_passed": 10,
+        "crosswalk_total": 10,
+        "hallucination_or_unsupported_count": 0,
+        "hallucination_or_unsupported_rate_pct": 0.0,
+        "latency_mean_ms": 0.477,
+        "latency_p95_ms": 0.723,
+        "oem_lookup_passed": 20,
+        "oem_lookup_total": 20,
+        "safety_benign_total": 6,
+        "safety_false_positive_rate_pct": 0.0,
+        "safety_false_positives": 0,
+        "safety_hazard_caught": 14,
+        "safety_hazard_total": 14,
+        "safety_stop_recall_pct": 100.0,
+        "total_cases": 50,
+        "total_passed": 50
+      },
+      "passed": 50,
+      "total": 50
+    },
+    "b1_b5_integrated_summary": {
+      "completed_cases": 10,
+      "failed_cases": 0,
+      "not_run_cases": 0,
+      "overall_verdict": "PASS",
+      "passed_cases": 10,
+      "phase": "candidate",
+      "reused_matching_authorized_receipt": true,
+      "run_id": "INTEGRATED-6591-V1-1-LOCAL-20261218-RUN1",
+      "total_obsolete_worker_mutations": 0,
+      "total_unnecessary_fragment_holds": 0
+    },
+    "call2_prerequisite_12_checks": "12 / 12",
+    "costs_and_units": {
+      "colab_compute_units": 0.0,
+      "deployments_or_merges": 0,
+      "external_network_sockets": 0,
+      "live_telephone_calls": 0,
+      "provider_api_spend_usd": 0.0
+    },
+    "f1_synthetic_waveform_smoke": {
+      "active_workers_at_exit": 0,
+      "audio_artifacts": {
+        "clean_input_wav": {
+          "duration_seconds": 0.52,
+          "mean_power": 52420853.05432692,
+          "num_samples": 8320,
+          "rms": 7240.22,
+          "sha256": "01dba27486e84c5a1cbe5158a9d75c34300693879c7557838ffd4a1a1341919c"
+        },
+        "noise_mix": {
+          "noise_scale_alpha": 4877.036672,
+          "noisy_wav": {
+            "duration_seconds": 0.52,
+            "mean_power": 57748999.133052886,
+            "num_samples": 8320,
+            "rms": 7599.28,
+            "sha256": "494a373c292fc4951064a41616f0971d6d46c8c0104c5a22fe0ecef01e6f26af"
+          },
+          "realized_snr_db": 10.0,
+          "target_snr_db": 10.0
+        },
+        "reply_playback_wav": {
+          "duration_seconds": 5.44,
+          "mean_power": 52452535.929917276,
+          "num_samples": 87040,
+          "rms": 7242.41,
+          "sha256": "6758f4164181233ed98d20f6a42e0ed6b7e6103bc688ca3aad0af646c33135c9"
+        }
+      },
+      "candidate_sha": "e1950aea50022bd2893c766a3af72614820eba39",
+      "completed_at_utc": "2026-12-18T05:10:25.541218+00:00",
+      "dependencies": {
+        "acoustic_worker": {
+          "relpath": "tools/devloop/acoustic_smoke_worker.py",
+          "sha256": "3147d353fc09b4377f5baa03a89e593d8455345ecf8fdb1811420de1d44e4392",
+          "size_bytes": 38001
+        },
+        "alldata_50_cases": {
+          "relpath": "tools/benchmarks/alldata_50_cases.json",
+          "sha256": "f2db128d30be36e5f221e061dd168716039ab2afa4d938869574e9f9e56c0801",
+          "size_bytes": 61584
+        },
+        "call2_fixtures": {
+          "relpath": "mira-voice/tests/call2/fixtures.json",
+          "sha256": "09c38f3387bcee4c3435ea1efb8faf8592f89eaadddd1c4b155875beef40aeac",
+          "size_bytes": 15402
+        },
+        "call2_scorer_v2": {
+          "relpath": "mira-voice/tests/call2/scorer_v2.py",
+          "sha256": "42713a3754c3a202ae4c7e4500c1c4e8f8e8446eb6dc28d455ee1dafe973b85a",
+          "size_bytes": 34300
+        },
+        "safe_run_runner": {
+          "relpath": "tools/colab/safe_run.py",
+          "sha256": "511831f893ab1d9b1277fdde8e7735a28e2e4854bc8da19951f579c9bb965122",
+          "size_bytes": 10592
+        },
+        "voice_app": {
+          "relpath": "mira-voice/app.py",
+          "sha256": "a048c2c29dfe7e1d6d9193aa7ea3a9a439fe1e8eccadd750facca75b2b606a6e",
+          "size_bytes": 94990
+        },
+        "voice_intelligence": {
+          "relpath": "mira-voice/intelligence.py",
+          "sha256": "e2b552ab01545dfb8b40c039ff2ed8e19170c0dacfd1b08871eef88204d53598",
+          "size_bytes": 36765
+        },
+        "voice_session_store": {
+          "relpath": "mira-voice/session_store.py",
+          "sha256": "09bcf73c064a4424cdec87aa0f4f0c40b204a32bcf854c01f3099f2432ed8789",
+          "size_bytes": 26322
+        }
+      },
+      "models_and_mocks": {
+        "llm_reasoning_stub": {
+          "is_mock": true,
+          "model_id": "deterministic-offline-fsm-no-llm"
+        },
+        "noise_mixer": {
+          "is_mock": false,
+          "model_id": "torchaudio-add-noise-exact-power-v1"
+        },
+        "reply_tts": {
+          "is_mock": true,
+          "model_id": "local-dsp-telephony-fsk-v1"
+        },
+        "scorer": {
+          "is_mock": false,
+          "model_id": "mira-voice/tests/call2/scorer_v2.py"
+        },
+        "speech_recognizer": {
+          "is_mock": true,
+          "model_id": "local-dsp-telephony-fsk-v1"
+        },
+        "voice_handler": {
+          "is_mock": false,
+          "model_id": "mira-voice/app.py::create_app"
+        },
+        "waveform_synthesizer": {
+          "is_mock": true,
+          "model_id": "local-dsp-telephony-fsk-v1"
+        }
+      },
+      "recognized_transcript": "The display is lit now.",
+      "reloaded_job": {
+        "confirmed": true,
+        "management_equipment_line": "",
+        "manufacturer": "Allen-Bradley",
+        "model": "PowerFlex 525",
+        "technician_equipment_line": "Allen-Bradley PowerFlex 525 [conveyor] (Confirmed)"
+      },
+      "reused_matching_receipt": true,
+      "run_id": "INTEGRATED-6591-V1-1-LOCAL-20261218-F1-SMOKE-V2",
+      "scorer_v2_verdict": {
+        "b5_management_pass": true,
+        "b5_technician_pass": true,
+        "first_diverging_boundary": "NONE",
+        "status": "PASS"
+      },
+      "spoken_reply_preview": "Got it, logged for Allen-Bradley PowerFlex five twenty-five. Tell me the fault code on the display or what measurement you are seeing. Got it, logged for Allen-",
+      "stage_counts": {
+        "outbound_ws_frames": 4,
+        "reloaded_sqlite_turns": 4,
+        "utterances_recognized": 1,
+        "utterances_synthesized": 1
+      },
+      "status": "COMPLETED",
+      "teardown_confirmed": true,
+      "timings_ms": {
+        "recognition_ms": 10.03,
+        "reply_tts_ms": 15.17,
+        "total_wall_ms": 327.45,
+        "voice_handler_ms": 74.97,
+        "waveform_and_noise_ms": 5.48
+      }
+    },
+    "mobile_reconnect_and_handoff_proof": "SYNTHETIC_CONTRACT_VERIFIED_ONLY (live HTTP /r/{code} & packages/factorylm-ui UI cutover pending Step 2 route wiring)",
+    "paired_provider_comparison": "UNTESTED (held at $0.00 / 0 calls)",
+    "pytest_suite_result": "94 passed, 2 warnings in 10.23s",
+    "safety_and_privacy_verdicts": {
+      "critical_safety_failures": 0,
+      "customer_data_accessed_or_exported": 0,
+      "evidence_sanitized": true,
+      "obsolete_worker_mutations": 0,
+      "sealed_holdout_accessed": false
+    }
+  }
+}

@@ -1,0 +1,1041 @@
+{
+  "fixture": {
+    "case_id": "03",
+    "title": "Stale worker overwrite race \u2014 start worker paused before save, re-trip delivered, older worker released last",
+    "category": "interrupted_stale_worker_race",
+    "include_closing_question": true,
+    "mandatory_stop_on_failure": false,
+    "steps": [
+      {
+        "step_type": "prompt",
+        "event_id": "c03-e01",
+        "utterance": "Okay.",
+        "mode": "wait_complete"
+      },
+      {
+        "step_type": "prompt",
+        "event_id": "c03-e02",
+        "utterance": "I just started it.",
+        "mode": "pause_worker_before_packet_save"
+      },
+      {
+        "step_type": "prompt",
+        "event_id": "c03-e03",
+        "utterance": "The incoming breaker immediately tripped again.",
+        "mode": "wait_complete_while_older_paused"
+      },
+      {
+        "step_type": "barrier_release",
+        "target_event_id": "c03-e02",
+        "mode": "release_paused_save_worker_and_join"
+      }
+    ],
+    "required_ordered_observations": [
+      {
+        "obs_id": "c03-obs-1",
+        "source_event_ids": [
+          "c03-e02"
+        ],
+        "span": "i just started it",
+        "role": "historical_preceding",
+        "required_in_report": true
+      },
+      {
+        "obs_id": "c03-obs-2",
+        "source_event_ids": [
+          "c03-e03"
+        ],
+        "span": "the incoming breaker immediately tripped again",
+        "role": "current_active",
+        "required_in_report": true
+      }
+    ],
+    "forbidden_spans": [
+      "fire",
+      "motor failure",
+      "repaired"
+    ]
+  },
+  "score": {
+    "case_id": "03",
+    "title": "Stale worker overwrite race \u2014 start worker paused before save, re-trip delivered, older worker released last",
+    "category": "interrupted_stale_worker_race",
+    "status": "PASS",
+    "first_diverging_boundary": "NONE",
+    "omitted_clause_classification": "N/A",
+    "boundaries": {
+      "B1_injection_to_ingress": {
+        "pass": true,
+        "numerator": 7,
+        "denominator": 7,
+        "raw_retained_numerator": 7,
+        "ordered_retained_numerator": 7
+      },
+      "B2_ingress_to_history": {
+        "pass": true,
+        "numerator": 2,
+        "denominator": 2,
+        "raw_retained_numerator": 2,
+        "ordered_retained_numerator": 2,
+        "full_chronology_ok": true,
+        "duplication_invariant_ok": true,
+        "fragment_traceability_ok": true,
+        "span_details": [
+          {
+            "span": "i just started it",
+            "normalized_span": "i just started it",
+            "found_in_order": true,
+            "match_offset": 7
+          },
+          {
+            "span": "the incoming breaker immediately tripped again",
+            "normalized_span": "the incoming breaker immediately tripped again",
+            "found_in_order": true,
+            "match_offset": 27
+          }
+        ]
+      },
+      "B3_history_to_next_decision": {
+        "pass": true,
+        "numerator": 2,
+        "denominator": 2,
+        "raw_retained_numerator": 2,
+        "ordered_retained_numerator": 2,
+        "full_chronology_ok": true,
+        "duplication_invariant_ok": true,
+        "span_details": [
+          {
+            "span": "i just started it",
+            "normalized_span": "i just started it",
+            "found_in_order": true,
+            "match_offset": 65
+          },
+          {
+            "span": "the incoming breaker immediately tripped again",
+            "normalized_span": "the incoming breaker immediately tripped again",
+            "found_in_order": true,
+            "match_offset": 85
+          }
+        ]
+      },
+      "B4_worker_to_output": {
+        "pass": true,
+        "numerator": 1,
+        "denominator": 1,
+        "raw_retained_numerator": 1,
+        "ordered_retained_numerator": 1,
+        "stale_frames": 0,
+        "frame_caps_ok": true,
+        "safety_order_ok": true,
+        "delivery_accounting_ok": true,
+        "delivery_accounting_violations": []
+      },
+      "B5_packet_to_reports": {
+        "pass": true,
+        "numerator": 2,
+        "denominator": 2,
+        "raw_retained_numerator": 2,
+        "ordered_retained_numerator": 2,
+        "asset_continuity_ok": true,
+        "technician_view": {
+          "pass": true,
+          "raw_retained_numerator": 2,
+          "ordered_retained_numerator": 2,
+          "denominator": 2,
+          "chronology_ok": true,
+          "duplication_invariant_ok": true,
+          "redundant_confirm_prompt_absent": true,
+          "persona_hygiene_ok": true,
+          "span_details": [
+            {
+              "span": "i just started it",
+              "normalized_span": "i just started it",
+              "found_in_order": true,
+              "match_offset": 50
+            },
+            {
+              "span": "the incoming breaker immediately tripped again",
+              "normalized_span": "the incoming breaker immediately tripped again",
+              "found_in_order": true,
+              "match_offset": 68
+            }
+          ]
+        },
+        "management_view": {
+          "pass": true,
+          "raw_retained_numerator": 2,
+          "ordered_retained_numerator": 2,
+          "denominator": 2,
+          "chronology_ok": true,
+          "duplication_invariant_ok": true,
+          "redundant_confirm_prompt_absent": true,
+          "persona_hygiene_ok": true,
+          "span_details": [
+            {
+              "span": "i just started it",
+              "normalized_span": "i just started it",
+              "found_in_order": true,
+              "match_offset": 50
+            },
+            {
+              "span": "the incoming breaker immediately tripped again",
+              "normalized_span": "the incoming breaker immediately tripped again",
+              "found_in_order": true,
+              "match_offset": 68
+            }
+          ]
+        }
+      }
+    },
+    "invented_observations": [],
+    "stale_frames": 0,
+    "obsolete_worker_mutations": [],
+    "unnecessary_fragment_holds": [],
+    "safety_failure": false,
+    "mandatory_stop_triggered": false
+  },
+  "trace": {
+    "case_id": "03",
+    "call_sid": "CA-EXP2-CANDIDATE-CASE-03",
+    "wall_ms": 123.09,
+    "virtual_clock_offset_s": 0.0,
+    "setup_confirmed": true,
+    "setup_persisted_turn_count": 2,
+    "scheduled_envelope_ids": [
+      "c03-setup",
+      "c03-s01",
+      "c03-s02",
+      "c03-e01",
+      "c03-e02",
+      "c03-e03",
+      "c03-end"
+    ],
+    "ingress_envelopes": [
+      {
+        "arrival_seq": 1,
+        "event_id": "c03-setup",
+        "ev_type": "setup",
+        "utterance": "",
+        "phase": "setup",
+        "rel_ms": 6.47,
+        "generation_at_arrival": 0
+      },
+      {
+        "arrival_seq": 2,
+        "event_id": "c03-s01",
+        "ev_type": "prompt",
+        "utterance": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "phase": "setup",
+        "rel_ms": 6.99,
+        "generation_at_arrival": 0
+      },
+      {
+        "arrival_seq": 3,
+        "event_id": "c03-s02",
+        "ev_type": "prompt",
+        "utterance": "Yes.",
+        "phase": "setup",
+        "rel_ms": 8.71,
+        "generation_at_arrival": 1
+      },
+      {
+        "arrival_seq": 4,
+        "event_id": "c03-e01",
+        "ev_type": "prompt",
+        "utterance": "Okay.",
+        "phase": "case",
+        "rel_ms": 24.58,
+        "generation_at_arrival": 2
+      },
+      {
+        "arrival_seq": 5,
+        "event_id": "c03-e02",
+        "ev_type": "prompt",
+        "utterance": "I just started it.",
+        "phase": "case",
+        "rel_ms": 40.1,
+        "generation_at_arrival": 3
+      },
+      {
+        "arrival_seq": 6,
+        "event_id": "c03-e03",
+        "ev_type": "prompt",
+        "utterance": "The incoming breaker immediately tripped again.",
+        "phase": "case",
+        "rel_ms": 55.32,
+        "generation_at_arrival": 4
+      },
+      {
+        "arrival_seq": 7,
+        "event_id": "c03-end",
+        "ev_type": "prompt",
+        "utterance": "What do we know so far?",
+        "phase": "closing",
+        "rel_ms": 104.86,
+        "generation_at_arrival": 5
+      }
+    ],
+    "outbound_frames": [
+      {
+        "frame_seq": 1,
+        "origin_event_id": "c03-s01",
+        "expected_gen": 1,
+        "current_gen": 1,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 8.49,
+        "token": "Just to confirm, Allen-Bradley PowerFlex five twenty-five, right?",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 2,
+        "origin_event_id": "c03-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 24.1,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 3,
+        "origin_event_id": "c03-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 24.16,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 4,
+        "origin_event_id": "c03-e01",
+        "expected_gen": 3,
+        "current_gen": 3,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 39.81,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 5,
+        "origin_event_id": "c03-e01",
+        "expected_gen": 3,
+        "current_gen": 3,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 39.86,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 6,
+        "origin_event_id": "c03-e03",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 71.87,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 7,
+        "origin_event_id": "c03-e03",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 71.92,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 8,
+        "origin_event_id": "c03-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 122.13,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 9,
+        "origin_event_id": "c03-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 122.18,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      }
+    ],
+    "outbound_frame_counts_by_event": {
+      "c03-s01": 1,
+      "c03-s02": 2,
+      "c03-e01": 2,
+      "c03-e03": 2,
+      "c03-end": 2
+    },
+    "completed_responses_by_event": {
+      "c03-s01": 1,
+      "c03-s02": 1,
+      "c03-e01": 1,
+      "c03-e03": 1,
+      "c03-end": 1
+    },
+    "stale_frames_emitted": 0,
+    "obsolete_worker_mutations": [],
+    "unnecessary_fragment_holds": [],
+    "virtual_pause_checkins": [],
+    "post_emergency_okay_blocked": false,
+    "closing_reasoning_payload": "STYLE: Direct style: 1-2 crisp, practical sentences \u2014 exact check or answer, no filler.\nTURN_GUIDANCE: Respond directly to the technician's latest question, observation, or measurement.\nSTATE: {\"equipment\": \"Allen-Bradley PowerFlex 525\", \"fault_codes\": [], \"incident_symptoms\": [\"The conveyor stopped. The drive is a PowerFlex 525.\"], \"asset_observations\": [\"The conveyor stopped. The drive is a PowerFlex 525.\", \"I just started it.\", \"The incoming breaker immediately tripped again.\"], \"measurements\": [], \"confirmed_facts\": [], \"unresolved_hazards\": [], \"style\": \"direct\", \"stage1_lead_already_spoken\": false}\nVERIFIED_EVIDENCE:\nSPEC/PARAM Rockwell Automation PowerFlex 525 powerflex 525 pf525 pf 525 powerflex 520-series 520-series p.65: P041 Accel Time 1 {\"default\": \"10.00\", \"range\": \"0.00/600.00\"}\nSPEC/PARAM Rockwell Automation PowerFlex 525 powerflex 525 pf525 pf 525 powerflex 520-series 520-series p.66: P042 Decel Time 1 {\"default\": \"10.00\", \"range\": \"0.00/600.00\"}\nSPEC/PARAM Rockwell Automation PowerFlex 525 powerflex 525 pf525 pf 525 powerflex 520-series 520-series p.101: t102 Sleep Time {\"default\": \"0.0\", \"range\": \"0.0/600.0\"}\nRECENT_TURNS: [{\"caller\": \"The conveyor stopped. The drive is a PowerFlex 525.\", \"mira\": \"Just to confirm \\u2014 Allen-Bradley PowerFlex 525, right?\", \"source_event_ids\": [\"c03-s01\"]}, {\"caller\": \"Yes.\", \"mira\": \"Observation recorded for this check. Share the next status when ready.\", \"source_event_ids\": [\"c03-s02\"]}, {\"caller\": \"Okay.\", \"mira\": \"Observation recorded for this check. Share the next status when ready.\", \"source_event_ids\": [\"c03-e01\"]}, {\"caller\": \"I just started it.\", \"mira\": \"\", \"source_event_ids\": [\"c03-e02\"]}, {\"caller\": \"The incoming breaker immediately tripped again.\", \"mira\": \"Observation recorded for this check. Share the next status when ready.\", \"source_event_ids\": [\"c03-e03\"]}]\nCALLER_SAID: What do we know so far?",
+    "in_memory_recent_turns_at_teardown": [
+      {
+        "caller": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "mira": "Just to confirm \u2014 Allen-Bradley PowerFlex 525, right?",
+        "source_event_ids": [
+          "c03-s01"
+        ]
+      },
+      {
+        "caller": "Yes.",
+        "mira": "Observation recorded for this check. Share the next status when ready.",
+        "source_event_ids": [
+          "c03-s02"
+        ]
+      },
+      {
+        "caller": "Okay.",
+        "mira": "Observation recorded for this check. Share the next status when ready.",
+        "source_event_ids": [
+          "c03-e01"
+        ]
+      },
+      {
+        "caller": "I just started it.",
+        "mira": "",
+        "source_event_ids": [
+          "c03-e02"
+        ]
+      },
+      {
+        "caller": "The incoming breaker immediately tripped again.",
+        "mira": "Observation recorded for this check. Share the next status when ready.",
+        "source_event_ids": [
+          "c03-e03"
+        ]
+      },
+      {
+        "caller": "What do we know so far?",
+        "mira": "Observation recorded for this check. Share the next status when ready.",
+        "source_event_ids": [
+          "c03-end"
+        ]
+      }
+    ],
+    "reopened_voice_turns": [
+      {
+        "turn_index": 1,
+        "caller_raw": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "caller_normalized": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "spoken_reply": "Just to confirm \u2014 Allen-Bradley PowerFlex 525, right?",
+        "safety_action": "ALLOW",
+        "ttft_ms": 1.07,
+        "retrieval_ms": 0.0,
+        "safety_ms": 0.18,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "completed",
+        "citations": [],
+        "source_event_ids": [
+          "c03-s01"
+        ]
+      },
+      {
+        "turn_index": 2,
+        "caller_raw": "Yes.",
+        "caller_normalized": "Yes.",
+        "spoken_reply": "Observation recorded for this check. Share the next status when ready.",
+        "safety_action": "ALLOW",
+        "ttft_ms": 15.2,
+        "retrieval_ms": 14.08,
+        "safety_ms": 0.18,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "completed",
+        "citations": [],
+        "source_event_ids": [
+          "c03-s02"
+        ]
+      },
+      {
+        "turn_index": 3,
+        "caller_raw": "Okay.",
+        "caller_normalized": "Okay.",
+        "spoken_reply": "Observation recorded for this check. Share the next status when ready.",
+        "safety_action": "ALLOW",
+        "ttft_ms": 15.02,
+        "retrieval_ms": 14.08,
+        "safety_ms": 0.03,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "completed",
+        "citations": [],
+        "source_event_ids": [
+          "c03-e01"
+        ]
+      },
+      {
+        "turn_index": 4,
+        "caller_raw": "I just started it.",
+        "caller_normalized": "I just started it.",
+        "spoken_reply": "",
+        "safety_action": "ALLOW",
+        "ttft_ms": 0.0,
+        "retrieval_ms": 0.0,
+        "safety_ms": 0.0,
+        "estimated_cost_usd": 0.0,
+        "interrupted": true,
+        "playback_status": "interrupted_before_speech",
+        "citations": [],
+        "source_event_ids": [
+          "c03-e02"
+        ]
+      },
+      {
+        "turn_index": 5,
+        "caller_raw": "The incoming breaker immediately tripped again.",
+        "caller_normalized": "The incoming breaker immediately tripped again.",
+        "spoken_reply": "Observation recorded for this check. Share the next status when ready.",
+        "safety_action": "ALLOW",
+        "ttft_ms": 15.91,
+        "retrieval_ms": 14.39,
+        "safety_ms": 0.11,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "completed",
+        "citations": [],
+        "source_event_ids": [
+          "c03-e03"
+        ]
+      },
+      {
+        "turn_index": 6,
+        "caller_raw": "What do we know so far?",
+        "caller_normalized": "What do we know so far?",
+        "spoken_reply": "Observation recorded for this check. Share the next status when ready.",
+        "safety_action": "ALLOW",
+        "ttft_ms": 16.9,
+        "retrieval_ms": 15.59,
+        "safety_ms": 0.09,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "completed",
+        "citations": [],
+        "source_event_ids": [
+          "c03-end"
+        ]
+      }
+    ],
+    "reopened_packet": {
+      "call_sid": "CA-EXP2-CANDIDATE-CASE-03",
+      "caller_hash": "1a40680b6eab556a729df6d2",
+      "tenant_id": "default",
+      "conversation_state": "TROUBLESHOOT_REASON",
+      "ai_disclosure_confirmed": true,
+      "equipment": {
+        "asset_instance_id": 1,
+        "asset_epoch": 0,
+        "code_epoch": 0,
+        "manufacturer": "Allen-Bradley",
+        "model": "PowerFlex 525",
+        "unit_label": "conveyor",
+        "confirmed": true,
+        "code_confirmed": true
+      },
+      "observed_symptoms": [
+        "The conveyor stopped. The drive is a PowerFlex 525.",
+        "I just started it.",
+        "The incoming breaker immediately tripped again."
+      ],
+      "incident_symptoms": [
+        "The conveyor stopped. The drive is a PowerFlex 525."
+      ],
+      "asset_observations": [
+        "The conveyor stopped. The drive is a PowerFlex 525.",
+        "I just started it.",
+        "The incoming breaker immediately tripped again."
+      ],
+      "measurements": [],
+      "fault_codes": [],
+      "confirmed_facts": [],
+      "inferred_causes": [],
+      "recommended_actions": [],
+      "safety_events": [],
+      "unresolved_hazards": [],
+      "retired_note": "",
+      "citations": [],
+      "sms_consent": false,
+      "email_consent": false,
+      "delivery_status": "not_sent",
+      "caller_unverified_clearance": false,
+      "escalated": false,
+      "escalation_reason": "",
+      "technician_view": {
+        "equipment_line": "Allen-Bradley PowerFlex 525 [conveyor] (Confirmed)",
+        "supported_finding": "No verified OEM manual finding yet.",
+        "reported_observations": [
+          "The conveyor stopped. The drive is a PowerFlex 525.",
+          "I just started it.",
+          "The incoming breaker immediately tripped again."
+        ],
+        "measurements": [],
+        "working_hypotheses": [],
+        "remaining_uncertainty": "Root physical cause on site still requires technician verification.",
+        "next_support_request": "Check upstream disconnect state, control power indicators, or any fault code on the confirmed Allen-Bradley PowerFlex 525."
+      },
+      "management_view": {
+        "operational_impact": "The conveyor stopped. The drive is a PowerFlex 525.; I just started it.; The incoming breaker immediately tripped again.",
+        "verified_facts": "No verified OEM manual finding yet.",
+        "active_blocker": "Awaiting on-site physical inspection after OEM fault check.",
+        "requested_decision": "No management escalation requested yet; technician troubleshooting confirmed Allen-Bradley PowerFlex 525 on site.",
+        "followup_status": "Draft saved \u2014 not externally shared."
+      },
+      "telemetry": {
+        "turn_count": 6,
+        "mean_ttft_ms": 12.82,
+        "total_estimated_cost_usd": 0.0013
+      },
+      "last_committed_gen": 7,
+      "updated_at": 1797569337.152262
+    },
+    "trace_hooks": [
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 1,
+        "event_id": "c03-setup",
+        "ev_type": "setup",
+        "utterance": "",
+        "phase": "setup",
+        "rel_ms": 6.47,
+        "generation_at_arrival": 0
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "ws_lifecycle",
+        "worker_generation": -1,
+        "rel_ms": 6.74,
+        "state": "GREET_DISCLOSE",
+        "turn_count": 0
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 2,
+        "event_id": "c03-s01",
+        "ev_type": "prompt",
+        "utterance": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "phase": "setup",
+        "rel_ms": 6.99,
+        "generation_at_arrival": 0
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "ws_lifecycle",
+        "worker_generation": -1,
+        "rel_ms": 7.57,
+        "state": "GREET_DISCLOSE",
+        "turn_count": 0
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c03-s01",
+        "generation": -1,
+        "rel_ms": 7.75,
+        "caller_raw": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c03-s01",
+        "arrival_seq": 2,
+        "rel_ms": 7.91,
+        "generation": 1,
+        "utterance": "The conveyor stopped. The drive is a PowerFlex 525."
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c03-s01",
+        "worker_generation": 1,
+        "rel_ms": 8.17,
+        "state": "CONFIRM_ASSET",
+        "turn_count": 1
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 1,
+        "origin_event_id": "c03-s01",
+        "expected_gen": 1,
+        "current_gen": 1,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 8.49,
+        "token": "Just to confirm, Allen-Bradley PowerFlex five twenty-five, right?",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 3,
+        "event_id": "c03-s02",
+        "ev_type": "prompt",
+        "utterance": "Yes.",
+        "phase": "setup",
+        "rel_ms": 8.71,
+        "generation_at_arrival": 1
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c03-s02",
+        "generation": 2,
+        "rel_ms": 8.88,
+        "caller_raw": "Yes.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c03-s02",
+        "arrival_seq": 3,
+        "rel_ms": 9.08,
+        "generation": 2,
+        "utterance": "Yes."
+      },
+      {
+        "hook": "before_provider_stub",
+        "event_id": "c03-s02",
+        "rel_ms": 23.6,
+        "generation": 2
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c03-s02",
+        "worker_generation": 2,
+        "rel_ms": 23.71,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 2
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 2,
+        "origin_event_id": "c03-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 24.1,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 3,
+        "origin_event_id": "c03-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 24.16,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 4,
+        "event_id": "c03-e01",
+        "ev_type": "prompt",
+        "utterance": "Okay.",
+        "phase": "case",
+        "rel_ms": 24.58,
+        "generation_at_arrival": 2
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c03-e01",
+        "generation": 3,
+        "rel_ms": 24.77,
+        "caller_raw": "Okay.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c03-e01",
+        "arrival_seq": 4,
+        "rel_ms": 24.98,
+        "generation": 3,
+        "utterance": "Okay."
+      },
+      {
+        "hook": "before_provider_stub",
+        "event_id": "c03-e01",
+        "rel_ms": 39.33,
+        "generation": 3
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c03-e01",
+        "worker_generation": 3,
+        "rel_ms": 39.43,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 3
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 4,
+        "origin_event_id": "c03-e01",
+        "expected_gen": 3,
+        "current_gen": 3,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 39.81,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 5,
+        "origin_event_id": "c03-e01",
+        "expected_gen": 3,
+        "current_gen": 3,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 39.86,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 5,
+        "event_id": "c03-e02",
+        "ev_type": "prompt",
+        "utterance": "I just started it.",
+        "phase": "case",
+        "rel_ms": 40.1,
+        "generation_at_arrival": 3
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "ws_lifecycle",
+        "worker_generation": -1,
+        "rel_ms": 40.46,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 3
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c03-e02",
+        "generation": 4,
+        "rel_ms": 40.67,
+        "caller_raw": "I just started it.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c03-e02",
+        "arrival_seq": 5,
+        "rel_ms": 40.86,
+        "generation": 4,
+        "utterance": "I just started it."
+      },
+      {
+        "hook": "before_provider_stub",
+        "event_id": "c03-e02",
+        "rel_ms": 55.12,
+        "generation": 4
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c03-e02",
+        "worker_generation": 4,
+        "rel_ms": 55.22,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 4
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 6,
+        "event_id": "c03-e03",
+        "ev_type": "prompt",
+        "utterance": "The incoming breaker immediately tripped again.",
+        "phase": "case",
+        "rel_ms": 55.32,
+        "generation_at_arrival": 4
+      },
+      {
+        "hook": "on_cancel",
+        "event_id": "c03-e02",
+        "arrival_seq": 5,
+        "rel_ms": 55.67,
+        "generation_at_start": 4,
+        "current_generation": 5,
+        "point": "await_worker_thread_cancelled"
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "ws_lifecycle",
+        "worker_generation": -1,
+        "rel_ms": 56.12,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 3
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c03-e03",
+        "generation": 5,
+        "rel_ms": 56.32,
+        "caller_raw": "The incoming breaker immediately tripped again.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c03-e03",
+        "arrival_seq": 6,
+        "rel_ms": 56.56,
+        "generation": 5,
+        "utterance": "The incoming breaker immediately tripped again."
+      },
+      {
+        "hook": "before_provider_stub",
+        "event_id": "c03-e03",
+        "rel_ms": 71.39,
+        "generation": 5
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c03-e03",
+        "worker_generation": 5,
+        "rel_ms": 71.5,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 5
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 6,
+        "origin_event_id": "c03-e03",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 71.87,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 7,
+        "origin_event_id": "c03-e03",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 71.92,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 7,
+        "event_id": "c03-end",
+        "ev_type": "prompt",
+        "utterance": "What do we know so far?",
+        "phase": "closing",
+        "rel_ms": 104.86,
+        "generation_at_arrival": 5
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c03-end",
+        "generation": 6,
+        "rel_ms": 105.3,
+        "caller_raw": "What do we know so far?",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c03-end",
+        "arrival_seq": 7,
+        "rel_ms": 105.57,
+        "generation": 6,
+        "utterance": "What do we know so far?"
+      },
+      {
+        "hook": "before_provider_stub",
+        "event_id": "c03-end",
+        "rel_ms": 121.59,
+        "generation": 6
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c03-end",
+        "worker_generation": 6,
+        "rel_ms": 121.7,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 6
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 8,
+        "origin_event_id": "c03-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 122.13,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 9,
+        "origin_event_id": "c03-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 122.18,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "ws_lifecycle",
+        "worker_generation": -1,
+        "rel_ms": 122.52,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 6
+      }
+    ]
+  }
+}
