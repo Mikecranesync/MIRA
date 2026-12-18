@@ -463,77 +463,81 @@ describe("Durable Neon Postgres Partner API Metering (Migration 124)", () => {
     });
 
     const t0 = Date.parse("2026-12-14T12:00:00.000Z");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(t0 + 10_000);
 
-    // Pre-restart container instance: consume 35/50 trial daily + 40/60 paid burst
-    for (let i = 0; i < 35; i += 1) {
-      const r = await consumePartnerQuota(
-        { tenantId: TENANT_A, keyHash: trialHash, dailyLimit: 50 },
-        { db: store, nowMs: t0, opportunisticPrune: false },
+    try {
+      // Pre-restart container instance: consume 35/50 trial daily + 40/60 paid burst
+      for (let i = 0; i < 35; i += 1) {
+        const r = await consumePartnerQuota(
+          { tenantId: TENANT_A, keyHash: trialHash, dailyLimit: 50 },
+          { db: store, nowMs: t0, opportunisticPrune: false },
+        );
+        expect(r.allowed).toBe(true);
+      }
+      for (let i = 0; i < 40; i += 1) {
+        const r = await consumePartnerQuota(
+          { tenantId: TENANT_A, keyHash: paidHash, dailyLimit: 1_000 },
+          { db: store, nowMs: t0, opportunisticPrune: false },
+        );
+        expect(r.allowed).toBe(true);
+      }
+
+      // Simulate full container restart: reset Vitest module registry so every
+      // module-level Map in ip-rate-limit.ts and metering.ts starts completely empty.
+      vi.resetModules();
+      vi.doMock("@/lib/db", () => ({ default: store }));
+      process.env.NEON_DATABASE_URL = "postgres://simulated-neon-restart-test";
+
+      const reloadedMetering = await import("@/lib/partner-api/metering");
+      const reloadedHandler = await import("@/lib/partner-api/partner-handler");
+
+      // Post-restart: trial key has ONLY 15 calls remaining before 429
+      for (let i = 0; i < 15; i += 1) {
+        const r = await reloadedMetering.consumePartnerQuota(
+          { tenantId: TENANT_A, keyHash: trialHash, dailyLimit: 50 },
+          { db: store, nowMs: t0 + 10_000, opportunisticPrune: false },
+        );
+        expect(r.allowed).toBe(true);
+        expect(r.dailyRemaining).toBe(14 - i);
+      }
+      // Call 51 via authenticateAndMeterPartnerRequest (shared by REST + MCP) -> 429!
+      const authBlocked = await reloadedHandler.authenticateAndMeterPartnerRequest(
+        new Request("https://app.factorylm.com/api/v1/mcp/", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TRIAL_KEY}` },
+        }),
       );
-      expect(r.allowed).toBe(true);
-    }
-    for (let i = 0; i < 40; i += 1) {
-      const r = await consumePartnerQuota(
+      expect(authBlocked.ok).toBe(false);
+      if (!authBlocked.ok) {
+        expect(authBlocked.response.status).toBe(429);
+        expect(await authBlocked.response.json()).toEqual({ error: "daily_quota_exceeded" });
+        expect(authBlocked.response.headers.get("X-RateLimit-Daily-Limit")).toBe("50");
+        expect(authBlocked.response.headers.get("X-RateLimit-Daily-Remaining")).toBe("0");
+        expect(Number(authBlocked.response.headers.get("Retry-After"))).toBeGreaterThan(0);
+      }
+
+      // Post-restart: paid key burst window has ONLY 20 calls remaining in the same minute
+      for (let i = 0; i < 20; i += 1) {
+        const r = await reloadedMetering.consumePartnerQuota(
+          { tenantId: TENANT_A, keyHash: paidHash, dailyLimit: 1_000 },
+          { db: store, nowMs: t0 + 10_000, opportunisticPrune: false },
+        );
+        expect(r.allowed).toBe(true);
+        expect(r.minuteRemaining).toBe(19 - i);
+      }
+      const burstAfterRestart = await reloadedMetering.consumePartnerQuota(
         { tenantId: TENANT_A, keyHash: paidHash, dailyLimit: 1_000 },
-        { db: store, nowMs: t0, opportunisticPrune: false },
-      );
-      expect(r.allowed).toBe(true);
-    }
-
-    // Simulate full container restart: reset Vitest module registry so every
-    // module-level Map in ip-rate-limit.ts and metering.ts starts completely empty.
-    vi.resetModules();
-    vi.doMock("@/lib/db", () => ({ default: store }));
-    process.env.NEON_DATABASE_URL = "postgres://simulated-neon-restart-test";
-
-    const reloadedMetering = await import("@/lib/partner-api/metering");
-    const reloadedHandler = await import("@/lib/partner-api/partner-handler");
-
-    // Post-restart: trial key has ONLY 15 calls remaining before 429
-    for (let i = 0; i < 15; i += 1) {
-      const r = await reloadedMetering.consumePartnerQuota(
-        { tenantId: TENANT_A, keyHash: trialHash, dailyLimit: 50 },
         { db: store, nowMs: t0 + 10_000, opportunisticPrune: false },
       );
-      expect(r.allowed).toBe(true);
-      expect(r.dailyRemaining).toBe(14 - i);
+      expect(burstAfterRestart.allowed).toBe(false);
+      expect(burstAfterRestart.reason).toBe("rate_limited");
+      expect(burstAfterRestart.minuteRemaining).toBe(0);
+      expect(store.getDailyCount(TENANT_A, paidHash, "2026-12-14")).toBe(60);
+    } finally {
+      clock.mockRestore();
+      vi.doUnmock("@/lib/db");
+      vi.resetModules();
     }
-    // Call 51 via authenticateAndMeterPartnerRequest (shared by REST + MCP) -> 429!
-    const authBlocked = await reloadedHandler.authenticateAndMeterPartnerRequest(
-      new Request("https://app.factorylm.com/api/v1/mcp/", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${TRIAL_KEY}` },
-      }),
-    );
-    expect(authBlocked.ok).toBe(false);
-    if (!authBlocked.ok) {
-      expect(authBlocked.response.status).toBe(429);
-      expect(await authBlocked.response.json()).toEqual({ error: "daily_quota_exceeded" });
-      expect(authBlocked.response.headers.get("X-RateLimit-Daily-Limit")).toBe("50");
-      expect(authBlocked.response.headers.get("X-RateLimit-Daily-Remaining")).toBe("0");
-      expect(Number(authBlocked.response.headers.get("Retry-After"))).toBeGreaterThan(0);
-    }
-
-    // Post-restart: paid key burst window has ONLY 20 calls remaining in the same minute
-    for (let i = 0; i < 20; i += 1) {
-      const r = await reloadedMetering.consumePartnerQuota(
-        { tenantId: TENANT_A, keyHash: paidHash, dailyLimit: 1_000 },
-        { db: store, nowMs: t0 + 10_000, opportunisticPrune: false },
-      );
-      expect(r.allowed).toBe(true);
-      expect(r.minuteRemaining).toBe(19 - i);
-    }
-    const burstAfterRestart = await reloadedMetering.consumePartnerQuota(
-      { tenantId: TENANT_A, keyHash: paidHash, dailyLimit: 1_000 },
-      { db: store, nowMs: t0 + 10_000, opportunisticPrune: false },
-    );
-    expect(burstAfterRestart.allowed).toBe(false);
-    expect(burstAfterRestart.reason).toBe("rate_limited");
-    expect(burstAfterRestart.minuteRemaining).toBe(0);
-    expect(store.getDailyCount(TENANT_A, paidHash, "2026-12-14")).toBe(60);
-
-    vi.doUnmock("@/lib/db");
-    vi.resetModules();
   });
 
   it("updates i3x_api_keys.last_used_at throttled to once per 60s (both SQL guard and in-process debounce)", async () => {
