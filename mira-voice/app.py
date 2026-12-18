@@ -230,7 +230,7 @@ _TTS_CODE_RE = re.compile(r"\b([FAECP])(\d{2,5})\b")
 
 def format_tts_speech(text: str) -> str:
     """Format drive models & fault codes for natural plant-floor ElevenLabs pronunciation (spoken only)."""
-    out = text or ""
+    out = re.sub(r"(?<=\w)\s+—\s+(?=\w)", ", ", text or "")
     for pat, repl in _TTS_MODEL_SPEAK:
         out = pat.sub(repl, out)
     for pat, repl in _TTS_MNEMONIC_SPEAK:
@@ -688,7 +688,10 @@ def create_app(
 
         # 5. Mid-call style / voice switch (preserves pending_confirmation without implicit confirm!)
         style_switch_only = False
-        is_affirm = bool(re.match(r"^(yes|yeah|yep|correct|right)\b", text, re.I))
+        is_affirm = bool(
+            re.match(r"^(yes|yeah|yep|correct|right)\b", text, re.I)
+            or re.fullmatch(r"that['’]s\s+right[.!]?", text, re.I)
+        )
         if re.search(r"\b(keep\s+it\s+short|be\s+brief|direct\s+mode)\b", text, re.I):
             sess.style = "direct"
             if len(text.split()) <= 5 and not is_affirm:
@@ -1066,6 +1069,16 @@ def create_app(
             base = (
                 "General guidance (no verified manual yet): check if the disconnect is closed and control power LEDs are lit "
                 "from outside the cabinet without touching live terminals. Let me know when you can read the nameplate."
+            )
+        elif re.search(
+            r"\bwhere\s+(?:is|do I find|can I find)\s+(?:the\s+)?(?:model|nameplate)\b"
+            r"|\bbrand new\b.*\bhow (?:would|do|can) I find (?:out|that)\b",
+            text,
+            re.I,
+        ):
+            base = (
+                "From outside the closed cabinet, can you see a model number on the front "
+                "label or nameplate? Don't open anything. If it's hidden, tell me the equipment tag."
             )
         elif pkt.incident_symptoms:
             base = "Got it — symptom logged. What model is on the drive?"
