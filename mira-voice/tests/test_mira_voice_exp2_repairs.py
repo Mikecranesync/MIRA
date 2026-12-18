@@ -516,3 +516,67 @@ def test_repair3_duplicate_envelope_deduplicated_at_ingress_without_cancelling_i
     assert len(breaker_rows) == 1
     assert breaker_rows[0]["interrupted"] is False
     assert breaker_rows[0]["playback_status"] == "completed"
+
+
+def test_repair4_chronological_observations_preserved_in_work_packet_and_both_report_views(
+    tmp_path, monkeypatch
+):
+    """Repair 4: Repeated distinct trips & interrupted observations appear in order in both views; praise/questions excluded."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    monkeypatch.setenv("MIRA_VOICE_FRAGMENT_HOLD_MS", "0")
+
+    _, store_mod, _, _, app_mod = _load_fresh_voice_modules()
+    db_path = tmp_path / "repair4.db"
+    app = app_mod.create_app(session_db_path=db_path, enable_llm=False)
+
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    with client.websocket_connect("/ws/voice") as ws:
+        ws.send_json(
+            {"type": "setup", "callSid": "CA-REP4", "from": "+15550004444", "event_id": "s0"}
+        )
+        ws.send_json(
+            {
+                "type": "prompt",
+                "event_id": "s1",
+                "voicePrompt": "The conveyor stopped. The drive is a PowerFlex 525.",
+            }
+        )
+        while not ws.receive_json().get("last"):
+            pass
+        ws.send_json({"type": "prompt", "event_id": "s2", "voicePrompt": "Yes."})
+        while not ws.receive_json().get("last"):
+            pass
+
+        for eid, utt in (
+            ("e1", "You're right."),
+            ("e2", "The breaker tripped."),
+            ("e3", "It came back on."),
+            ("e4", "The breaker tripped."),
+            ("e5", "Good job, buddy."),
+            ("e6", "What do we know so far?"),
+        ):
+            ws.send_json({"type": "prompt", "event_id": eid, "voicePrompt": utt})
+            while not ws.receive_json().get("last"):
+                pass
+
+    reopened = store_mod.VoiceSessionStore(db_path).get_packet("CA-REP4")
+    assert reopened is not None
+    obs = reopened.get("asset_observations") or []
+    assert obs == [
+        "The conveyor stopped. The drive is a PowerFlex 525.",
+        "The breaker tripped.",
+        "It came back on.",
+        "The breaker tripped.",
+    ]
+
+    tech_obs = reopened["technician_view"].get("reported_observations") or []
+    assert tech_obs == obs
+
+    mgmt_impact = reopened["management_view"]["operational_impact"]
+    assert "The breaker tripped.; It came back on.; The breaker tripped." in mgmt_impact
+    assert "Good job" not in mgmt_impact
+    assert "You're right" not in mgmt_impact
+    assert "What do we know" not in mgmt_impact

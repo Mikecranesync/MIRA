@@ -259,6 +259,70 @@ _SYSTEM_RECORDING_NOTICE_RE = re.compile(
     r"|^call\s+recording\s+(?:started|has\s+started|ended|has\s+ended)[.!?\s]*$",
     re.I,
 )
+_CONVERSATIONAL_NON_OBS_SET = frozenset(
+    {
+        "yes",
+        "yeah",
+        "yep",
+        "yup",
+        "no",
+        "nope",
+        "nah",
+        "ok",
+        "okay",
+        "k",
+        "sure",
+        "alright",
+        "all right",
+        "right",
+        "correct",
+        "you're right",
+        "you are right",
+        "that's right",
+        "that is right",
+        "got it",
+        "copy",
+        "copy that",
+        "understood",
+        "roger",
+        "makes sense",
+        "sounds good",
+        "fair enough",
+        "i see",
+        "good job",
+        "good job buddy",
+        "nice job",
+        "great job",
+        "well done",
+        "nice work",
+        "awesome",
+        "great",
+        "cool",
+        "sweet",
+        "perfect",
+        "thanks",
+        "thank you",
+        "thanks a lot",
+        "thanks mira",
+        "thank you mira",
+        "appreciate it",
+        "hello",
+        "hi",
+        "hey",
+        "hey mira",
+        "hi mira",
+        "bye",
+        "goodbye",
+        "that's all",
+        "what",
+        "what was that",
+        "huh",
+        "pardon",
+        "say again",
+        "say that again",
+        "come again",
+    }
+)
 _INCOMPLETE_FRAGMENT_TAIL_RE = re.compile(
     r"(?:\b(?:i'?m\s+getting|i\s+am\s+getting|getting|looks\s+like|it\s+looks\s+like|"
     r"it'?s\s+reading|i'?m\s+reading|reading|let\s+me\s+see|let\s+me\s+check|it\s+says|"
@@ -421,6 +485,75 @@ def create_app(
                 packet=pkt, recovery_code=code, state="GREET_DISCLOSE"
             )
         return sessions[call_sid]
+
+    def _is_diagnostic_observation(
+        utterance: str,
+        current_state: str,
+        active_model: str,
+        has_pending_confirm: bool,
+    ) -> bool:
+        """Classify whether a caller utterance reports a substantive equipment/field observation."""
+        s = (utterance or "").strip()
+        if not s or _is_system_recording_notice(s):
+            return False
+        low = re.sub(r"[’‘`]", "'", s.lower())
+        low_clean = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9'\s]", " ", low)).strip()
+        if not low_clean or low_clean in _CONVERSATIONAL_NON_OBS_SET:
+            return False
+        if current_state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED", "RECOVER_SESSION"):
+            return False
+        if assess_turn_safety(s, []).action == "BLOCK":
+            return False
+        if re.search(r"\bwrong\s+(?:drive|panel|unit)\b", s, re.I):
+            return False
+        if re.search(
+            r"\b(hold\s+on|one\s+sec(?:ond)?|grab(?:bing)?\s+my\s+meter|wait\s+a\s+minute|"
+            r"putting\s+the\s+phone\s+down|resume|recover|earlier\s+call|cut\s+off|"
+            r"session\s+code|send\s+me|text\s+it|email\s+it)\b",
+            s,
+            re.I,
+        ):
+            return False
+        if (
+            re.search(
+                r"\b(keep\s+it\s+short|be\s+brief|direct\s+mode|walk\s+me\s+through\s+it|"
+                r"coach\s+mode|explain\s+more)\b",
+                s,
+                re.I,
+            )
+            and len(low_clean.split()) <= 6
+        ):
+            return False
+        if s.endswith("?") or re.match(
+            r"^(?:what|what's|how|why|where|when|who|which|can\s+you|could\s+you|"
+            r"would\s+you|should\s+i|do\s+we|do\s+you)\b",
+            low_clean,
+        ):
+            return False
+        norm_check = normalize_voice_utterance(s)
+        if active_model and norm_check.model and norm_check.model != active_model:
+            return False
+        if current_state == "CONFIRM_ASSET" and has_pending_confirm:
+            if re.match(
+                r"^(?:yes|yeah|yep|no|nope|nah|never\s*mind|cancel|not\s+that|"
+                r"go\s+back|keep\s+going|stay\s+on|same\s+drive)\b",
+                low_clean,
+            ):
+                return False
+        return True
+
+    def _record_observation_on_packet(pkt_target: WorkPacket, text_obs: str) -> None:
+        """Append accepted diagnostic observation in chronological arrival order (preserving distinct repeated trips)."""
+        clean_obs = (text_obs or "").strip()
+        if not clean_obs:
+            return
+        pkt_target.asset_observations.append(clean_obs)
+        pkt_target.observed_symptoms.append(clean_obs)
+        if (
+            re.search(r"\b(conveyor|line\s*\d+|tripping|won'?t\s+start|stopped)\b", clean_obs, re.I)
+            and clean_obs not in pkt_target.incident_symptoms
+        ):
+            pkt_target.incident_symptoms.append(clean_obs)
 
     def _is_wait_noise_only(sess: LiveCallState, utterance: str) -> bool:
         text = (utterance or "").strip()
@@ -630,6 +763,8 @@ def create_app(
                 pkt.code_confirmed = False
                 pkt.fault_codes.clear()
                 pkt.confirmed_facts.clear()
+                pkt.asset_observations.clear()
+                pkt.observed_symptoms.clear()
                 pkt.citations.clear()
             sess.active_hazard_tier = safety.hazard_tier
             sess.state = safety.hazard_tier  # HAZARD_TERMINAL or HAZARD_ISOLATION_REQUIRED
@@ -755,6 +890,8 @@ def create_app(
                 pkt.code_confirmed = bool(eq.get("code_confirmed", False))
                 pkt.fault_codes = list(rec_pkt.get("fault_codes") or [])
                 pkt.incident_symptoms = list(rec_pkt.get("incident_symptoms") or [])
+                pkt.observed_symptoms = list(rec_pkt.get("observed_symptoms") or [])
+                pkt.asset_observations = list(rec_pkt.get("asset_observations") or [])
                 pkt.unresolved_hazards = list(rec_pkt.get("unresolved_hazards") or [])
                 # Safety invariant: NEVER bypass HAZARD_TERMINAL or HAZARD_ISOLATION_REQUIRED on recovery!
                 tiers = {str(h.get("hazard_tier", "")) for h in pkt.unresolved_hazards}
@@ -875,14 +1012,16 @@ def create_app(
         pkt.turn_count += 1
         norm = normalize_voice_utterance(text)
         unit_label = _extract_unit_label(text)
-        if (
+        if not ingress_persisted and _is_diagnostic_observation(
+            text, sess.state, pkt.model, sess.pending_confirm is not None
+        ):
+            _record_observation_on_packet(pkt, text)
+        elif (
             re.search(r"\b(conveyor|line\s*\d+|tripping|won'?t\s+start|stopped)\b", text, re.I)
             and not wrong_drive
         ):
             if text not in pkt.incident_symptoms:
                 pkt.incident_symptoms.append(text)
-            if text not in pkt.observed_symptoms:
-                pkt.observed_symptoms.append(text)
 
         # 8. Wrong-drive retirement (C1-RET: retire old asset_instance_id, keep incident_symptoms & hazards)
         if wrong_drive:
@@ -909,6 +1048,8 @@ def create_app(
             pkt.confirmed_facts.clear()
             pkt.inferred_causes.clear()
             pkt.recommended_actions.clear()
+            pkt.asset_observations.clear()
+            pkt.observed_symptoms.clear()
             pkt.citations.clear()
             pkt.cited_codes_spoken.clear()
             sess.pending_confirm = None
@@ -986,6 +1127,8 @@ def create_app(
                 pkt.cited_codes_spoken.clear()
                 pkt.fault_codes.clear()
                 pkt.measurements.clear()
+                pkt.asset_observations.clear()
+                pkt.observed_symptoms.clear()
                 pkt.escalated = False
                 pkt.escalation_reason = ""
             prior_models = {str(r.get("model", "")).lower() for r in pkt.retired_assets}
@@ -1264,6 +1407,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 <div class="kv"><span class="lbl">State:</span> {html.escape(str(pkt.get("conversation_state", "")))}</div></div>
 <div class="card"><h2>Technician Report</h2>
 <div class="kv"><span class="lbl">Equipment:</span> {html.escape(str(tv.get("equipment_line", "")))}</div>
+<div class="kv"><span class="lbl">Reported Observations:</span> {html.escape("; ".join(tv.get("reported_observations") or []) or "None recorded yet.")}</div>
 <div class="kv"><span class="lbl">Verified OEM Finding:</span> {html.escape(str(tv.get("supported_finding", "")))}</div>
 <div class="kv"><span class="lbl">Remaining Uncertainty:</span> {html.escape(str(tv.get("remaining_uncertainty", "")))}</div>
 <div class="kv"><span class="lbl">Next Support Request:</span> {html.escape(str(tv.get("next_support_request", "")))}</div></div>
@@ -1502,6 +1646,8 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
 
             turn_seq: int | None = None
             ram_turn_entry: dict[str, Any] | None = None
+            ingress_obs_recorded = False
+            ingress_pkt_snap: WorkPacket | None = None
             with sess.lock:
                 gen_before = sess.generation_id
                 is_dup_precheck = bool(
@@ -1519,6 +1665,19 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     }
                     sess.recent_turns.append(ram_turn_entry)
                     sess.recent_turns = sess.recent_turns[-12:]
+                    if utterance and _is_diagnostic_observation(
+                        utterance,
+                        sess.state,
+                        sess.packet.model,
+                        sess.pending_confirm is not None,
+                    ):
+                        _record_observation_on_packet(sess.packet, utterance)
+                        sess.packet.last_committed_gen = gen_before
+                        ingress_obs_recorded = True
+                        ingress_pkt_snap = copy.deepcopy(sess.packet)
+
+            if ingress_obs_recorded and ingress_pkt_snap is not None:
+                store.save_packet(ingress_pkt_snap)
 
             if turn_seq is not None:
                 caller_display = utterance or f"[DTMF {dtmf}]"
