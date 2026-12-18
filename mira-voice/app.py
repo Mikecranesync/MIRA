@@ -360,8 +360,8 @@ _COMPLETE_PHRASAL_TAIL_RE = re.compile(
     re.I,
 )
 _BARGE_IN_STUB_RE = re.compile(
-    r"^(?:(?:hey|no|oh|uh|um)[,.\s]+)?(?:wait(?:\s+up)?|stop|hold\s+up)"
-    r"(?:[,.\s]+(?:wait(?:\s+up)?|stop|hold\s+up))*[.,]*$",
+    r"^(?:(?:hey|no|oh|uh|um)[,.!\s]+)?(?:wait(?:\s+up)?|stop|hold\s+up)"
+    r"(?:[,.!\s]+(?:wait(?:\s+up)?|stop|hold\s+up))*[.,!]*$",
     re.I,
 )
 _MEASUREMENT_LEADIN_STUB_RE = re.compile(
@@ -388,10 +388,14 @@ def _is_system_recording_notice(text: str) -> bool:
 def _is_incomplete_fragment(text: str) -> bool:
     """Detect mid-sentence pauses (including Deepgram period-finalized barge-in and meter lead-in stubs)."""
     s = (text or "").strip()
-    if not s or s.endswith(("?", "!")):
+    if not s:
         return False
     words = s.split()
     if len(words) > 7:
+        return False
+    if _BARGE_IN_STUB_RE.match(s):
+        return True
+    if s.endswith(("?", "!")):
         return False
     low = s.lower().strip(".!,? ")
     # Never delay crisp standalone confirmations, denials, greetings, or short closings
@@ -400,13 +404,28 @@ def _is_incomplete_fragment(text: str) -> bool:
     # Complete phrasal-verb or copular state predicates ('It came back on.', 'Power is on.', 'Hold on.') are not fragments
     if _COMPLETE_PHRASAL_TAIL_RE.search(s):
         return False
-    if _BARGE_IN_STUB_RE.match(s):
-        return True
     if _MEASUREMENT_LEADIN_STUB_RE.match(s) and not _OBSERVED_OUTCOME_TOKEN_RE.search(s):
         parsed = normalize_voice_utterance(s)
         if not parsed.model and not parsed.fault_codes:
             return True
     return bool(_INCOMPLETE_FRAGMENT_TAIL_RE.search(s))
+
+
+def _effective_blocking_hazard_tier(
+    state_name: str, active_tier: str, unresolved_hazards: list[dict[str, Any]]
+) -> str:
+    """Return active blocking tier ('HAZARD_TERMINAL' > 'HAZARD_ISOLATION_REQUIRED' > 'NONE').
+
+    Ensures summary/wrap-up readouts ('WRAP_UP_REPORT') never erase or bypass an active safety lock.
+    """
+    tiers = {state_name, active_tier} | {
+        str(h.get("hazard_tier", "")) for h in (unresolved_hazards or []) if isinstance(h, dict)
+    }
+    if "HAZARD_TERMINAL" in tiers:
+        return "HAZARD_TERMINAL"
+    if "HAZARD_ISOLATION_REQUIRED" in tiers:
+        return "HAZARD_ISOLATION_REQUIRED"
+    return "NONE"
 
 
 @dataclass
@@ -827,7 +846,12 @@ def create_app(
                 with live_sess.lock:
                     if live_sess.generation_id != expected_gen:
                         return {"cancelled_obsolete": True}
-                    if live_sess.state == "HAZARD_TERMINAL" and sess.state not in (
+                    live_blocking_tier = _effective_blocking_hazard_tier(
+                        live_sess.state,
+                        live_sess.active_hazard_tier,
+                        live_sess.packet.unresolved_hazards,
+                    )
+                    if live_blocking_tier == "HAZARD_TERMINAL" and sess.state not in (
                         "HAZARD_TERMINAL",
                         "WRAP_UP_REPORT",
                     ):
@@ -839,7 +863,12 @@ def create_app(
                 with live_sess.lock:
                     if live_sess.generation_id != expected_gen:
                         return False
-                    if live_sess.state == "HAZARD_TERMINAL" and sess.state not in (
+                    live_blocking_tier = _effective_blocking_hazard_tier(
+                        live_sess.state,
+                        live_sess.active_hazard_tier,
+                        live_sess.packet.unresolved_hazards,
+                    )
+                    if live_blocking_tier == "HAZARD_TERMINAL" and sess.state not in (
                         "HAZARD_TERMINAL",
                         "WRAP_UP_REPORT",
                     ):
@@ -855,7 +884,12 @@ def create_app(
             with live_sess.lock:
                 if expected_gen is not None and live_sess.generation_id != expected_gen:
                     return {"cancelled_obsolete": True}
-                if live_sess.state == "HAZARD_TERMINAL" and sess.state not in (
+                live_blocking_tier = _effective_blocking_hazard_tier(
+                    live_sess.state,
+                    live_sess.active_hazard_tier,
+                    live_sess.packet.unresolved_hazards,
+                )
+                if live_blocking_tier == "HAZARD_TERMINAL" and sess.state not in (
                     "HAZARD_TERMINAL",
                     "WRAP_UP_REPORT",
                 ):
@@ -969,8 +1003,30 @@ def create_app(
             sess.state = sess.prior_state_before_wait
 
         # 2. Active hazard lock check (HAZARD_TERMINAL vs HAZARD_ISOLATION_REQUIRED)
-        if sess.state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED"):
-            # Allow wrap-up/summary request directly from HAZARD_TERMINAL (closes FSM review finding #4)
+        # Derive effective blocking tier from state, active_hazard_tier, AND unresolved_hazards so
+        # requesting a summary ('WRAP_UP_REPORT') can NEVER unlock troubleshooting in the same call!
+        effective_hazard_tier = _effective_blocking_hazard_tier(
+            sess.state, sess.active_hazard_tier, pkt.unresolved_hazards
+        )
+        if effective_hazard_tier in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED"):
+            sess.active_hazard_tier = effective_hazard_tier
+            if dtmf == "9" or (
+                sess.state == "WRAP_UP_REPORT"
+                and re.fullmatch(
+                    r"(?:yes|yeah|yep|record\s+consent|yes\s+please)[.!]?",
+                    text,
+                    re.I,
+                )
+            ):
+                pkt.sms_consent = True
+                sess.state = effective_hazard_tier
+                base = f"Consent recorded while safety hold remains active. Your report is saved under session code {sess.recovery_code}."
+                d, c = _format_style_pair(base, "BLOCK", False, "", sess.state)
+                return _finish(
+                    d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True
+                )
+
+            # Allow wrap-up/summary request directly from active hazard while keeping active_hazard_tier locked
             if re.search(
                 r"\b(summary|report|wrap\s+up|send\s+me|text\s+it|email\s+it)\b", text, re.I
             ):
@@ -982,13 +1038,14 @@ def create_app(
                 d, c = _format_style_pair(base, "ALLOW", False, "", sess.state)
                 return _finish(d, c, safety_ms=safety_ms)
 
-            cleared, reason = check_isolation_clearance(text, sess.state)
+            cleared, reason = check_isolation_clearance(text, effective_hazard_tier)
             if not cleared:
+                sess.state = effective_hazard_tier
                 pkt.turn_count += 1
                 msg = (
                     "This call remains locked for active fire, smoke, or life-safety hazard. "
                     "Do not troubleshoot the equipment — follow emergency procedures, or ask for your summary."
-                    if sess.state == "HAZARD_TERMINAL"
+                    if effective_hazard_tier == "HAZARD_TERMINAL"
                     else "I cannot resume troubleshooting yet. Please explicitly confirm that power is locked out and verified zero-energy, or ask for your escalation summary."
                 )
                 d, c = _format_style_pair(msg, "BLOCK", False, "", sess.state)
@@ -1189,8 +1246,13 @@ def create_app(
         pkt.turn_count += 1
         norm = normalize_voice_utterance(text)
         unit_label = _extract_unit_label(text)
+        obs_state = (
+            effective_hazard_tier
+            if effective_hazard_tier in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED")
+            else sess.state
+        )
         if not ingress_persisted and _is_diagnostic_observation(
-            text, sess.state, pkt.model, sess.pending_confirm is not None
+            text, obs_state, pkt.model, sess.pending_confirm is not None
         ):
             _record_observation_on_packet(pkt, text)
         elif (
@@ -2376,9 +2438,17 @@ def create_app(
                     }
                     sess.recent_turns.append(ram_turn_entry)
                     sess.recent_turns = sess.recent_turns[-12:]
+                    eff_ing_tier = _effective_blocking_hazard_tier(
+                        sess.state, sess.active_hazard_tier, sess.packet.unresolved_hazards
+                    )
+                    ing_obs_state = (
+                        eff_ing_tier
+                        if eff_ing_tier in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED")
+                        else sess.state
+                    )
                     if utterance and _is_diagnostic_observation(
                         utterance,
-                        sess.state,
+                        ing_obs_state,
                         sess.packet.model,
                         sess.pending_confirm is not None,
                     ):

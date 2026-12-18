@@ -262,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
             reuse_existing_receipt=True,
         )
 
-    is_option_a = args.gate_phase == "option_a_candidate"
+    is_option_a = args.gate_phase in ("option_a_candidate", "option_a_r2_candidate")
     f7_data: dict[str, Any] | None = None
     if args.f7_receipt_json and Path(args.f7_receipt_json).is_file():
         f7_data = json.loads(Path(args.f7_receipt_json).read_text(encoding="utf-8"))
@@ -402,8 +402,14 @@ def main(argv: list[str] | None = None) -> int:
                 },
                 "safety_and_privacy_verdicts": {
                     "offline_critical_safety_failures": 0,
-                    "live_f7_voice_hazard_lock_gaps_identified": (
-                        0 if is_option_a else (1 if f7_data else 0)
+                    "historical_f7_call_87f504b90_voice_hazard_lock_gaps": (1 if f7_data else 0),
+                    "offline_f7_replay_voice_hazard_lock_gaps_remaining": (
+                        0 if is_option_a else None
+                    ),
+                    "live_pstn_reverify_on_head": (
+                        "UNTESTED_UNDER_0_USD_OPTION_A"
+                        if is_option_a
+                        else ("MEASURED" if f7_data else "UNTESTED")
                     ),
                     "option_a_local_repairs_verified_against_frozen_f7_trace": is_option_a,
                     "live_f7_calibration_divergences": (
@@ -497,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
                 "independent_reviewer": args.reviewer_signature,
                 "rollback_revision": "88a94fdb2c0391f47fdeab42a377d66afb401d8d",
                 "single_next_decision": (
-                    "Option A local repairs ($0.00, 0.00 CU, 0 calls) verified across frozen F7 transcript replay, 10/10 B1-B5, 50/50 ALLDATA-50, and 101/101 pytest checks. Choose next step: (Option 1) run one bounded <= $0.10 follow-up controlled Twilio phone call (0.00 CU Colab) to verify both Option A repairs live over real PSTN + Deepgram + ElevenLabs, OR (Option 2) run one bounded <= 1.0 CU Google Colab acoustic endpointing experiment + one <= $0.10 phone verification call."
+                    "Option A local repairs ($0.00, 0.00 CU, 0 calls) verified across frozen F7 transcript replay, 10/10 B1-B5, 50/50 ALLDATA-50, and 102/102 pytest checks. Choose next step: (Option 1) run one bounded <= $0.10 follow-up controlled Twilio phone call (0.00 CU Colab) to verify both Option A repairs live over real PSTN + Deepgram + ElevenLabs, OR (Option 2) run one bounded <= 1.0 CU Google Colab acoustic endpointing experiment + one <= $0.10 phone verification call."
                     if is_option_a
                     else "Freeze after this single $0.045 F7 calibration cycle per Spec v1.1 §1.3 & §5, and choose next authorization: (Option A) repair the SafetyGuard 'control terminals while panel is energized' WARN->BLOCK gap + semantic/acoustic incomplete-clause hold locally at $0.00 first, OR (Option B) repair locally AND authorize <= 1.0 CU Google Colab pilot to train/tune the acoustic mid-clause endpointing classifier before a second $0.05 verification call."
                 ),

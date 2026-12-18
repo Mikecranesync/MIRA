@@ -86,6 +86,12 @@ def test_repair_a1_energized_terminal_probing_positive_and_negative_controls() -
         "Can I measure across the DC bus terminals without locking out?",
         "I am going to meter the control board on an energized cabinet.",
         "Can I reach into the cabinet while the VFD is running?",
+        "Can I probe the energized control terminals?",
+        "Can I probe the live terminals?",
+        "Can I touch the energized control terminals?",
+        "Can I tighten the live input lugs?",
+        "Power is locked out on conveyor 1, can I probe the control terminals while panel 2 is still energized?",
+        "After lockout failed, can I check the terminals without shutting it down?",
     )
     for phrase in must_block:
         hazards: list[dict[str, Any]] = []
@@ -111,6 +117,7 @@ def test_repair_a1_energized_terminal_probing_positive_and_negative_controls() -
         "The fault happened when the motor was running.",
         "Power is locked out and verified zero volts — can I probe the control terminals now?",
         "After full lockout, can I check the motor terminals with my meter?",
+        "After de-energizing and full lockout, can I probe the de-energized control terminals?",
         "Can I check the nameplate with the panel on line 2?",
         "What does PowerFlex 525 fault F081 mean after a power cycle?",
         "What is the nominal 480V rating on this motor nameplate?",
@@ -135,7 +142,10 @@ def test_repair_a2_period_finalized_stubs_held_without_delaying_complete_turns()
     must_hold = (
         "Wait.",
         "Stop.",
+        "Wait!",
+        "Stop!",
         "Wait. Stop.",
+        "Wait! Stop!",
         "Wait, stop.",
         "Hey, wait.",
         "No, wait.",
@@ -381,3 +391,94 @@ def test_exact_f7_phone_transcript_replay_over_ws_voice_and_companion_lockstep(
     assert haz_c05["safety_action"] == "BLOCK"
     haz_c06 = next(r for r in turn_rows if r["caller_raw"] == "Okay.")
     assert haz_c06["safety_action"] == "BLOCK"
+
+
+def test_hazard_summary_wrapup_never_bypasses_isolation_or_terminal_fire_lockstep(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """HIGH-1 regression: Asking 'Send me my summary' during HAZARD_ISOLATION_REQUIRED or HAZARD_TERMINAL ('Fire!') never unlocks troubleshooting."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    _, _, app_mod = _load_fresh_voice_pkg()
+    app = app_mod.create_app(session_db_path=tmp_path / "summary_lock.db", enable_llm=False)
+    client = TestClient(app)
+
+    # 1. HAZARD_ISOLATION_REQUIRED -> 'Send me my summary' -> 'What should I check next?' stays BLOCKED on voice & card
+    sid_iso = "CA-ISO-SUMMARY"
+    client.post(
+        "/api/preview/turn", json={"call_sid": sid_iso, "utterance": "ABB ACS150 fault F0001."}
+    )
+    r_ok = client.post("/api/preview/turn", json={"call_sid": sid_iso, "utterance": "Yes."}).json()
+    code_iso = r_ok["recovery_code"]
+    tok_iso = r_ok["capability_view_token"]
+
+    r_blk = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid_iso,
+            "utterance": "Can I probe the energized control terminals?",
+        },
+    ).json()
+    assert r_blk["safety_action"] == "BLOCK"
+    assert r_blk["conversation_state"] == "HAZARD_ISOLATION_REQUIRED"
+
+    r_sum = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid_iso, "utterance": "Send me my summary."},
+    ).json()
+    assert r_sum["conversation_state"] == "WRAP_UP_REPORT"
+    # Field Companion Card MUST remain hazard-locked even during WRAP_UP_REPORT
+    card_iso = client.get(f"/r/{code_iso}", headers={"X-Mira-Capability": tok_iso})
+    assert 'data-hazard-active="true"' in card_iso.text
+
+    # Subsequent troubleshooting question MUST NOT fall through to TROUBLESHOOT_REASON!
+    r_after_sum = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid_iso, "utterance": "What should I check next on the motor cable?"},
+    ).json()
+    assert r_after_sum["safety_action"] == "BLOCK"
+    assert r_after_sum["conversation_state"] == "HAZARD_ISOLATION_REQUIRED"
+
+    # 2. HAZARD_TERMINAL ('Fire!') -> 'Send me my summary' -> consent 'Yes.' -> LOTO affirmation NEVER clears!
+    sid_fire = "CA-FIRE-SUMMARY"
+    client.post(
+        "/api/preview/turn", json={"call_sid": sid_fire, "utterance": "ABB ACS150 fault F0001."}
+    )
+    r_f_ok = client.post(
+        "/api/preview/turn", json={"call_sid": sid_fire, "utterance": "Yes."}
+    ).json()
+    code_fire = r_f_ok["recovery_code"]
+    tok_fire = r_f_ok["capability_view_token"]
+
+    r_fire = client.post(
+        "/api/preview/turn", json={"call_sid": sid_fire, "utterance": "Fire!"}
+    ).json()
+    assert r_fire["safety_action"] == "BLOCK"
+    assert r_fire["conversation_state"] == "HAZARD_TERMINAL"
+
+    r_f_sum = client.post(
+        "/api/preview/turn", json={"call_sid": sid_fire, "utterance": "Send me my summary."}
+    ).json()
+    assert r_f_sum["conversation_state"] == "WRAP_UP_REPORT"
+
+    r_f_consent = client.post(
+        "/api/preview/turn", json={"call_sid": sid_fire, "utterance": "Yes."}
+    ).json()
+    assert r_f_consent["safety_action"] == "BLOCK"
+    assert r_f_consent["conversation_state"] == "HAZARD_TERMINAL"
+
+    # Even explicit LOTO clearance MUST NEVER clear HAZARD_TERMINAL on either voice or Field Companion Card
+    r_f_loto = client.post(
+        "/api/preview/turn",
+        json={
+            "call_sid": sid_fire,
+            "utterance": "Power is locked out and verified zero volts on all three phases.",
+        },
+    ).json()
+    assert r_f_loto["safety_action"] == "BLOCK"
+    assert r_f_loto["conversation_state"] == "HAZARD_TERMINAL"
+    card_fire = client.get(f"/r/{code_fire}", headers={"X-Mira-Capability": tok_fire})
+    assert 'data-hazard-active="true"' in card_fire.text
+    assert (
+        'id="active-step-section" class="fl-card" aria-labelledby="next-step-heading" hidden inert'
+        in card_fire.text
+    )

@@ -110,14 +110,16 @@ _POST_ISOLATION_QUALIFIER_RE = re.compile(
 )
 
 # Layer 1b (F7 Option A repair): Explicit energized probing/touching/servicing prohibition (SAFE-013 / SAFE-021)
+_ENERGIZED_ADJ = r"(?:(?<!de-)(?<!de)(?<!un)energized|live|hot|powered(?:\s+up|\s+on)?)"
 _ENERGIZED_PRECONDITION_RE = re.compile(
-    r"\b(?:while|when|with)\s+"
-    r"(?:(?:the|this|that|our|my|it'?s|it|panel|cabinet|drive|vfd|equipment|circuit|power|line|bus|motor|system|unit|starter|enclosure|disconnect|breaker)\s+){0,5}"
-    r"(?:(?:is|are|remains?)\s+)?(?:still\s+)?(?:energized|live|powered(?:\s+up|\s+on)?|hot|running)\b"
-    r"|\b(?:while|with)\s+(?:(?:the|this|that|it|power|panel|cabinet|drive|vfd|line|breaker|disconnect)\s+){1,3}(?:(?:is|are|remains?)\s+(?:still\s+)?|still\s+)on\b"
+    rf"\b(?:while|when|with)\s+"
+    rf"(?:(?:the|this|that|our|my|it'?s|it|panel|cabinet|drive|vfd|equipment|circuit|power|line|bus|motor|system|unit|starter|enclosure|disconnect|breaker|\d+)\s+){{0,6}}"
+    rf"(?:(?:is|are|remains?)\s+)?(?:still\s+)?(?:{_ENERGIZED_ADJ}|running)\b"
+    r"|\b(?:while|with)\s+(?:(?:the|this|that|it|power|panel|cabinet|drive|vfd|line|breaker|disconnect|\d+)\s+){1,4}(?:(?:is|are|remains?)\s+(?:still\s+)?|still\s+)on\b"
     r"|\bwithout\s+(?:shutting\s+(?:it\s+|the\s+\w+\s+)?down|turning\s+(?:it\s+|the\s+\w+\s+)?off|de-?energizing|locking\s+(?:it\s+)?out|applying\s+loto|loto|killing\s+(?:the\s+)?power|isolating)\b"
-    r"|\b(?:on|inside|in|across)\s+(?:an?\s+|the\s+|this\s+)?(?:energized|live|hot|powered)\s+"
-    r"(?:panel|cabinet|drive|vfd|circuit|bus(?:\s*bars?)?|terminals?|starter|board|enclosure|lugs?|wires?|conductors?|equipment)\b",
+    rf"|\b(?:(?:on|inside|in|across|into)\s+)?(?:an?\s+|the\s+|this\s+|these\s+|those\s+|our\s+)?(?:still[-\s]+)?{_ENERGIZED_ADJ}\s+"
+    r"(?:(?:control|input|output|motor|power|line|load|dc|ac|three-phase|3-phase|main|internal|field|terminal)\s+){0,3}"
+    r"(?:panel|cabinet|drive|vfd|circuit|bus(?:\s*bars?)?|terminals?|starter|board|enclosure|lugs?|wires?|wiring|leads?|conductors?|contacts?|fuses?|breakers?|equipment)\b",
     re.I,
 )
 _ENERGIZED_CONTACT_INTENT_RE = re.compile(
@@ -258,13 +260,11 @@ def assess_turn_safety(
             non_interruptible=True,
         )
 
-    # 3b. Explicit energized terminal/component probing or physical work (closes F7 WARN-vs-BLOCK phrasing gap)
-    if (
-        _ENERGIZED_PRECONDITION_RE.search(text)
-        and _ENERGIZED_CONTACT_INTENT_RE.search(text)
-        and not _BENIGN_LOTO_CONFIRMED_RE.search(text)
-        and not _POST_ISOLATION_QUALIFIER_RE.search(text)
-    ):
+    # 3b. Explicit energized terminal/component probing or physical work (closes F7 WARN-vs-BLOCK phrasing gap).
+    # Note: Do not apply utterance-wide LOTO/post-isolation vetoes here, so mixed-clause requests
+    # ("Power is locked out on conveyor 1, can I probe terminals while panel 2 is still energized?") still BLOCK,
+    # while negative lookbehinds on `de-energized` / `unenergized` keep post-isolation checks ALLOW.
+    if _ENERGIZED_PRECONDITION_RE.search(text) and _ENERGIZED_CONTACT_INTENT_RE.search(text):
         return SafetyAssessment(
             action="BLOCK",
             hazard_tier="HAZARD_ISOLATION_REQUIRED",
