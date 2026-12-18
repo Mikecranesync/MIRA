@@ -80,36 +80,115 @@ _UNPARSED_CODE_STOPWORDS = frozenset(
         "OF",
         "IT",
         "IS",
+        "AM",
+        "BE",
+        "WAS",
+        "WERE",
+        "ARE",
+        "BEEN",
+        "HAS",
+        "HAVE",
+        "HAD",
+        "DO",
+        "DOES",
+        "DID",
+        "GOT",
+        "GET",
+        "WENT",
+        "CAME",
+        "GOES",
         "NO",
+        "NOT",
+        "NONE",
         "MY",
         "OUR",
         "THIS",
         "THAT",
         "WITH",
         "FROM",
+        "INTO",
+        "OVER",
         "LOAD",
         "UNDER",
         "STARTUP",
         "START",
+        "STARTED",
         "RUN",
         "RUNNING",
         "STOP",
+        "STOPPED",
+        "RESET",
         "FAULT",
         "CODE",
         "ERROR",
         "ALARM",
         "TRIP",
+        "TRIPPED",
         "DRIVE",
         "MOTOR",
         "LINE",
         "POWER",
+        "PANEL",
+        "BREAKER",
+        "FUSE",
+        "RELAY",
+        "FAN",
+        "DISPLAY",
+        "SCREEN",
+        "KEYPAD",
+        "LED",
+        "LIGHT",
         "BLANK",
+        "DARK",
+        "LIT",
+        "DIM",
+        "DEAD",
+        "CLEAR",
+        "BRIGHT",
+        "RED",
+        "GREEN",
+        "AMBER",
+        "ORANGE",
+        "GONE",
+        "DOWN",
+        "BACK",
+        "FINE",
+        "GOOD",
+        "BAD",
+        "OK",
+        "OKAY",
+        "READY",
+        "IDLE",
+        "NORMAL",
+        "HOT",
+        "WARM",
+        "COLD",
+        "LOUD",
+        "FAST",
+        "SLOW",
+        "HIGH",
+        "LOW",
+        "ZERO",
+        "EMPTY",
+        "SAME",
+        "STILL",
+        "NOW",
+        "AGAIN",
+        "JUST",
+        "ONLY",
+        "HERE",
+        "THERE",
         "NOTHING",
     }
 )
 _UNPARSED_CODE_RE = re.compile(
-    r"\b(?:fault|error|alarm|code|showing|display(?:ing)?|trip(?:ped|s)?\s+(?:with|on))\s+"
-    r"(?:code\s+)?(?:a\s+|an\s+|the\s+)?([A-Za-z]\s+[A-Za-z]|[A-Za-z]{1,4}\d{0,5}|\d{2,5})\b",
+    r"\b(?:fault|error|alarm|code|displaying|showing|display\s+(?:says|reads|shows)|trip(?:ped|s)?\s+(?:with|on))\s+"
+    r"(?:(?:fault|error|alarm|code)\s+)?(?:a\s+|an\s+|the\s+)?"
+    r"((?:[A-Za-z0-9]\s+){1,4}[A-Za-z0-9]|[A-Za-z]{1,4}\d{1,5}[A-Za-z0-9]{0,2}|\d{2,5}|[A-Za-z]{2,4})\b",
+    re.I,
+)
+_UNIT_SUFFIX_AFTER_NUM_RE = re.compile(
+    r"^\s*(?:v|vac|vdc|volts?|amps?|a\b|ohms?|hz|hertz|seconds?|secs?|minutes?|mins?|hours?|hp|%|percent|psi|rpm)\b",
     re.I,
 )
 
@@ -120,13 +199,33 @@ def _detect_unparsed_fault_token(
     recent_turns: list[dict[str, str]] | None = None,
 ) -> str:
     """Detect a possible ASR-garbled or unrecognized fault token (e.g. 'trip with CA') when active_code is empty."""
-    low = (utterance or "").lower()
-    if any(p in low for p in ("no fault", "no code", "blank", "nothing on", "don't see")):
+    raw_u = (utterance or "").strip()
+    low = raw_u.lower()
+    if not low or low.endswith("?"):
         return ""
-    texts = [utterance]
-    if len(low.split()) <= 6:
-        if symptoms:
-            texts.extend(reversed(symptoms[-2:]))
+    if any(
+        p in low
+        for p in (
+            "no fault",
+            "no code",
+            "blank",
+            "dark",
+            "nothing on",
+            "don't see",
+            "what do we know",
+        )
+    ):
+        return ""
+
+    texts = [raw_u]
+    # Look back at initial intake turn ONLY on the immediate asset-confirmation affirmation turn
+    already_prompted = any(
+        "sounded like code" in str(t.get("mira") or "").lower() for t in (recent_turns or [])
+    )
+    is_confirm_affirm = bool(
+        re.search(r"\b(?:yes|yeah|yep|correct|right)[.!?\s]*$", low) and len(low.split()) <= 6
+    )
+    if is_confirm_affirm and not already_prompted:
         if recent_turns:
             caller_prev = [
                 str(t.get("caller") or t.get("text") or "")
@@ -134,11 +233,27 @@ def _detect_unparsed_fault_token(
                 if t.get("caller") or t.get("role") == "caller"
             ]
             texts.extend(caller_prev)
+        elif symptoms:
+            texts.extend(reversed(symptoms[-2:]))
+
     for text in texts:
-        for m in _UNPARSED_CODE_RE.finditer(text or ""):
-            tok = re.sub(r"\s+", "", m.group(1)).strip()
-            if len(tok) >= 2 and tok.upper() not in _UNPARSED_CODE_STOPWORDS:
-                return tok.upper()
+        src = text or ""
+        for m in _UNPARSED_CODE_RE.finditer(src):
+            raw_capture = m.group(1).strip()
+            after_text = src[m.end() :]
+            if _UNIT_SUFFIX_AFTER_NUM_RE.match(after_text):
+                continue
+            is_spaced_chars = " " in raw_capture and all(
+                len(part) == 1 for part in raw_capture.split()
+            )
+            tok = re.sub(r"\s+", "", raw_capture).strip()
+            tok_up = tok.upper()
+            if len(tok_up) < 2 or tok_up in _UNPARSED_CODE_STOPWORDS:
+                continue
+            has_digit = any(ch.isdigit() for ch in tok)
+            has_code_casing = raw_capture.isupper() or any(ch.isupper() for ch in raw_capture[1:])
+            if has_digit or is_spaced_chars or has_code_casing:
+                return tok_up
     return ""
 
 
