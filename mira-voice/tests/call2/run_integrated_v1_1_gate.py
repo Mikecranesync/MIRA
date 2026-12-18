@@ -159,7 +159,7 @@ def _write_ledger_atomic(data: dict[str, Any]) -> None:
 
 def _preflight_verify(phase: str) -> dict[str, Any]:
     """Verify frozen Experiment 1 files, clean git tree, phase constraints, and budgets."""
-    if phase not in ("baseline", "candidate"):
+    if phase not in ("baseline", "candidate", "step2b_candidate"):
         raise RuntimeError(f"Unsupported phase: {phase!r}")
 
     fixtures_p = _CALL2_DIR / "fixtures.json"
