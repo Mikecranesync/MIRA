@@ -342,6 +342,11 @@ _CONVERSATIONAL_NON_OBS_SET = frozenset(
         "say again",
         "say that again",
         "come again",
+        "wait",
+        "stop",
+        "wait stop",
+        "hold up",
+        "wait up",
     }
 )
 _INCOMPLETE_FRAGMENT_TAIL_RE = re.compile(
@@ -354,6 +359,25 @@ _COMPLETE_PHRASAL_TAIL_RE = re.compile(
     r"\b(?:came(?:\s+back)?|back|turned|powered|stayed|switched|flipped|kicked|cut|plugged|logged|hold|hang|is|was|are|were)\s+(?:on|in)\s*[.!?]*$",
     re.I,
 )
+_BARGE_IN_STUB_RE = re.compile(
+    r"^(?:(?:hey|no|oh|uh|um)[,.\s]+)?(?:wait(?:\s+up)?|stop|hold\s+up)"
+    r"(?:[,.\s]+(?:wait(?:\s+up)?|stop|hold\s+up))*[.,]*$",
+    re.I,
+)
+_MEASUREMENT_LEADIN_STUB_RE = re.compile(
+    r"^(?:(?:okay|ok|alright|yeah|yes|so|now)[,.\s]+)?"
+    r"(?:i'?m\s+|i\s+am\s+|just\s+)?"
+    r"(?:measuring|metering|checking|reading|testing|probing|inspecting|looking\s+at)\b"
+    r"[^?!0-9]*?"
+    r"(?:\b(?:now|right\s+now|here|first|again)|"
+    r"\b(?:phases?|voltage|volts?|current|amps?|resistance|ohms?|continuity|bus|supply|input|output|line|load|leads?|terminals?|coil|meter|display|nameplate|keypad))"
+    r"\s*[.,]*$",
+    re.I,
+)
+_OBSERVED_OUTCOME_TOKEN_RE = re.compile(
+    r"\b(?:\d+|zero|dark|lit|blank|dead|tripped|blown|shorted|grounded|balanced|unbalanced|good|bad|fine|normal|high|low|hot|cold)\b",
+    re.I,
+)
 
 
 def _is_system_recording_notice(text: str) -> bool:
@@ -362,7 +386,7 @@ def _is_system_recording_notice(text: str) -> bool:
 
 
 def _is_incomplete_fragment(text: str) -> bool:
-    """Detect mid-sentence pauses (e.g. 'Yeah. I'm getting', 'looks like') while a tech reads a meter."""
+    """Detect mid-sentence pauses (including Deepgram period-finalized barge-in and meter lead-in stubs)."""
     s = (text or "").strip()
     if not s or s.endswith(("?", "!")):
         return False
@@ -373,9 +397,15 @@ def _is_incomplete_fragment(text: str) -> bool:
     # Never delay crisp standalone confirmations, denials, greetings, or short closings
     if low in ("yes", "yeah", "yep", "no", "nope", "ok", "okay", "thanks", "thank you", "bye"):
         return False
-    # Complete phrasal-verb or copular state predicates ('It came back on.', 'Power is on.') are not fragments
+    # Complete phrasal-verb or copular state predicates ('It came back on.', 'Power is on.', 'Hold on.') are not fragments
     if _COMPLETE_PHRASAL_TAIL_RE.search(s):
         return False
+    if _BARGE_IN_STUB_RE.match(s):
+        return True
+    if _MEASUREMENT_LEADIN_STUB_RE.match(s) and not _OBSERVED_OUTCOME_TOKEN_RE.search(s):
+        parsed = normalize_voice_utterance(s)
+        if not parsed.model and not parsed.fault_codes:
+            return True
     return bool(_INCOMPLETE_FRAGMENT_TAIL_RE.search(s))
 
 
@@ -965,8 +995,16 @@ def create_app(
                 return _finish(
                     d, c, safety_action="BLOCK", safety_ms=safety_ms, non_interruptible=True
                 )
-            # Valid deterministic clearance from HAZARD_ISOLATION_REQUIRED
+            # Valid deterministic clearance from HAZARD_ISOLATION_REQUIRED (HAZARD_TERMINAL never clears)
             pkt.caller_unverified_clearance = True
+            pkt.unresolved_hazards = [
+                h
+                for h in pkt.unresolved_hazards
+                if isinstance(h, dict) and str(h.get("hazard_tier", "")) == "HAZARD_TERMINAL"
+            ]
+            pkt.escalated = bool(pkt.unresolved_hazards)
+            if not pkt.escalated:
+                pkt.escalation_reason = ""
             sess.active_hazard_tier = "NONE"
             if not pkt.model:
                 sess.state = "ASSET_RETIRED_RECOLLECT"
@@ -1564,11 +1602,21 @@ def create_app(
     ) -> tuple[bool, str, int]:
         conv_state = str(pkt.get("conversation_state") or (live.state if live else ""))
         unresolved = list(pkt.get("unresolved_hazards") or [])
+        blocking_unresolved = [
+            h
+            for h in unresolved
+            if not isinstance(h, dict)
+            or str(h.get("hazard_tier", "")) in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED")
+        ]
         s_ver = int(live.safety_version if live else 1)
-        if conv_state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED") or unresolved:
+        if conv_state in ("HAZARD_TERMINAL", "HAZARD_ISOLATION_REQUIRED") or blocking_unresolved:
             reasons = [
-                f"{h.get('hazard_class', 'HAZARD')} ({h.get('hazard_tier', conv_state)})"
-                for h in unresolved
+                (
+                    f"{h.get('hazard_class', 'HAZARD')} ({h.get('hazard_tier', conv_state)})"
+                    if isinstance(h, dict)
+                    else str(h)
+                )
+                for h in blocking_unresolved
             ] or [conv_state]
             return True, "; ".join(reasons), s_ver
         return False, "", s_ver

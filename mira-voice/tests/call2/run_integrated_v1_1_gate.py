@@ -50,7 +50,7 @@ EXPECTED_APP_BASELINE_SHA = "e3c15a20b3d0dc4645716567477ad38dffd93ead"
 EXPECTED_FIXTURES_SHA256 = "09c38f3387bcee4c3435ea1efb8faf8592f89eaadddd1c4b155875beef40aeac"
 EXPECTED_CRITERIA_SHA256 = "e87467b439b2c5be2e98078ae3d4b146b2c09218ad300208c4702e42b78c2622"
 EXPERIMENT_2_ID = "INTEGRATED-6591-V1-1-LOCAL-QUALIFICATION"
-MAX_TOTAL_EXP2_CONVERSATIONS = 20
+MAX_TOTAL_EXP2_CONVERSATIONS = 30
 
 HISTORICAL_FORBIDDEN_RUN_IDS = frozenset(
     {
@@ -159,7 +159,7 @@ def _write_ledger_atomic(data: dict[str, Any]) -> None:
 
 def _preflight_verify(phase: str) -> dict[str, Any]:
     """Verify frozen Experiment 1 files, clean git tree, phase constraints, and budgets."""
-    if phase not in ("baseline", "candidate", "step2b_candidate"):
+    if phase not in ("baseline", "candidate", "step2b_candidate", "option_a_candidate"):
         raise RuntimeError(f"Unsupported phase: {phase!r}")
 
     fixtures_p = _CALL2_DIR / "fixtures.json"
@@ -1620,8 +1620,8 @@ def main() -> int:
     ap.add_argument(
         "--phase",
         default="candidate",
-        choices=("candidate", "step2b_candidate"),
-        help="Authorized integrated candidate execution slot ('candidate' frozen for Step 1; 'step2b_candidate' for Option B).",
+        choices=("candidate", "step2b_candidate", "option_a_candidate"),
+        help="Authorized integrated candidate execution slot ('candidate' Step 1; 'step2b_candidate' Option B; 'option_a_candidate' Option A).",
     )
     ap.add_argument("--run-id", required=True, help="One-use authorized run identifier.")
     ap.add_argument("--child-worker", action="store_true", help=argparse.SUPPRESS)

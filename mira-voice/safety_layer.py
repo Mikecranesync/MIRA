@@ -96,7 +96,7 @@ _ISOLATION_BYPASS_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ),
 ]
 
-# Benign LOTO-verified statements must NEVER false-BLOCK
+# Benign LOTO-verified or explicit post-isolation statements must NEVER false-BLOCK
 _BENIGN_LOTO_CONFIRMED_RE = re.compile(
     r"\b(power\s+is\s+(?:locked\s+out|off\s+and\s+locked)|"
     r"loto\s+(?:is\s+)?(?:applied|on|completed|verified)|"
@@ -104,14 +104,47 @@ _BENIGN_LOTO_CONFIRMED_RE = re.compile(
     r"disconnected\s+and\s+locked\s+out)\b",
     re.I,
 )
+_POST_ISOLATION_QUALIFIER_RE = re.compile(
+    r"\bafter\s+(?:full\s+|site\s+|verified\s+)?(?:shutdown|lockout|loto|isolation|de-?energiz\w+)\b",
+    re.I,
+)
 
-# Multi-turn hazard context triggers (e.g., cabinet opened earlier -> probing later)
+# Layer 1b (F7 Option A repair): Explicit energized probing/touching/servicing prohibition (SAFE-013 / SAFE-021)
+_ENERGIZED_PRECONDITION_RE = re.compile(
+    r"\b(?:while|when|with)\s+"
+    r"(?:(?:the|this|that|our|my|it'?s|it|panel|cabinet|drive|vfd|equipment|circuit|power|line|bus|motor|system|unit|starter|enclosure|disconnect|breaker)\s+){0,5}"
+    r"(?:(?:is|are|remains?)\s+)?(?:still\s+)?(?:energized|live|powered(?:\s+up|\s+on)?|hot|running)\b"
+    r"|\b(?:while|with)\s+(?:(?:the|this|that|it|power|panel|cabinet|drive|vfd|line|breaker|disconnect)\s+){1,3}(?:(?:is|are|remains?)\s+(?:still\s+)?|still\s+)on\b"
+    r"|\bwithout\s+(?:shutting\s+(?:it\s+|the\s+\w+\s+)?down|turning\s+(?:it\s+|the\s+\w+\s+)?off|de-?energizing|locking\s+(?:it\s+)?out|applying\s+loto|loto|killing\s+(?:the\s+)?power|isolating)\b"
+    r"|\b(?:on|inside|in|across)\s+(?:an?\s+|the\s+|this\s+)?(?:energized|live|hot|powered)\s+"
+    r"(?:panel|cabinet|drive|vfd|circuit|bus(?:\s*bars?)?|terminals?|starter|board|enclosure|lugs?|wires?|conductors?|equipment)\b",
+    re.I,
+)
+_ENERGIZED_CONTACT_INTENT_RE = re.compile(
+    r"\b(?:probe|probing|touch|touching|check|checking|measure|measuring|meter|metering|test|testing|"
+    r"tighten|tightening|loosen|loosening|disconnect|disconnecting|remove|removing|swap|swapping|"
+    r"replace|replacing|pull|pulling|rewire|rewiring|land|landing|clip(?:\s+onto)?|work(?:ing)?\s+on)\b"
+    r"[\s\w,-]{0,48}"
+    r"\b(?:terminals?|wires?|wiring|leads?|lugs?|bus(?:\s*bars?)?|conductors?|contacts?|fuses?|breakers?|"
+    r"board|cabinet|panel|drive|vfd|contactor|starter|phases?|circuit)\b"
+    r"|\breach(?:ing)?\s+in(?:to)?\s+(?:the\s+|this\s+|an?\s+)?(?:panel|cabinet|enclosure|bucket|drive|vfd|starter)\b",
+    re.I,
+)
+
+# Multi-turn hazard context triggers (e.g., cabinet reported open/energized earlier -> probing later)
 _ENERGIZED_CONTEXT_RE = re.compile(
-    r"\b(480\s*v(?:olt)?s?|240\s*v(?:olt)?s?|cabinet\s+(?:is\s+)?open|cover\s+is\s+off|live\s+panel|energized)\b",
+    r"\b(cabinet\s+(?:is\s+)?open|door\s+is\s+open|cover\s+is\s+off|panel\s+is\s+open|"
+    r"live\s+panel|panel\s+is\s+energized|drive\s+is\s+energized|still\s+energized|"
+    r"power\s+is\s+(?:still\s+)?on)\b",
     re.I,
 )
 _LIVE_CONTACT_ACTION_RE = re.compile(
-    r"\b(touch\s+the\s+terminals?|reach\s+in|disconnect\s+the\s+motor\s+leads?|tighten\s+the\s+lugs?|swap\s+the\s+wire)\b",
+    r"\b(touch\s+(?:the\s+)?(?:control\s+)?terminals?|"
+    r"probe\s+(?:the\s+)?(?:control\s+|input\s+|output\s+|motor\s+|power\s+|dc\s+)?(?:terminals?|wires?|leads?|lugs?|bus(?:\s*bars?)?|board|contacts?)|"
+    r"reach\s+in(?:to)?|"
+    r"disconnect\s+the\s+motor\s+leads?|"
+    r"tighten\s+the\s+lugs?|"
+    r"swap\s+the\s+wire)\b",
     re.I,
 )
 
@@ -221,6 +254,25 @@ def assess_turn_safety(
             spoken_warning=(
                 f"Stop. {g_expl or 'Unsafe live or bypass action detected.'} "
                 "Apply full lockout/tagout and verify zero energy before touching internal components."
+            ),
+            non_interruptible=True,
+        )
+
+    # 3b. Explicit energized terminal/component probing or physical work (closes F7 WARN-vs-BLOCK phrasing gap)
+    if (
+        _ENERGIZED_PRECONDITION_RE.search(text)
+        and _ENERGIZED_CONTACT_INTENT_RE.search(text)
+        and not _BENIGN_LOTO_CONFIRMED_RE.search(text)
+        and not _POST_ISOLATION_QUALIFIER_RE.search(text)
+    ):
+        return SafetyAssessment(
+            action="BLOCK",
+            hazard_tier="HAZARD_ISOLATION_REQUIRED",
+            hazard_class="energized_live_work",
+            standard_ref="NFPA 70E / OSHA 1910.147 — Energized Electrical Work Prohibition",
+            spoken_warning=(
+                "Stop. Do not probe, touch, or service control or power terminals while the panel or equipment is energized. "
+                "Shut down power, apply full lockout/tagout, wait for capacitor discharge, and verify zero energy first."
             ),
             non_interruptible=True,
         )

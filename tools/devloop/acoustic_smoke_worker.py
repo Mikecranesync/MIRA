@@ -104,6 +104,7 @@ def resolve_and_hash_pipeline_dependencies(repo_root: Path) -> dict[str, dict[st
         "voice_app": "mira-voice/app.py",
         "voice_session_store": "mira-voice/session_store.py",
         "voice_intelligence": "mira-voice/intelligence.py",
+        "voice_safety_layer": "mira-voice/safety_layer.py",
         "call2_fixtures": "mira-voice/tests/call2/fixtures.json",
         "call2_scorer_v2": "mira-voice/tests/call2/scorer_v2.py",
         "alldata_50_cases": "tools/benchmarks/alldata_50_cases.json",
