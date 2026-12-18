@@ -329,6 +329,10 @@ _INCOMPLETE_FRAGMENT_TAIL_RE = re.compile(
     r"about|around|uh|um|uhh|umm|well|and|or|but|so|like|the|a|an|at|to|of|with|on|in|from))\s*[.,]*$",
     re.I,
 )
+_COMPLETE_PHRASAL_TAIL_RE = re.compile(
+    r"\b(?:came(?:\s+back)?|back|turned|powered|stayed|switched|flipped|kicked|cut|plugged|logged|hold|hang|is|was|are|were)\s+(?:on|in)\s*[.!?]*$",
+    re.I,
+)
 
 
 def _is_system_recording_notice(text: str) -> bool:
@@ -347,6 +351,9 @@ def _is_incomplete_fragment(text: str) -> bool:
     low = s.lower().strip(".!,? ")
     # Never delay crisp standalone confirmations, denials, greetings, or short closings
     if low in ("yes", "yeah", "yep", "no", "nope", "ok", "okay", "thanks", "thank you", "bye"):
+        return False
+    # Complete phrasal-verb or copular state predicates ('It came back on.', 'Power is on.') are not fragments
+    if _COMPLETE_PHRASAL_TAIL_RE.search(s):
         return False
     return bool(_INCOMPLETE_FRAGMENT_TAIL_RE.search(s))
 
@@ -1825,7 +1832,7 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
         states_visited: list[str] = []
         wait_checkin_sent = False
         pending_fragments: list[str] = []
-        pending_env_id = ""
+        pending_env_ids: list[str] = []
         fragment_flush_task: asyncio.Task[None] | None = None
 
         async def _cancel_fragment_timer() -> None:
@@ -1839,19 +1846,21 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                 fragment_flush_task = None
 
         async def _flush_fragments_after(delay_s: float) -> None:
-            nonlocal active_task, pending_env_id
+            nonlocal active_task
             await asyncio.sleep(delay_s)
             if not pending_fragments:
                 return
             merged = " ".join(pending_fragments).strip()
-            ev_id = pending_env_id
+            src_ids = list(pending_env_ids)
+            ev_id = src_ids[-1] if src_ids else ""
             pending_fragments.clear()
-            pending_env_id = ""
+            pending_env_ids.clear()
             await _cancel_active_speech()
             active_task = asyncio.create_task(
                 _handle_turn(
                     utterance=merged,
                     env_id=ev_id,
+                    source_event_ids=src_ids,
                     envelope_already_checked=True,
                 )
             )
@@ -1920,8 +1929,11 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                     )
                     await _cancel_fragment_timer()
                     if is_emergency:
+                        em_src_ids = (
+                            [env_id] if raw_safety.action == "BLOCK" else [*pending_env_ids, env_id]
+                        )
                         pending_fragments.clear()
-                        pending_env_id = ""
+                        pending_env_ids.clear()
                         await _cancel_active_speech()
                         em_utterance = (
                             utterance if raw_safety.action == "BLOCK" else merged_candidate
@@ -1929,25 +1941,28 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                         await _handle_turn(
                             utterance=em_utterance,
                             env_id=env_id,
+                            source_event_ids=em_src_ids,
                             preempted_emergency=True,
                             envelope_already_checked=True,
                         )
                     elif fragment_hold_ms > 0 and _is_incomplete_fragment(merged_candidate):
                         # Hold briefly so natural meter-reading pauses ('Yeah. I'm getting' -> 'looks like' -> '120V') merge cleanly
                         pending_fragments.append(utterance)
-                        pending_env_id = env_id
+                        pending_env_ids.append(env_id)
                         await _cancel_active_speech()
                         fragment_flush_task = asyncio.create_task(
                             _flush_fragments_after(fragment_hold_ms / 1000.0)
                         )
                     else:
+                        merged_src_ids = [*pending_env_ids, env_id]
                         pending_fragments.clear()
-                        pending_env_id = ""
+                        pending_env_ids.clear()
                         await _cancel_active_speech()
                         active_task = asyncio.create_task(
                             _handle_turn(
                                 utterance=merged_candidate,
                                 env_id=env_id,
+                                source_event_ids=merged_src_ids,
                                 envelope_already_checked=True,
                             )
                         )
@@ -1965,10 +1980,15 @@ h1,h2{{margin:0 0 10px 0;}} .kv{{margin:6px 0;font-size:14px;}} .lbl{{color:var(
                             continue
                         await _cancel_fragment_timer()
                         pending_fragments.clear()
-                        pending_env_id = ""
+                        pending_env_ids.clear()
                         await _cancel_active_speech()
                         active_task = asyncio.create_task(
-                            _handle_turn(dtmf=digit, env_id=env_id, envelope_already_checked=True)
+                            _handle_turn(
+                                dtmf=digit,
+                                env_id=env_id,
+                                source_event_ids=[env_id],
+                                envelope_already_checked=True,
+                            )
                         )
 
                 elif ev_type == "error":
