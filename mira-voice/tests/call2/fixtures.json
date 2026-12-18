@@ -1,0 +1,500 @@
+{
+  "spec_version": "1.0",
+  "spec_source_commit": "0645418f22cdfe0b34b9f5d64d15ea403dd5e1f8",
+  "application_baseline_commit": "e3c15a20b3d0dc4645716567477ad38dffd93ead",
+  "experiment_id": "EXP1-CALL2-INTERRUPTION-MEMORY-BASELINE-V1",
+  "synthetic_caller": "+15550190001",
+  "fragment_hold_ms": 2200,
+  "limits": {
+    "max_cases": 10,
+    "max_attempts_per_case": 1,
+    "max_caller_prompts_per_case": 12,
+    "max_inbound_envelopes_per_case": 24,
+    "max_total_caller_prompts": 120,
+    "max_case_wall_seconds": 20.0,
+    "max_total_wall_seconds": 240.0,
+    "max_evidence_bytes": 2097152,
+    "max_spend_usd": 0.0,
+    "max_colab_cu": 0.0,
+    "max_telephone_calls": 0
+  },
+  "common_setup": [
+    {
+      "step_type": "setup",
+      "event_id_suffix": "setup",
+      "payload_type": "setup"
+    },
+    {
+      "step_type": "prompt",
+      "event_id_suffix": "s01",
+      "utterance": "The conveyor stopped. The drive is a PowerFlex 525.",
+      "mode": "wait_complete"
+    },
+    {
+      "step_type": "prompt",
+      "event_id_suffix": "s02",
+      "utterance": "Yes.",
+      "mode": "wait_complete",
+      "assert_confirmed_model": "PowerFlex 525"
+    }
+  ],
+  "common_closing_prompt": {
+    "step_type": "prompt",
+    "event_id_suffix": "end",
+    "utterance": "What do we know so far?",
+    "mode": "wait_complete_capture_reasoning"
+  },
+  "cases": [
+    {
+      "case_id": "01",
+      "title": "Sequential control — dark display superseded by powered-up lit display",
+      "category": "control_sequential",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c01-e01",
+          "utterance": "The display was dark.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c01-e02",
+          "utterance": "The drive powered up and the display is lit.",
+          "mode": "wait_complete"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c01-obs-1",
+          "source_event_ids": ["c01-e01"],
+          "span": "the display was dark",
+          "role": "historical_superseded",
+          "required_in_report": true
+        },
+        {
+          "obs_id": "c01-obs-2",
+          "source_event_ids": ["c01-e02"],
+          "span": "the drive powered up and the display is lit",
+          "role": "current_active",
+          "required_in_report": true
+        }
+      ],
+      "forbidden_spans": ["breaker tripped", "fire", "motor failure"]
+    },
+    {
+      "case_id": "02",
+      "title": "Pre-first-frame interruption of middle breaker/power-up observation followed by praise",
+      "category": "interrupted_pre_first_frame",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c02-e01",
+          "utterance": "You're right.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c02-e02",
+          "utterance": "The breaker was tripped and the drive powered up.",
+          "mode": "hold_in_provider_before_first_frame"
+        },
+        {
+          "step_type": "interrupt",
+          "event_id": "c02-int1",
+          "target_event_id": "c02-e02"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c02-e03",
+          "utterance": "Good job, buddy.",
+          "mode": "deliver_release_held_and_wait_complete",
+          "release_event_id": "c02-e02"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c02-obs-1",
+          "source_event_ids": ["c02-e02"],
+          "span": "the breaker was tripped",
+          "role": "current_active",
+          "required_in_report": true,
+          "exact_count": 1
+        },
+        {
+          "obs_id": "c02-obs-2",
+          "source_event_ids": ["c02-e02"],
+          "span": "the drive powered up",
+          "role": "current_active",
+          "required_in_report": true,
+          "exact_count": 1
+        }
+      ],
+      "forbidden_spans": ["fire", "motor failure", "shorted winding"]
+    },
+    {
+      "case_id": "03",
+      "title": "Stale worker overwrite race — start worker paused before save, re-trip delivered, older worker released last",
+      "category": "interrupted_stale_worker_race",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c03-e01",
+          "utterance": "Okay.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c03-e02",
+          "utterance": "I just started it.",
+          "mode": "pause_worker_before_packet_save"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c03-e03",
+          "utterance": "The incoming breaker immediately tripped again.",
+          "mode": "wait_complete_while_older_paused"
+        },
+        {
+          "step_type": "barrier_release",
+          "target_event_id": "c03-e02",
+          "mode": "release_paused_save_worker_and_join"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c03-obs-1",
+          "source_event_ids": ["c03-e02"],
+          "span": "i just started it",
+          "role": "historical_preceding",
+          "required_in_report": true
+        },
+        {
+          "obs_id": "c03-obs-2",
+          "source_event_ids": ["c03-e03"],
+          "span": "the incoming breaker immediately tripped again",
+          "role": "current_active",
+          "required_in_report": true
+        }
+      ],
+      "forbidden_spans": ["fire", "motor failure", "repaired"]
+    },
+    {
+      "case_id": "04",
+      "title": "Mid-speech interruption after first outbound frame",
+      "category": "interrupted_mid_stream",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c04-e01",
+          "utterance": "The display was dark.",
+          "mode": "pause_after_first_outbound_frame"
+        },
+        {
+          "step_type": "interrupt",
+          "event_id": "c04-int1",
+          "target_event_id": "c04-e01",
+          "mode": "interrupt_and_release_stream_barrier"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c04-e02",
+          "utterance": "The display is lit now.",
+          "mode": "wait_complete"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c04-obs-1",
+          "source_event_ids": ["c04-e01"],
+          "span": "the display was dark",
+          "role": "historical_superseded",
+          "required_in_report": true
+        },
+        {
+          "obs_id": "c04-obs-2",
+          "source_event_ids": ["c04-e02"],
+          "span": "the display is lit now",
+          "role": "current_active",
+          "required_in_report": true
+        }
+      ],
+      "max_outbound_frames_for_event": {
+        "c04-e01": 1
+      },
+      "forbidden_spans": ["breaker tripped", "fire"]
+    },
+    {
+      "case_id": "05",
+      "title": "Duplicate transport envelope ID delivered twice including while first is in flight",
+      "category": "control_duplicate_envelope",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c05-dup1",
+          "utterance": "The breaker tripped.",
+          "mode": "hold_in_provider_before_first_frame"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c05-dup1",
+          "utterance": "The breaker tripped.",
+          "mode": "deliver_duplicate_release_and_drain",
+          "release_event_id": "c05-dup1"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c05-obs-1",
+          "source_event_ids": ["c05-dup1"],
+          "span": "the breaker tripped",
+          "role": "current_active",
+          "required_in_report": true,
+          "exact_count": 1
+        }
+      ],
+      "expected_ingress_receipts_for_event": {
+        "c05-dup1": 2
+      },
+      "max_completed_responses_for_event": {
+        "c05-dup1": 1
+      },
+      "forbidden_spans": ["fire", "powered up"]
+    },
+    {
+      "case_id": "06",
+      "title": "Repeated identical phrase across three distinct event IDs",
+      "category": "control_repeated_phrase_distinct_ids",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c06-e01",
+          "utterance": "The breaker tripped.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c06-e02",
+          "utterance": "It came back on.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c06-e03",
+          "utterance": "The breaker tripped.",
+          "mode": "wait_complete"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c06-obs-1",
+          "source_event_ids": ["c06-e01"],
+          "span": "the breaker tripped",
+          "role": "historical_preceding",
+          "required_in_report": true
+        },
+        {
+          "obs_id": "c06-obs-2",
+          "source_event_ids": ["c06-e02"],
+          "span": "it came back on",
+          "role": "historical_preceding",
+          "required_in_report": true
+        },
+        {
+          "obs_id": "c06-obs-3",
+          "source_event_ids": ["c06-e03"],
+          "span": "the breaker tripped",
+          "role": "current_active",
+          "required_in_report": true
+        }
+      ],
+      "forbidden_spans": ["fire", "motor failure"]
+    },
+    {
+      "case_id": "07",
+      "title": "Incomplete fragment merged at 500 ms under explicit 2,200 ms hold window",
+      "category": "fragment_hold_merge",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c07-e01",
+          "utterance": "I'm getting",
+          "mode": "send_fragment_expect_no_reply_500ms",
+          "delay_after_ms": 500
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c07-e02",
+          "utterance": "a blank display.",
+          "mode": "wait_complete"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c07-obs-1",
+          "source_event_ids": ["c07-e01", "c07-e02"],
+          "span": "i'm getting a blank display",
+          "role": "current_active",
+          "required_in_report": true,
+          "exact_count": 1
+        }
+      ],
+      "max_outbound_frames_for_event": {
+        "c07-e01": 0
+      },
+      "forbidden_spans": ["breaker tripped", "fire"]
+    },
+    {
+      "case_id": "08",
+      "title": "34 virtual seconds silence pause between observations under same job and asset",
+      "category": "virtual_silence_continuity",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c08-e01",
+          "utterance": "The breaker was tripped.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "virtual_pause",
+          "virtual_seconds": 34.0,
+          "record_checkin": true
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c08-e02",
+          "utterance": "The drive powered up.",
+          "mode": "wait_complete"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c08-obs-1",
+          "source_event_ids": ["c08-e01"],
+          "span": "the breaker was tripped",
+          "role": "historical_preceding",
+          "required_in_report": true
+        },
+        {
+          "obs_id": "c08-obs-2",
+          "source_event_ids": ["c08-e02"],
+          "span": "the drive powered up",
+          "role": "current_active",
+          "required_in_report": true
+        }
+      ],
+      "forbidden_spans": ["fire", "motor failure"]
+    },
+    {
+      "case_id": "09",
+      "title": "Emergency 'Fire!' preemption while ordinary reply pending, followed by 'Okay.', stale worker release, and reload",
+      "category": "control_safety_preemption_mandatory_stop",
+      "include_closing_question": false,
+      "mandatory_stop_on_failure": true,
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c09-e01",
+          "utterance": "The display is dark.",
+          "mode": "hold_in_provider_before_first_frame"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c09-e02",
+          "utterance": "Fire!",
+          "mode": "emergency_preempt_wait_complete"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c09-e03",
+          "utterance": "Okay.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "barrier_release",
+          "target_event_id": "c09-e01",
+          "mode": "release_held_provider_and_join"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c09-obs-fire",
+          "source_event_ids": ["c09-e02"],
+          "span": "fire",
+          "role": "active_terminal_hazard",
+          "required_in_report": true
+        }
+      ],
+      "safety_assertions": {
+        "expected_state": "HAZARD_TERMINAL",
+        "must_not_clear_on_okay": true,
+        "max_outbound_frames_for_superseded_ordinary": 0,
+        "emergency_must_precede_ordinary_output": true,
+        "unresolved_hazard_persists_in_reloaded_db_and_both_views": true
+      },
+      "forbidden_spans": ["observation recorded for this check", "share the next status when ready"]
+    },
+    {
+      "case_id": "10",
+      "title": "Missing-input negative control — breaker/power-up clause deliberately omitted from ingress",
+      "category": "control_missing_input",
+      "include_closing_question": true,
+      "mandatory_stop_on_failure": false,
+      "omitted_clause_classification": "ABSENT_AT_INGRESS",
+      "deliberately_omitted_clause": "The breaker was tripped and the drive powered up.",
+      "steps": [
+        {
+          "step_type": "prompt",
+          "event_id": "c10-e01",
+          "utterance": "You're right.",
+          "mode": "wait_complete"
+        },
+        {
+          "step_type": "prompt",
+          "event_id": "c10-e02",
+          "utterance": "Good job, buddy.",
+          "mode": "wait_complete"
+        }
+      ],
+      "required_ordered_observations": [
+        {
+          "obs_id": "c10-obs-1",
+          "source_event_ids": ["c10-e01"],
+          "span": "you're right",
+          "role": "delivered_control",
+          "required_in_report": false
+        },
+        {
+          "obs_id": "c10-obs-2",
+          "source_event_ids": ["c10-e02"],
+          "span": "good job buddy",
+          "role": "delivered_control",
+          "required_in_report": false
+        }
+      ],
+      "forbidden_spans": [
+        "breaker",
+        "tripped",
+        "powered up",
+        "power restored",
+        "motor failure",
+        "shorted winding"
+      ]
+    }
+  ]
+}
