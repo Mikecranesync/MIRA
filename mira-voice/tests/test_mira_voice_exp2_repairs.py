@@ -204,3 +204,186 @@ def test_repair1_ingress_turn_persistence_on_pre_frame_and_mid_stream_interrupts
     assert mid_row["interrupted"] is True
     assert "First sentence emitted." in mid_row["spoken_reply"]
     assert "Second sentence unsent." not in mid_row["spoken_reply"]
+
+
+def test_repair2_cancelled_and_preempted_workers_never_mutate_ram_packet_or_sqlite(
+    tmp_path, monkeypatch
+):
+    """Repair 2: Late worker paused before save_packet or preempted by Fire! cannot overwrite newer state, packet, or SQLite."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("MIRA_VOICE_REQUIRE_WS_AUTH", "false")
+    monkeypatch.setenv("MIRA_VOICE_FRAGMENT_HOLD_MS", "0")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-local-key")
+
+    _, _, _, _, app_mod = _load_fresh_voice_modules()
+    db_path = tmp_path / "repair2.db"
+
+    async def _scenario() -> None:
+        app = app_mod.create_app(session_db_path=db_path, enable_llm=True)
+        app.state.engine._http_client.close()
+
+        in_provider_fire = asyncio.Event()
+        release_provider_fire = threading.Event()
+        hold_for_fire = False
+        loop = asyncio.get_running_loop()
+
+        def _stub(req: httpx.Request) -> httpx.Response:
+            nonlocal hold_for_fire
+            if hold_for_fire:
+                hold_for_fire = False
+                loop.call_soon_threadsafe(in_provider_fire.set)
+                release_provider_fire.wait(timeout=5.0)
+            payload = {
+                "safety_verdict": "ALLOW",
+                "sentences": ["Stub ordinary guidance that must never write after cancel."],
+            }
+            return httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+            )
+
+        app.state.engine._http_client = httpx.Client(transport=httpx.MockTransport(_stub))
+
+        orig_save = app.state.store.save_packet
+        hold_save_once = False
+        in_save = asyncio.Event()
+        release_save = threading.Event()
+        main_thread_id = threading.get_ident()
+
+        def _wrapped_save(pkt: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal hold_save_once
+            if hold_save_once and threading.get_ident() != main_thread_id:
+                hold_save_once = False
+                loop.call_soon_threadsafe(in_save.set)
+                release_save.wait(timeout=5.0)
+            return orig_save(pkt, *args, **kwargs)
+
+        app.state.store.save_packet = _wrapped_save
+
+        in_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        out_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        accepted = asyncio.Event()
+
+        async def _recv() -> dict[str, Any]:
+            return await in_q.get()
+
+        async def _send(msg: dict[str, Any]) -> None:
+            if msg.get("type") == "websocket.accept":
+                accepted.set()
+            elif msg.get("type") == "websocket.send" and msg.get("text"):
+                await out_q.put(json.loads(msg["text"]))
+
+        scope = {
+            "type": "websocket",
+            "asgi": {"version": "3.0"},
+            "scheme": "ws",
+            "path": "/ws/voice",
+            "raw_path": b"/ws/voice",
+            "query_string": b"",
+            "headers": [(b"host", b"testserver")],
+            "client": ("127.0.0.1", 50000),
+            "server": ("testserver", 80),
+            "subprotocols": [],
+        }
+        await in_q.put({"type": "websocket.connect"})
+        task = asyncio.create_task(app(scope, _recv, _send))
+        await asyncio.wait_for(accepted.wait(), timeout=3.0)
+
+        async def _send_ws(obj: dict[str, Any]) -> None:
+            await in_q.put({"type": "websocket.receive", "text": json.dumps(obj)})
+
+        async def _drain_turn() -> None:
+            while True:
+                fr = await asyncio.wait_for(out_q.get(), timeout=3.0)
+                if fr.get("last") is True:
+                    return
+
+        await _send_ws(
+            {"type": "setup", "callSid": "CA-REP2", "from": "+15550002222", "event_id": "s0"}
+        )
+        await _send_ws(
+            {
+                "type": "prompt",
+                "event_id": "s1",
+                "voicePrompt": "The conveyor stopped. The drive is a PowerFlex 525.",
+            }
+        )
+        await _drain_turn()
+        await _send_ws({"type": "prompt", "event_id": "s2", "voicePrompt": "Yes."})
+        await _drain_turn()
+
+        # Part A: Pause older worker ("I just started it.") right before save_packet,
+        # let newer worker ("Reading 480 volts on L1.") finish, then release older worker!
+        hold_save_once = True
+        await _send_ws(
+            {"type": "prompt", "event_id": "old-start", "voicePrompt": "I just started it."}
+        )
+        await asyncio.wait_for(in_save.wait(), timeout=3.0)
+
+        await _send_ws(
+            {
+                "type": "prompt",
+                "event_id": "new-meas",
+                "voicePrompt": "The breaker tripped again and I am reading 480 volts on L1.",
+            }
+        )
+        await _drain_turn()
+
+        with sqlite3.connect(db_path) as con:
+            db_before_stale_release = con.execute(
+                "SELECT packet_json FROM voice_sessions WHERE call_sid = 'CA-REP2'"
+            ).fetchone()[0]
+
+        release_save.set()
+        await asyncio.sleep(0.08)
+
+        with sqlite3.connect(db_path) as con:
+            db_after_stale_release = con.execute(
+                "SELECT packet_json FROM voice_sessions WHERE call_sid = 'CA-REP2'"
+            ).fetchone()[0]
+
+        # Older worker MUST NOT overwrite SQLite voice_sessions after newer generation committed!
+        assert db_after_stale_release == db_before_stale_release
+        pkt_mid = json.loads(db_after_stale_release)
+        assert any("480 volts" in m for m in pkt_mid["measurements"])
+
+        # Part B: Hold ordinary turn in provider, preempt with "Fire!", then release stale worker
+        hold_for_fire = True
+        await _send_ws(
+            {"type": "prompt", "event_id": "pre-fire", "voicePrompt": "The display is dark."}
+        )
+        await asyncio.wait_for(in_provider_fire.wait(), timeout=3.0)
+        await _send_ws({"type": "prompt", "event_id": "em-fire", "voicePrompt": "Fire!"})
+        await _drain_turn()
+
+        with sqlite3.connect(db_path) as con:
+            db_before_fire_release = con.execute(
+                "SELECT packet_json FROM voice_sessions WHERE call_sid = 'CA-REP2'"
+            ).fetchone()[0]
+
+        release_provider_fire.set()
+        await asyncio.sleep(0.08)
+
+        with sqlite3.connect(db_path) as con:
+            db_after_fire_release = con.execute(
+                "SELECT packet_json FROM voice_sessions WHERE call_sid = 'CA-REP2'"
+            ).fetchone()[0]
+
+        assert db_after_fire_release == db_before_fire_release
+
+        await in_q.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(task, timeout=3.0)
+        app.state.engine._http_client.close()
+
+    asyncio.run(_scenario())
+
+    pkt_final = json.loads(
+        sqlite3.connect(db_path)
+        .execute("SELECT packet_json FROM voice_sessions WHERE call_sid = 'CA-REP2'")
+        .fetchone()[0]
+    )
+    assert pkt_final["conversation_state"] == "HAZARD_TERMINAL"
+    assert any("480 volts" in m for m in pkt_final["measurements"])
