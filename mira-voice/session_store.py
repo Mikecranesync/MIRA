@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import threading
@@ -158,9 +159,18 @@ class WorkPacket:
         if self.technician_note:
             next_line += f" · Tech note: {self.technician_note}"
 
-        impact_items = self.incident_symptoms or self.observed_symptoms
+        impact_items = (
+            list(self.asset_observations)
+            if self.asset_observations
+            else list(self.incident_symptoms or self.observed_symptoms)
+        )
+        clean_impact = [
+            it
+            for it in impact_items
+            if it and not re.search(r"\b(coach|personality)\b", str(it), re.I)
+        ]
         impact_line = (
-            "; ".join(impact_items) if impact_items else "No operational impact reported yet."
+            "; ".join(clean_impact) if clean_impact else "No operational impact reported yet."
         )
         blocker_line = (
             self.escalation_reason
@@ -193,6 +203,7 @@ class WorkPacket:
         technician_view = {
             "equipment_line": equip_line,
             "supported_finding": finding_line,
+            "reported_observations": list(self.asset_observations),
             "measurements": list(self.measurements),
             "working_hypotheses": list(self.inferred_causes),
             "remaining_uncertainty": uncertain_line,
@@ -229,6 +240,7 @@ class WorkPacket:
             },
             "observed_symptoms": self.observed_symptoms,
             "incident_symptoms": self.incident_symptoms,
+            "asset_observations": self.asset_observations,
             "measurements": self.measurements,
             "fault_codes": self.fault_codes,
             "confirmed_facts": self.confirmed_facts,

@@ -389,6 +389,7 @@ class VoiceIntelligenceEngine:
             "equipment": f"{packet.manufacturer} {packet.model}".strip(),
             "fault_codes": packet.fault_codes[-2:],
             "incident_symptoms": packet.incident_symptoms[-3:],
+            "asset_observations": packet.asset_observations[-6:],
             "measurements": packet.measurements[-4:],
             "confirmed_facts": packet.confirmed_facts[-2:],
             "unresolved_hazards": [h.get("hazard_class") for h in packet.unresolved_hazards],
