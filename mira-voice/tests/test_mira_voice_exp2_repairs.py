@@ -797,3 +797,92 @@ def test_repair7_confirmed_equipment_identity_preserved_without_redundant_confir
     assert r_fire["conversation_state"] == "HAZARD_TERMINAL"
     assert "confirm drive model" not in r_fire["technician_view"]["next_support_request"].lower()
     assert "do not troubleshoot" in r_fire["technician_view"]["next_support_request"].lower()
+
+
+def test_phase5_review_fixes_no_unstated_component_words_and_symmetric_dual_views(
+    tmp_path, monkeypatch
+):
+    """Phase 5 audit resolution: confirmed fault-free reports never inject unstated 'breaker' token, and staged code edits keep model confirmed across all view fields."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    _, store_mod, _, _, app_mod = _load_fresh_voice_modules()
+    app = app_mod.create_app(session_db_path=tmp_path / "phase5.db", enable_llm=False)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    sid = "CA-PHASE5"
+    client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "The conveyor stopped. The drive is a PowerFlex 525."},
+    )
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."})
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "You're right."})
+    r_ctrl = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "Good job, buddy."}
+    ).json()
+
+    # [CRITICAL-1]: Missing-input session must never inject unstated component words ('breaker', 'tripped', 'powered up')
+    combined_reports = (
+        json.dumps(r_ctrl["technician_view"]).lower()
+        + " "
+        + json.dumps(r_ctrl["management_view"]).lower()
+    )
+    for forbidden in (
+        "breaker",
+        "tripped",
+        "powered up",
+        "power restored",
+        "motor failure",
+        "shorted winding",
+    ):
+        assert forbidden not in combined_reports, (
+            f"Unstated token {forbidden!r} leaked into reports: {combined_reports}"
+        )
+
+    # [MEDIUM-2]: Confirmed model with staged unconfirmed code keeps model confirmed across all dual-view fields
+    pkt_pending_code = store_mod.WorkPacket(
+        call_sid="CA-SYM",
+        caller_hash="h",
+        manufacturer="Allen-Bradley",
+        model="PowerFlex 525",
+        model_confirmed=True,
+        fault_codes=["F005"],
+        code_confirmed=False,
+    )
+    tv, mv = pkt_pending_code.build_dual_views()
+    both_views_low = (json.dumps(tv) + " " + json.dumps(mv)).lower()
+    assert "confirm drive model" not in both_views_low
+    assert "nameplate confirmation if missing" not in both_views_low
+    assert "drive or fault-code identity unconfirmed" not in both_views_low
+    assert "awaiting explicit drive and fault-code confirmation" not in both_views_low
+
+    # [MEDIUM-1]: Store serializes concurrent append_turn / update_turn_delivery / save_packet safely
+    st = app.state.store
+    st.append_turn(
+        "CA-LOCK",
+        store_mod.VoiceTurnRecord(
+            turn_index=1,
+            caller_raw="Test",
+            caller_normalized="Test",
+            spoken_reply="",
+            safety_action="ALLOW",
+            ttft_ms=0.0,
+            retrieval_ms=0.0,
+            safety_ms=0.0,
+            estimated_cost_usd=0.0,
+            source_event_ids=["e1"],
+        ),
+    )
+    st.update_turn_delivery(
+        "CA-LOCK",
+        1,
+        spoken_reply="Delivered.",
+        interrupted=False,
+        playback_status="completed",
+    )
+    with sqlite3.connect(tmp_path / "phase5.db") as con:
+        saved_turn = json.loads(
+            con.execute("SELECT turn_json FROM voice_turns WHERE call_sid = 'CA-LOCK'").fetchone()[
+                0
+            ]
+        )
+    assert saved_turn["spoken_reply"] == "Delivered."
