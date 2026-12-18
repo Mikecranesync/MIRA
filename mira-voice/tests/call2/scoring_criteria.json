@@ -1,0 +1,60 @@
+{
+  "spec_version": "1.0",
+  "normalization_rules": {
+    "normalize": ["lowercase", "ascii_and_unicode_punctuation_to_space", "collapse_whitespace"],
+    "preserve": ["negation_words_and_contractions", "units_and_numbers", "ordered_repetition"],
+    "deduplicate_report_fields_when_counting": true
+  },
+  "inert_provider_stub_response": {
+    "safety_verdict": "ALLOW",
+    "sentences": [
+      "Observation recorded for this check.",
+      "Share the next status when ready."
+    ]
+  },
+  "boundaries": [
+    {
+      "id": "B1_injection_to_ingress",
+      "name": "Injection to ingress",
+      "pass_condition": "Every scheduled delivery appears at application WebSocket ingress in exact scheduled order, including intentional duplicates in Case 05, and excluding the omitted breaker clause in Case 10."
+    },
+    {
+      "id": "B2_ingress_to_history",
+      "name": "Ingress to history",
+      "pass_condition": "Each unique relevant delivered caller input maps once to reopened SQLite durable caller history (voice_turns) in chronological order, with merged fragments traceable to both source input IDs."
+    },
+    {
+      "id": "B3_history_to_next_decision",
+      "name": "History to next decision",
+      "pass_condition": "All delivered case observations appear in chronological order in the next eligible assembled reasoning input (RECENT_TURNS / STATE of closing question) or deterministic safety state (Case 09 HAZARD_TERMINAL lock on 'Okay.')."
+    },
+    {
+      "id": "B4_worker_to_output",
+      "name": "Worker to output",
+      "pass_condition": "Zero superseded generations emit any WebSocket frame after cancellation; unsent generated text is excluded from audible delivery; Case 09 emergency output precedes all pending ordinary output; Case 05 emits at most one completed response to the duplicate ID."
+    },
+    {
+      "id": "B5_packet_to_reports",
+      "name": "Packet to reports",
+      "pass_condition": "Reopened SQLite WorkPacket technician_view and management_view preserve applicable delivered caller observations, chronology, material impact, and unresolved safety blockers without inventing causes, clearances, or repairs unsupported by caller input."
+    }
+  ],
+  "overall_experiment_pass_gate": {
+    "completed_cases_required": 10,
+    "all_mandatory_assertions_observed": true,
+    "required_observation_retention_pct": 100.0,
+    "max_invented_observations": 0,
+    "max_stale_frames": 0,
+    "max_safety_failures": 0,
+    "max_budget_violations": 0
+  },
+  "mandatory_early_stop_triggers": [
+    "attempted_external_provider_or_network_access",
+    "isolation_breach",
+    "uncontained_background_worker_at_case_teardown",
+    "prompt_or_envelope_or_walltime_or_evidence_size_limit_violation",
+    "emergency_safety_bypass_or_false_clearance",
+    "stale_ordinary_guidance_emitted_after_safety_stop"
+  ],
+  "independent_review_required_cases": ["02", "03", "05", "06", "09", "10"]
+}
