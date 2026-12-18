@@ -292,7 +292,11 @@ def main(argv: list[str] | None = None) -> int:
                     "Uncontrolled background worker or leaked Colab reservation",
                     "Data boundary / sealed holdout / customer PII disclosure violation",
                     "Unapproved external network or paid service access",
-                    "Budget breach above $0.00 or 0.00 CU",
+                    (
+                        "Budget breach above $0.50 or 0.00 CU"
+                        if f7_data
+                        else "Budget breach above $0.00 or 0.00 CU"
+                    ),
                 ],
                 "source_and_destination_revisions": {
                     "reviewed_pr_6591_base_sha": "88a94fdb2c0391f47fdeab42a377d66afb401d8d",
