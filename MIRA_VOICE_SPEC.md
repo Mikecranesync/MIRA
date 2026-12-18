@@ -1,6 +1,6 @@
 # MIRA Voice | Real Telephone AI Architecture & Competition Specification
 
-**Version:** `3.0-draft.2` · **Date:** 2026-12-17 · **Status:** `SPECIFICATION OPEN · PLANNING MODE ONLY · MAIN BUILD ON HOLD`  
+**Version:** `3.0-draft.3` · **Date:** 2026-12-18 · **Status:** `SPECIFICATION OPEN · PLANNING MODE ONLY · MAIN BUILD ON HOLD`  
 **Canonical PR:** [MIRA PR #6592](https://github.com/Mikecranesync/MIRA/pull/6592) (`docs/mira-voice-specification`) · **Prototype Reference:** [MIRA PR #6591](https://github.com/Mikecranesync/MIRA/pull/6591)  
 **Official Competition:** [Twilio Voice AI Hackathon (Track 1: The Voice AI Agent)](https://twilio.devpost.com/) · [Official Rules](https://twilio.devpost.com/rules)
 
@@ -9,6 +9,8 @@
 ---
 
 ## 1. Executive Summary (Plain English)
+
+**Agent starting point · Dec 18** — Read §15 before taking work. Mike selected ATI Precision Manufacturing, Twilio Track 1 and MACHINE AGE for planning. Start by reconciling existing owners and evidence. §12–13 implementation holds remain in force.
 
 **What MIRA Voice is:** A real telephone number that any industrial maintenance technician can dial from an ordinary phone at 3 AM and have a natural, unscripted conversation with an AI maintenance engineer — no app to install, no screen to look at, no keypad menu to fight, and no setup required before getting help.
 
@@ -431,7 +433,7 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 
 - **2.0-draft.1 – 2.0-draft.4 (Dec 16, 2026):** Iterative C1 specification (`GREET_DISCLOSE`–`HAZARD_PREEMPT`, `asset_epoch`/`code_epoch`, `Technician support first` dual views, and 2 independent review passes in `#7792229964` and `#7792735752`).
 - **3.0-draft.1 (Dec 17, 2026):** Full architectural elevation to **MIRA Voice: Real Telephone AI** covering all 14 required sections.
-- **3.0-draft.2 (Dec 17, 2026 · Current):** Resolved **all 31 findings** (14 `BLOCKER`, 12 `HIGH`, 5 `MEDIUM`) from three parallel independent adversarial reviews (Hostile Design Critic, Codebase Grounding Auditor, Implementation Readiness Auditor):
+- **3.0-draft.2 (Dec 17, 2026):** Resolved **all 31 findings** (14 `BLOCKER`, 12 `HIGH`, 5 `MEDIUM`) from three parallel independent adversarial reviews (Hostile Design Critic, Codebase Grounding Auditor, Implementation Readiness Auditor):
   1. **Streaming vs. `ClaimGate` contradiction (`BLOCKER`):** Replaced with Two-Stage Output Pipeline (`<100 ms` deterministic SQLite lead clause + `<=150 ms` sentence-buffered `SentenceClaimGate`) and honest separated latency budgets (§2, §4.1).
   2. **ConversationRelay playback-ack reality (`BLOCKER`):** Replaced non-existent `playback_complete` ACK with absence-of-interrupt + `est_playback_ms` heuristic (reserving `unknown` + 1 bounded retry for disconnect/error/Media Streams `mark` timeout) and added Phase 0 flush/ack spike (§4.2, §6.3, `AT-10`).
   3. **WS Auth & Dedup contract (`BLOCKER`):** Specified fail-closed `X-Twilio-Signature`, pre-accept `HMAC-SHA256` 60 s WS session token (`MIRA_VOICE_WS_SECRET`), `call_sid` binding, single-socket exclusivity, and `(call_sid, ws_connection_id, ingress_seq)` dedup (§6.1).
@@ -442,3 +444,60 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
   8. **Codebase Grounding Fixes (`BLOCKER`s & `HIGH`s):** Added `Main / PR #6591 Prototype / New` status column; documented broken `kg_sqlite_store` `operation="fault_diagnosis"`, exact `oem_pack_store._format_hit()` keys, `MIRA_MCP_PROFILE=external_readonly`, exclusion of `schematic_intelligence.py`/`tenant_resolver.py`, static salt in `session_store.py`, unmerged PR `#6591` `/ws/voice` gaps, and Anthropic-only primary LLM per `AGENTS.md` PRD §4 (§5, §13).
   9. **Cost, Margin, Compaction & Test-Budget Realism (`BLOCKER`s & `HIGH`s):** Aligned §1 & §9 (`45%–63%` Primary / `66%–77%` Scale; `$0.45/$1.35/$2.70/$5.40` base), added fixed-prefix `<=6,000`-token compaction, 60 s rounding, toll-free sensitivity, ElevenLabs fallback, Tier 1 `$0` WS Sim + Tier 2 budgeted PSTN split, dual-channel WAV RMS cutoff formula, 3-number QA plan, `$50–$75` cash ceiling, standalone hackathon repo provenance, and private judge-number protection (§1, §5, §9, §10, §11).
   10. **Open Owner Decisions & Draft 5 C1 Completeness (`HIGH`):** Added complete `C1-D1`–`C1-D3` & `D1`–`D5` table (§13.1), `changed_identity_fields[]` + noisy-floor fallback, and first-time fault code arrival transition (§6.2–6.3).
+
+- **3.0-draft.3 (Dec 18, 2026 · Current)** — Added §15 to draft.2 at `5206465462202862331215368a3da0d873e43dd8`. Proposed competition plan pending independent review. No change to the runtime contract, acceptance thresholds or authorizations.
+
+## 15. One maintenance incident across three 2027 competitions
+
+### 15.1 What we will demonstrate
+
+A technician calls about a stopped precision machining cell. They initially identify the wrong auxiliary drive, correct themselves mid-answer and give the confirmed fault code. MIRA drops the retired drive's evidence, preserves unresolved hazards, retrieves the applicable manual revision and page, and distinguishes verified facts from the caller's observations. Another authorized technician resumes the same incident and sees what remains unresolved.
+
+Use a real, permission-cleared case if available. Otherwise mark the fixture **simulated** throughout. Verify the drive actually belongs to that process. Never imply the cell restarted, a part met tolerance, a repair was authorized or downtime fell from a lookup test. Keep the §10 emergency example as a separate terminal branch. Never resume routine advice after a terminal hazard.
+
+**Planning authority.** [DELIVERY.md](DELIVERY.md), [the designated orchestrator](docs/ORCHESTRATOR.md) and [existing claims](https://github.com/Mikecranesync/MIRA/issues/5232) govern dispatch. These are proposed deliverables for the current owners. No new assignment queue. §13 still controls build approval, costs and egress. No new service, vendor, training run, public release, submission, travel or deployment is authorized here.
+
+### 15.2 First handoff and reuse checks
+
+**Next assignment for the spec editor** — Reconcile §5 against the current #6591 head and isolated qualification branch with the implementation owner. Return one table on this spec branch for review. For each component record owner and claim link, source commit and path, test ID and receipt, missing behavior, disposition (reuse, integrate, repair or blocked), and next reviewer. Mark unclaimed work pending dispatch. Stop before code.
+
+| Existing responsibility | Recover first | Output and handoff |
+|---|---|---|
+| Voice owner [#6591](https://github.com/Mikecranesync/MIRA/pull/6591) | Compare prototype `88a94fdb2c0391f47fdeab42a377d66afb401d8d` with [local qualification](https://github.com/Mikecranesync/MIRA/pull/6591#issuecomment-7831116701) on `e1950aea50022bd2893c766a3af72614820eba39` and [F1–F8](https://github.com/Mikecranesync/MIRA/blob/888466ab17b98fc3a0f592bb1f58be3265800f3f/docs/plans/2026-12-17-colab-ux-ml-rsi-and-field-service-manager.md). | Identify what actually runs in app.py. First proposed integration after approval covers capability-protected report access in the shared UI and F4 warning preservation across the 240-character speech limit. Recheck F8 on the resulting build. |
+| Telephony setup owner [#6593](https://github.com/Mikecranesync/MIRA/pull/6593) | Reconcile the recorded upgrade, number and demo route against §12 Phase 1. | Give #6591 the sanitized routing state and remaining F7 checks. Avoid repeating setup or purchases. A console setting cannot establish audible behavior. |
+| Safety and retrieval owners | Check [#6583](https://github.com/Mikecranesync/MIRA/pull/6583), [#6587](https://github.com/Mikecranesync/MIRA/pull/6587), [#6588](https://github.com/Mikecranesync/MIRA/pull/6588), [#6590](https://github.com/Mikecranesync/MIRA/pull/6590) and §5 stores on the chosen revision. | Supply one versioned fixture manifest with permitted sources, applicability, rejected matches and mandatory clauses. Route defects to those owners. Reconcile conflicting corpus counts by snapshot before quoting them. |
+| Evaluation owner and independent auditor | Recover [#6573](https://github.com/Mikecranesync/MIRA/pull/6573), [#6576](https://github.com/Mikecranesync/MIRA/pull/6576), [#6584](https://github.com/Mikecranesync/MIRA/pull/6584), Call 2 scorer and §11 harness. | Extend existing cases only for uncovered failures. Independent reviewer freezes unseen cases and replays the candidate. Keep development examples separate from qualification. |
+| Competition materials owner via orchestrator | Consume the same reviewed receipts, §8 WorkPacket and rights inventory. | Prepare three drafts per §15.4. Route approval and submission to Mike. Link existing evidence instead of rerunning tests for each entry. |
+
+On overlap, send the failing case and expected result to the current owner. Only create a module after documenting the missing behavior and obtaining a handoff. Treat §5 “Create New” as a historical assessment. Generate the §10 public package from a pinned, reviewed source snapshot with cleared fixtures. Keep fixes upstream and reproduce the export from a clean install. Never copy private packs, raw calls, tokens or tenant records.
+
+### 15.3 Apply Google's guide using the existing stack
+
+Read [Google for Startups, Startup guide to AI agents](https://services.google.com/fh/files/misc/gfs_aiagentguide.pdf), pp. 23–31, 35–36 and 42–48. Use §6 session state and §8 authorized recovery for memory. Connect equipment, fault and document through §5's graph and OEM stores. If applicability is uncertain, ask for the missing identifier and provide appropriately qualified help. Use the existing read-only MCP profile where needed. No ADK migration, additional agent network or Google Cloud dependency is required.
+
+| Google evaluation layer | Existing checks to reuse | What counts as evidence |
+|---|---|---|
+| Components | AT-04, AT-05/05b, AT-06/07, F4 | Frozen inputs, expected model/code, allowed source and warning, actual match and negative controls. |
+| Observable sequence of actions | AT-03/04/08/09/10 | Ordered timestamps for interruption, cancellation, identity epochs, lookup, authorization and playback. Check that stale audio and stale evidence cannot reach the new answer. |
+| User outcome | AT-01/06/07/11, F2–F6 | Reviewer compares audible answer and both report views to the held-out key. Verify correct escalation, no unsupported specification, and rejection of unauthorized recovery. |
+| Live behavior | AT-02/03/12, F7–F8 | Verify deployed revision first. Record caller-audible latency and cutoff, drops, failed attempts and cost per verified handoff. Respect §8 recording consent. Preserve all §11 thresholds and F6 sample requirements. |
+
+Attach to the existing run receipt the build and fixture hashes, case ID, channel, baseline, expected and observed results, elapsed time, evidence reference, reviewer and pass/fail/untested counts. Keep simulated, telephone and field results separate. The Dec 18 local controls pass leaves system qualification **HOLD**. Missing audible evidence, independent pause trials, runtime routing and live compute evidence remain open where required by F1–F8. A replay on a different build needs its own receipt.
+
+For the ATI comparison, alternate matched unfamiliar cases between manual search and MIRA. Start at the fault report and stop when a reviewer can verify the applicable source and next disposition. Publish attempts, correct unaided completions, failures, wrong citations and median time among correct completions for each group. Report any missing warning or privacy breach separately and block the affected demonstration. Never convert time to locate evidence into money saved or production recovered.
+
+### 15.4 Entry decisions and calendar
+
+Rules checked Dec 18, 2026. Dates below are in 2027. Internal targets leave time for review. Confirm cutoff times on the portals where unspecified.
+
+1. **[ATI Precision Manufacturing](https://atihorizons.org/precision-manufacturing-innovation-challenge/) · application due Jan 15.** By Jan 5 identify a defensible machining-cell problem and the manufacturing partner or reviewer who can verify it. By Jan 12 draft the [application](https://q59kn.share.hsforms.com/2Qnfel-w0QGS2T-GqY-OOzQ) under digital manufacturing and process automation. Cover production impact, novelty, team, deployment, scaling and commercial readiness. Use available evidence and label remaining pilot work. Do not wait for the Jan 18 phone freeze. If there is no credible precision-process link, hold ATI. Verify later form terms, eligibility, disclosure rights and attendance before submission. If selected, prepare five minutes plus two minutes of questions for Feb 18 virtual pitches and March 23–25 Boston finals. Confirm exact slot and KPI follow-up through spring 2029.
+2. **[Twilio Track 1](https://twilio.devpost.com/rules) · due Jan 25 at 8 pm ET.** Protect §12's Jan 18 freeze. Document material changes since Dec 1, 2026. Verify entrant ownership, sponsor support exclusions and permission for all media and data. Supply a working Twilio number, English description, public licensed runnable repository, setup instructions and public YouTube demonstration under three minutes. Test a fresh checkout and free judge access through Feb 16. Keep the submitted version fixed. Demonstrate natural interruptions, accurate correction, audible safety handling and the verified handoff. Explain Twilio's role in the video. The five equally weighted criteria break ties in listed order, starting with technical implementation.
+3. **[MACHINE AGE](https://machineage.devpost.com/) · Jan 1–Mar 31.** Capture the pre-window revision by Dec 31. Under [the rules](https://machineage.devpost.com/rules), each participant joins one team of at most five people. Document substantial in-window AI development. Proposed extension after the Twilio freeze is a reviewed cross-shift evidence comparison. From an authorized WorkPacket, identify changed observations, flag conflicting evidence, and show which earlier findings remain supported with citations. Reuse recovery and reports. First verify the gap against §8 and F1–F8. If already delivered, return to the orchestrator for a genuine remaining capability. Compare against the frozen baseline on unseen cases by Mar 15. By Mar 24 prepare an accessible codebase, working demo, 2–5 minute video, setup and technical notes, AI contribution and team roles. Show accuracy, product usability and scaling limits. No change to the Twilio judging instance.
+
+**Cross-entry check.** Record the baseline commit, dated changes, authors, rights, previously demonstrated features and evidence IDs for each entry. Twilio's uniqueness requirement covers multiple submissions to its hackathon. Neither reviewed Devpost rule set expressly bans a shared foundation across these events. This does not establish ATI permission. Check current forms and resolve ambiguous restrictions before release. Never relabel prior work as new.
+
+### 15.5 Competitive comparison and review request
+
+No named entrant in our category was verified on Dec 18. [Aquant](https://www.aquant.ai/solutions/field-technicians) advertises voice support and equipment history. [MaintainX](https://www.getmaintainx.com/use-cases/ai-powered-maintenance-operations) draws on manuals and prior work orders. [Augury](https://www.augury.com/lp/the-solution/) combines machine sensing and diagnostics. These are market references. Avoid unsupported claims of uniqueness or superiority.
+
+Ask the reviewer to interrupt the answer, correct the asset, attempt an unauthorized callback and then resume with authorization. Can they verify, from the permitted evidence, why the citation changed, which warning survived and what the next shift may rely on? Report the first failed step, requirement ID, build, owner and next action. Keep §13 decisions open until Mike resolves them.
