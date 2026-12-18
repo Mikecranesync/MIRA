@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Repo-local guarded Google Colab runner with Metering & Teardown Reconciliation (Spec v1.1 F1).
 
-Defaults strictly to `--dry-run` (0.00 CU, $0.00). Live execution is blocked unless
-`--allow-colab-spend` is explicitly supplied, `~/.mira/STOP_INGEST` is absent, a single-use
-`--run-id` is unconsumed, both primary and fallback GPUs pass allowlist and budget checks,
-and before/after usage plus active-session teardown reconcile cleanly. Unknown metering or
-unconfirmed teardown marks the ledger as blocked to prevent another run.
+Defaults to `--dry-run` (`default=True`, 0.00 CU, $0.00). Passing `--no-dry-run` remains
+hard-locked in local-only mode BEFORE any external `colab` CLI call. All runs persist a
+one-use `run_id` record to `safe_run_ledger.jsonl`, and `reconcile_usage_and_teardown`
+writes `blocked_due_to_unknown_teardown=True` on missing metering, unconfirmed teardown,
+or leaked `active_assignments` so subsequent runs fail closed automatically.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,6 +32,28 @@ MAX_WALL_SECONDS_CEILING = 7200
 
 class SafeRunError(RuntimeError):
     """Raised when a Colab runner guardrail or reconciliation check fails."""
+
+
+def record_safe_run_ledger_entry(
+    ledger_path: Path,
+    *,
+    run_id: str,
+    status: str,
+    blocked_due_to_unknown_teardown: bool = False,
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Persist an auditable one-use run_id and teardown-block state to `safe_run_ledger.jsonl`."""
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    entry: dict[str, Any] = {
+        "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+        "run_id": run_id,
+        "status": status,
+        "blocked_due_to_unknown_teardown": blocked_due_to_unknown_teardown,
+        "details": details or {},
+    }
+    with ledger_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, sort_keys=True) + "\n")
+    return entry
 
 
 def estimate_worst_case_cu(gpu: str, wall_seconds: int, fallback_gpu: str = "") -> float:
@@ -67,31 +88,56 @@ def reconcile_usage_and_teardown(
     *,
     teardown_confirmed: bool,
     max_cu_budget: float,
+    ledger_path: Path | None = None,
+    run_id: str = "reconcile-check",
 ) -> dict[str, Any]:
-    """Reconcile before/after metering and active reservations; block future runs on uncertainty."""
+    """Reconcile before/after metering and active reservations; persist block on uncertainty."""
+
+    def _block_and_raise(msg: str) -> None:
+        if ledger_path is not None:
+            record_safe_run_ledger_entry(
+                ledger_path,
+                run_id=run_id,
+                status="BLOCKED_UNKNOWN_METERING_OR_TEARDOWN",
+                blocked_due_to_unknown_teardown=True,
+                details={"reason": msg},
+            )
+        raise SafeRunError(msg)
+
     if before is None or after is None:
-        raise SafeRunError("Missing before/after Colab usage snapshot; blocking further runs.")
+        _block_and_raise("Missing before/after Colab usage snapshot; blocking further runs.")
+    assert before is not None and after is not None
     if not teardown_confirmed:
-        raise SafeRunError("Colab VM teardown unconfirmed; blocking further runs.")
+        _block_and_raise("Colab VM teardown unconfirmed; blocking further runs.")
     if after["active_assignments"] > before["active_assignments"]:
-        raise SafeRunError(
+        _block_and_raise(
             f"Leaked Colab reservation detected: active_assignments {before['active_assignments']} -> "
             f"{after['active_assignments']}"
         )
     cu_delta = round(float(before["balance_cu"]) - float(after["balance_cu"]), 4)
     if cu_delta < -1e-6:
-        raise SafeRunError(f"Invalid negative CU delta ({cu_delta}); metering untrusted.")
+        _block_and_raise(f"Invalid negative CU delta ({cu_delta}); metering untrusted.")
     if cu_delta > max_cu_budget + 1e-6:
-        raise SafeRunError(
+        _block_and_raise(
             f"Measured CU burn {cu_delta:.4f} exceeded max_cu_budget={max_cu_budget:.4f}"
         )
-    return {
+
+    summary = {
         "before": before,
         "after": after,
         "measured_cu_delta": cu_delta,
         "teardown_confirmed": True,
         "reservation_reconciled": True,
     }
+    if ledger_path is not None:
+        record_safe_run_ledger_entry(
+            ledger_path,
+            run_id=run_id,
+            status="RECONCILED_OK",
+            blocked_due_to_unknown_teardown=False,
+            details=summary,
+        )
+    return summary
 
 
 def validate_safe_run_args(
@@ -107,8 +153,9 @@ def validate_safe_run_args(
     allow_colab_spend: bool,
     stop_flag_path: Path,
     ledger_path: Path,
+    persist_consumption: bool = True,
 ) -> dict[str, Any]:
-    """Validate all F1 execution parameters before allocating or simulating compute."""
+    """Validate all F1 execution parameters and persist one-use `run_id` consumption."""
     if not run_id.strip():
         raise SafeRunError("Non-empty one-use --run-id is mandatory.")
     if ledger_path.exists():
@@ -116,12 +163,12 @@ def validate_safe_run_args(
             if not line.strip():
                 continue
             entry = json.loads(line)
-            if entry.get("run_id") == run_id:
-                raise SafeRunError(f"One-use run_id {run_id!r} was already consumed.")
             if entry.get("blocked_due_to_unknown_teardown", False):
                 raise SafeRunError(
                     f"Ledger blocked by unresolved teardown/metering on run {entry.get('run_id')!r}."
                 )
+            if entry.get("run_id") == run_id:
+                raise SafeRunError(f"One-use run_id {run_id!r} was already consumed.")
 
     primary = gpu.strip().upper()
     fallback = fallback_gpu.strip().upper() if fallback_gpu.strip() else ""
@@ -150,7 +197,7 @@ def validate_safe_run_args(
     if not dry_run and not allow_colab_spend:
         raise SafeRunError("Live Colab run refused without --allow-colab-spend.")
 
-    return {
+    summary = {
         "run_id": run_id,
         "gpu": primary,
         "fallback_gpu": fallback,
@@ -161,6 +208,15 @@ def validate_safe_run_args(
         "mode": "DRY_RUN_0_CU" if dry_run else "LIVE_COLAB",
         "validated_at_utc": datetime.now(timezone.utc).isoformat(),
     }
+    if persist_consumption:
+        record_safe_run_ledger_entry(
+            ledger_path,
+            run_id=run_id,
+            status="CONSUMED_DRY_RUN" if dry_run else "DISPATCH_REQUESTED",
+            blocked_due_to_unknown_teardown=False,
+            details=summary,
+        )
+    return summary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -173,7 +229,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--max-cu-budget", type=float, default=1.0)
     ap.add_argument("--min-cu-balance", type=float, default=500.0)
-    ap.add_argument("--dry-run", action="store_true", default=False)
+    ap.add_argument(
+        "--dry-run",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Default True (0.00 CU, $0.00); --no-dry-run remains locked until authorized.",
+    )
     ap.add_argument("--allow-colab-spend", action="store_true", default=False)
     ap.add_argument(
         "--stop-flag",
@@ -198,8 +259,8 @@ def main(argv: list[str] | None = None) -> int:
         max_wall_seconds=args.max_wall_seconds,
         idle_timeout_seconds=args.timeout,
         max_cu_budget=args.max_cu_budget,
-        dry_run=args.dry_run,
-        allow_colab_spend=args.allow_colab_spend,
+        dry_run=bool(args.dry_run),
+        allow_colab_spend=bool(args.allow_colab_spend),
         stop_flag_path=Path(args.stop_flag),
         ledger_path=Path(args.ledger_path),
     )
@@ -208,16 +269,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")
         return 0
 
-    # Live Colab invocation is intentionally not authorized in local-only mode.
-    proc = subprocess.run(
-        ["colab", "usage"], text=True, capture_output=True, timeout=30, check=True
-    )
-    before = parse_colab_usage_output(proc.stdout + "\n" + proc.stderr)
-    if before["balance_cu"] < args.min_cu_balance:
-        raise SafeRunError(
-            f"Colab balance {before['balance_cu']} below floor {args.min_cu_balance}"
-        )
-    raise SafeRunError("Live Colab VM provisioning remains locked until explicitly unlocked.")
+    # Fail closed BEFORE any external `colab` subprocess while 0-CU authorization hold is active.
+    raise SafeRunError("Live Colab VM provisioning remains locked at 0.00 CU until authorized.")
 
 
 if __name__ == "__main__":

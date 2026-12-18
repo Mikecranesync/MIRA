@@ -2,15 +2,15 @@
 
 Enforces three strictly separated scopes (`TRAINING`, `DEVELOPMENT`, `INDEPENDENT_EVAL`)
 and SLSA-style immutable provenance:
-1. Content SHA-256, recursive `.tar`/`.tar.gz`/`.zip` archive inspection (catches renamed
-   sealed copies hidden inside archives), normalized text hashes, word-shingle Jaccard
-   near-duplicate detection (catches paraphrases), and grouped split isolation
-   (`speaker_id`, `script_family_id`, `parent_recording_id`, `manual_family_id`).
+1. Content SHA-256, recursive magic-byte `.tar`/`.tar.gz`/`.zip` archive inspection up to
+   depth 3 (catching even renamed extensionless nested archives), normalized text hashes,
+   word-shingle Jaccard near-duplicate detection (catches paraphrases), and grouped split
+   isolation (`speaker_id`, `script_family_id`, `parent_recording_id`, `manual_family_id`).
 2. Never opens real `holdout_100_sealed`; rejects any path mentioning sealed tokens and
    verifies boundary controls using synthetic stand-ins without exposing sealed text.
 3. Pins every model, tokenizer, voice, and noise asset to a 40-hex immutable commit
-   revision, actual file SHA-256 on disk, and verified permissive license text (never
-   trusting a self-declared metadata label alone).
+   revision, actual file SHA-256 on disk, and verified Apache-2.0 or MIT license text
+   (matching `AGENTS.md` Hard Constraint #1 / PRD §4 — never trusting metadata labels alone).
 """
 
 from __future__ import annotations
@@ -35,10 +35,11 @@ KNOWN_DEVELOPMENT_BASENAMES: frozenset[str] = frozenset(
 )
 FORBIDDEN_SEALED_PATH_TOKENS: tuple[str, ...] = ("holdout_100", "holdout_100_sealed")
 HEX_40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+# AGENTS.md Hard Constraint #1 / PRD §4: Apache 2.0 or MIT ONLY
 PERMISSIVE_LICENSE_SIGNATURES: dict[str, tuple[str, ...]] = {
     "Apache-2.0": ("apache license", "version 2.0"),
     "MIT": ("permission is hereby granted, free of charge", "without restriction"),
-    "BSD-3-Clause": ("redistribution and use in source and binary forms", "neither the name"),
 }
 RESTRICTIVE_LICENSE_PHRASES: tuple[str, ...] = (
     "non-commercial use only",
@@ -76,11 +77,11 @@ class ArtifactProvenanceEntry:
     """SLSA-style immutable dependency declaration for a model, dataset, voice, or noise asset."""
 
     artifact_id: str
-    kind: str  # "training_dataset" | "model_weights" | "tokenizer" | "voice_asset" | "noise_recording"
+    kind: str
     scope: str
     file_path: Path
     upstream_repo: str
-    immutable_revision: str  # 40-char git commit SHA
+    immutable_revision: str
     expected_sha256: str
     declared_license_spdx: str
     license_file_path: Path
@@ -116,29 +117,49 @@ def jaccard_similarity(a: frozenset[str], b: frozenset[str]) -> float:
     return (len(a & b) / float(union)) if union > 0 else 0.0
 
 
-def collect_file_and_archive_digests(path: Path) -> set[str]:
-    """Return raw SHA-256 of `path` plus every member if `path` is a tar/zip archive."""
-    raw = path.read_bytes()
+def _collect_bytes_and_nested_archives(raw: bytes, *, depth: int, max_depth: int = 3) -> set[str]:
     digests = {sha256_bytes(raw)}
-    lower_name = path.name.lower()
+    if depth >= max_depth or not raw:
+        return digests
 
-    if lower_name.endswith((".tar", ".tar.gz", ".tgz")):
-        with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
-            for member in tf.getmembers():
-                if member.isfile():
-                    extracted = tf.extractfile(member)
-                    if extracted is not None:
-                        digests.add(sha256_bytes(extracted.read()))
-    elif lower_name.endswith(".zip"):
-        with zipfile.ZipFile(io.BytesIO(raw), mode="r") as zf:
-            for info in zf.infolist():
-                if not info.is_dir():
-                    digests.add(sha256_bytes(zf.read(info.filename)))
+    # Magic-byte detection (works even if archive was renamed without .zip/.tar.gz suffix!)
+    is_zip = raw[:4] == b"PK\x03\x04"
+    is_gzip_or_tar = raw[:2] == b"\x1f\x8b" or (len(raw) > 262 and raw[257:262] == b"ustar")
+
+    if is_zip:
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw), mode="r") as zf:
+                for info in zf.infolist():
+                    if not info.is_dir():
+                        child = zf.read(info.filename)
+                        digests |= _collect_bytes_and_nested_archives(
+                            child, depth=depth + 1, max_depth=max_depth
+                        )
+        except zipfile.BadZipFile:
+            pass
+    elif is_gzip_or_tar:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
+                for member in tf.getmembers():
+                    if member.isfile():
+                        extracted = tf.extractfile(member)
+                        if extracted is not None:
+                            child = extracted.read()
+                            digests |= _collect_bytes_and_nested_archives(
+                                child, depth=depth + 1, max_depth=max_depth
+                            )
+        except tarfile.TarError:
+            pass
     return digests
 
 
+def collect_file_and_archive_digests(path: Path) -> set[str]:
+    """Return raw SHA-256 of `path` plus recursive archive members detected by magic bytes."""
+    return _collect_bytes_and_nested_archives(path.read_bytes(), depth=0, max_depth=3)
+
+
 def verify_artifact_provenance(entry: ArtifactProvenanceEntry) -> dict[str, Any]:
-    """Verify SLSA digest, 40-hex revision pin, and actual upstream license text."""
+    """Verify SLSA digest, 40-hex revision pin, and actual upstream Apache-2.0/MIT license text."""
     if entry.scope not in VALID_SCOPES:
         raise ProvenanceOrContaminationError(f"Invalid scope {entry.scope!r}")
     for tok in FORBIDDEN_SEALED_PATH_TOKENS:
@@ -162,7 +183,8 @@ def verify_artifact_provenance(entry: ArtifactProvenanceEntry) -> dict[str, Any]
 
     if entry.declared_license_spdx not in PERMISSIVE_LICENSE_SIGNATURES:
         raise ProvenanceOrContaminationError(
-            f"Artifact {entry.artifact_id!r} declared disallowed license {entry.declared_license_spdx!r}"
+            f"Artifact {entry.artifact_id!r} declared disallowed license {entry.declared_license_spdx!r} "
+            "(repository policy allows Apache-2.0 or MIT only)."
         )
     if not entry.license_file_path.is_file():
         raise ProvenanceOrContaminationError(
@@ -208,11 +230,7 @@ def verify_training_admission(
     protected_eval_hashes_and_shingles: list[dict[str, Any]],
     near_dup_jaccard_threshold: float = 0.55,
 ) -> dict[str, Any]:
-    """Curator gate rejecting undeclared files, renamed/archived copies, paraphrases & sibling groups.
-
-    Note: `protected_eval_hashes_and_shingles` passes ONLY pre-computed hashes, shingle digests,
-    and group IDs so sealed example prose is never exposed in reports or logs.
-    """
+    """Curator gate rejecting undeclared files, renamed/archived copies, paraphrases & sibling groups."""
     verified_manifest = [verify_artifact_provenance(e) for e in manifest_entries]
     declared_training_paths = {
         e.file_path.resolve() for e in manifest_entries if e.scope == "TRAINING"

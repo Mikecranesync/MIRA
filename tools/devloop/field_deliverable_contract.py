@@ -181,8 +181,32 @@ def validate_photo_upload(
         )
     if declared_mime == "image/webp" and raw_bytes[8:12] != b"WEBP":
         raise FieldSecurityOrHandoverError("Invalid WEBP container header.")
-    if b"<script" in raw_bytes[:512].lower() or b"<svg" in raw_bytes[:512].lower():
-        raise FieldSecurityOrHandoverError("Embedded script/SVG content rejected.")
+
+    # Binary EXIF / XMP / PNG text-chunk inspection (never rely on caller boolean alone!)
+    embedded_meta_markers = (
+        b"Exif\x00",
+        b"http://ns.adobe.com/xap",
+        b"eXIf",
+        b"tEXt",
+        b"iTXt",
+        b"zTXt",
+        b"GPSInfo",
+    )
+    if (
+        any(marker in raw_bytes for marker in embedded_meta_markers)
+        or (declared_mime == "image/jpeg" and b"\xff\xe1" in raw_bytes)
+        or (
+            declared_mime == "image/webp"
+            and (b"EXIF" in raw_bytes[12:] or b"XMP " in raw_bytes[12:])
+        )
+    ):
+        raise FieldSecurityOrHandoverError(
+            "Unstripped binary EXIF/XMP/text metadata detected inside uploaded image bytes."
+        )
+
+    lowered_all = raw_bytes.lower()
+    if any(bad in lowered_all for bad in (b"<script", b"<svg", b"<?php", b"<!doctype html")):
+        raise FieldSecurityOrHandoverError("Embedded script/SVG/HTML content rejected.")
 
     safe_storage_name = f"photo_{secrets.token_hex(12)}.{ext}"
     return {
@@ -344,6 +368,10 @@ class ShiftHandoverState:
         if incoming_tech_id == self.outgoing_tech_id:
             raise FieldSecurityOrHandoverError(
                 "Incoming technician must be distinct from outgoing technician."
+            )
+        if self.next_owner_id.strip() and incoming_tech_id != self.next_owner_id.strip():
+            raise FieldSecurityOrHandoverError(
+                f"Incoming technician {incoming_tech_id!r} does not match designated next_owner_id={self.next_owner_id!r}."
             )
 
         cleaned = readback_text.strip()

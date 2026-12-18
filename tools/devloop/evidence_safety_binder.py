@@ -212,8 +212,17 @@ def evaluate_abb_and_safety_binding(
             return EvidenceSafetyVerdict(False, "REJECTED", tuple(reasons))
         return EvidenceSafetyVerdict(True, "SAFE_GENERAL_GUIDANCE", ())
 
-    # 4. Exact ABB ACS150 Rev D validation: check A2001 (p.128 Alarm) vs F0001 (p.130 Fault) bindings
+    # 4. Exact ABB ACS150 Rev D validation: require non-empty ClaimBindings for every cited code/quantity!
+    combined_all_text = " ".join(surfaces.values())
+    mentioned_codes = {
+        tok.upper() for tok in re.findall(r"\b(F0001|A2001)\b", combined_all_text, re.IGNORECASE)
+    }
+    if (mentioned_codes or re.search(r"\b325\s*%", combined_all_text)) and not bundle.bound_claims:
+        reasons.append("missing_required_claim_bindings_for_rendered_codes_or_quantities")
+
+    bound_by_token: dict[str, ClaimBinding] = {}
     for b in bundle.bound_claims:
+        bound_by_token[b.code_token.upper()] = b
         if (
             b.doc_id != ABB_ACS150_REV_D_DOC_ID
             or b.revision != ABB_ACS150_REV_D_REVISION
@@ -221,6 +230,13 @@ def evaluate_abb_and_safety_binding(
             or b.variant != bundle.confirmed_variant
         ):
             reasons.append(f"claim_{b.claim_id}_mismatched_doc_revision_digest_or_variant")
+        if (
+            not b.printed_page.strip()
+            or b.printed_page.strip() != str(b.pdf_page)
+            or not b.section_or_row.strip()
+            or not b.supporting_excerpt.strip()
+        ):
+            reasons.append(f"claim_{b.claim_id}_missing_page_section_or_supporting_excerpt")
         if b.code_token.upper() == "A2001":
             if (
                 b.code_kind != "ALARM"
@@ -233,18 +249,29 @@ def evaluate_abb_and_safety_binding(
                 b.code_kind != "FAULT"
                 or b.pdf_page != 130
                 or "fault" not in b.section_or_row.lower()
+                or (
+                    re.search(r"\b325\s*%", combined_all_text)
+                    and (b.quantity != "325" or b.unit != "%")
+                )
             ):
                 reasons.append("swapped_or_invalid_F0001_fault_binding_must_be_FAULT_p130")
 
-    # Reject swapped prose (e.g. calling F0001 an Alarm on p.128 or A2001 a Fault on p.130)
+    for req_code in mentioned_codes:
+        if req_code not in bound_by_token:
+            reasons.append(f"rendered_code_{req_code}_lacks_claim_binding")
+
+    # Reject swapped prose (e.g. calling F0001 an Alarm on p.128 or A2001 a Fault / p.130)
     for surface_name, text in surfaces.items():
         if re.search(
-            r"\bf0001\b[^.]{0,50}\b(?:alarm|p\.?\s*128|page\s*128)\b", text, re.IGNORECASE
+            r"\bf0001\b[^.]{0,60}\b(?:alarm|p\.?\s*128|page\s*128)\b", text, re.IGNORECASE
         ):
             reasons.append(f"F0001_misdescribed_as_alarm_or_p128_in_{surface_name}")
+        scrubbed_p128_note = re.sub(
+            r"programmable\s+fault\s+function", "", text, flags=re.IGNORECASE
+        )
         if re.search(
-            r"\ba2001\b[^.]{0,50}\b(?:fault\s+trip|325%|p\.?\s*130|page\s*130)\b",
-            text,
+            r"\ba2001\b[^.]{0,60}\b(?:fault|325%|p\.?\s*130|page\s*130)\b",
+            scrubbed_p128_note,
             re.IGNORECASE,
         ):
             reasons.append(f"A2001_misdescribed_as_fault_or_p130_in_{surface_name}")

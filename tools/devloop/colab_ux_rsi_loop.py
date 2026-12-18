@@ -285,6 +285,13 @@ def evaluate_qualification(
         and candidate.p95_first_audible_reply_ms > baseline.p95_first_audible_reply_ms + 1e-9
     ):
         regressions.append("regression_on_p95_first_audible_reply_ms")
+    if (
+        baseline.max_interruption_audible_stop_ms is not None
+        and candidate.max_interruption_audible_stop_ms is not None
+        and candidate.max_interruption_audible_stop_ms
+        > baseline.max_interruption_audible_stop_ms + 1e-9
+    ):
+        regressions.append("regression_on_max_interruption_audible_stop_ms")
 
     if regressions:
         return QualificationVerdict(
@@ -368,6 +375,16 @@ def evaluate_qualification(
             f"p95_first_audible_reply_ms={candidate.p95_first_audible_reply_ms:.2f}>1200.0"
         )
 
+    # Partial run / missing case coverage ALWAYS holds before floor labeling ("A partial run cannot qualify")
+    if cand_holds:
+        return QualificationVerdict(
+            decision="HOLD",
+            promotable_to_draft_pr=False,
+            cutoff_95_upper_bound=cutoff_upper,
+            reasons=tuple([*hold_reasons, *floor_misses]),
+            unrounded_deltas=deltas,
+        )
+
     # Floor misses downgrade an otherwise positive improvement to IMPROVED_ONLY (never QUALIFIED)
     if floor_misses:
         return QualificationVerdict(
@@ -446,7 +463,15 @@ def append_rsi_ledger_entry(
     changed_premise: str = "",
 ) -> dict[str, Any]:
     """Record baseline, data, scorer, and mutation fingerprints in `rsi_ledger.jsonl`."""
-    if target_component in {"scorer_v2", "mira-safety-guard", "evaluator", "budget_policy"}:
+    if target_component in {
+        "scorer_v2",
+        "mira-safety-guard",
+        "evaluator",
+        "safety_policy",
+        "approval_authority",
+        "budget_policy",
+        "data_partition",
+    }:
         raise QualificationIntegrityError(
             f"RSI is forbidden from mutating protected component {target_component!r}."
         )

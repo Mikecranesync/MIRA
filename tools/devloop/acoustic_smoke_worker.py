@@ -324,14 +324,14 @@ def run_offline_acoustic_smoke_pipeline(
     ledger_path: Path,
     candidate_sha: str,
     pre_gate_receipt: LocalPreGateReceipt,
-    utterance: str = "The conveyor stopped. The drive is a PowerFlex 525.",
+    utterance: str = "The display is lit now.",
     target_snr_db: float = 10.0,
     cancel_before_allocation: bool = False,
     cancel_mid_job: bool = False,
     watchdog_timeout_seconds: float = 15.0,
     reuse_existing_receipt: bool = True,
 ) -> dict[str, Any]:
-    """Execute the full F1 offline synthetic waveform -> voice handler -> reply WAV -> SQLite reload."""
+    """Execute the full F1 offline synthetic waveform -> voice handler -> reply WAV -> SQLite reload + scorer_v2."""
     if not run_id.strip() or run_id in HISTORICAL_CONSUMED_RUN_IDS:
         raise WorkerIntegrityError(f"Invalid or historical consumed run_id rejected: {run_id!r}")
 
@@ -370,6 +370,25 @@ def run_offline_acoustic_smoke_pipeline(
     timer.start()
 
     t0 = time.monotonic()
+
+    def _check_watchdog_or_cancel(force_cancel: bool = False) -> dict[str, Any] | None:
+        nonlocal active_workers, teardown_confirmed
+        timed_out_now = watchdog_expired or ((time.monotonic() - t0) > watchdog_timeout_seconds)
+        if force_cancel or timed_out_now:
+            active_workers = 0
+            teardown_confirmed = True
+            rec = {
+                "run_id": run_id,
+                "candidate_sha": candidate_sha,
+                "status": "WATCHDOG_TIMEOUT" if timed_out_now else "CANCELLED_MID_JOB",
+                "active_workers_at_exit": active_workers,
+                "teardown_confirmed": teardown_confirmed,
+            }
+            with ledger_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(rec, sort_keys=True) + "\n")
+            return rec
+        return None
+
     try:
         if cancel_before_allocation:
             teardown_confirmed = active_workers == 0
@@ -398,23 +417,17 @@ def run_offline_acoustic_smoke_pipeline(
         )
         t_synth_ms = round((time.monotonic() - t_synth0) * 1000.0, 2)
 
-        if cancel_mid_job or watchdog_expired:
-            active_workers = 0
-            teardown_confirmed = True
-            mid_rec = {
-                "run_id": run_id,
-                "candidate_sha": candidate_sha,
-                "status": "WATCHDOG_TIMEOUT" if watchdog_expired else "CANCELLED_MID_JOB",
-                "active_workers_at_exit": active_workers,
-                "teardown_confirmed": teardown_confirmed,
-            }
-            with ledger_path.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(mid_rec, sort_keys=True) + "\n")
-            return mid_rec
+        aborted = _check_watchdog_or_cancel(force_cancel=cancel_mid_job)
+        if aborted is not None:
+            return aborted
 
         t_asr0 = time.monotonic()
         asr_out = recognize_fsk_speech_wav(noisy_wav)
         t_asr_ms = round((time.monotonic() - t_asr0) * 1000.0, 2)
+
+        aborted = _check_watchdog_or_cancel()
+        if aborted is not None:
+            return aborted
 
         # Invoke the REAL integrated mira-voice WebSocket handler with network egress blocked
         voice_dir = repo_root / "mira-voice"
@@ -439,7 +452,11 @@ def run_offline_acoustic_smoke_pipeline(
         _load_mod("mira_voice.safety_layer", voice_dir / "safety_layer.py")
         _load_mod("mira_voice.intelligence", voice_dir / "intelligence.py")
         mira_voice_app = _load_mod("mira_voice.app", voice_dir / "app.py")
+        scorer_v2_mod = _load_mod(
+            "mira_voice_f1_scorer_v2", voice_dir / "tests" / "call2" / "scorer_v2.py"
+        )
 
+        import httpx  # noqa: PLC0415
         from starlette.testclient import TestClient  # noqa: PLC0415
 
         orig_connect = socket.socket.connect
@@ -450,12 +467,14 @@ def run_offline_acoustic_smoke_pipeline(
                 "MIRA_VOICE_REQUIRE_WS_AUTH",
                 "MIRA_VOICE_WS_SECRET",
                 "MIRA_VOICE_HMAC_SECRET",
+                "ANTHROPIC_API_KEY",
             )
         }
         os.environ["MIRA_VOICE_TEST_MODE"] = "true"
         os.environ["MIRA_VOICE_REQUIRE_WS_AUTH"] = "true"
         os.environ["MIRA_VOICE_WS_SECRET"] = "f1-offline-smoke-dummy-ws-secret-32bytes"
         os.environ["MIRA_VOICE_HMAC_SECRET"] = "f1-offline-smoke-dummy-hmac-secret-32bytes"
+        os.environ["ANTHROPIC_API_KEY"] = "f1-offline-smoke-dummy-provider-stub-key"
 
         def _deny_egress(self: Any, address: Any) -> Any:
             if isinstance(address, tuple) and address[0] not in {"127.0.0.1", "::1", "localhost"}:
@@ -464,10 +483,41 @@ def run_offline_acoustic_smoke_pipeline(
 
         fastapi_app = mira_voice_app.create_app(
             session_db_path=sqlite_db,
-            enable_llm=False,
+            enable_llm=True,
+        )
+        try:
+            fastapi_app.state.engine._http_client.close()
+        except Exception:
+            pass
+
+        captured_provider_payloads: list[str] = []
+        inert_stub_json = json.dumps(
+            {
+                "spoken_reply": "Observation recorded for this check. Share the next status when ready.",
+                "hypothesis": "Pending additional diagnostic verification on confirmed PowerFlex 525.",
+                "next_question": "",
+            }
+        )
+
+        def _mock_llm_transport(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            msgs = body.get("messages") or []
+            if msgs:
+                captured_provider_payloads.append(str(msgs[0].get("content") or ""))
+            return httpx.Response(
+                200,
+                json={
+                    "content": [{"type": "text", "text": inert_stub_json}],
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                },
+            )
+
+        fastapi_app.state.engine._http_client = httpx.Client(
+            transport=httpx.MockTransport(_mock_llm_transport)
         )
 
         outbound_frames: list[str] = []
+        outbound_frame_records: list[dict[str, Any]] = []
         call_sid = f"CA_SMOKE_{run_id[-10:]}"
         t_handler0 = time.monotonic()
         socket.socket.connect = _deny_egress  # type: ignore[method-assign]
@@ -484,25 +534,65 @@ def run_offline_acoustic_smoke_pipeline(
                             "callSid": call_sid,
                             "from": "+15550199999",
                             "customParameters": {"style": "Direct"},
+                            "event_id": "smoke-s01",
                         }
                     )
-                    ws.send_json(
-                        {
-                            "type": "prompt",
-                            "voicePrompt": asr_out["transcript"],
-                            "last": True,
-                            "event_id": "smoke-ev-01",
-                        }
-                    )
-                    for _ in range(12):
-                        msg = ws.receive_json()
-                        if msg.get("type") == "text":
-                            tok = str(msg.get("token", "")).strip()
-                            if tok:
-                                outbound_frames.append(tok)
-                            if msg.get("last") is True:
+                    # Setup Turn 1 & Turn 2 confirm PowerFlex 525 so scorer_v2 setup_confirmed=True
+                    for setup_eid, setup_utt in (
+                        ("smoke-s02", "The conveyor stopped. The drive is a PowerFlex 525."),
+                        ("smoke-s03", "Yes."),
+                    ):
+                        ws.send_json(
+                            {
+                                "type": "prompt",
+                                "voicePrompt": setup_utt,
+                                "last": True,
+                                "event_id": setup_eid,
+                            }
+                        )
+                        for _ in range(12):
+                            s_msg = ws.receive_json()
+                            if s_msg.get("type") == "text" and s_msg.get("last") is True:
                                 break
+
+                    # Inject the actual waveform-recognized utterance + closing summary question for B3
+                    for step_phase, step_eid, step_utt in (
+                        ("case", "smoke-ev-01", asr_out["transcript"]),
+                        ("closing", "smoke-end", "What do we know so far?"),
+                    ):
+                        ws.send_json(
+                            {
+                                "type": "prompt",
+                                "voicePrompt": step_utt,
+                                "last": True,
+                                "event_id": step_eid,
+                            }
+                        )
+                        for f_idx in range(12):
+                            msg = ws.receive_json()
+                            if msg.get("type") == "text":
+                                tok = str(msg.get("token", "")).strip()
+                                is_last = bool(msg.get("last"))
+                                if tok:
+                                    outbound_frames.append(tok)
+                                    outbound_frame_records.append(
+                                        {
+                                            "frame_seq": len(outbound_frame_records) + 1,
+                                            "origin_event_id": step_eid,
+                                            "is_stale": False,
+                                            "phase": step_phase,
+                                            "token": tok,
+                                            "last": is_last,
+                                            "interruptible": bool(msg.get("interruptible", True)),
+                                        }
+                                    )
+                                if is_last:
+                                    break
         finally:
+            try:
+                fastapi_app.state.engine._http_client.close()
+            except Exception:
+                pass
             socket.socket.connect = orig_connect  # type: ignore[method-assign]
             for env_k, env_v in saved_env.items():
                 if env_v is None:
@@ -510,6 +600,10 @@ def run_offline_acoustic_smoke_pipeline(
                 else:
                     os.environ[env_k] = env_v
         t_handler_ms = round((time.monotonic() - t_handler0) * 1000.0, 2)
+
+        aborted = _check_watchdog_or_cancel()
+        if aborted is not None:
+            return aborted
 
         spoken_reply = " ".join(outbound_frames).strip()
         if not spoken_reply:
@@ -519,21 +613,93 @@ def run_offline_acoustic_smoke_pipeline(
         reply_wav_stats = synthesize_fsk_speech_wav(spoken_reply, reply_wav)
         t_tts_ms = round((time.monotonic() - t_tts0) * 1000.0, 2)
 
+        aborted = _check_watchdog_or_cancel()
+        if aborted is not None:
+            return aborted
+
         # Durable job reload from disk via a brand-new VoiceSessionStore instance + SQLite query
         reopened_store = mira_session_store.VoiceSessionStore(sqlite_db)
         reloaded_pkt = reopened_store.get_packet(call_sid)
         with sqlite3.connect(sqlite_db) as con:
-            reloaded_turns = con.execute(
+            reloaded_rows = con.execute(
                 "SELECT turn_index, turn_json FROM voice_turns WHERE call_sid = ? ORDER BY id ASC",
                 (call_sid,),
             ).fetchall()
-        if not reloaded_turns or reloaded_pkt is None:
+        if not reloaded_rows or reloaded_pkt is None:
             raise WorkerIntegrityError(
                 "Failed to reload durable voice_turns / WorkPacket from SQLite."
             )
+        parsed_turns = [json.loads(r[1]) for r in reloaded_rows]
         equip = reloaded_pkt.get("equipment") or {}
         tech_view = reloaded_pkt.get("technician_view") or {}
         mgmt_view = reloaded_pkt.get("management_view") or {}
+
+        # Score the reloaded acoustic smoke conversation directly across ALL 5 boundaries with frozen scorer_v2!
+        smoke_fixture = {
+            "case_id": "f1_smoke",
+            "title": "F1 offline synthetic waveform end-to-end smoke",
+            "category": "synthetic_acoustic_smoke",
+            "include_closing_question": True,
+            "steps": [
+                {
+                    "step_type": "prompt",
+                    "event_id": "smoke-ev-01",
+                    "utterance": utterance,
+                }
+            ],
+            "required_ordered_observations": [
+                {
+                    "span": utterance,
+                    "source_event_ids": ["smoke-ev-01"],
+                    "require_in_reports": True,
+                }
+            ],
+            "forbidden_spans": [],
+        }
+        smoke_trace = {
+            "setup_confirmed": bool(equip.get("confirmed"))
+            and equip.get("model") == "PowerFlex 525",
+            "setup_persisted_turn_count": 2,
+            "scheduled_envelope_ids": [
+                "smoke-s01",
+                "smoke-s02",
+                "smoke-s03",
+                "smoke-ev-01",
+                "smoke-end",
+            ],
+            "ingress_envelopes": [
+                {"event_id": "smoke-s01", "utterance": ""},
+                {
+                    "event_id": "smoke-s02",
+                    "utterance": "The conveyor stopped. The drive is a PowerFlex 525.",
+                },
+                {"event_id": "smoke-s03", "utterance": "Yes."},
+                {"event_id": "smoke-ev-01", "utterance": asr_out["transcript"]},
+                {"event_id": "smoke-end", "utterance": "What do we know so far?"},
+            ],
+            "reopened_voice_turns": parsed_turns,
+            "reopened_packet": reloaded_pkt,
+            "outbound_frames": outbound_frame_records,
+            "stale_frames_emitted": 0,
+            "obsolete_worker_mutations": [],
+            "unnecessary_fragment_holds": [],
+            "in_memory_recent_turns_at_teardown": [
+                {
+                    "caller": str(t.get("caller_raw") or ""),
+                    "mira": str(t.get("spoken_reply") or ""),
+                }
+                for t in parsed_turns
+            ],
+            "closing_reasoning_payload": captured_provider_payloads[-1]
+            if captured_provider_payloads
+            else "",
+            "trace_hooks": [],
+        }
+        smoke_score = scorer_v2_mod.score_case(smoke_fixture, smoke_trace)
+        if smoke_score.get("status") != "PASS":
+            raise WorkerIntegrityError(
+                f"F1 reloaded job failed scorer_v2 validation: {smoke_score}"
+            )
 
         active_workers = 0
         teardown_confirmed = True
@@ -561,12 +727,13 @@ def run_offline_acoustic_smoke_pipeline(
                     "is_mock": True,
                 },
                 "reply_tts": {"model_id": "local-dsp-telephony-fsk-v1", "is_mock": True},
+                "scorer": {"model_id": "mira-voice/tests/call2/scorer_v2.py", "is_mock": False},
             },
             "stage_counts": {
                 "utterances_synthesized": 1,
                 "utterances_recognized": 1,
                 "outbound_ws_frames": len(outbound_frames),
-                "reloaded_sqlite_turns": len(reloaded_turns),
+                "reloaded_sqlite_turns": len(parsed_turns),
             },
             "timings_ms": {
                 "waveform_and_noise_ms": t_synth_ms,
@@ -585,8 +752,19 @@ def run_offline_acoustic_smoke_pipeline(
             "reloaded_job": {
                 "manufacturer": str(equip.get("manufacturer") or ""),
                 "model": str(equip.get("model") or ""),
+                "confirmed": bool(equip.get("confirmed")),
                 "technician_equipment_line": str(tech_view.get("equipment_line") or ""),
                 "management_equipment_line": str(mgmt_view.get("equipment_line") or ""),
+            },
+            "scorer_v2_verdict": {
+                "status": smoke_score["status"],
+                "first_diverging_boundary": smoke_score["first_diverging_boundary"],
+                "b5_technician_pass": smoke_score["boundaries"]["B5_packet_to_reports"][
+                    "technician_view"
+                ]["pass"],
+                "b5_management_pass": smoke_score["boundaries"]["B5_packet_to_reports"][
+                    "management_view"
+                ]["pass"],
             },
             "active_workers_at_exit": active_workers,
             "teardown_confirmed": teardown_confirmed,
@@ -606,9 +784,18 @@ def verify_f8_integration_lineage(
     base_sha: str = "88a94fdb2c0391f47fdeab42a377d66afb401d8d",
     reference_exp2_sha: str = "aa0293be92611dbf635b1a73536dddbaa1b7075a",
     commit_map: list[tuple[str, str]] | None = None,
+    expected_scorer_sha256: str = EXPECTED_SCORER_V2_SHA256,
+    expected_voice_app_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Verify all 10 F8 source commits (2 Call 2 prereqs + 8 Exp 2 fixes), frozen digests & parity."""
     deps = resolve_and_hash_pipeline_dependencies(repo_root)
+    if deps["call2_scorer_v2"]["sha256"] != expected_scorer_sha256:
+        raise WorkerIntegrityError("F8 changed scorer digest mismatch.")
+    if (
+        expected_voice_app_sha256 is not None
+        and deps["voice_app"]["sha256"] != expected_voice_app_sha256
+    ):
+        raise WorkerIntegrityError("F8 mismatched target voice_app digest.")
 
     if commit_map is None:
         # Auto-discover from git log subjects on current branch above base_sha

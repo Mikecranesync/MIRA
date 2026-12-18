@@ -1,35 +1,39 @@
 """Disclosure Prevention, Server-Side Consent Verification & Causal Repair Labels (Spec v1.1 F3).
 
 Implements NIST SP 800-188 disclosure controls and strict epistemic label governance:
-1. Synthetic-only enforcement (`SYNTHETIC_ONLY_INITIAL_PHASE = True`): real customer data
-   cannot enter the initial RSI/training pipeline regardless of caller flags.
-2. Never trusts a caller-supplied `tenant_training_opt_in` or `pii_scrubbed` boolean; verifies
-   authoritative server-side consent, policy revision, expiration, revocation, and independent
-   supervisor/reviewer approval at BOTH export and dataset ingestion.
+1. Synthetic-only enforcement (`synthetic_only_phase=True`): real customer data cannot enter
+   the initial RSI/training pipeline regardless of caller flags.
+2. Never trusts caller-supplied `caller_claimed_opt_in` or `caller_claimed_pii_scrubbed`;
+   verifies authoritative server-side consent, policy revision, expiration, revocation, and
+   independent reviewer approval at BOTH export and dataset ingestion.
 3. Separates `observed_recovery_only` ('it ran after swapping the part') from
    `confirmed_root_cause` (verified causal proof without conflicting/withdrawn evidence).
-   Only approved records with `confirmed_root_cause` may receive a positive training label.
-4. Strict field allowlist (excludes raw audio, photos, UNS/plant paths, IDs, and free text by
-   default) + recursive direct & indirect/quasi-identifier inspection across every exported
-   value, nested correction, metadata dictionary, and audit log string; quarantines on any hit.
+4. **Excludes free text by default** (`approved_text_workflow=None` exports ONLY structured
+   canonical enum/code fields and keyed HMAC-SHA256 lineage digests — never raw `tenant_id`
+   or `record_id` prefixes). When a separately approved text workflow is supplied, it actively
+   redacts direct and indirect identifiers across summary and nested corrections AND passes an
+   independent general capitalized-name + quasi-identifier disclosure scanner (not a fixed
+   first-name list); any residual uncertainty quarantines the record (`status='QUARANTINED'`).
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-ALLOWED_EXPORT_FIELDS: frozenset[str] = frozenset(
+DEFAULT_STRUCTURED_ONLY_EXPORT_FIELDS: frozenset[str] = frozenset(
     {
-        "lineage_id",
-        "tenant_policy_ref",
+        "lineage_hmac",
+        "tenant_policy_hmac",
         "policy_revision",
         "reviewer_role",
         "consent_expires_at_utc",
-        "deletion_lineage_token",
+        "deletion_lineage_hmac",
         "equipment_category",
         "manufacturer_slug",
         "model_family",
@@ -37,13 +41,48 @@ ALLOWED_EXPORT_FIELDS: frozenset[str] = frozenset(
         "canonical_symptom_code",
         "confirmed_cause_code",
         "confirmed_remedy_code",
-        "sanitized_summary",
-        "sanitized_corrections",
+        "text_workflow_id",
         "positive_training_eligible",
     }
 )
 
-# Direct & indirect/quasi-identifier patterns (NIST SP 800-188 + industrial identifiers)
+APPROVED_TEXT_WORKFLOW_EXTRA_FIELDS: frozenset[str] = frozenset(
+    {
+        "redacted_summary",
+        "redacted_corrections",
+    }
+)
+
+# Technical capitalized terms allowed at clause boundaries inside approved technical prose
+_SAFE_CAPITALIZED_TECH_WORDS: frozenset[str] = frozenset(
+    {
+        "Insulation",
+        "Motor",
+        "Drive",
+        "Cable",
+        "Phase",
+        "Contactor",
+        "Breaker",
+        "Disconnect",
+        "Terminal",
+        "Voltage",
+        "Current",
+        "Resistance",
+        "Fault",
+        "Alarm",
+        "Parameter",
+        "Control",
+        "Supply",
+        "Replaced",
+        "Verified",
+        "Checked",
+        "Measured",
+        "PowerFlex",
+        "Sinamics",
+        "Altivar",
+    }
+)
+
 _DIRECT_AND_QUASI_ID_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("phone", re.compile(r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b")),
@@ -52,26 +91,20 @@ _DIRECT_AND_QUASI_ID_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "serial_or_asset_tag",
         re.compile(
-            r"\b(?:s/n|sn|serial|asset[-\s]?tag|badge|emp|wo|ticket)[#:\-\s]*[A-Z0-9-]{4,}\b",
+            r"\b(?:s/n|sn|serial|asset[-\s]?tag|badge|emp|wo|ticket)[#:\-\s]*[A-Z0-9-]{3,}\b",
             re.IGNORECASE,
         ),
     ),
     (
-        "person_honorific_or_named_tech",
+        "person_role_or_honorific",
         re.compile(
-            r"\b(?:tech(?:nician)?|operator|supervisor|eng(?:ineer)?|mr|ms|mrs)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\b"
-        ),
-    ),
-    (
-        "full_name_pair",
-        re.compile(
-            r"\b(?:John|Jane|Mike|Sarah|Carlos|David|Maria| Robert|James|Miller|Harper|Rodriguez|chen)\s+[A-Z][a-z]{2,}\b"
+            r"\b(?:tech(?:nician)?|operator|supervisor|eng(?:ineer)?|lead|mr|ms|mrs|dr)\.?\s+[A-Z][a-z]{1,25}\b"
         ),
     ),
     (
         "plant_or_rare_location_quasi_id",
         re.compile(
-            r"\b(?:plant|bldg|building|mezzanine|bay|aisle|substation|cell|room|site|facility)[-\s#]*[A-Z0-9]{1,8}\b",
+            r"\b(?:plant|bldg|building|mezzanine|bay|aisle|substation|cell|room|site|facility|north|south|east|west)[-\s#]+[A-Z0-9-]{1,12}\b",
             re.IGNORECASE,
         ),
     ),
@@ -80,6 +113,11 @@ _DIRECT_AND_QUASI_ID_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\b[a-z0-9_]+\.[a-z0-9_]+\.[a-z0-9_]+(?:\.[a-z0-9_]+)+\b"),
     ),
 )
+
+# General proper-name pair detector (catches arbitrary unseeded names like "Alice Thompson")
+_GENERAL_PROPER_NAME_PAIR_RE = re.compile(r"\b([A-Z][a-z]{1,22})\s+([A-Z][a-z]{1,22})\b")
+
+_STRUCTURED_CODE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class DisclosureGovernanceError(RuntimeError):
@@ -95,7 +133,7 @@ class TenantConsentGrant:
     active: bool
     revoked: bool
     policy_revision: str
-    expires_at_utc: str  # ISO-8601
+    expires_at_utc: str
 
 
 @dataclass(frozen=True)
@@ -108,11 +146,31 @@ class ApprovedRecordAuthorization:
     submitted_by_tech_id: str
     approved_by_reviewer_id: str
     reviewer_role: str
-    epistemic_outcome: (
-        str  # "confirmed_root_cause" | "observed_recovery_only" | "unverified" | "pending"
-    )
+    epistemic_outcome: str
     has_independent_cause_evidence: bool
     evidence_withdrawn_or_conflicting: bool
+
+
+@dataclass(frozen=True)
+class ApprovedTextRedactionWorkflow:
+    """Separately approved text redaction workflow (disabled by default per Spec v1.1 F3)."""
+
+    workflow_id: str
+    approved_by_security_reviewer: str
+    policy_revision: str
+
+    def redact_text(self, raw_text: str) -> str:
+        out = raw_text
+        for _label, pat in _DIRECT_AND_QUASI_ID_PATTERNS:
+            out = pat.sub("[REDACTED]", out)
+
+        def _scrub_name_pair(match: re.Match[str]) -> str:
+            w1, w2 = match.group(1), match.group(2)
+            if w1 in _SAFE_CAPITALIZED_TECH_WORDS and w2 in _SAFE_CAPITALIZED_TECH_WORDS:
+                return match.group(0)
+            return "[REDACTED_NAME]"
+
+        return _GENERAL_PROPER_NAME_PAIR_RE.sub(_scrub_name_pair, out)
 
 
 @dataclass(frozen=True)
@@ -128,20 +186,26 @@ class CandidateLearningExportInput:
     canonical_symptom_code: str
     confirmed_cause_code: str
     confirmed_remedy_code: str
-    summary_text: str
+    summary_text: str = ""
     nested_corrections: tuple[dict[str, Any], ...] = ()
     extra_metadata: dict[str, Any] | None = None
-    # Untrusted caller flags intentionally ignored for authorization:
     caller_claimed_opt_in: bool = False
     caller_claimed_pii_scrubbed: bool = False
 
 
 class ServerGovernanceRegistry:
-    """In-memory server-side authority for tenant consent and record approvals."""
+    """In-memory server-side authority for tenant consent, HMAC lineage key, and approvals."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, lineage_hmac_key: bytes = b"mira-f3-server-lineage-hmac-key-v1") -> None:
         self._consents: dict[str, TenantConsentGrant] = {}
         self._approvals: dict[str, ApprovedRecordAuthorization] = {}
+        self._hmac_key = lineage_hmac_key
+
+    def hmac_pseudonym(self, domain: str, raw_id: str) -> str:
+        digest = hmac.new(
+            self._hmac_key, f"{domain}:{raw_id}".encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        return f"{domain}_{digest[:20]}"
 
     def register_consent(self, grant: TenantConsentGrant) -> None:
         self._consents[grant.tenant_id] = grant
@@ -180,7 +244,7 @@ class ServerGovernanceRegistry:
 
 
 def scan_for_identifiers(obj: Any, *, seeded_forbidden_tokens: tuple[str, ...] = ()) -> list[str]:
-    """Recursively inspect every string key and value for direct or quasi-identifiers."""
+    """Independent disclosure check across every serialized key/value (direct + quasi-IDs + names)."""
     findings: list[str] = []
 
     def _walk(node: Any, path: str) -> None:
@@ -188,6 +252,13 @@ def scan_for_identifiers(obj: Any, *, seeded_forbidden_tokens: tuple[str, ...] =
             for name, pat in _DIRECT_AND_QUASI_ID_PATTERNS:
                 if pat.search(node):
                     findings.append(f"{path}:{name}")
+            for m in _GENERAL_PROPER_NAME_PAIR_RE.finditer(node):
+                w1, w2 = m.group(1), m.group(2)
+                if not (w1 in _SAFE_CAPITALIZED_TECH_WORDS and w2 in _SAFE_CAPITALIZED_TECH_WORDS):
+                    findings.append(f"{path}:proper_name_pair")
+            if "[REDACTED" in node:
+                # Any record that triggered redaction placeholders is quarantined for human review
+                findings.append(f"{path}:redacted_identifier_quarantine")
             lowered = node.lower()
             for tok in seeded_forbidden_tokens:
                 if tok and tok.lower() in lowered:
@@ -209,13 +280,11 @@ def evaluate_training_export(
     registry: ServerGovernanceRegistry,
     *,
     synthetic_only_phase: bool = True,
+    approved_text_workflow: ApprovedTextRedactionWorkflow | None = None,
     seeded_forbidden_tokens: tuple[str, ...] = (),
     now_utc: datetime | None = None,
 ) -> dict[str, Any]:
-    """Gate a candidate record for positive training pool admission with serialized inspection.
-
-    Returns `{status: 'ADMITTED_POSITIVE' | 'QUARANTINED' | 'BLOCKED', payload: dict | None, audit_log: str}`.
-    """
+    """Gate a candidate record for positive training admission (free text excluded by default)."""
     approval = registry.get_approval(candidate.record_id)
     if approval is None:
         return {
@@ -224,7 +293,6 @@ def evaluate_training_export(
             "payload": None,
             "audit_log": "export_decision=BLOCKED reason=missing_server_approval",
         }
-
     if approval.tenant_id != candidate.tenant_id:
         return {
             "status": "BLOCKED",
@@ -232,7 +300,6 @@ def evaluate_training_export(
             "payload": None,
             "audit_log": "export_decision=BLOCKED reason=cross_tenant_mismatch",
         }
-
     if synthetic_only_phase and not approval.is_synthetic:
         return {
             "status": "BLOCKED",
@@ -274,23 +341,8 @@ def evaluate_training_export(
             "audit_log": "export_decision=BLOCKED reason=unconfirmed_or_conflicting_causal_remedy",
         }
 
-    # Build allowlisted export payload (excluding tenant_id, tech_id, uns_path, photos, audio, extra_metadata)
-    sanitized_corrections = [
-        {
-            "field": str(item.get("field", ""))[:40],
-            "from_code": str(item.get("from_code", ""))[:60],
-            "to_code": str(item.get("to_code", ""))[:60],
-            "note": str(item.get("note", "")),
-        }
-        for item in candidate.nested_corrections
-    ]
-    payload: dict[str, Any] = {
-        "lineage_id": f"lin-{candidate.record_id}",
-        "tenant_policy_ref": f"pol-{candidate.tenant_id[:8]}",
-        "policy_revision": grant.policy_revision,
-        "reviewer_role": approval.reviewer_role,
-        "consent_expires_at_utc": grant.expires_at_utc,
-        "deletion_lineage_token": f"del-{candidate.record_id}",
+    # Validate structured code fields match strict identifier-free code grammar
+    structured_codes = {
         "equipment_category": candidate.equipment_category,
         "manufacturer_slug": candidate.manufacturer_slug,
         "model_family": candidate.model_family,
@@ -298,23 +350,91 @@ def evaluate_training_export(
         "canonical_symptom_code": candidate.canonical_symptom_code,
         "confirmed_cause_code": candidate.confirmed_cause_code,
         "confirmed_remedy_code": candidate.confirmed_remedy_code,
-        "sanitized_summary": candidate.summary_text,
-        "sanitized_corrections": sanitized_corrections,
+    }
+    for code_key, code_val in structured_codes.items():
+        if not _STRUCTURED_CODE_TOKEN_RE.match(code_val):
+            return {
+                "status": "QUARANTINED",
+                "reason": f"non_canonical_structured_token:{code_key}",
+                "payload": None,
+                "audit_log": f"export_decision=QUARANTINED field={code_key}",
+            }
+
+    lineage_hmac = registry.hmac_pseudonym("lin", candidate.record_id)
+    tenant_policy_hmac = registry.hmac_pseudonym("pol", candidate.tenant_id)
+    deletion_hmac = registry.hmac_pseudonym("del", f"{candidate.tenant_id}:{candidate.record_id}")
+
+    payload: dict[str, Any] = {
+        "lineage_hmac": lineage_hmac,
+        "tenant_policy_hmac": tenant_policy_hmac,
+        "policy_revision": grant.policy_revision,
+        "reviewer_role": approval.reviewer_role,
+        "consent_expires_at_utc": grant.expires_at_utc,
+        "deletion_lineage_hmac": deletion_hmac,
+        **structured_codes,
+        "text_workflow_id": (
+            approved_text_workflow.workflow_id
+            if approved_text_workflow is not None
+            else "NONE_EXCLUDED_BY_DEFAULT"
+        ),
         "positive_training_eligible": True,
     }
 
-    if set(payload.keys()) - ALLOWED_EXPORT_FIELDS:
+    allowed_fields = set(DEFAULT_STRUCTURED_ONLY_EXPORT_FIELDS)
+    if approved_text_workflow is not None:
+        if not approved_text_workflow.approved_by_security_reviewer.strip():
+            raise DisclosureGovernanceError(
+                "ApprovedTextRedactionWorkflow lacks security reviewer."
+            )
+        allowed_fields |= APPROVED_TEXT_WORKFLOW_EXTRA_FIELDS
+        raw_hits_before_redaction = scan_for_identifiers(
+            {"summary": candidate.summary_text, "corrections": candidate.nested_corrections},
+            seeded_forbidden_tokens=seeded_forbidden_tokens,
+        )
+        redacted_summary = approved_text_workflow.redact_text(candidate.summary_text)
+        redacted_corr = [
+            {
+                "field": str(item.get("field", ""))[:40],
+                "from_code": str(item.get("from_code", ""))[:60],
+                "to_code": str(item.get("to_code", ""))[:60],
+                "note": approved_text_workflow.redact_text(str(item.get("note", ""))),
+            }
+            for item in candidate.nested_corrections
+        ]
+        payload["redacted_summary"] = redacted_summary
+        payload["redacted_corrections"] = redacted_corr
+        if raw_hits_before_redaction:
+            return {
+                "status": "QUARANTINED",
+                "reason": "disclosure_check_flagged_identifiers",
+                "flagged_paths": raw_hits_before_redaction,
+                "payload": None,
+                "audit_log": f"export_decision=QUARANTINED hits={len(raw_hits_before_redaction)}",
+            }
+
+    if set(payload.keys()) - allowed_fields:
         raise DisclosureGovernanceError("Export payload contains non-allowlisted fields.")
 
-    # Inspect actual serialized JSON string AND audit log before admission!
     serialized = json.dumps(payload, sort_keys=True)
     audit_log = (
-        f"export_decision=CANDIDATE lineage_id={payload['lineage_id']} "
+        f"export_decision=CANDIDATE lineage_hmac={lineage_hmac} "
         f"policy_revision={grant.policy_revision}"
     )
     leaks = scan_for_identifiers(
-        json.loads(serialized), seeded_forbidden_tokens=seeded_forbidden_tokens
-    ) + scan_for_identifiers(audit_log, seeded_forbidden_tokens=seeded_forbidden_tokens)
+        json.loads(serialized),
+        seeded_forbidden_tokens=(
+            *seeded_forbidden_tokens,
+            candidate.tenant_id,
+            candidate.record_id,
+        ),
+    ) + scan_for_identifiers(
+        audit_log,
+        seeded_forbidden_tokens=(
+            *seeded_forbidden_tokens,
+            candidate.tenant_id,
+            candidate.record_id,
+        ),
+    )
 
     if leaks:
         return {
@@ -330,7 +450,7 @@ def evaluate_training_export(
         "reason": "verified_synthetic_causal_and_disclosure_clean",
         "payload": json.loads(serialized),
         "serialized_json": serialized,
-        "audit_log": f"export_decision=ADMITTED_POSITIVE lineage_id={payload['lineage_id']}",
+        "audit_log": f"export_decision=ADMITTED_POSITIVE lineage_hmac={lineage_hmac}",
     }
 
 

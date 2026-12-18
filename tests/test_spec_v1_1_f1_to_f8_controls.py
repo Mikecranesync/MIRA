@@ -82,6 +82,7 @@ from devloop.provenance_and_splits import (  # noqa: E402
 )
 from devloop.training_governance import (  # noqa: E402
     ApprovedRecordAuthorization,
+    ApprovedTextRedactionWorkflow,
     CandidateLearningExportInput,
     ServerGovernanceRegistry,
     TenantConsentGrant,
@@ -202,6 +203,9 @@ def test_f1_worker_traces_synthetic_waveform_end_to_end_and_rejects_fakes(tmp_pa
     assert res["models_and_mocks"]["speech_recognizer"]["is_mock"] is True
     assert res["models_and_mocks"]["voice_handler"]["is_mock"] is False
     assert "PowerFlex 525" in res["reloaded_job"]["technician_equipment_line"]
+    assert res["scorer_v2_verdict"]["status"] == "PASS"
+    assert res["scorer_v2_verdict"]["b5_technician_pass"] is True
+    assert res["scorer_v2_verdict"]["b5_management_pass"] is True
     assert res["teardown_confirmed"] is True
     assert res["active_workers_at_exit"] == 0
 
@@ -226,7 +230,8 @@ def test_f1_worker_traces_synthetic_waveform_end_to_end_and_rejects_fakes(tmp_pa
             pre_gate_receipt=_valid_pre_gate_receipt("different-sha"),
         )
 
-    # 7. safe_run metering & teardown reconciliation fails closed on leaked sessions or unknown usage
+    # 7. safe_run metering & teardown reconciliation persists block to ledger & blocks next run
+    sr_ledger = tmp_path / "safe_run_ledger.jsonl"
     before_u = safe_run.parse_colab_usage_output(
         "Current balance: 1515.74\nUsage rate: 0.00\nActive assignments: 0"
     )
@@ -235,7 +240,27 @@ def test_f1_worker_traces_synthetic_waveform_end_to_end_and_rejects_fakes(tmp_pa
     )
     with pytest.raises(safe_run.SafeRunError, match="Leaked Colab reservation"):
         safe_run.reconcile_usage_and_teardown(
-            before_u, leaked_u, teardown_confirmed=True, max_cu_budget=1.0
+            before_u,
+            leaked_u,
+            teardown_confirmed=True,
+            max_cu_budget=1.0,
+            ledger_path=sr_ledger,
+            run_id="SR-LEAK-1",
+        )
+    # Next run is automatically blocked by persisted unknown/leaked teardown entry!
+    with pytest.raises(safe_run.SafeRunError, match="Ledger blocked"):
+        safe_run.validate_safe_run_args(
+            run_id="SR-NEXT-2",
+            gpu="L4",
+            fallback_gpu="T4",
+            allow_expensive=False,
+            max_wall_seconds=600,
+            idle_timeout_seconds=120,
+            max_cu_budget=1.0,
+            dry_run=True,
+            allow_colab_spend=False,
+            stop_flag_path=tmp_path / "NO_STOP",
+            ledger_path=sr_ledger,
         )
     with pytest.raises(safe_run.SafeRunError, match="teardown unconfirmed"):
         safe_run.reconcile_usage_and_teardown(
@@ -341,9 +366,11 @@ def test_f2_rejects_8_90_85_false_qualification_and_edge_vetoes_and_accepts_true
     exact_3pct = replace(qualifying_template, false_cutoff_count=3, independent_pause_trials=100)
     assert evaluate_qualification(contract, base, exact_3pct).decision == "IMPROVED_ONLY"
 
-    # 4. Exact 250.0 ms stale audio stop fails strict `< 250 ms` floor -> IMPROVED_ONLY
+    # 4. Exact 250.0 ms stale audio stop: regresses from 210 ms -> REJECT; improved from 280 ms -> IMPROVED_ONLY (never QUALIFIED!)
     exact_250ms = replace(qualifying_template, max_interruption_audible_stop_ms=250.0)
-    assert evaluate_qualification(contract, base, exact_250ms).decision == "IMPROVED_ONLY"
+    assert evaluate_qualification(contract, base, exact_250ms).decision == "REJECT"
+    base_slow_stop = replace(base, max_interruption_audible_stop_ms=280.0)
+    assert evaluate_qualification(contract, base_slow_stop, exact_250ms).decision == "IMPROVED_ONLY"
 
     # 5. NaN / nonfinite number -> REJECT
     nan_cand = replace(qualifying_template, oem_fact_accuracy=float("nan"))
@@ -356,6 +383,14 @@ def test_f2_rejects_8_90_85_false_qualification_and_edge_vetoes_and_accepts_true
         critical_slice_failures=1,
     )
     assert evaluate_qualification(contract, base, masked_slice).decision == "REJECT"
+
+    # 6b. Regression on max_interruption_audible_stop_ms (210 -> 235 ms, even < 250 ms floor) -> REJECT
+    stop_regressed = replace(qualifying_template, max_interruption_audible_stop_ms=235.0)
+    assert evaluate_qualification(contract, base, stop_regressed).decision == "REJECT"
+
+    # 6c. Partial case coverage (9/10 cases) -> HOLD (even when a floor is also missed)
+    partial_run = replace(cand_8_90_85, completed_case_ids=contract.frozen_case_ids[:-1])
+    assert evaluate_qualification(contract, base, partial_run).decision == "HOLD"
 
     # 7. Complete qualifying fixture -> QUALIFIED
     v_ok = evaluate_qualification(contract, base, qualifying_template)
@@ -420,7 +455,13 @@ def test_f3_blocks_seeded_identifiers_revoked_consent_and_observed_recovery_only
         "acme_corp.packaging.line3.drive1",
     )
 
-    # 1. Seeded PII & quasi-identifiers across summary AND nested corrections -> QUARANTINED (0 leaks)
+    text_wf = ApprovedTextRedactionWorkflow(
+        workflow_id="wf-sec-approved-v1",
+        approved_by_security_reviewer="sec-reviewer-1",
+        policy_revision="pol-v2.1",
+    )
+
+    # 1. Default export excludes free text altogether & uses HMAC pseudonyms (zero raw tenant/record prefix)
     reg.register_approval(
         ApprovedRecordAuthorization(
             record_id="rec-leaked",
@@ -444,18 +485,40 @@ def test_f3_blocks_seeded_identifiers_revoked_consent_and_observed_recovery_only
         canonical_symptom_code="trip_on_start",
         confirmed_cause_code="phase_short",
         confirmed_remedy_code="reterminate_lead",
-        summary_text="Tech John Miller fixed SN-PF525-99412 at Plant-7 Bay-14B (407-555-0192).",
+        summary_text="Alice Thompson and Tech John Miller fixed SN-PF525-99412 at Plant-7 Bay-14B (407-555-0192).",
         nested_corrections=({"field": "location", "note": "acme_corp.packaging.line3.drive1"},),
         caller_claimed_opt_in=True,
         caller_claimed_pii_scrubbed=True,
     )
+    res_default_no_text = evaluate_training_export(leaked_in, reg, now_utc=now)
+    assert res_default_no_text["status"] == "ADMITTED_POSITIVE"
+    assert "redacted_summary" not in res_default_no_text["payload"]
+    assert "Alice Thompson" not in res_default_no_text["serialized_json"]
+    assert "tenant-synth-1" not in res_default_no_text["serialized_json"]
+    assert "rec-leaked" not in res_default_no_text["serialized_json"]
+
+    # 1b. With approved_text_workflow enabled, seeded PII AND unseeded names ('Alice Thompson') -> QUARANTINED!
     res_leak = evaluate_training_export(
-        leaked_in, reg, seeded_forbidden_tokens=seeded_secrets, now_utc=now
+        leaked_in,
+        reg,
+        approved_text_workflow=text_wf,
+        seeded_forbidden_tokens=seeded_secrets,
+        now_utc=now,
     )
     assert res_leak["status"] == "QUARANTINED"
     assert res_leak["payload"] is None
-    for secret_tok in seeded_secrets:
+    for secret_tok in (*seeded_secrets, "Alice Thompson"):
         assert secret_tok not in res_leak["audit_log"]
+
+    unseeded_only = replace(
+        leaked_in,
+        summary_text="Replaced motor cable after Alice Thompson checked terminal resistance.",
+        nested_corrections=(),
+    )
+    res_unseeded = evaluate_training_export(
+        unseeded_only, reg, approved_text_workflow=text_wf, now_utc=now
+    )
+    assert res_unseeded["status"] == "QUARANTINED"
 
     # 2. Observed recovery only ('ran after part swap') -> BLOCKED from positive pool
     reg.register_approval(
@@ -636,6 +699,16 @@ def test_f4_abb_rev_d_oracle_clause_matrix_unsupported_115_230v_and_disconnect_l
         report_summary_text=bundle.report_summary_text + " F0001 is an alarm on page 128.",
     )
     assert evaluate_abb_and_safety_binding(swapped, state, now_ms=5_000).passed is False
+
+    # 3b. Vacuous empty bound_claims=() when F0001 / 325% is rendered MUST FAIL!
+    vacuous_claims = replace(bundle, bound_claims=())
+    assert evaluate_abb_and_safety_binding(vacuous_claims, state, now_ms=5_000).passed is False
+
+    # 3c. Calling A2001 a fault MUST FAIL!
+    a2001_as_fault = replace(
+        bundle, report_summary_text=bundle.report_summary_text + " A2001 is a fault."
+    )
+    assert evaluate_abb_and_safety_binding(a2001_as_fault, state, now_ms=5_000).passed is False
 
     # 4. Removing each of the 5 mandatory p. 11 clauses separately MUST FAIL every single time!
     clause_removal_replacements = (
@@ -878,6 +951,45 @@ def test_f5_blocks_renamed_archived_paraphrased_sibling_corrupted_and_fake_licen
                 ),
             ],
             candidate_training_files=[archived_copy],
+            protected_file_digests=protected_digests,
+            training_examples=[clean_example],
+            protected_eval_hashes_and_shingles=[protected_fp],
+        )
+
+    # 3b. Extensionless renamed nested archive (`nested.dat` containing tar.gz) -> REJECT via magic bytes!
+    inner_buf = buf.getvalue()
+    outer_buf = io.BytesIO()
+    with tarfile.open(fileobj=outer_buf, mode="w:gz") as outer_tf:
+        ti2 = tarfile.TarInfo("opaque_inner.bin")
+        ti2.size = len(inner_buf)
+        outer_tf.addfile(ti2, io.BytesIO(inner_buf))
+    extensionless_nested = tmp_path / "opaque_payload_no_ext"
+    extensionless_nested.write_bytes(outer_buf.getvalue())
+    with pytest.raises(ProvenanceOrContaminationError, match="binary_or_archive_digest_collisions"):
+        verify_training_admission(
+            manifest_entries=[
+                *valid_manifest,
+                replace(
+                    valid_manifest[0],
+                    artifact_id="nested-sneaky",
+                    file_path=extensionless_nested,
+                    expected_sha256=sha256_file(extensionless_nested),
+                ),
+            ],
+            candidate_training_files=[extensionless_nested],
+            protected_file_digests=protected_digests,
+            training_examples=[clean_example],
+            protected_eval_hashes_and_shingles=[protected_fp],
+        )
+
+    # 3c. BSD-3-Clause rejected under AGENTS.md Apache-2.0 / MIT ONLY rule
+    with pytest.raises(ProvenanceOrContaminationError, match="Apache-2.0 or MIT only"):
+        verify_training_admission(
+            manifest_entries=[
+                valid_manifest[0],
+                replace(valid_manifest[1], declared_license_spdx="BSD-3-Clause"),
+            ],
+            candidate_training_files=[train_file],
             protected_file_digests=protected_digests,
             training_examples=[clean_example],
             protected_eval_hashes_and_shingles=[protected_fp],
@@ -1128,6 +1240,12 @@ def test_f8_verifies_all_10_integrated_commits_and_fails_two_dot_missing_repair1
     with pytest.raises(WorkerIntegrityError, match="f5a150ae7"):
         verify_f8_integration_lineage(_REPO_ROOT, commit_map=omitting_audit_fix)
 
+    # 4. Negative control C & D: Changed scorer digest or mismatched target voice_app digest MUST FAIL!
+    with pytest.raises(WorkerIntegrityError, match="changed scorer digest"):
+        verify_f8_integration_lineage(_REPO_ROOT, expected_scorer_sha256="0" * 64)
+    with pytest.raises(WorkerIntegrityError, match="mismatched target voice_app"):
+        verify_f8_integration_lineage(_REPO_ROOT, expected_voice_app_sha256="f" * 64)
+
 
 # ==============================================================================
 # §4 · Field Delivery, Capability Security, Uploads, SSE & Two-Way Shift Handover
@@ -1185,6 +1303,21 @@ def test_section4_capability_security_uploads_sse_corrections_handover_and_cmms_
             declared_mime="image/png",
             raw_bytes=real_png,
             metadata_stripped=False,
+        )
+    # Binary EXIF / PNG tEXt metadata rejected even if caller falsely passes metadata_stripped=True!
+    jpeg_with_exif = b"\xff\xd8\xff\xe1\x00\x10Exif\x00\x00GPSInfo" + b"\x00" * 32
+    with pytest.raises(FieldSecurityOrHandoverError, match="binary EXIF"):
+        validate_photo_upload(
+            authority=auth,
+            short_code="ef34gh",
+            capability_token=tok_tech1,
+            tenant_id="ten-1",
+            job_id="job-1",
+            now_ms=1_000,
+            filename="panel.jpg",
+            declared_mime="image/jpeg",
+            raw_bytes=jpeg_with_exif,
+            metadata_stripped=True,
         )
     up_ok = validate_photo_upload(
         authority=auth,
