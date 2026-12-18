@@ -757,3 +757,43 @@ def test_repair6_complete_phrasal_clauses_not_delayed_and_merged_fragments_prese
     ]
     merged_row = next(r for r in rows if r["caller_raw"] == "I'm getting a blank display.")
     assert merged_row["source_event_ids"] == ["frag-1", "frag-2"]
+
+
+def test_repair7_confirmed_equipment_identity_preserved_without_redundant_confirmation_requests(
+    tmp_path, monkeypatch
+):
+    """Repair 7: Confirmed drive and hazard-locked sessions never ask to 'Confirm drive model' in reports or re-confirm after LOTO clearance."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    _, _, _, _, app_mod = _load_fresh_voice_modules()
+    app = app_mod.create_app(session_db_path=tmp_path / "repair7.db", enable_llm=False)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    sid = "CA-REP7"
+
+    client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "The conveyor stopped. The drive is a PowerFlex 525."},
+    )
+    r_conf = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."}).json()
+    assert r_conf["conversation_state"] == "TROUBLESHOOT_REASON"
+    assert "(Confirmed)" in r_conf["technician_view"]["equipment_line"]
+    assert "confirm drive model" not in r_conf["technician_view"]["next_support_request"].lower()
+    assert (
+        "nameplate confirmation if missing"
+        not in r_conf["management_view"]["requested_decision"].lower()
+    )
+
+    # Mentioning the confirmed model again in an observation must NOT re-trigger CONFIRM_ASSET
+    r_obs = client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "The PowerFlex 525 powered back up."},
+    ).json()
+    assert r_obs["conversation_state"] == "TROUBLESHOOT_REASON"
+    assert "(Confirmed)" in r_obs["technician_view"]["equipment_line"]
+
+    # Terminal hazard ('Fire!') must NOT display 'Confirm drive model and fault code from nameplate.'
+    r_fire = client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Fire!"}).json()
+    assert r_fire["conversation_state"] == "HAZARD_TERMINAL"
+    assert "confirm drive model" not in r_fire["technician_view"]["next_support_request"].lower()
+    assert "do not troubleshoot" in r_fire["technician_view"]["next_support_request"].lower()

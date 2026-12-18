@@ -841,7 +841,12 @@ def create_app(
             # Valid deterministic clearance from HAZARD_ISOLATION_REQUIRED
             pkt.caller_unverified_clearance = True
             sess.active_hazard_tier = "NONE"
-            sess.state = "ASSET_RETIRED_RECOLLECT" if not pkt.model else "COLLECT_ASSET"
+            if not pkt.model:
+                sess.state = "ASSET_RETIRED_RECOLLECT"
+            elif pkt.model_confirmed and (not pkt.fault_codes or pkt.code_confirmed):
+                sess.state = "TROUBLESHOOT_REASON"
+            else:
+                sess.state = "COLLECT_ASSET"
             sess.pending_confirm = None  # Never restore stale candidate
 
         # 3. Put-phone-down / hold request -> WAITING_ON_TECH

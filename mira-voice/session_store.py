@@ -149,11 +149,39 @@ class WorkPacket:
                 else "Root physical cause on site still requires technician verification."
             )
         )
-        next_line = (
-            self.recommended_actions[-1]
-            if self.recommended_actions
-            else "Confirm drive model and fault code from nameplate."
+        is_identity_confirmed = bool(
+            self.model and self.model_confirmed and (not self.fault_codes or self.code_confirmed)
         )
+        active_hazard_tiers = {str(h.get("hazard_tier", "")) for h in self.unresolved_hazards}
+        has_terminal_hazard = (
+            self.conversation_state == "HAZARD_TERMINAL" or "HAZARD_TERMINAL" in active_hazard_tiers
+        )
+        has_isolation_hazard = (
+            self.conversation_state == "HAZARD_ISOLATION_REQUIRED"
+            or "HAZARD_ISOLATION_REQUIRED" in active_hazard_tiers
+        )
+        confirmed_label = f"{self.manufacturer} {self.model}".strip()
+
+        if has_terminal_hazard:
+            next_line = (
+                "Maintain area clearance and follow plant emergency response procedures; "
+                "do not troubleshoot equipment."
+            )
+        elif has_isolation_hazard:
+            next_line = "Apply site LOTO and verify zero energy before any physical inspection."
+        elif self.recommended_actions:
+            next_line = self.recommended_actions[-1]
+        elif is_identity_confirmed:
+            next_line = (
+                f"Check upstream breaker/disconnect state, control power indicators, or any fault code "
+                f"on the confirmed {confirmed_label}."
+            )
+        elif self.model and self.model_confirmed and self.fault_codes and not self.code_confirmed:
+            next_line = (
+                f"Confirm fault code {self.fault_codes[-1]} on the confirmed {confirmed_label}."
+            )
+        else:
+            next_line = "Confirm drive model and fault code from nameplate."
         if self.retired_note:
             next_line += f" ({self.retired_note})"
         if self.technician_note:
@@ -181,15 +209,17 @@ class WorkPacket:
                 else "Awaiting on-site physical inspection after OEM fault check."
             )
         )
-        decision_line = (
-            "Site safety / controls escalation required before work resumes."
-            if self.escalated
-            else (
-                "Provide verified manual or nameplate confirmation if missing."
-                if not self.citations
-                else "No management decision requested yet."
+        if self.escalated or has_terminal_hazard or has_isolation_hazard:
+            decision_line = "Site safety / controls escalation required before work resumes."
+        elif self.citations:
+            decision_line = "No management decision requested yet."
+        elif is_identity_confirmed:
+            decision_line = (
+                f"No management escalation requested yet; technician troubleshooting confirmed "
+                f"{confirmed_label} on site."
             )
-        )
+        else:
+            decision_line = "Provide verified manual or nameplate confirmation if missing."
         followup_line = (
             f"Delivery status: {self.delivery_status}"
             if self.delivery_status != "not_sent"
