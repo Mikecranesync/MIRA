@@ -71,6 +71,7 @@ class VoiceTurnRecord:
     interrupted: bool = False
     playback_status: str = "assumed_played_uninterrupted"
     citations: list[dict[str, Any]] = field(default_factory=list)
+    source_event_ids: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -437,11 +438,55 @@ class VoiceSessionStore:
             con.commit()
             return bool(is_locked)
 
-    def append_turn(self, call_sid: str, turn: VoiceTurnRecord) -> None:
+    def append_turn(self, call_sid: str, turn: VoiceTurnRecord) -> int:
         with self._connect() as con:
-            con.execute(
+            cur = con.execute(
                 "INSERT INTO voice_turns (call_sid, turn_index, turn_json, created_at) VALUES (?, ?, ?, ?)",
                 (call_sid, turn.turn_index, json.dumps(turn.__dict__), time.time()),
+            )
+            con.commit()
+            return int(cur.lastrowid or 0)
+
+    def update_turn_delivery(
+        self,
+        call_sid: str,
+        turn_index: int,
+        *,
+        spoken_reply: str,
+        interrupted: bool,
+        playback_status: str,
+        safety_action: str | None = None,
+        ttft_ms: float | None = None,
+        retrieval_ms: float | None = None,
+        safety_ms: float | None = None,
+        citations: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Update an ingress-persisted turn row with strictly delivered speech and cancellation state."""
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT id, turn_json FROM voice_turns WHERE call_sid = ? AND turn_index = ? ORDER BY id DESC LIMIT 1",
+                (call_sid, turn_index),
+            ).fetchone()
+            if not row:
+                return
+            row_id, raw_json = int(row[0]), str(row[1])
+            data = json.loads(raw_json)
+            data["spoken_reply"] = spoken_reply
+            data["interrupted"] = bool(interrupted)
+            data["playback_status"] = playback_status
+            if safety_action is not None:
+                data["safety_action"] = safety_action
+            if ttft_ms is not None:
+                data["ttft_ms"] = round(float(ttft_ms), 2)
+            if retrieval_ms is not None:
+                data["retrieval_ms"] = float(retrieval_ms)
+            if safety_ms is not None:
+                data["safety_ms"] = float(safety_ms)
+            if citations is not None:
+                data["citations"] = list(citations)
+            con.execute(
+                "UPDATE voice_turns SET turn_json = ? WHERE id = ?",
+                (json.dumps(data), row_id),
             )
             con.commit()
 
