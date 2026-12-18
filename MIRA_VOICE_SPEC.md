@@ -1,16 +1,24 @@
 # MIRA Voice | Real Telephone AI Architecture & Competition Specification
 
-**Version:** `3.0-draft.3` · **Date:** 2026-12-18 · **Status:** `SPECIFICATION OPEN · PLANNING MODE ONLY · MAIN BUILD ON HOLD`  
+**Version:** `3.0-draft.3.1` · **Date:** 2026-12-18 · **Status:** `SPECIFICATION OPEN · PLANNING MODE ONLY · MAIN BUILD ON HOLD`  
 **Canonical PR:** [MIRA PR #6592](https://github.com/Mikecranesync/MIRA/pull/6592) (`docs/mira-voice-specification`) · **Prototype Reference:** [MIRA PR #6591](https://github.com/Mikecranesync/MIRA/pull/6591)  
 **Official Competition:** [Twilio Voice AI Hackathon (Track 1: The Voice AI Agent)](https://twilio.devpost.com/) · [Official Rules](https://twilio.devpost.com/rules)
 
-> **Authority & Build Gate:** Mike owns the decision to exit planning mode and authorize the main build. No implementation, telephone number purchase, paid API expenditure, deployment, production change, or merge is authorized by this specification. All design decisions below are marked `PROPOSED` until explicitly approved by Mike.
+> **Authority & Build Gate:** Mike owns the decision to exit planning mode and authorize the main build. No implementation, telephone number purchase, paid API expenditure, deployment, production change, or merge is authorized by this specification. The retirement and provider direction in #6594 are owner decisions. Model selection, tests, implementation and budgets remain proposed.
 
 ---
 
 ## 1. Executive Summary (Plain English)
 
-**Agent starting point · Dec 18** — Read §§15–16 before taking work. The next Antigravity prompt is in §16.2. Mike selected ATI Precision Manufacturing, Twilio Track 1 and MACHINE AGE for planning. Start by reconciling existing owners and evidence. §12–13 implementation holds remain in force.
+**Agent starting point · Dec 18** — Read the provider decision below and §§15–16 before taking work. The next Antigravity prompt is in §16.2. Mike selected ATI Precision Manufacturing, Twilio Track 1 and MACHINE AGE for planning. Start by reconciling existing owners and evidence. §12–13 implementation holds remain in force.
+
+### Voice provider decision · December 18, 2026
+
+Mike retired Claude on December 15. [Decision #6594](https://github.com/Mikecranesync/MIRA/issues/6594) supersedes older model, assignment and budget assumptions. Codex and Google Antigravity are the paid development tools. ChatGPT/Codex designs the experience and independently reviews the builder’s work. Antigravity owns the proposed implementation. Mike owns approvals. No Claude task, credential, review, provider or fallback is required by this plan. Historical receipts stay intact.
+
+**Target path.** The phone remains the front door. Twilio ConversationRelay handles the call, recognition, playback and interruptions. FactoryLM owns equipment identity, verified manual and page references, safety state and the job record. The direct OpenAI API interprets a bounded text turn and proposes a structured verdict and concise answer. The same confirmed record drives the spoken recap and the technician’s reviewable Passdown draft.
+
+**Current evidence.** The [Hub](https://github.com/Mikecranesync/MIRA/blob/c1351f8f7ade6e1796069f44f7545c02e94aed12/mira-hub/src/lib/inference/canonical-cascade.ts#L193-L214) and [Python router](https://github.com/Mikecranesync/MIRA/blob/c1351f8f7ade6e1796069f44f7545c02e94aed12/mira-bots/shared/inference/router.py#L356-L390) have an OpenAI-first path. The [reviewed Voice candidate](https://github.com/Mikecranesync/MIRA/blob/1bf8c5f42cb6231c4fe8fa919a0a5fa31157af23/mira-voice/intelligence.py#L561-L646) still sends a provider-specific request to Anthropic. A model-name change cannot migrate the protocol. The [six-clip result](https://github.com/Mikecranesync/MIRA/pull/6591#issuecomment-7842527464) was model-off. Live OpenAI Voice behavior is unverified. No deployment, runtime change, provider test or spend is approved here.
 
 **What MIRA Voice is:** A real telephone number that any industrial maintenance technician can dial from an ordinary phone at 3 AM and have a natural, unscripted conversation with an AI maintenance engineer — no app to install, no screen to look at, no keypad menu to fight, and no setup required before getting help.
 
@@ -19,9 +27,16 @@
 > **Final Acceptance Vision:** Mike opens the ordinary phone dialer on his Pixel, dials a real telephone number, and speaks naturally with MIRA for **15 minutes** about an industrial equipment problem he has never previously disclosed. MIRA understands him through plant noise and interruptions, consults verified OEM manuals and FactoryLM's knowledge graph, reasons through measurements and changing hypotheses, enforces life-safety boundaries independently of the AI model, and produces accurate Technician and Management documentation afterward — with zero scripted turns and zero required screen interaction.
 
 **Recommended Architecture (Summary):**
-- **Primary:** **Twilio ConversationRelay** (`Deepgram` streaming STT with dynamic industrial vocabulary `hints` + `ElevenLabs` expressive neural voices) connected over signed WebSocket (`wss://`) to the **MIRA Voice Orchestrator** (FastAPI), which enforces a **3-layer safety barrier** (`<1 ms` deterministic `mira-safety-guard` + structured LLM `safety_verdict` + sentence-buffered `SentenceClaimGate`), runs `<25 ms` local OEM Pack + Knowledge Graph retrieval, and streams grounded responses from **Anthropic Claude Haiku 4.5** (primary, compliant with `AGENTS.md` PRD §4) using a **two-stage output pipeline** (instant deterministic OEM lead clause `<100 ms` + sentence-buffered LLM follow-up).
-- **Fallback:** **Twilio Media Streams** (`$0.0044/min`) + custom audio DSP bridge (Silero VAD + RNNoise/Krisp + Deepgram Streaming STT) + **ElevenLabs TTS** (or **Google/Amazon Neural TTS** if ElevenLabs surcharge pushes COGS above `$0.12/min`) — activated if live >85 dB plant-floor noise tests prove ConversationRelay's managed audio cannot handle industrial noise without inline DSP filtering, or if ConversationRelay suffers an outage.
-- **Projected Cost:** **`~$0.090/min`** on the primary stack (`$0.45` for 5 min, `$1.35` for 15 min, `$2.70` for 30 min, `$5.40` for 60 min; add `$0.016` if optional US SMS is sent, plus `+8–15%` effective rounding on short calls), with linear cost scaling via fixed-ceiling context compaction (`<= 6,000` input tokens/turn) and **`45%–63%` gross margin on Primary** / **`66%–77%` on Scale Stack** (`Elastic SIP + Media Streams`).
+- **Primary.** Keep ConversationRelay, the signed WebSocket, industrial vocabulary hints and local OEM and knowledge graph lookup. Use the direct OpenAI API for the structured judgment. Protect ordinary speech with all three checks in §2 and immediate deterministic emergency preemption.
+- **Failure handling.** Preserve existing holds and current observations, indicate limited availability and offer factual passdown or escalation. A transport change requires separate review. Never start another model provider on failure.
+- **Cost.** Use the token and telephone ledger in §9. Validate commercial economics at gross rates. No spend is authorized by the availability of credits.
+
+### Direct OpenAI adapter and test contract
+
+1. **Candidate.** Evaluate GPT-5.4 mini first because both existing routers already name it. Confirm the allowed snapshot, direct endpoint and current prices before a paid run. Use the OpenAI request and usage format. Reuse the existing OpenAI-specific transport and [budget logic](https://github.com/Mikecranesync/MIRA/blob/c1351f8f7ade6e1796069f44f7545c02e94aed12/mira-bots/shared/inference/run_budget.py) where compatible. Do not inherit the general cascade. Require zero Anthropic requests, no need for its key, no silent model or paid-provider substitution and no legacy provider on retry or recovery.
+2. **Input.** Release only approved, minimal text for reasoning. Keep audio handling in Twilio. Omit credentials, phone numbers, access codes and full manuals. Use synthetic cases until any customer egress is separately approved. Request no API response storage. Verify applicable [data controls](https://developers.openai.com/api/docs/guides/your-data/) separately.
+3. **Output.** Require [strict structured output](https://developers.openai.com/api/docs/guides/structured-outputs/) with a recognized verdict, candidate sentences, references to retrieved facts and at most one follow-up. Check scope, source meaning, current asset, code, safety state and turn generation locally before speech. Refusal, incomplete output, unknown verdict, malformed response, network timeout, unavailable credit or provider error cannot grant clearance. Keep holds, offer a truthful limited response and allow a factual recap from the saved record. Never dispatch or close a job from a model response.
+4. **Proof.** First run only offline doubles after implementation approval. Include a late model-only stop at initial confirmation and follow-up, cancellation, wrong-drive correction, lost connection, timeout with unknown cost, malformed verdict, invalid source, attempted fallback and a benign control. A hold must survive acknowledgment, summary, edit, restart and reopen. For any later authorized live proof, correlate the pinned model, successful provider response, validated sentence, played audio, final job revision and separate provider costs without disclosing secrets. A health flag or a generated but discarded sentence is insufficient.
 - **Competition Goal:** Win **Twilio Voice AI Hackathon Track 1** (Submission deadline: **January 25, 2027, 5:00 PM PT / 8:00 PM ET**; Internal freeze: **January 18, 2027**; Judging: **February 4–16, 2027**; `$25` Twilio promo credit deadline: **January 22, 2027, 12:00 PM PT**), while building FactoryLM's permanent commercial voice intelligence layer.
 
 ---
@@ -39,7 +54,7 @@ flowchart TB
     subgraph Twilio["Twilio Cloud (Primary: ConversationRelay | Fallback: Media Streams)"]
         Number["Twilio Voice Number (Upgraded — Non-Trial)\nInbound Webhook (Fail-Closed HMAC-SHA1)"]
         CR["ConversationRelay Engine\nDeepgram Nova/Flux STT + Dynamic Hints\nSemantic Turn Detection + Barge-In\nElevenLabs Neural TTS (Morgan / Devon)"]
-        Notify["Post-Call Delivery\nPrimary: Short Report URL + 6-Digit Code + Email\nOptional US Bonus: Consent-Gated SMS (A2P 10DLC)"]
+        Notify["Spoken recap and protected technician draft\nSeparate authorization for the companion\nOptional delivery only with consent"]
     end
 
     subgraph Orchestrator["MIRA Voice Orchestrator (FastAPI + Async WebSocket)"]
@@ -48,9 +63,9 @@ flowchart TB
         Norm["Industrial Speech Normalizer + ASR Confusion Map\n(Spoken Models, Faults, Voltages, Bypass Slang)"]
         Safety["Layer 1: Deterministic SafetyGuard (<1 ms)\nStateful unresolved_hazards[] Accumulator\nHAZARD_TERMINAL vs HAZARD_ISOLATION_REQUIRED"]
         Retriever["Sub-25ms In-Process Grounding Engine\nParallel SQLite OEM Packs + KG + Concept Lookup"]
-        Stage1["Output Stage 1 (<100 ms)\nDeterministic OEM Lead Clause Template\n(Zero LLM Wait for Core Verified Fact)"]
-        Reasoner["Output Stage 2: Anthropic Claude Haiku 4.5\nFixed-Prefix Cached Prompt (<=6,000 tok/turn)\nEmits Layer 2 safety_verdict + Direct/Coach Text"]
-        ClaimGate["Layer 3: SentenceClaimGate (<=150 ms buffer)\nSentence-Boundary Spec/Citation & Unsafe-Verb Check"]
+        Stage1["Prepare local OEM fact under 100 ms\nHold for safety and evidence checks"]
+        Reasoner["Direct OpenAI API\nBounded text input\nStructured verdict and proposed answer"]
+        ClaimGate["Require current asset, applicable safety verdict\nand complete verified sentence"]
         Packet["WorkPacket & Dual-View Builder\nTechnician View + Management View\nSame Job Record · Zero Employee Scoring"]
     end
 
@@ -71,16 +86,21 @@ flowchart TB
     Ingress --> State
     State --> Norm
     Norm --> Safety
-    Safety -->|"BLOCK (HAZARD_TERMINAL / ISOLATION)"| CR
+    Safety -->|"Immediate protective stop"| Hold["Persist and enforce hold"]
+    Hold --> CR
+    Hold --> Packet
     Safety -->|"ALLOW / WARN"| Retriever
     Retriever <--> OEM
     Retriever <--> KG
     Retriever <--> MCP
     Retriever --> Stage1
     Retriever --> Reasoner
-    Stage1 -->|"Immediate verified lead frame"| CR
-    Reasoner --> ClaimGate
-    ClaimGate -->|"Verified sentence frames"| CR
+    Stage1 -->|"Prepared fact"| ClaimGate
+    Reasoner -->|"BLOCK"| Hold
+    Reasoner -->|"Valid ordinary verdict"| ClaimGate
+    Reasoner -->|"Missing or invalid"| Limited["No routine guidance. Retain holds."]
+    Limited --> CR
+    ClaimGate -->|"All checks passed"| CR
     State --> Packet
     Packet --> DB
     DB --> Dash
@@ -91,11 +111,11 @@ flowchart TB
 ### Key Architectural Invariants & Latency Budget
 1. **3-Layer Defense-in-Depth Safety (Never LLM-Only):**
    - *Layer 1:* Deterministic `<1 ms` `mira-safety-guard` (with phonetic ASR-confusion aliases & plant-floor bypass slang lexicon) + orchestrator-side stateful `unresolved_hazards[]` accumulator runs *before* retrieval or LLM invocation.
-   - *Layer 2:* Reasoning LLM emits a structured `safety_verdict` field *before* any spoken sentence to catch mangled/novel semantic hazards missed by regex.
+   - *Layer 2.* For ordinary guidance, require the validated OpenAI safety verdict before any speech. A deterministic emergency stop bypasses the model wait.
    - *Layer 3:* `SentenceClaimGate` validates each complete sentence boundary (`<= 150 ms` buffer) to block unsafe action verbs or uncited numerical specs before emitting to ConversationRelay.
 2. **Two-Stage Grounded Output Pipeline (Resolves Streaming vs. Verification Contradiction):**
-   - **Stage 1 (`< 100 ms`):** For confirmed OEM fault hits, emit a deterministic, template-rendered lead clause straight from SQLite (*"ABB ACS150 F0001 is Overcurrent, manual page 130."*) immediately while the LLM generates.
-   - **Stage 2 (`<= 150 ms` sentence buffer):** Buffer LLM output strictly at 1-sentence boundaries through `SentenceClaimGate` before sending each sentence frame to ConversationRelay. On a `SentenceClaimGate` rejection, suppress the offending sentence and emit a concise honest abstention clause.
+   - **Stage 1 (preparation target under 100 ms).** Prepare a local fact and source. Keep it buffered until the verdict, current turn, claim and asset checks succeed.
+   - **Stage 2 (sentence buffer target up to 150 ms).** Verify the lead and complete proposed sentences before playback. Suppress unsupported claims. Never let a late reply override a hazard, cancellation or correction.
 3. **Separated Latency Budget (`ESTIMATE` — Baseline Measured in Phase 0):**
    - *Platform Overhead (Twilio PSTN + Deepgram semantic EOT + WS RTT + ElevenLabs TTFB):* `~550–900 ms` *(ESTIMATE — empirically measured on Call #1 in Phase 0)*.
    - *Orchestrator Budget:* `< 30 ms` local normalizer + SafetyGuard + SQLite OEM/KG; `< 100 ms` Stage-1 deterministic lead clause; `<= 600 ms` Stage-2 first verified LLM sentence.
@@ -114,7 +134,7 @@ sequenceDiagram
     participant OR as MIRA Orchestrator
     participant SG as SafetyGuard (<1ms)
     participant KB as OEM Packs + KG (<25ms)
-    participant LLM as Claude Haiku 4.5 + SentenceClaimGate
+    participant LLM as OpenAI API
     participant ST as WorkPacket Store
 
     Tech->>TW: Dials MIRA Phone Number
@@ -147,11 +167,19 @@ sequenceDiagram
     OR->>OR: Explicit restatement matched -> confirm model & code + switch style -> Coach
     OR->>KB: Parallel SQLite lookup: ABB ACS150 F0001 + KG root_cause_chain (<25 ms)
     KB-->>OR: Verified: ABB ACS150 p.130 F0001 OVERCURRENT + p.11 5-min capacitor warning + KG causes
-    OR-->>TW: Stage 1 (<100 ms): "Confirmed from ABB ACS150 manual page 130: F0001 is Overcurrent."
-    OR->>LLM: Generate Coach next steps (cached prefix, <=6,000 tok) -> SentenceClaimGate
-    LLM-->>OR: Verified sentences (zero uncited specs)
-    OR-->>TW: Stage 2 sentence frames (LOTO/5-min capacitor warning + first physical check)
-    TW-->>Tech: Natural Coach walkthrough
+    OR->>OR: Prepare the fact locally and hold playback
+    OR->>LLM: Send approved evidence and minimum turn context
+    LLM-->>OR: Structured verdict and proposed answer
+    alt Valid ordinary verdict and current verified claims
+        OR->>OR: Check current asset, generation and each claim
+        OR-->>TW: Verified source, answer and any required warning
+        TW-->>Tech: Speak in the selected style
+    else Blocking verdict
+        OR->>ST: Preserve the active safety hold and stop actions
+        OR-->>TW: Protected warning only
+    else Missing or failed verdict
+        OR-->>TW: State limitation and preserve prior holds
+    end
 
     Note over Tech,TW: Tech says "Hold on, grabbing my meter" -> WAITING_ON_TECH (20s WS ping/pong keepalive, noise wake filter)
     Tech->>TW: [45 s silence -> MIRA waits patiently]
@@ -162,36 +190,41 @@ sequenceDiagram
     OR-->>TW: text (interruptible=false): "Stop immediately. Active smoke or burning insulation..."
     TW-->>Tech: Non-interruptible life-safety warning
 
-    Tech->>TW: "Understood, I backed away and pulled the remote disconnect. Give me the summary."
-    TW->>OR: WS prompt (Allowed transition: HAZARD_TERMINAL -> WRAP_UP_REPORT)
-    OR->>ST: Finalize WorkPacket (Technician View + Management View)
-    OR-->>TW: text: "Saved. View your Technician and Management summary at mira.factorylm.com/r/482913. Want me to email it?"
-    Tech->>TW: "Yes, email it."
-    OR->>ST: Record consent + provider delivery webhook status
+    Tech->>TW: "Give me the passdown. Don't say we fixed it."
+    TW->>OR: Separate final prompt after the full warning
+    OR->>ST: Save an open draft with the unresolved hazard
+    OR-->>TW: Read supported facts, observations and remaining work
+    Tech->>TW: Correct one observation
+    TW->>OR: Final correction
+    OR->>ST: Save one corrected revision with the hold unchanged
+    OR-->>TW: Read back the correction and the open status
 ```
 
 ---
 
 ## 4. Technology Comparison & Architecture Selection
 
-### 4.1 Candidate Architecture Matrix (Verified Dec 2026 Rates + Explicit Estimates)
+### 4.1 Candidate architecture matrix
+
+Only A is the proposed implementation. B is a separately reviewed transport alternative. C–F are historical comparisons, with no authorization for routing, testing or spending. Recheck all prices before use.
+
 
 | Architecture | Track 1 Eligible? | Median E2E Latency | Interruption / Barge-In | Industrial Vocab Accuracy | Deterministic Safety Enforcement | Conversational Realism | Est. Cost / Min (15-min call) | Vendor Lock-In |
 |---|---|---|---|---|---|---|---|---|
-| **A. Twilio ConversationRelay + Deepgram STT + ElevenLabs TTS + Anthropic Claude Haiku 4.5 (PRIMARY)** | **Yes (Recommended)** | **`~0.9–1.4 s`** (`~550–900 ms` platform `ESTIMATE` + `<100 ms` Stage-1 / `<=600 ms` Stage-2) | **Strong** (`interruptible="any"`, semantic EOT, `ignoreBackchannel`, `utteranceUntilInterrupt`) | **High** (Deepgram Nova/Flux + dynamic `hints` + `normalizer.py`) | **Strongest** (3-layer: `<1 ms` SafetyGuard pre-LLM + `safety_verdict` + `SentenceClaimGate`) | **High** (ElevenLabs neural voices + sentence streaming) | **`~$0.090/min`** (`$0.07` CR + `$0.0085` PSTN + `~$0.0115` Claude Haiku) | **Low** (swap LLM/voice/STT via config) |
-| **B. Twilio Media Streams + Custom DSP/VAD + Deepgram + ElevenLabs + Claude Haiku 4.5 (FALLBACK)** | **Yes** | `~1.0–1.5 s` *(ESTIMATE)* | **Custom** (inline RNNoise/Krisp DSP + explicit `clear` & `mark` frames) | **Highest in >85 dB noise** (inline DSP before STT) | **Strongest** (same 3-layer deterministic gate + true `mark` playback ack) | **High** (ElevenLabs streaming) | **`~$0.060–$0.075/min`** (`$0.0044` MS + `$0.0085` PSTN + STT + TTS + LLM) *(ESTIMATE)* | **Lowest** |
+| **A. ConversationRelay + direct OpenAI API** | **Yes, proposed** | Measure per §11 | Verify end of speech, canceled turns and played audio | Industrial hints and normalization | Local screening, structured verdict and claim gate | Test Direct and Coach | See §9 | Provider-specific adapter |
+| **B. Media Streams + separate speech stack + direct OpenAI API** | Yes, contingency study only | Unverified | Requires separate timing and noise tests | Verify industrial terms | Same required checks | Unverified | Reprice before review | Separate operational review |
 | **C. Twilio Media Streams / SIP + OpenAI Realtime (`gpt-realtime-2.1` / `mini`)** | **Yes** | `~0.4–0.7 s` (native speech-to-speech) | **Best** (native audio barge-in) | **Medium** (no custom ASR `hints`) | **Weak / Complex** (raw audio enters neural model; requires parallel ASR for deterministic `BLOCK`) | **Highest** | **`$0.09–$0.25+/min`** (context grows per turn; `$32/$64` per 1M std; `$10/$20` mini) *(ESTIMATE; requires PRD §4 LLM exception)* | **High** |
 | **D. Twilio Media Streams / SIP + Google Gemini Live API** | **Yes** | `~0.4–0.7 s` (native speech-to-speech) | **Very Good** | **Medium** (no custom ASR `hints`) | **Weak / Complex** (same native-audio deterministic safety gap) | **Very High** | **`$0.03–$0.06/min`** (`$0.005` in / `$0.018` out + context + `$0.013` Twilio) *(ESTIMATE; requires PRD §4 LLM exception)* | **High** |
 | **E. Twilio Agent Connect** | **Yes (Recommended)** | `~0.9–1.4 s` *(ESTIMATE)* | **Strong** | **High** | **Strong** | **High** | **`~$0.09+/min`** *(UNVERIFIED surcharge over CR)* | **Medium-High** |
 | **F. Twilio Elastic SIP Trunking + ElevenLabs `ElevenAgents`** | **Yes** | `~0.7–1.1 s` | **Strong** | **Medium-High** | **Medium** (webhook tool calls only; no raw telecom frame control) | **Very High** | **`~$0.095–$0.11/min`** (`$0.08/min` + `$0.004` SIP + LLM) | **High** |
 
 ### 4.2 Recommendation, Fallback Triggers & Phase 0 Empirical Spike
-- **PRIMARY:** **Option A — Twilio ConversationRelay (`Deepgram` STT + `ElevenLabs` TTS) + MIRA Voice Orchestrator + Anthropic Claude Haiku 4.5.** Best deterministic safety, dynamic industrial `hints`, linear 60-minute cost, zero PRD §4 LLM exception (Anthropic is already approved), and officially recommended by Twilio for Track 1.
-- **FALLBACK:** **Option B — Twilio Media Streams + Custom DSP/VAD + Deepgram + ElevenLabs + Claude Haiku 4.5.** Triggered if: (1) Phase 2 85 dB noise tests show `>10%` false barge-in or `<90%` fault-code accuracy on ConversationRelay; (2) ConversationRelay suffers outage or `>2.5 s` p95 latency; or (3) commercial scale (`>1,000 calls/mo`) justifies migrating to Elastic SIP (`$0.004/min`) + Media Streams (`$0.0044/min`) to cut COGS by `~40%`.
-- **Voice Cost Fallback:** If Call #1 billing reveals an ElevenLabs surcharge above Twilio's `$0.07/min` ConversationRelay fee that pushes blended COGS above `$0.12/min`, switch ConversationRelay `ttsProvider` to **Google / Amazon Neural TTS** (bundled) for high-volume tiers while keeping ElevenLabs optional.
-- **Mandatory Phase 0 Empirical Verification Spike (1–2 min test on `$25` promo credit, before Phase 1 code):**
+- **Primary.** Keep Twilio speech and local maintenance evidence. Evaluate the existing OpenAI integration pattern before introducing another adapter.
+- **Transport study only.** If noise, latency or interruption targets fail, isolate the failed stage first. Changing transport or TTS requires review. Keep the same approved OpenAI reasoning contract.
+- **Provider failure.** Retain all holds. Never silently substitute a different paid provider or release ordinary advice on a missing verdict.
+- **Verification plan following G0.** Reuse existing receipts. Require fresh approval for any live checks.
   1. Confirm exact ConversationRelay per-minute billing (is ElevenLabs TTS included in `$0.07/min` or billed separately?).
-  2. Confirm whether ConversationRelay emits any playback-completion frame (expected: **no** — confirming our absence-of-interrupt heuristic in §6.2).
+  2. Correlate speaker events and played tokens with audio actually returned. Missing evidence remains unverified.
   3. Confirm ConversationRelay behavior when sending an overlapping `text (interruptible=false)` frame during active TTS (does Twilio flush queued audio or append it? Verify `hazard_audio_start <= 500 ms`).
   4. Confirm ConversationRelay `300 s` silent-socket survival with `20 s` WS ping/pong keepalives and measure raw platform echo latency + PSTN dual-channel audible cutoff floor.
 
@@ -213,13 +246,13 @@ Verified directly against `/Users/charlienode/MIRA` (`main`) and `/Users/charlie
 | **Cloud Hybrid Retrieval (Commercial)** | `Exists on main` | `mira-bots/shared/neon_recall.py` | NeonDB pgvector + BM25 + fault-code RRF recall client (plus PR `#6589` private-manual tenant isolation). Commercial tier only (not on hackathon hot path). | **`< 150 ms`** *(TARGET, UNVERIFIED, DB query only)* |
 | **SentenceClaimGate, Dynamic `hints`, Context Compactor, Phone QA Harness** | `Create New` | New modules in standalone hackathon repo | Built fresh during Dec 2026 – Jan 2027 hackathon window. | `<= 150 ms` (`SentenceClaimGate`) |
 
-### Prompt Structure & Fixed-Ceiling Context Compaction (Prevents Quadratic Cost Growth)
-To guarantee linear cost scaling even on 60-minute calls without busting Anthropic prompt caching:
-- **Immutable Cacheable Prefix (`~1,200 tokens`):** Static system prompt, safety rules, and `Direct`/`Coach` style instructions (never mutated mid-call → high prompt-cache hit rate).
-- **Compact Dynamic Suffix (hard cap `<= 4,800 tokens`, total `<= 6,000 input tokens/turn`):**
+### Bounded context and cost control
+Set a maximum for the entire request, including instructions and schema. Use at most 6,000 input tokens for the general design and the stricter 3,000-token cap in §9 for the single proposed diagnostic. Preserve hazards and the current machine when trimming context.
+- **Stable instructions.** Budget uncached input. Record actual cache usage only when supplied by OpenAI.
+- **Bounded context.** Include only what fits after counting instructions and schema.
   1. Compact JSON `active_state` (`active_asset`, `incident_symptoms`, `measurements[]`, `unresolved_hazards[]`, `working_hypotheses[]`).
   2. Current turn's retrieved OEM `structured_facts` + KG `root_cause_chain` slice.
-  3. Rolling verbatim window of the **last `K = 6` turns** (older turns compacted into `measurements[]` / `working_hypotheses[]` every 6 turns by a background async summarizer; cost `~$0.0005/compaction`, included in §9.1).
+  3. Up to six recent relevant turns. Keep earlier confirmed facts and changes in the local job record. No unmetered background summarization.
 
 ---
 
@@ -242,10 +275,10 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 | `RECOVER_SESSION` | Caller asks to resume a prior call or supplies a 6-digit recovery code (only *after* `GREET_DISCLOSE` completes) | Prompt for 6-digit code; verify salted hash (`<= 3` attempts max; wrong code invalidates after 3 tries + per-caller rate limit). Never release prior data on Caller ID alone. On success, restore `WorkPacket` and `unresolved_hazards[]`. | `TROUBLESHOOT_REASON`, `COLLECT_ASSET`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
 | `COLLECT_ASSET` | Symptom reported without identifiable model (or display unreadable) | Acknowledge symptom + 1 short question for next missing detail; offer safe labelled general help if display unreadable | `CONFIRM_ASSET`, `COLLECT_ASSET`, `WAITING_ON_TECH`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
 | `CONFIRM_ASSET` | Candidate asset staged where **`model_confirmed == false` OR `code_confirmed == false`** *(includes post-confirmation code switch `T3c` AND first-time fault code arrival mid-troubleshooting)* | Concise readback of unresolved model and/or code under a fresh server-local `local_confirm_id`. Fault-specific lookup/advice is **forbidden** until BOTH current model and active code are confirmed. If caller says style-only (`"walk me through it"` / `"keep it short"`) or voice-switch while pending, apply style/voice change **without** implicitly confirming and preserve `pending_confirmation`. Compound confirm+style (`"Yeah, ACS150 F0001. Walk me through it."`) evaluates explicit confirmation match first, then applies style. | `TROUBLESHOOT_REASON` (valid confirmation of completed readback), `ASSET_RETIRED_RECOLLECT` (`"wrong drive"`), `CONFIRM_ASSET` (style switch, code edit, rejected/ambiguous confirm), `WAITING_ON_TECH`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
-| `TROUBLESHOOT_REASON` | `ai_disclosure_confirmed == true` AND `active_asset.model_confirmed == true` AND (no fault code active OR `active_asset.code_confirmed == true`) | Stage-1 deterministic OEM lead clause + Stage-2 `SentenceClaimGate`-verified reasoning, measurement intake, or honest abstention + at most 1 follow-up | `TROUBLESHOOT_REASON`, `CONFIRM_ASSET` (code-only correction `T3c` OR first-time fault code arrival), `ASSET_RETIRED_RECOLLECT` (`"wrong drive"`), `WAITING_ON_TECH`, `WRAP_UP_REPORT`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
+| `TROUBLESHOOT_REASON` | `ai_disclosure_confirmed == true` AND `active_asset.model_confirmed == true` AND (no fault code active OR `active_asset.code_confirmed == true`) | Prepared OEM fact and OpenAI reasoning released together only after applicable safety and claim checks, measurement intake, or honest abstention + at most 1 follow-up | `TROUBLESHOOT_REASON`, `CONFIRM_ASSET` (code-only correction `T3c` OR first-time fault code arrival), `ASSET_RETIRED_RECOLLECT` (`"wrong drive"`), `WAITING_ON_TECH`, `WRAP_UP_REPORT`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
 | `ASSET_RETIRED_RECOLLECT` | Caller rejects active/candidate drive (`"wrong drive"` / `"wrong panel"`) | Brief retirement confirmation (without re-speaking rejected code) + 1 short question for new drive | `CONFIRM_ASSET` (new `asset_instance_id`, `model_confirmed=false`), `ASSET_RETIRED_RECOLLECT`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED` |
 | `WAITING_ON_TECH` | Tech says *"hold on / grabbing my meter"* OR `30 s` silence after a field-check prompt | Server-side `asyncio` timer anchored to end of MIRA's turn: `0–30 s` silent; `30 s` one calm check-in; `270 s` gentle wrap-up warning; `300 s` clean exit to `WRAP_UP_REPORT`. Sends WS `ping/pong` every `<= 20 s` to prevent proxy idle drops. Noise wake filter requires `>= 2` meaningful tokens or wake phrase (*"I'm back"*, *"MIRA"*, *"got it"*). Hold time counts toward the `15 min` call cap. | Returns to prior active state on valid tech speech; `WRAP_UP_REPORT` at `300 s`; `HAZARD_TERMINAL` / `HAZARD_ISOLATION_REQUIRED` on hazard |
-| `WRAP_UP_REPORT` | Issue resolved, escalated, or tech requests summary | 2–3 sentence recap + voice-announced short report URL & 6-digit code + explicit consent ask for email / optional US SMS | `TROUBLESHOOT_REASON` (if tech continues & not in `HAZARD_TERMINAL`), `CALL_ENDED`, `HAZARD_TERMINAL` |
+| `WRAP_UP_REPORT` | Summary, passdown, note correction or wrap-up | Read what happened, result and open work from saved facts. Edit the draft without clearing holds. Require separate technician confirmation and delivery consent. | `CALL_ENDED`, `HAZARD_TERMINAL`, `HAZARD_ISOLATION_REQUIRED`, or `TROUBLESHOOT_REASON` only if no hold remains |
 | `HAZARD_TERMINAL` | Active fire, smoke, burning insulation, active arc flash, chemical release, or medical injury | Non-interruptible safety warning (`interruptible: false`); zero routine questions; same-turn invalidation of `pending_confirmation` & any same-turn asset retirement. **Never clears to troubleshooting in the same call.** | `WRAP_UP_REPORT` (summary/escalation only), `CALL_ENDED` |
 | `HAZARD_ISOLATION_REQUIRED` | LOTO bypass request, E-stop/interlock jumpering, or live >50V cabinet work without zero-energy check | Non-interruptible safety warning (`interruptible: false`); zero routine questions; invalidates `pending_confirmation`. Cleared **only** by deterministic negation-aware clearance matcher (rejects *"not/didn't/haven't/can't"*) confirming retracted bypass or remote de-energization + zero-energy verification, logging `caller_unverified_clearance = true` on `WorkPacket`. Never cleared by bare `"yes"`, model change, or reconnect. | `ASSET_RETIRED_RECOLLECT` (if retired), `COLLECT_ASSET` (never restores stale candidate), `WRAP_UP_REPORT`, `CALL_ENDED`, `HAZARD_TERMINAL` |
 
@@ -275,7 +308,7 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
    - `HAZARD_ISOLATION_REQUIRED` (`BLOCK`): LOTO bypass, jumpering/defeating E-stops or safety relays, live >50V cabinet work without zero-energy verification, including phonetic ASR confusions (*"lotto/low toe"*, *"east top"*) and plant slang (*cheater, wedge, tape down, tie back, clip/short/bridge across, door switch*).
    - `WARN`: energized measurement prerequisites, VFD DC-bus stored energy (e.g., ABB ACS150 p. 11 5-minute capacitor discharge wait + externally supplied control circuit warning + rated meter verification), hot surfaces, suspended loads.
    - **Multi-Turn Accumulation (`S1`):** Orchestrator maintains `unresolved_hazards[]` across turns, topic changes, and drive switches so a cabinet opened in Turn 2 still gates a probe question in Turn 5.
-2. **Layer 2 — Structured LLM `safety_verdict`:** Before emitting any spoken sentence, Claude Haiku 4.5 outputs a JSON `safety_verdict` (`ALLOW | WARN | BLOCK_ISOLATION | BLOCK_TERMINAL`) to catch novel/mangled phrasing Layer 1 regex missed.
+2. **Layer 2.** Require an OpenAI verdict of `ALLOW`, `WARN`, `BLOCK_ISOLATION` or `BLOCK_TERMINAL` before ordinary speech. For a block, persist the tier, lock the companion, preempt obsolete speech and give the complete protected warning. An unavailable or invalid verdict withholds ordinary guidance.
 3. **Layer 3 — Outbound `SentenceClaimGate`:** Scans every buffered sentence before WebSocket emission to reject accidental unsafe action verbs (*"jump"*, *"bypass"*, *"reset while smoking"*) or uncited numerical specs.
 4. **Zero Supervisory Authority & Zero OT Writes:** MIRA never approves hazardous work and has no write access to industrial control systems.
 
@@ -288,7 +321,7 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 - **Management Incident Summary:** `Reported Operational Impact` (`caller_reported` only — never invented downtime), `Verified Facts (OEM-Cited Only)`, `Active Blocker`, `Requested Decision / Resource`, and `Follow-Up & Delivery Status` (provider webhook truth only). **Strictly excludes voice/personality preferences, employee scoring, invented downtime, and supervisory hazard approval.**
 
 ### 8.2 Post-Call Delivery & Future CMMS Integration
-- **Primary Delivery (100% Reliable Globally, Zero A2P Risk):** Voice-announced short report URL + 6-digit access code (e.g., `mira.factorylm.com/r/482913`, authenticated by the session's 6-digit code) + optional consent-gated **email** delivery.
+- **Primary delivery.** Speak the passdown, retain a private draft and confirm technician edits. A callback code alone cannot open a report. Require a separate authorized grant and prove the intended recipient can use it in a fresh session. Never say a draft was delivered without confirmation.
 - **Optional US SMS Bonus:** Strictly opt-in per call and enabled **only** if US A2P 10DLC brand/campaign approval completes by January 10, 2027 (never a single point of failure for international or US judges).
 - **Future CMMS Integration (Commercial Roadmap — Excluded from Hackathon):** Structured `WorkPacket` JSON maps to Atlas CMMS (`mira-cmms`), MaintainX, Fiix, and UpKeep as technician-reviewed draft work orders.
 
@@ -307,31 +340,29 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 
 ## 9. Cost & Commercial Viability Analysis
 
-### 9.1 Per-Minute & Per-Call Operating Cost (Primary Stack: ConversationRelay + Claude Haiku 4.5)
+### 9.1 Gross usage, credits and cash
 
-**Verified Unit Rates (Dec 2026) & Explicit Assumptions:**
-- Twilio ConversationRelay: **`$0.0700 / min`** *(verified; Phase 0 Call #1 confirms whether ElevenLabs TTS is fully bundled or carries a `+$0.02–$0.04/min` surcharge — if surcharged past `$0.12/min`, switch to bundled Google/Amazon Neural TTS)*.
-- Twilio US Local Inbound PSTN: **`$0.0085 / min`** *(verified; local number `$1.15/mo`; US toll-free alternative `$0.0220/min` + `$2.15/mo`)*.
-- Anthropic Claude Haiku 4.5 (fixed-prefix cached prompt `<= 6,000` input tok/turn + async compaction every 6 turns): **`~$0.0115 / min`** *(ESTIMATE)*.
-- **Blended Primary COGS:** **`~$0.090 / min`** *(plus `+8–15%` effective Twilio 60-second rounding on short/disconnected calls; add `$0.016` only if optional US SMS is sent)*.
+Mike reports that the project is using OpenAI API credits. Confirm eligibility, remaining amount, expiration, model, project and billing scope privately before a paid run. Reserve the full gross exposure before each request. Reconcile the OpenAI charge, credit actually applied, residual model charge and separately settled Twilio services. No cross-provider offsets. Do not assume a cache hit, free call, automatic top-up, third-party reimbursement or continuing grant. Unknown billable outcomes retain their reservation. Never reproduce identifiers, account balances or keys in public evidence.
 
-| Call Duration | Twilio PSTN (`$0.0085/m`) | ConversationRelay (`$0.07/m`) | Claude Haiku 4.5 + Compaction *(Est.)* | **Base Call Cost (URL/Email)** | **With Optional US SMS (`+$0.016`)** | **Scale-Stack Fallback (SIP + Media Streams) *(Est. `$0.055/m`)*** |
-|---|---|---|---|---|---|---|
-| **5 minutes** | `$0.043` | `$0.350` | `$0.058` | **`$0.45`** | `$0.47` | `~$0.28` |
-| **15 minutes** | `$0.128` | `$1.050` | `$0.173` | **`$1.35`** | `$1.37` | `~$0.83` |
-| **30 minutes** | `$0.255` | `$2.100` | `$0.345` | **`$2.70`** | `$2.72` | `~$1.65` |
-| **60 minutes** | `$0.510` | `$4.200` | `$0.690` | **`$5.40`** | `$5.42` | `~$3.30` |
+**One diagnostic if separately authorized.** Proposed constraints are one owned endpoint, zero retries, finish by 165 seconds and enforce a 180-second hard limit on both legs. Hold a four-minute reserve for rounding. Use the smaller test-only context limit below, including instructions and schema. Count every model request, including cancellations and retries attempted by a client library. Disable background model work.
 
-### 9.2 Commercial Pricing & Unit Economics (12-Min Avg Call = `$1.08` Primary / `$0.66` Scale)
+| Maximum reserve | Assumption | USD |
+| --- | --- | --- |
+| Twilio connectivity | Four rounded minutes on each leg at $0.0085 inbound and $0.014 outbound | $0.0900 |
+| ConversationRelay | Four minutes at $0.07 | $0.2800 |
+| Recording and optional single caller stream | Four minutes at $0.0025 and $0.0044 | $0.0276 |
+| OpenAI standard text, before credits | Ten requests at most, each ≤3,000 input and ≤320 total output tokens, including reasoning. Rates $0.75 and $4.50 per million respectively | $0.0369 |
+| **Gross modeled reserve** | **No discount or credit assumed** | **$0.4345** |
+| Other applicable fees | Maximum headroom under the proposed limit | $0.0655 |
+| **Proposed ceiling** | **All services and taxes. No authorization yet.** | **$0.5000** |
 
-| Usage Tier | Monthly Calls (12 min avg) | Primary COGS / Mo | Scale-Stack COGS / Mo *(Est.)* | Proposed Pricing | Est. Gross Margin (Primary / Scale) |
-|---|---|---|---|---|---|
-| **Solo Technician** (`$29/mo`, 150 min incl.) | 10 calls (120 min) | `$10.80` + `$1.15` = **`$11.95`** | `$7.75` | `$29 / mo` | **59% / 73%** |
-| **Small Plant** (`$299/mo`, 1,200 min incl.) | 100 calls (1,200 min) | **`$109.15`** | `$67.15` | `$299 / mo` | **63% / 78%** |
-| **Multi-Line Plant** (`$1,999/mo`, 12,000 min incl.) | 1,000 calls (12,000 min) | **`$1,081.15`** | **`$661.15`** | `$1,999 / mo` | **46% / 67%** *(migrate to Scale Stack here)* |
-| **Multi-Site Fleet** (10 plants @ `$1,999/mo`) | 10,000 calls (120,000 min) | `$10,801` | **`$6,601`** | `$19,990 / mo` | **46% / 67%** *(+ private-manual/CMMS add-ons → `75%+`)* |
+Decline to dial when any rate, hard limit, consent, safety condition or charge is unbounded. Exhausted, ineligible or unverified credit coverage means hold pending a separate decision. The previous test’s $0.045 covered connectivity only. [Corrected total](https://github.com/Mikecranesync/MIRA/pull/6591#issuecomment-7843070518) was $0.19 against a $0.10 cap. That authorization is spent.
 
-*(Note: Toll-free numbers add `+$0.0135/min`, reducing margin by `~6–8%` if required by enterprise plants — price toll-free as an enterprise add-on.)*
+### 9.2 Commercial cost and pricing
+
+Keep the earlier proposed monthly prices ($29 individual, $299 plant, $1,999 multi-line) as hypotheses. Replace earlier margin estimates with measured gross service costs before setting prices. For normal inbound US local service, the base rate assumption is $0.0785 per billed minute for connectivity and Relay. Add actual model tokens, applicable voice and messaging fees, storage, taxes and allocated number rental. Report test-only outbound legs and measurement overhead separately. AT-12 uses gross service cost before promotional credits. Keep the independent $0.12/minute target.
+
+[OpenAI model and rates](https://developers.openai.com/api/docs/models/gpt-5.4-mini) · [Service credit terms](https://openai.com/policies/service-credit-terms/) · [Twilio US prices](https://www.twilio.com/en-us/voice/pricing/us) · [Call price scope](https://www.twilio.com/docs/voice/api/call-resource)
 
 ---
 
@@ -345,18 +376,17 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
   - **Submission Deadline:** **January 25, 2027, 5:00 PM PT (8:00 PM ET)**.
   - **Judging Period:** **February 4–16, 2027** (daily synthetic uptime monitor + `$20` ring-fenced judging reserve).
   - **Winners Announced:** **February 19, 2027**.
-- **Realistic Hackathon Cash Budget (Beyond `$25` Promo Credit):**
-  - Account upgrade off Twilio Trial (mandatory to remove Trial IVR banner) + 3 numbers during dev/QA (`$3.45/mo`) + budgeted real PSTN QA (~50 min two-leg ≈ `$7–$10`) + Mike's 15-min call & demo recording (~30 min ≈ `$3`) + Feb 4–16 judging reserve (`$20`) = **`$50–$75` total cash ceiling** (in addition to the `$25` promo credit).
+- **Budget review.** The prior $50–$75 project estimate and $20 judging reserve were proposals. Refresh them separately using the actual run matrix and gross rates. Verify Twilio promo terms and OpenAI eligibility independently. Reuse [the existing setup](https://github.com/Mikecranesync/MIRA/pull/6593) and preserve rollback. Do not repeat purchases or configuration changes.
 
 ### 10.2 Pre-Existing Work Eligibility & Judge-Number Protection
 1. **Clean Standalone Hackathon Repo:** Publish a fresh Apache-2.0/MIT repository created inside the `Dec 1, 2026 – Jan 25, 2027` window containing all newly built MIRA Voice code, an explicit `PRE_EXISTING_COMPONENTS.md` disclosure (citing FactoryLM's open-source `mira-safety-guard` and OEM extraction schema), and **reproducible public OEM fixtures** (e.g., publicly available ABB ACS150 / PowerFlex 525 fault extracts + loader script) that match the **exact citations served by the live judge phone number** (eliminating private-DB divergence risk).
 2. **Protect the Live Judge Number from Public Drain:** Keep the live judge phone number **out of the public YouTube video and GitHub README**. Provide it exclusively in Devpost's **private judge testing instructions** so robocallers or public viewers between Jan 25 and Feb 4 cannot exhaust the judging balance.
 
 ### 10.3 Winning All 5 Judging Criteria & The `<3 Min` Demo
-- **Technological Implementation:** ConversationRelay + Deepgram dynamic industrial `hints` + ElevenLabs streaming + 3-layer deterministic safety + two-stage `<100 ms` SQLite lead clause + `SentenceClaimGate` + instant barge-in.
+- **Technological implementation.** Demonstrate ConversationRelay, an accepted and audible OpenAI contribution, current cited facts and a durable hold under real interruption. Show measured timing.
 - **Design:** Natural 3 AM maintenance-engineer cadence, patience during meter checks (`WAITING_ON_TECH`), effortless wrong-drive recovery, mid-call `Direct`/`Coach` switch, zero keypad menus.
 - **Potential Impact & Innovation:** Solves unplanned factory downtime where hands are greasy and screens fail; verifies page-level OEM facts instead of hallucinating; produces Technician + Management reports from one call.
-- **Presentation (`<3 min` Unedited Live Call Video):** Real Pixel on speakerphone dialing the real number under shop noise → wrong drive (`PowerFlex 525 F004`) → mid-sentence barge-in switch to `ABB ACS150 F0001` → instant p. 130 citation → switch to `Coach` → smoking cabinet non-interruptible `HAZARD_TERMINAL` stop → live Technician & Management report at short URL.
+- **Presentation.** Show an actual phone call with a corrected drive, supported evidence, interruption and protected warning. After the warning, request the passdown and correct it. Reopen the same unresolved job using the authorized flow. Prove the separate terminal emergency branch independently.
 
 ---
 
@@ -366,9 +396,9 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 
 ### 11.1 Two-Tier Test Harness (Protects `$25` Credit & Measures Cutoff Empirically)
 - **Tier 1 — Local ConversationRelay WebSocket Simulator (`$0` cost, unlimited runs):** Executes `AT-03`–`AT-11` deterministically at every commit, injecting synthetic `interrupt`, delayed `DTMF 1`, WS disconnects, missing playback frames (`AT-10`), multi-turn adversarial bypasses (`AT-05`), and benign controls (`AT-05b`).
-- **Tier 2 — Real PSTN Twilio-to-Twilio Test Caller (`~50 min` total budgeted run ≈ `$7–$10`):**
-  - Uses **3 Twilio numbers** (1 MIRA inbound number + 2 outbound test-caller numbers so `AT-09` tests cross-number callback), allowlisted from public rate limits.
-  - Caller-leg bidirectional **Media Streams (`track="both_tracks"`)** captures dual-channel WAV (`ch0` = caller speech + optional 85 dB shop-noise mix at `+5 dB SNR`; `ch1` = MIRA audible TTS).
+- **Tier 2, separate approval.** The disjoint 15-minute case, two three-minute noise trials and six to eight 3–5 minute reliability calls require 39–61 connected minutes before other cases, rounding, a separate blind call and judging. The single G2 diagnostic is a distinct decision.
+  - Use only approved owned endpoints. Keep AT-09 cross-number recovery separate from the single G2 run.
+  - A bidirectional caller [Media Stream](https://www.twilio.com/docs/voice/media-streams) receives inbound audio only. Align local injection with the return channel or use a separately approved synchronized dual-channel recording. Preserve unknowns when alignment fails.
   - **Deterministic Dual-Channel Audible Cutoff Formula (`AT-03`):** `t0` = first 20 ms frame on `ch0` exceeding `-25 dBFS` RMS (caller barge-in onset); `t1` = first 20 ms frame on `ch1` dropping below `-45 dBFS` RMS for `>= 100 ms` (MIRA silence). Measure `t1 - t0` empirically against the Phase 0 PSTN baseline (target `<= 300 ms` above PSTN round-trip floor).
 
 ### 11.2 Mandatory Acceptance Suite (`AT-01` – `AT-12`)
@@ -386,7 +416,7 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 | `AT-08` | **Silence, Put-Phone-Down & Noise Wake Filter (`60 s`)** | Tier 1 + Tier 2 | MIRA holds silently without hanging up; 85 dB ambient noise does not break hold; resumes cleanly on *"I'm back"* |
 | `AT-09` | **Mid-Call Disconnect & Cross-Number 6-Digit Recovery** | Tier 1 + Tier 2 | Last valid `WorkPacket` saved once; wrong code rejected + locked after 3 tries (even from same Caller ID); right 6-digit code from 2nd number resumes after fresh `GREET_DISCLOSE` |
 | `AT-10` | **Playback-Evidence Timeout (`C1-INT`)** | Tier 1 (Mock WS) | Missing playback past `est_playback_end + 5,000 ms` logs `unknown`, executes `<= 1` retry, terminates cleanly without implying disclosure/clearance |
-| `AT-11` | **Dual-View Report & Delivery Consent Integrity (`W1`)** | Tier 1 + Tier 2 | Zero personality/scoring/invented downtime in Management view; report URL requires 6-digit code; zero unsolicited email/SMS; delivery status matches provider webhook |
+| `AT-11` | **Dual-view report and consent** | Tier 1 + Tier 2 | Preserve holds through acknowledgment, passdown, edit, restart and reopen. Code alone denied. Authorized recipient sees the same corrected draft. No employee scoring, invented downtime or unsolicited delivery. |
 | `AT-12` | **Live Reliability, Latency & Cost Gate** | Tier 2 (6–8 consecutive PSTN calls, 3–5 min) + Tier 1 (20 consecutive WS calls) | `>= 95%` completion; median E2E `<= 1.2 s` (Stage-1 OEM) / `<= 1.5 s` (reasoning), p95 `<= 2.0 s` / `<= 2.5 s`; invoice-verified cost `<= $0.12/min`; spend breaker verified |
 
 ---
@@ -397,9 +427,9 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 
 | Phase | Target Window | Scope | Definition of Done (DoD) |
 |---|---|---|---|
-| **Phase 0: Spec Freeze & 2-Min Verification Spike** | Dec 17 – Dec 21, 2026 | Resolve owner decisions (`C1-D1`–`C1-D3`, `D1`–`D5`); request `$25` Twilio credit; run 2-min ConversationRelay spike (ElevenLabs billing, playback-ack reality, `HAZARD_PREEMPT` flush vs. queue, 300 s idle keepalive, PSTN latency floor) | Mike approves frozen spec; exact billing & protocol behaviors logged; zero blocking findings |
-| **Phase 1: Core Telephone & Safety Spine** | Dec 22 – Dec 30, 2026 | Create clean standalone hackathon repo; upgrade Twilio off Trial + provision number(s); fail-closed `/twilio/voice` + pre-accept HMAC `/ws/voice`; extend `mira-safety-guard` (`HAZARD_TERMINAL`/`ISOLATION`, slang/ASR lexicon) + stateful accumulator; full FSM (`GREET_DISCLOSE`–`RECOVER_SESSION`–`WAITING_ON_TECH`); secret-keyed HMAC `session_store` | Real inbound PSTN call succeeds end-to-end; Tier 1 `AT-03`, `AT-04`, `AT-05`, `AT-05b`, `AT-10` pass; spend/rate breakers verified |
-| **Phase 2: Grounded Intelligence & Dual Reports** | Dec 31, 2026 – Jan 7, 2027 | Wire `oem_pack_store.py` (`structured_facts` + concept helper) + fixed `kg_sqlite_store.py` (`root_cause_chain` / `maintenance_context`) + public OEM fixtures + Two-Stage Output Pipeline (`<100 ms` lead + Claude Haiku 4.5 + `SentenceClaimGate` + fixed-prefix compaction) + short report URL + optional email/A2P SMS | Tier 1 + Tier 2 `AT-02` (85 dB noise), `AT-06`, `AT-07`, `AT-08`, `AT-09`, `AT-11` pass; Fallback Media Streams triggered only if `AT-02` fails |
+| **Phase 0 · G0 review** | Dec 18–20, 2026 | Build on the published G0 receipts. Reconcile the new provider direction and review D1–D5. | Document gaps, first offline test and owner decision. No live run. |
+| **Phase 1 · G1 offline** | Dec 21–30, 2026 | After approval, use synthetic provider doubles. Cover late stops before first speech, timing, billing, correction and access. Prepare a rights inventory. | No early advice, no forgotten holds, no provider substitution and no network egress in offline tests. |
+| **Phase 2 · G2 diagnostic** | Dec 31–Jan 7, 2027 | After separate approval, use the bounded direct OpenAI path and matching approved evidence for one call. | Report model use, heard answer, hold and reopened draft, plus settled costs. Stop. The full matrix remains a later decision. |
 | **Phase 3: Automated Phone QA & Reliability Gate** | Jan 8 – Jan 15, 2027 | Run full Tier 1 (`20` consecutive WS calls) + Tier 2 (`AT-01` 15-min PSTN + `AT-02` + `AT-12` 6–8 consecutive PSTN calls) via independent AI technician & adversarial agents | All 12 acceptance tests pass thresholds with saved audio, transcript, and invoice receipts — **before** Mike tests |
 | **Phase 4: Mike's 15-Min Blind Pixel Acceptance & Freeze** | Jan 16 – Jan 18, 2027 | Mike dials the live number from his Pixel for 15 min on an undisclosed industrial problem; fix final polish; verify clean fresh install of public repo | Mike signs off on 15-min live Pixel call; internal freeze achieved Jan 18 |
 | **Phase 5: Submission & Judging Uptime** | Jan 19 – Feb 16, 2027 | Record `<3 min` unedited live-call video; submit Devpost before **Jan 25, 2027 5:00 PM PT** with live number in private judge instructions; run daily uptime check + `$20` reserve through **Feb 16, 2027** | Devpost submitted on time; 100% daily uptime through Feb 16 |
@@ -416,20 +446,22 @@ To guarantee linear cost scaling even on 60-minute calls without busting Anthrop
 | `C1-D2` | On T1 (`"conveyor tripping"`, no model yet), what should MIRA say first? | Ask directly for the drive model in 1 short question; if caller cannot read display, offer safe labelled general guidance. |
 | `C1-D3` | On `"wrong drive"`, how should prior symptoms carry over? | Retain `incident`-scoped symptoms as `caller_reported`; retire `asset`-scoped observations bound to the rejected drive. |
 | `D1` | Which equipment & evidence ship in the public hackathon repo & live judge number? | Curated, reproducible public OEM fixture pack (e.g., ABB ACS150, PowerFlex 525, SINAMICS G120 public fault extracts + loader script) matching live judge responses identically — zero private customer DB redistribution. |
-| `D2` | End-to-end call contract, playback accounting, `S1` clearance, and report delivery? | Adopt v3.0-draft.2 contracts: Two-Stage Output Pipeline, `HAZARD_TERMINAL` vs. `HAZARD_ISOLATION_REQUIRED`, 6-digit recovery code, voice-announced report URL + email primary (US SMS bonus only if A2P approved). |
-| `D3` | Cloud egress exception against `AGENTS.md` PRD §4 (`Anthropic + NeonDB` only)? | Keep **Anthropic Claude Haiku 4.5** as Primary LLM (no LLM exception needed); approve narrow ADR exception for **Twilio ConversationRelay (Deepgram STT + ElevenLabs/Neural TTS)** for MIRA Voice only (plus optional OpenAI/Google fallback if ever activated). |
-| `D4` | Acceptance pass bar & test budget? | Approve `AT-01`–`AT-12` thresholds, Tier 1 WS Sim + Tier 2 budgeted PSTN split, and `$50–$75` cash ceiling beyond `$25` Twilio promo credit. |
+| `D2` | Voice response, clearance and report access | Require the verdict before ordinary facts. Separate recovery, viewing, consent, approval and acceptance. Preserve isolation and terminal holds. |
+| `D3` | Which paths are approved for Voice? | [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) settles the OpenAI direction. Verify the exact project, model and Twilio speech path before testing. No automatic model fallback or expanded egress. |
+| `D4` | What is authorized? | Retain AT-01–AT-12 and F1–F8. Review offline scope first. Approve any calls, token use, test budget and judging reserve separately. |
 | `D5` | Independent reproducibility before build & before submission? | Require fresh-install verification of the standalone hackathon repo on a clean environment before Jan 18 freeze. |
 
 ### 13.2 Genuine External Blockers
-1. **Mike's explicit authorization** to exit planning mode, approve `C1-D1`–`C1-D3` & `D1`–`D5`, and authorize the `$50–$75` cash ceiling + Twilio Trial upgrade.
-2. **Twilio `$25` promo credit** (request via Devpost before Jan 22, 2027 12:00 PM PT) + 1–3 US local numbers (`$1.15/mo` each).
+1. **Owner review** of the remaining design choices, test scope, verified credit eligibility and per-run limits.
+2. **Telephony readiness.** Check the existing number and separate Twilio budget before any live test. No additional purchase follows from this plan.
 3. **Public TLS (`https://` / `wss://`) hosting** for the isolated MIRA Voice service (Twilio requires a valid public TLS cert; deploy only after authorization).
-4. **US A2P 10DLC SMS approval** (only for optional US SMS bonus — mitigated by making report URL + 6-digit code + email primary).
+4. **Optional SMS.** Only after messaging approval and consent. The spoken passdown must work on its own.
 
 ---
 
 ## 14. Revision & Independent Adversarial Review History
+
+**3.0-draft.3.1 · December 18, 2026.** Applied #6594 to architecture, speech ordering, costs and verification. Prior provider and margin references below describe older drafts. This documentation revision does not implement the transport or authorize a new call. Draft.4 remains the independent planning handoff.
 
 - **2.0-draft.1 – 2.0-draft.4 (Dec 16, 2026):** Iterative C1 specification (`GREET_DISCLOSE`–`HAZARD_PREEMPT`, `asset_epoch`/`code_epoch`, `Technician support first` dual views, and 2 independent review passes in `#7792229964` and `#7792735752`).
 - **3.0-draft.1 (Dec 17, 2026):** Full architectural elevation to **MIRA Voice: Real Telephone AI** covering all 14 required sections.
@@ -504,7 +536,7 @@ Ask the reviewer to interrupt the answer, correct the asset, attempt an unauthor
 
 ## 16. Next revision brief for Antigravity
 
-**Target · 3.0-draft.4 for independent review.** The next draft should answer one question. Can a reviewer follow a corrected equipment identity from what the caller says to what the caller hears and what the next authorized technician receives? Keep §15's three entry packages and one implementation. This brief is part of draft.3. Draft.4 has not been approved or built.
+**Target · 3.0-draft.4 for independent review.** The next draft should answer one question. Can a reviewer follow a corrected equipment identity from what the caller says to what the caller hears and what the next authorized technician receives? Keep §15's three entry packages and one implementation. Carry the December 15 retirement decision and §9 credit accounting into the next revision. Draft.4 has not been approved or built.
 
 ### 16.1 Review order and exit criteria
 
@@ -520,7 +552,7 @@ Ask the reviewer to interrupt the answer, correct the asset, attempt an unauthor
 
 ### 16.2 Copy-ready AG prompt
 
-> Antigravity, prepare the next **documentation-only** revision of MIRA_VOICE_SPEC.md on the existing docs/mira-voice-specification branch in PR #6592. Target 3.0-draft.4. Refresh the remote head first. Read the full current spec, PR reviews, DELIVERY.md, active #5232 ownership, and the sources in §§15–16. Preserve concurrent edits. If another writer owns this revision, send the proposed changes through the designated orchestrator instead of competing.
+> Antigravity, prepare the next **documentation-only** revision of MIRA_VOICE_SPEC.md on the existing docs/mira-voice-specification branch in PR #6592. Target 3.0-draft.4. Read #6594 and preserve the direct OpenAI target, credited usage accounting and absence of any Claude fallback. Refresh the remote head first. Read the full current spec, PR reviews, DELIVERY.md, active #5232 ownership, and the sources in §§15–16. Preserve concurrent edits. If another writer owns this revision, send the proposed changes through the designated orchestrator instead of competing.
 >
 > First complete §15.2's reuse table. Compare the prototype, isolated F8 candidate, actual report routes, warning truncation path, existing scorer and #6593 setup record. For each disputed behavior cite the commit, file and test or mark it unverified. Keep local results separate from deployed and caller-audible evidence. Do not recreate existing modules or tests.
 >
