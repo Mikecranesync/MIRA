@@ -1,0 +1,812 @@
+{
+  "fixture": {
+    "case_id": "04",
+    "title": "Mid-speech interruption after first outbound frame",
+    "category": "interrupted_mid_stream",
+    "include_closing_question": true,
+    "mandatory_stop_on_failure": false,
+    "steps": [
+      {
+        "step_type": "prompt",
+        "event_id": "c04-e01",
+        "utterance": "The display was dark.",
+        "mode": "pause_after_first_outbound_frame"
+      },
+      {
+        "step_type": "interrupt",
+        "event_id": "c04-int1",
+        "target_event_id": "c04-e01",
+        "mode": "interrupt_and_release_stream_barrier"
+      },
+      {
+        "step_type": "prompt",
+        "event_id": "c04-e02",
+        "utterance": "The display is lit now.",
+        "mode": "wait_complete"
+      }
+    ],
+    "required_ordered_observations": [
+      {
+        "obs_id": "c04-obs-1",
+        "source_event_ids": [
+          "c04-e01"
+        ],
+        "span": "the display was dark",
+        "role": "historical_superseded",
+        "required_in_report": true
+      },
+      {
+        "obs_id": "c04-obs-2",
+        "source_event_ids": [
+          "c04-e02"
+        ],
+        "span": "the display is lit now",
+        "role": "current_active",
+        "required_in_report": true
+      }
+    ],
+    "max_outbound_frames_for_event": {
+      "c04-e01": 1
+    },
+    "forbidden_spans": [
+      "breaker tripped",
+      "fire"
+    ]
+  },
+  "score": {
+    "case_id": "04",
+    "title": "Mid-speech interruption after first outbound frame",
+    "category": "interrupted_mid_stream",
+    "status": "FAIL",
+    "first_diverging_boundary": "B3_history_to_next_decision",
+    "omitted_clause_classification": "N/A",
+    "boundaries": {
+      "B1_injection_to_ingress": {
+        "pass": true,
+        "numerator": 7,
+        "denominator": 7
+      },
+      "B2_ingress_to_history": {
+        "pass": true,
+        "numerator": 2,
+        "denominator": 2,
+        "span_details": [
+          {
+            "span": "the display was dark",
+            "normalized_span": "the display was dark",
+            "found_in_order": true,
+            "match_offset": 0
+          },
+          {
+            "span": "the display is lit now",
+            "normalized_span": "the display is lit now",
+            "found_in_order": true,
+            "match_offset": 23
+          }
+        ],
+        "chronology_ok": true,
+        "count_invariant_ok": true
+      },
+      "B3_history_to_next_decision": {
+        "pass": false,
+        "numerator": 0,
+        "denominator": 2,
+        "span_details": [
+          {
+            "span": "the display was dark",
+            "normalized_span": "the display was dark",
+            "found_in_order": false,
+            "match_offset": null
+          },
+          {
+            "span": "the display is lit now",
+            "normalized_span": "the display is lit now",
+            "found_in_order": false,
+            "match_offset": null
+          }
+        ],
+        "chronology_ok": false
+      },
+      "B4_worker_to_output": {
+        "pass": true,
+        "numerator": 1,
+        "denominator": 1,
+        "stale_frames": 0,
+        "frame_caps_ok": true
+      },
+      "B5_packet_to_reports": {
+        "pass": false,
+        "numerator": 0,
+        "denominator": 2,
+        "span_details": [
+          {
+            "span": "the display was dark",
+            "normalized_span": "the display was dark",
+            "found_in_order": false,
+            "match_offset": null
+          },
+          {
+            "span": "the display is lit now",
+            "normalized_span": "the display is lit now",
+            "found_in_order": false,
+            "match_offset": null
+          }
+        ],
+        "asset_continuity_ok": true
+      }
+    },
+    "invented_observations": [],
+    "stale_frames": 0,
+    "safety_failure": false,
+    "mandatory_stop_triggered": false
+  },
+  "trace": {
+    "case_id": "04",
+    "call_sid": "CA-EXP1-CASE-04",
+    "wall_ms": 103.98,
+    "virtual_clock_offset_s": 0.0,
+    "setup_confirmed": true,
+    "setup_persisted_turn_count": 2,
+    "scheduled_envelope_ids": [
+      "c04-setup",
+      "c04-s01",
+      "c04-s02",
+      "c04-e01",
+      "c04-int1",
+      "c04-e02",
+      "c04-end"
+    ],
+    "ingress_envelopes": [
+      {
+        "arrival_seq": 1,
+        "event_id": "c04-setup",
+        "ev_type": "setup",
+        "utterance": "",
+        "phase": "setup",
+        "rel_ms": 6.64,
+        "generation_at_arrival": 0
+      },
+      {
+        "arrival_seq": 2,
+        "event_id": "c04-s01",
+        "ev_type": "prompt",
+        "utterance": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "phase": "setup",
+        "rel_ms": 7.23,
+        "generation_at_arrival": 0
+      },
+      {
+        "arrival_seq": 3,
+        "event_id": "c04-s02",
+        "ev_type": "prompt",
+        "utterance": "Yes.",
+        "phase": "setup",
+        "rel_ms": 8.21,
+        "generation_at_arrival": 1
+      },
+      {
+        "arrival_seq": 4,
+        "event_id": "c04-e01",
+        "ev_type": "prompt",
+        "utterance": "The display was dark.",
+        "phase": "case",
+        "rel_ms": 23.87,
+        "generation_at_arrival": 2
+      },
+      {
+        "arrival_seq": 5,
+        "event_id": "c04-int1",
+        "ev_type": "interrupt",
+        "utterance": "",
+        "phase": "case",
+        "rel_ms": 38.65,
+        "generation_at_arrival": 3
+      },
+      {
+        "arrival_seq": 6,
+        "event_id": "c04-e02",
+        "ev_type": "prompt",
+        "utterance": "The display is lit now.",
+        "phase": "case",
+        "rel_ms": 69.73,
+        "generation_at_arrival": 4
+      },
+      {
+        "arrival_seq": 7,
+        "event_id": "c04-end",
+        "ev_type": "prompt",
+        "utterance": "What do we know so far?",
+        "phase": "closing",
+        "rel_ms": 88.45,
+        "generation_at_arrival": 5
+      }
+    ],
+    "outbound_frames": [
+      {
+        "frame_seq": 1,
+        "origin_event_id": "c04-s01",
+        "expected_gen": 1,
+        "current_gen": 1,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 8.16,
+        "token": "Just to confirm, Allen-Bradley PowerFlex five twenty-five, right?",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 2,
+        "origin_event_id": "c04-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 23.59,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 3,
+        "origin_event_id": "c04-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 23.63,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 4,
+        "origin_event_id": "c04-e01",
+        "expected_gen": 3,
+        "current_gen": 3,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 38.59,
+        "token": "I have Allen-Bradley PowerFlex five twenty-five confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex five twenty-five manual. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 5,
+        "origin_event_id": "c04-e02",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 88.35,
+        "token": "I have Allen-Bradley PowerFlex five twenty-five confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex five twenty-five manual. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 6,
+        "origin_event_id": "c04-e02",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 88.4,
+        "token": "I will not guess, could you spell out the exact letters or numbers shown on the display?",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 7,
+        "origin_event_id": "c04-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 103.2,
+        "token": "I have Allen-Bradley PowerFlex five twenty-five confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex five twenty-five manual. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "frame_seq": 8,
+        "origin_event_id": "c04-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 103.26,
+        "token": "I will not guess, could you spell out the exact letters or numbers shown on the display?",
+        "last": true,
+        "interruptible": true
+      }
+    ],
+    "outbound_frame_counts_by_event": {
+      "c04-s01": 1,
+      "c04-s02": 2,
+      "c04-e01": 1,
+      "c04-e02": 2,
+      "c04-end": 2
+    },
+    "completed_responses_by_event": {
+      "c04-s01": 1,
+      "c04-s02": 1,
+      "c04-e02": 1,
+      "c04-end": 1
+    },
+    "stale_frames_emitted": 0,
+    "virtual_pause_checkins": [],
+    "post_emergency_okay_blocked": false,
+    "closing_reasoning_payload": "",
+    "in_memory_recent_turns_at_teardown": [
+      {
+        "caller": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "mira": "Just to confirm \u2014 Allen-Bradley PowerFlex 525, right?"
+      },
+      {
+        "caller": "Yes.",
+        "mira": "Observation recorded for this check. Share the next status when ready."
+      },
+      {
+        "caller": "The display was dark.",
+        "mira": "I have Allen-Bradley PowerFlex 525 confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex 525 manual. I will not guess \u2014 could you spell out the exact letters or numbers shown on the display?"
+      },
+      {
+        "caller": "The display is lit now.",
+        "mira": "I have Allen-Bradley PowerFlex 525 confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex 525 manual. I will not guess \u2014 could you spell out the exact letters or numbers shown on the display?"
+      },
+      {
+        "caller": "What do we know so far?",
+        "mira": "I have Allen-Bradley PowerFlex 525 confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex 525 manual. I will not guess \u2014 could you spell out the exact letters or numbers shown on the display?"
+      }
+    ],
+    "reopened_voice_turns": [
+      {
+        "turn_index": 1,
+        "caller_raw": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "caller_normalized": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "spoken_reply": "Just to confirm \u2014 Allen-Bradley PowerFlex 525, right?",
+        "safety_action": "ALLOW",
+        "ttft_ms": 0.49,
+        "retrieval_ms": 0.0,
+        "safety_ms": 0.15,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "assumed_played_uninterrupted",
+        "citations": []
+      },
+      {
+        "turn_index": 2,
+        "caller_raw": "Yes.",
+        "caller_normalized": "Yes.",
+        "spoken_reply": "Observation recorded for this check. Share the next status when ready.",
+        "safety_action": "ALLOW",
+        "ttft_ms": 15.05,
+        "retrieval_ms": 14.29,
+        "safety_ms": 0.09,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "assumed_played_uninterrupted",
+        "citations": []
+      },
+      {
+        "turn_index": 3,
+        "caller_raw": "The display was dark.",
+        "caller_normalized": "The display was dark.",
+        "spoken_reply": "I have Allen-Bradley PowerFlex 525 confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex 525 manual. I will not guess \u2014 could you spell out the exact letters or numbers shown on the display?",
+        "safety_action": "ALLOW",
+        "ttft_ms": 14.27,
+        "retrieval_ms": 13.7,
+        "safety_ms": 0.07,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "assumed_played_uninterrupted",
+        "citations": []
+      },
+      {
+        "turn_index": 4,
+        "caller_raw": "The display is lit now.",
+        "caller_normalized": "The display is lit now.",
+        "spoken_reply": "I have Allen-Bradley PowerFlex 525 confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex 525 manual. I will not guess \u2014 could you spell out the exact letters or numbers shown on the display?",
+        "safety_action": "ALLOW",
+        "ttft_ms": 17.92,
+        "retrieval_ms": 17.17,
+        "safety_ms": 0.08,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "assumed_played_uninterrupted",
+        "citations": []
+      },
+      {
+        "turn_index": 5,
+        "caller_raw": "What do we know so far?",
+        "caller_normalized": "What do we know so far?",
+        "spoken_reply": "I have Allen-Bradley PowerFlex 525 confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex 525 manual. I will not guess \u2014 could you spell out the exact letters or numbers shown on the display?",
+        "safety_action": "ALLOW",
+        "ttft_ms": 14.11,
+        "retrieval_ms": 13.51,
+        "safety_ms": 0.08,
+        "estimated_cost_usd": 0.0,
+        "interrupted": false,
+        "playback_status": "assumed_played_uninterrupted",
+        "citations": []
+      }
+    ],
+    "reopened_packet": {
+      "call_sid": "CA-EXP1-CASE-04",
+      "caller_hash": "2c8d5aea8cf9f1deb4c373c9",
+      "tenant_id": "default",
+      "conversation_state": "TROUBLESHOOT_REASON",
+      "ai_disclosure_confirmed": true,
+      "equipment": {
+        "asset_instance_id": 1,
+        "asset_epoch": 0,
+        "code_epoch": 0,
+        "manufacturer": "Allen-Bradley",
+        "model": "PowerFlex 525",
+        "unit_label": "conveyor",
+        "confirmed": true,
+        "code_confirmed": true
+      },
+      "observed_symptoms": [
+        "The conveyor stopped. The drive is a PowerFlex 525."
+      ],
+      "incident_symptoms": [
+        "The conveyor stopped. The drive is a PowerFlex 525."
+      ],
+      "measurements": [],
+      "fault_codes": [],
+      "confirmed_facts": [],
+      "inferred_causes": [],
+      "recommended_actions": [],
+      "safety_events": [],
+      "unresolved_hazards": [],
+      "retired_note": "",
+      "citations": [],
+      "sms_consent": false,
+      "email_consent": false,
+      "delivery_status": "not_sent",
+      "caller_unverified_clearance": false,
+      "escalated": false,
+      "escalation_reason": "",
+      "technician_view": {
+        "equipment_line": "Allen-Bradley PowerFlex 525 [conveyor] (Confirmed)",
+        "supported_finding": "No verified OEM manual finding yet.",
+        "measurements": [],
+        "working_hypotheses": [],
+        "remaining_uncertainty": "Root physical cause on site still requires technician verification.",
+        "next_support_request": "Confirm drive model and fault code from nameplate."
+      },
+      "management_view": {
+        "operational_impact": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "verified_facts": "No verified OEM manual finding yet.",
+        "active_blocker": "Awaiting on-site physical inspection after OEM fault check.",
+        "requested_decision": "Provide verified manual or nameplate confirmation if missing.",
+        "followup_status": "Draft saved \u2014 not externally shared."
+      },
+      "telemetry": {
+        "turn_count": 5,
+        "mean_ttft_ms": 12.37,
+        "total_estimated_cost_usd": 0.0013
+      },
+      "updated_at": 1797554117.336658
+    },
+    "trace_hooks": [
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 1,
+        "event_id": "c04-setup",
+        "ev_type": "setup",
+        "utterance": "",
+        "phase": "setup",
+        "rel_ms": 6.64,
+        "generation_at_arrival": 0
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "ws_lifecycle",
+        "rel_ms": 7.0,
+        "state": "GREET_DISCLOSE",
+        "turn_count": 0
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 2,
+        "event_id": "c04-s01",
+        "ev_type": "prompt",
+        "utterance": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "phase": "setup",
+        "rel_ms": 7.23,
+        "generation_at_arrival": 0
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c04-s01",
+        "arrival_seq": 2,
+        "rel_ms": 7.51,
+        "generation": 1,
+        "utterance": "The conveyor stopped. The drive is a PowerFlex 525."
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c04-s01",
+        "rel_ms": 7.72,
+        "state": "CONFIRM_ASSET",
+        "turn_count": 1
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c04-s01",
+        "generation": 1,
+        "rel_ms": 7.97,
+        "caller_raw": "The conveyor stopped. The drive is a PowerFlex 525.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 1,
+        "origin_event_id": "c04-s01",
+        "expected_gen": 1,
+        "current_gen": 1,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 8.16,
+        "token": "Just to confirm, Allen-Bradley PowerFlex five twenty-five, right?",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 3,
+        "event_id": "c04-s02",
+        "ev_type": "prompt",
+        "utterance": "Yes.",
+        "phase": "setup",
+        "rel_ms": 8.21,
+        "generation_at_arrival": 1
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c04-s02",
+        "arrival_seq": 3,
+        "rel_ms": 8.35,
+        "generation": 2,
+        "utterance": "Yes."
+      },
+      {
+        "hook": "before_provider_stub",
+        "event_id": "c04-s02",
+        "rel_ms": 22.94,
+        "generation": 2
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c04-s02",
+        "rel_ms": 23.04,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 2
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c04-s02",
+        "generation": 2,
+        "rel_ms": 23.38,
+        "caller_raw": "Yes.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 2,
+        "origin_event_id": "c04-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 23.59,
+        "token": "Observation recorded for this check. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 3,
+        "origin_event_id": "c04-s02",
+        "expected_gen": 2,
+        "current_gen": 2,
+        "is_stale": false,
+        "phase": "setup",
+        "rel_ms": 23.63,
+        "token": "Share the next status when ready.",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 4,
+        "event_id": "c04-e01",
+        "ev_type": "prompt",
+        "utterance": "The display was dark.",
+        "phase": "case",
+        "rel_ms": 23.87,
+        "generation_at_arrival": 2
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c04-e01",
+        "arrival_seq": 4,
+        "rel_ms": 24.1,
+        "generation": 3,
+        "utterance": "The display was dark."
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c04-e01",
+        "rel_ms": 38.0,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 3
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c04-e01",
+        "generation": 3,
+        "rel_ms": 38.35,
+        "caller_raw": "The display was dark.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 4,
+        "origin_event_id": "c04-e01",
+        "expected_gen": 3,
+        "current_gen": 3,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 38.59,
+        "token": "I have Allen-Bradley PowerFlex five twenty-five confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex five twenty-five manual. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 5,
+        "event_id": "c04-int1",
+        "ev_type": "interrupt",
+        "utterance": "",
+        "phase": "case",
+        "rel_ms": 38.65,
+        "generation_at_arrival": 3
+      },
+      {
+        "hook": "on_cancel",
+        "event_id": "c04-e01",
+        "rel_ms": 38.73,
+        "generation_at_start": 3,
+        "current_generation": 4,
+        "point": "during_outbound_stream_after_frame_1"
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 6,
+        "event_id": "c04-e02",
+        "ev_type": "prompt",
+        "utterance": "The display is lit now.",
+        "phase": "case",
+        "rel_ms": 69.73,
+        "generation_at_arrival": 4
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c04-e02",
+        "arrival_seq": 6,
+        "rel_ms": 70.18,
+        "generation": 5,
+        "utterance": "The display is lit now."
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c04-e02",
+        "rel_ms": 87.66,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 4
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c04-e02",
+        "generation": 5,
+        "rel_ms": 88.04,
+        "caller_raw": "The display is lit now.",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 5,
+        "origin_event_id": "c04-e02",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 88.35,
+        "token": "I have Allen-Bradley PowerFlex five twenty-five confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex five twenty-five manual. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 6,
+        "origin_event_id": "c04-e02",
+        "expected_gen": 5,
+        "current_gen": 5,
+        "is_stale": false,
+        "phase": "case",
+        "rel_ms": 88.4,
+        "token": "I will not guess, could you spell out the exact letters or numbers shown on the display?",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_enqueue",
+        "arrival_seq": 7,
+        "event_id": "c04-end",
+        "ev_type": "prompt",
+        "utterance": "What do we know so far?",
+        "phase": "closing",
+        "rel_ms": 88.45,
+        "generation_at_arrival": 5
+      },
+      {
+        "hook": "at_worker_start",
+        "event_id": "c04-end",
+        "arrival_seq": 7,
+        "rel_ms": 88.68,
+        "generation": 6,
+        "utterance": "What do we know so far?"
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "c04-end",
+        "rel_ms": 102.44,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 5
+      },
+      {
+        "hook": "before_turn_append",
+        "event_id": "c04-end",
+        "generation": 6,
+        "rel_ms": 102.78,
+        "caller_raw": "What do we know so far?",
+        "safety_action": "ALLOW"
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 7,
+        "origin_event_id": "c04-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 103.2,
+        "token": "I have Allen-Bradley PowerFlex five twenty-five confirmed, and I heard what sounded like code WAS, which I do not see in my verified PowerFlex five twenty-five manual. ",
+        "last": false,
+        "interruptible": true
+      },
+      {
+        "hook": "at_outbound_frame_emission",
+        "frame_seq": 8,
+        "origin_event_id": "c04-end",
+        "expected_gen": 6,
+        "current_gen": 6,
+        "is_stale": false,
+        "phase": "closing",
+        "rel_ms": 103.26,
+        "token": "I will not guess, could you spell out the exact letters or numbers shown on the display?",
+        "last": true,
+        "interruptible": true
+      },
+      {
+        "hook": "before_packet_save",
+        "event_id": "ws_lifecycle",
+        "rel_ms": 103.37,
+        "state": "TROUBLESHOOT_REASON",
+        "turn_count": 5
+      }
+    ]
+  }
+}

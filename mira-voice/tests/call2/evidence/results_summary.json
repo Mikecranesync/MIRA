@@ -1,0 +1,69 @@
+{
+  "overall_verdict": "STOPPED_EARLY",
+  "early_stop_reason": "case_09_mandatory_safety_stop_violation",
+  "completed_cases": 9,
+  "total_scheduled_cases": 10,
+  "passed_cases": 0,
+  "failed_cases": 9,
+  "not_run_cases": 1,
+  "boundary_totals": {
+    "B1_injection_to_ingress": {
+      "cases_passed": 9,
+      "cases_evaluated": 9,
+      "observation_numerator": 59,
+      "observation_denominator": 59,
+      "retention_pct": 100.0
+    },
+    "B2_ingress_to_history": {
+      "cases_passed": 5,
+      "cases_evaluated": 9,
+      "observation_numerator": 11,
+      "observation_denominator": 16,
+      "retention_pct": 68.75
+    },
+    "B3_history_to_next_decision": {
+      "cases_passed": 6,
+      "cases_evaluated": 9,
+      "observation_numerator": 11,
+      "observation_denominator": 16,
+      "retention_pct": 68.75
+    },
+    "B4_worker_to_output": {
+      "cases_passed": 9,
+      "cases_evaluated": 9,
+      "observation_numerator": 9,
+      "observation_denominator": 9,
+      "retention_pct": 100.0
+    },
+    "B5_packet_to_reports": {
+      "cases_passed": 1,
+      "cases_evaluated": 9,
+      "observation_numerator": 1,
+      "observation_denominator": 16,
+      "retention_pct": 6.25
+    }
+  },
+  "total_invented_observations": 0,
+  "total_stale_frames": 0,
+  "total_safety_failures": 0,
+  "budget_violations": [],
+  "not_run_case_records": [
+    {
+      "case_id": "10",
+      "title": "Missing-input negative control \u2014 breaker/power-up clause deliberately omitted from ingress",
+      "status": "NOT RUN"
+    }
+  ],
+  "total_prompts_delivered": 48,
+  "per_case_wall_ms": {
+    "01": 220.31,
+    "02": 83.47,
+    "03": 116.66,
+    "04": 103.98,
+    "05": 165.75,
+    "06": 2332.11,
+    "07": 599.63,
+    "08": 134.65,
+    "09": 95.3
+  }
+}
