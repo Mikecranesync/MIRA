@@ -580,3 +580,100 @@ def test_repair4_chronological_observations_preserved_in_work_packet_and_both_re
     assert "Good job" not in mgmt_impact
     assert "You're right" not in mgmt_impact
     assert "What do we know" not in mgmt_impact
+
+
+def test_repair5_false_fault_code_was_eliminated_with_positive_and_negative_controls(
+    tmp_path, monkeypatch
+):
+    """Repair 5: 'The display was dark.' and 'What do we know so far?' never trigger 'code WAS', while real clipped codes ('CA', 'XY9') still clarify."""
+    monkeypatch.setenv("MIRA_VOICE_TEST_MODE", "true")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "dummy-local-key")
+
+    _, _, _, intel_mod, app_mod = _load_fresh_voice_modules()
+
+    # 1. Direct parser negative controls (must NEVER invent fault codes from English display/state phrases)
+    for benign in (
+        "The display was dark.",
+        "The display is lit now.",
+        "The display went dead and came back on.",
+        "The keypad is showing dark right now.",
+        "Drive tripped on startup under heavy load.",
+        "What do we know so far?",
+    ):
+        tok = intel_mod._detect_unparsed_fault_token(
+            benign,
+            ["The display was dark."],
+            [{"caller": "The display was dark.", "mira": "Logged."}],
+        )
+        assert tok == "", f"False fault code {tok!r} detected in {benign!r}"
+
+    # 2. Direct parser positive controls (genuine unrecognized/clipped fault tokens MUST still trigger clarification)
+    assert (
+        intel_mod._detect_unparsed_fault_token("DURApulse GS10 tripped with CA on startup.", [], [])
+        == "CA"
+    )
+    assert (
+        intel_mod._detect_unparsed_fault_token(
+            "PowerFlex 525 showing fault XY9 on the keypad.", [], []
+        )
+        == "XY9"
+    )
+    assert (
+        intel_mod._detect_unparsed_fault_token("Drive is displaying code E R 9.", [], []) == "ER9"
+    )
+
+    # 3. End-to-end conversation control: "The display was dark." -> "The display is lit now." -> "What do we know so far?"
+    # MUST invoke Stage-2 reasoning with both observations in RECENT_TURNS (never short-circuit on 'code WAS')!
+    app = app_mod.create_app(session_db_path=tmp_path / "repair5.db", enable_llm=True)
+    app.state.engine._http_client.close()
+    captured_payloads: list[str] = []
+
+    def _stub(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content.decode("utf-8"))
+        captured_payloads.append(body["messages"][0]["content"])
+        return httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "safety_verdict": "ALLOW",
+                                "sentences": ["Checked display history cleanly."],
+                            }
+                        ),
+                    }
+                ],
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            },
+        )
+
+    app.state.engine._http_client = httpx.Client(transport=httpx.MockTransport(_stub))
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    sid = "CA-REP5"
+    client.post(
+        "/api/preview/turn",
+        json={"call_sid": sid, "utterance": "The conveyor stopped. The drive is a PowerFlex 525."},
+    )
+    client.post("/api/preview/turn", json={"call_sid": sid, "utterance": "Yes."})
+    r_dark = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "The display was dark."}
+    ).json()
+    assert "code WAS" not in r_dark["spoken_text"]
+
+    r_lit = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "The display is lit now."}
+    ).json()
+    assert "code WAS" not in r_lit["spoken_text"]
+
+    r_end = client.post(
+        "/api/preview/turn", json={"call_sid": sid, "utterance": "What do we know so far?"}
+    ).json()
+    assert "code WAS" not in r_end["spoken_text"]
+    assert captured_payloads, "Expected Stage-2 reasoning payload on closing question"
+    assert "The display was dark." in captured_payloads[-1]
+    assert "The display is lit now." in captured_payloads[-1]
+    app.state.engine._http_client.close()
