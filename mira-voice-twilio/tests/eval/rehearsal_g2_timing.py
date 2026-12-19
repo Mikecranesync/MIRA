@@ -335,7 +335,13 @@ def _persist_rehearsal_incident(db_path: Path) -> tuple[str, str, str, str]:
                 },
             )
             assert r_edit.status_code == 200
-            new_rev = int(r_edit.json()["job_revision"])
+            edit_body = r_edit.json()
+            new_rev = int(edit_body["job_revision"])
+            if edit_body.get("p2_bridge_emitted"):
+                while True:
+                    p2_frame = json.loads(ws.receive_text())
+                    if p2_frame.get("type") == "text" and p2_frame.get("last"):
+                        break
 
             # Revised spoken passdown readback AFTER companion edit (§4.2 Segment 5)
             emitted_passdown_v2 = _ws_turn(ws, "g2-5", "Read back the revised shift passdown.")

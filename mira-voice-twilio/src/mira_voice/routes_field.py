@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
@@ -20,7 +23,74 @@ from mira_voice.interfaces import ACLRole, CredentialPurpose, EvidenceRecord, Ob
 from mira_voice.reporting import ReportingError, ReportingService
 from mira_voice.sse_broker import SafetyHeader, SSEBroker
 
-COMPANION_DIR = Path(__file__).resolve().parents[2] / "web" / "companion"
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+COMPANION_DIR = PACKAGE_ROOT / "web" / "companion"
+
+
+def _sha256_file_or_empty(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _compute_companion_bundle_sha256(companion_dir: Path) -> str:
+    hasher = hashlib.sha256()
+    for name in ("index.html", "companion.css", "companion.js"):
+        asset = companion_dir / name
+        if not asset.is_file():
+            continue
+        hasher.update(name.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(asset.read_bytes())
+        hasher.update(b"\x00")
+    return hasher.hexdigest()
+
+
+def _resolve_git_commit_sha(package_root: Path) -> str:
+    env_sha = os.environ.get("MIRA_GIT_COMMIT_SHA", "").strip()
+    if len(env_sha) == 40:
+        return env_sha
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(package_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        sha = proc.stdout.strip()
+        if proc.returncode == 0 and len(sha) == 40:
+            return sha
+    except Exception:
+        pass
+    return "0" * 40
+
+
+def compute_health_parity_hashes(
+    *,
+    offline_only_mode: bool = True,
+    package_root: Path = PACKAGE_ROOT,
+) -> dict[str, Any]:
+    """Return the 6 §11.3 / companion parity fields for GET /health."""
+    return {
+        "git_commit_sha": _resolve_git_commit_sha(package_root),
+        "requirements_lock_sha256": _sha256_file_or_empty(package_root / "requirements.lock"),
+        "fixture_manifest_sha256": _sha256_file_or_empty(
+            package_root / "fixtures" / "fixture_manifest.json"
+        ),
+        "safety_rules_sha256": _sha256_file_or_empty(
+            package_root
+            / "packages"
+            / "mira-safety-guard"
+            / "python"
+            / "mira_safety_guard"
+            / "rules.json"
+        ),
+        "companion_bundle_sha256": _compute_companion_bundle_sha256(
+            package_root / "web" / "companion"
+        ),
+        "offline_only_mode": bool(offline_only_mode),
+    }
 
 
 @dataclass
@@ -33,6 +103,8 @@ class FieldAppState:
     controller: Optional[IncidentController] = None
     citations_by_job: dict[str, list[EvidenceRecord]] = field(default_factory=dict)
     secure_cookies: bool = False
+    offline_only_mode: bool = True
+    emit_p2_bridge: Optional[Callable[[str, str, int, str], bool]] = None
 
 
 class PairRequest(BaseModel):
@@ -122,12 +194,14 @@ def create_field_router(state: FieldAppState) -> APIRouter:
     router = APIRouter()
 
     @router.get("/health")
-    def health() -> dict[str, str]:
-        return {
+    def health() -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "status": "ok",
             "service": "mira-voice-twilio",
             "edition": "standalone_competition",
         }
+        payload.update(compute_health_parity_hashes(offline_only_mode=state.offline_only_mode))
+        return payload
 
     @router.get("/companion/assets/{filename}")
     def companion_asset(filename: str) -> Response:
@@ -237,6 +311,15 @@ def create_field_router(state: FieldAppState) -> APIRouter:
             fact_domain=body.fact_domain,
             scope=obs_scope,
         )
+        if status_code == 200 and payload.get("ok") is True and state.emit_p2_bridge is not None:
+            job_rev = int(payload.get("job_revision", body.expected_rev + 1))
+            emitted = state.emit_p2_bridge(
+                job_id,
+                body.text,
+                job_rev,
+                f"companion-edit-rev-{job_rev}",
+            )
+            payload["p2_bridge_emitted"] = bool(emitted)
         return JSONResponse(status_code=status_code, content=payload)
 
     @router.post("/api/field/sheets/{job_id}/confirm")

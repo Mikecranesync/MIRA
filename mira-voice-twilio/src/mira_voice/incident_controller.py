@@ -28,6 +28,7 @@ from mira_voice.equipment_id import (
 )
 from mira_voice.incident_ledger import SQLiteIncidentLedger
 from mira_voice.interfaces import (
+    EvidenceProvider,
     EvidenceRecord,
     IncidentRecord,
     ManualDiscoveryProvider,
@@ -121,6 +122,8 @@ class IncidentController:
         reporting: ReportingService,
         sse_broker: Optional[SSEBroker] = None,
         manual_discovery: Optional[ManualDiscoveryProvider] = None,
+        oem_store: Optional[EvidenceProvider] = None,
+        citations_by_job: Optional[dict[str, list[EvidenceRecord]]] = None,
         known_fixture_models: Optional[set[tuple[str, str]]] = None,
         server_boot_id: str = "boot-local",
         hmac_secret: Optional[bytes] = None,
@@ -132,6 +135,10 @@ class IncidentController:
         self.reporting = reporting
         self.sse_broker = sse_broker
         self.manual_discovery = manual_discovery
+        self.oem_store = oem_store
+        self.citations_by_job: dict[str, list[EvidenceRecord]] = (
+            citations_by_job if citations_by_job is not None else {}
+        )
         self.verification_gate = VerificationGate()
         self.pending_store = PendingSafetyCheckStore()
         self.server_boot_id = server_boot_id
@@ -443,6 +450,7 @@ class IncidentController:
                 new_physical_unit=target_unit,
             )
             inc = corr.incident
+            self.citations_by_job.pop(job_id, None)
             self.publish_sse(
                 job_id,
                 "equipment_confirmed",
@@ -568,10 +576,43 @@ class IncidentController:
             ),
         )
 
+        # Verified 20-entry OEM knowledge store lookup (auto-populates cache, UI citations & SSE)
+        oem_verified: Optional[EvidenceRecord] = None
+        if (
+            self.oem_store is not None
+            and final_identity.vendor
+            and final_identity.model
+            and final_identity.primary_fault_code
+        ):
+            oem_verified = self.oem_store.lookup_verified(
+                final_identity.vendor,
+                final_identity.model,
+                final_identity.primary_fault_code,
+            )
+            if oem_verified is not None:
+                self.evidence_cache.set_for(job_id, inc.asset_epoch, [oem_verified])
+                self.citations_by_job[job_id] = [oem_verified]
+                self.publish_sse(
+                    job_id,
+                    "citation_verified",
+                    {
+                        "entry_id": oem_verified.entry_id,
+                        "vendor": oem_verified.vendor,
+                        "model": oem_verified.model,
+                        "fault_code": oem_verified.fault_code,
+                        "manual_number": oem_verified.manual_number,
+                        "manual_revision": oem_verified.manual_revision,
+                        "printed_page": oem_verified.printed_page,
+                        "official_pdf_url": oem_verified.official_pdf_url,
+                        "asset_epoch": inc.asset_epoch,
+                    },
+                )
+
         # Unlisted model -> invoke official manual discovery provider if available
         discovery_result: Optional[ManualDiscoveryResult] = None
         if (
-            self.manual_discovery is not None
+            oem_verified is None
+            and self.manual_discovery is not None
             and final_identity.vendor
             and final_identity.model
             and (final_identity.vendor, final_identity.model) not in self._known_fixture_models
@@ -597,6 +638,22 @@ class IncidentController:
                 )
                 if gate.verified and gate.evidence is not None:
                     self.evidence_cache.set_for(job_id, inc.asset_epoch, [gate.evidence])
+                    self.citations_by_job[job_id] = [gate.evidence]
+                    self.publish_sse(
+                        job_id,
+                        "citation_verified",
+                        {
+                            "entry_id": gate.evidence.entry_id,
+                            "vendor": gate.evidence.vendor,
+                            "model": gate.evidence.model,
+                            "fault_code": gate.evidence.fault_code,
+                            "manual_number": gate.evidence.manual_number,
+                            "manual_revision": gate.evidence.manual_revision,
+                            "printed_page": gate.evidence.printed_page,
+                            "official_pdf_url": gate.evidence.official_pdf_url,
+                            "asset_epoch": inc.asset_epoch,
+                        },
+                    )
 
         return inc, final_identity, discovery_result, equipment_corrected
 

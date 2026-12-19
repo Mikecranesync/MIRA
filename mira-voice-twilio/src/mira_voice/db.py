@@ -3,9 +3,26 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Union
+
+_CONN_LOCKS_GUARD = threading.Lock()
+_CONN_LOCKS: dict[int, threading.RLock] = {}
+
+
+def _lock_for_conn(conn: sqlite3.Connection) -> threading.RLock:
+    key = id(conn)
+    with _CONN_LOCKS_GUARD:
+        lock = _CONN_LOCKS.get(key)
+        if lock is None:
+            if len(_CONN_LOCKS) > 512:
+                _CONN_LOCKS.clear()
+            lock = threading.RLock()
+            _CONN_LOCKS[key] = lock
+        return lock
+
 
 EXPECTED_TABLES: tuple[str, ...] = (
     "incidents",
@@ -245,12 +262,14 @@ def init_db(db_path: Union[str, Path]) -> sqlite3.Connection:
 
 @contextmanager
 def transaction(conn: sqlite3.Connection, immediate: bool = True) -> Iterator[sqlite3.Connection]:
-    """Execute an atomic SQLite transaction (BEGIN IMMEDIATE by default)."""
-    conn.execute("BEGIN IMMEDIATE;" if immediate else "BEGIN;")
-    try:
-        yield conn
-    except Exception:
-        conn.execute("ROLLBACK;")
-        raise
-    else:
-        conn.execute("COMMIT;")
+    """Execute an atomic SQLite transaction (BEGIN IMMEDIATE by default), thread-safe per conn."""
+    lock = _lock_for_conn(conn)
+    with lock:
+        conn.execute("BEGIN IMMEDIATE;" if immediate else "BEGIN;")
+        try:
+            yield conn
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
+        else:
+            conn.execute("COMMIT;")

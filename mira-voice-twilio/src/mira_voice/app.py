@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import sqlite3
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Optional, Union
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response, WebSocket
 from fastapi.responses import JSONResponse
@@ -14,8 +16,9 @@ from fastapi.responses import JSONResponse
 from mira_voice.acl_auth import SQLiteACLStore
 from mira_voice.db import init_db
 from mira_voice.incident_controller import IncidentController, ManualDiscoveryProvider
-from mira_voice.interfaces import LLMProvider
-from mira_voice.openai_adapter import OfflineOpenAIDouble
+from mira_voice.interfaces import EvidenceProvider, EvidenceRecord, LLMProvider
+from mira_voice.oem_knowledge import OEMKnowledgeStore
+from mira_voice.openai_adapter import DirectOpenAIAdapter, OfflineOpenAIDouble
 from mira_voice.reporting import ReportingService
 from mira_voice.routes_field import FieldAppState, create_field_router
 from mira_voice.run_budget import RunBudgetGuard
@@ -25,6 +28,76 @@ from mira_voice.ws_gateway import (
     build_conversation_relay_twiml,
     validate_twilio_signature,
 )
+
+
+def _parse_offline_only_env(explicit: Optional[bool] = None) -> bool:
+    if explicit is not None:
+        return bool(explicit)
+    raw = os.environ.get("MIRA_OFFLINE_ONLY", "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def _build_budget_denial_twiml() -> str:
+    response = ET.Element("Response")
+    say = ET.SubElement(response, "Say")
+    say.text = (
+        "MIRA Voice is temporarily unavailable because the call budget limit has been reached. "
+        "Please follow your site safety procedures and try again later."
+    )
+    ET.SubElement(response, "Hangup")
+    return '<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(response, encoding="unicode")
+
+
+def _build_twilio_candidate_urls(request: Request) -> list[str]:
+    """Build candidate URLs for Twilio HMAC-SHA1 validation behind reverse proxies."""
+    candidates: list[str] = [str(request.url)]
+    path = request.url.path
+    query = f"?{request.url.query}" if request.url.query else ""
+
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if fwd_proto or fwd_host:
+        eff_proto = fwd_proto or request.url.scheme
+        eff_host = fwd_host or request.headers.get("host") or request.url.netloc
+        if eff_host:
+            forwarded_url = f"{eff_proto}://{eff_host}{path}{query}"
+            if forwarded_url not in candidates:
+                candidates.append(forwarded_url)
+
+    public_base = os.environ.get("MIRA_VOICE_PUBLIC_URL", "").strip().rstrip("/")
+    if public_base:
+        parsed = urlsplit(public_base)
+        if parsed.scheme and parsed.netloc:
+            if parsed.path and parsed.path.rstrip("/") == path.rstrip("/"):
+                pub_url = f"{public_base}{query}"
+            else:
+                pub_url = f"{public_base}{path}{query}"
+            if pub_url not in candidates:
+                candidates.append(pub_url)
+
+    return candidates
+
+
+def _resolve_public_ws_url(request: Request, ws_token: str) -> str:
+    """Resolve the public ws:// or wss:// URL honoring reverse-proxy headers and public URL."""
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if fwd_proto or fwd_host:
+        eff_proto = fwd_proto or request.url.scheme
+        eff_host = fwd_host or request.headers.get("host") or request.url.netloc or "localhost:8000"
+        scheme = "wss" if eff_proto == "https" else "ws"
+        return f"{scheme}://{eff_host}/ws/voice?token={ws_token}"
+
+    public_base = os.environ.get("MIRA_VOICE_PUBLIC_URL", "").strip().rstrip("/")
+    if public_base:
+        parsed = urlsplit(public_base)
+        if parsed.scheme and parsed.netloc:
+            scheme = "wss" if parsed.scheme.lower() == "https" else "ws"
+            return f"{scheme}://{parsed.netloc}/ws/voice?token={ws_token}"
+
+    scheme = "wss" if request.url.scheme == "https" else "ws"
+    host = request.headers.get("host") or request.url.netloc or "localhost:8000"
+    return f"{scheme}://{host}/ws/voice?token={ws_token}"
 
 
 def create_app(
@@ -37,39 +110,85 @@ def create_app(
     twilio_auth_token: Optional[str] = None,
     llm_provider: Optional[LLMProvider] = None,
     manual_discovery: Optional[ManualDiscoveryProvider] = None,
+    oem_store: Optional[EvidenceProvider] = None,
+    offline_only: Optional[bool] = None,
     server_boot_id: Optional[str] = None,
     budget_window: str = "dev_qa",
     default_call_minutes: int = 4,
 ) -> FastAPI:
     """Create a configured FastAPI app backed by durable SQLite WAL storage."""
+    offline_only_mode = _parse_offline_only_env(offline_only)
+    if hmac_secret is not None:
+        effective_hmac_secret: Optional[bytes] = hmac_secret
+    else:
+        env_hmac = os.environ.get("MIRA_VOICE_HMAC_SECRET", "").strip()
+        effective_hmac_secret = env_hmac.encode("utf-8") if env_hmac else None
+
+    if llm_provider is not None:
+        provider: LLMProvider = llm_provider
+    elif offline_only_mode:
+        provider = OfflineOpenAIDouble()
+    else:
+        api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY is required when MIRA_OFFLINE_ONLY=0")
+        provider = DirectOpenAIAdapter(api_key=api_key)
+
     db_conn = conn if conn is not None else init_db(db_path)
     boot_id = server_boot_id or f"boot-{uuid.uuid4().hex[:8]}"
-    acl_store = SQLiteACLStore(db_conn, hmac_secret=hmac_secret)
+    acl_store = SQLiteACLStore(db_conn, hmac_secret=effective_hmac_secret)
     reporting = ReportingService(db_conn, acl_store)
     sse_broker = SSEBroker(heartbeat_interval_s=heartbeat_interval_s)
     budget_guard = RunBudgetGuard(db_conn)
+    effective_oem_store: EvidenceProvider = (
+        oem_store if oem_store is not None else OEMKnowledgeStore()
+    )
+    shared_citations_by_job: dict[str, list[EvidenceRecord]] = {}
     controller = IncidentController(
         conn=db_conn,
         acl_store=acl_store,
         reporting=reporting,
         sse_broker=sse_broker,
         manual_discovery=manual_discovery,
+        oem_store=effective_oem_store,
+        citations_by_job=shared_citations_by_job,
         server_boot_id=boot_id,
-        hmac_secret=hmac_secret,
+        hmac_secret=effective_hmac_secret,
     )
-    provider: LLMProvider = llm_provider or OfflineOpenAIDouble()
     effective_twilio_token = (
         twilio_auth_token
         if twilio_auth_token is not None
         else os.environ.get("TWILIO_AUTH_TOKEN", "")
     )
+    gateways_list: list[ConversationRelayGateway] = []
+
+    def _emit_p2_bridge(
+        job_id: str,
+        summary_text: str,
+        job_revision: int,
+        source_event_id: str,
+    ) -> bool:
+        emitted = False
+        for gw in list(gateways_list):
+            if gw.state.connected and gw.state.job_id == job_id:
+                decision = gw.emit_typed_edit_bridge(
+                    summary_text=summary_text,
+                    job_revision=job_revision,
+                    source_event_id=source_event_id,
+                )
+                if decision.admitted:
+                    emitted = True
+        return emitted
 
     field_state = FieldAppState(
         acl_store=acl_store,
         reporting=reporting,
         sse_broker=sse_broker,
         controller=controller,
+        citations_by_job=shared_citations_by_job,
         secure_cookies=secure_cookies,
+        offline_only_mode=offline_only_mode,
+        emit_p2_bridge=_emit_p2_bridge,
     )
 
     app = FastAPI(title="MIRA Voice Standalone", version="0.1.0")
@@ -77,9 +196,11 @@ def create_app(
     app.state.field = field_state
     app.state.controller = controller
     app.state.budget_guard = budget_guard
+    app.state.oem_store = effective_oem_store
+    app.state.offline_only_mode = offline_only_mode
     app.state.llm_provider = provider
     app.state.twilio_auth_token = effective_twilio_token
-    app.state.gateways = []
+    app.state.gateways = gateways_list
     app.include_router(create_field_router(field_state))
 
     @app.post("/twilio/voice")
@@ -88,13 +209,16 @@ def create_app(
         form_data = await request.form()
         params = {str(k): str(v) for k, v in form_data.items()}
         provided_sig = request.headers.get("X-Twilio-Signature", "")
-        full_url = str(request.url)
+        candidate_urls = _build_twilio_candidate_urls(request)
 
-        if not validate_twilio_signature(
-            auth_token=app.state.twilio_auth_token,
-            url=full_url,
-            provided_signature=provided_sig,
-            params=params,
+        if not any(
+            validate_twilio_signature(
+                auth_token=app.state.twilio_auth_token,
+                url=cand_url,
+                provided_signature=provided_sig,
+                params=params,
+            )
+            for cand_url in candidate_urls
         ):
             return JSONResponse(status_code=403, content={"detail": "invalid_twilio_signature"})
 
@@ -105,12 +229,13 @@ def create_app(
         # Reserve pre-dial budget atomically before accepting the call
         reservation = budget_guard.reserve_call(call_sid, budget_window, default_call_minutes)
         if not reservation.admitted:
-            return JSONResponse(
-                status_code=402,
-                content={
-                    "detail": "budget_exceeded",
-                    "reason": reservation.reason,
-                    "remaining_uusd": reservation.remaining_uusd,
+            return Response(
+                content=_build_budget_denial_twiml(),
+                media_type="application/xml",
+                status_code=200,
+                headers={
+                    "X-Mira-Budget-Denied": "1",
+                    "X-Mira-Budget-Reason": str(reservation.reason or "budget_exceeded"),
                 },
             )
 
@@ -126,9 +251,7 @@ def create_app(
             plant_did=plant_did,
         )
 
-        scheme = "wss" if request.url.scheme == "https" else "ws"
-        host = request.headers.get("host") or request.url.netloc or "localhost:8000"
-        ws_url = f"{scheme}://{host}/ws/voice?token={ws_token}"
+        ws_url = _resolve_public_ws_url(request, ws_token)
         twiml = build_conversation_relay_twiml(
             ws_url=ws_url,
             welcome_greeting=(

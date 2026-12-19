@@ -369,6 +369,29 @@ class ConversationRelayGateway:
             mono_start_ns=mono_clock(),
             last_activity_mono_ns=mono_clock(),
         )
+        self._ws_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._ws_flush_coro: Optional[Callable[[], Any]] = None
+
+    def emit_typed_edit_bridge(
+        self,
+        *,
+        summary_text: str,
+        job_revision: int,
+        source_event_id: str,
+    ) -> SendDecision:
+        """Emit a P2 typed-edit audio bridge and flush it over any active live WebSocket."""
+        decision = self.sender_gate.send_typed_edit_bridge(
+            summary_text,
+            job_revision=job_revision,
+            source_event_id=source_event_id,
+        )
+        if decision.admitted and self._ws_loop is not None and self._ws_flush_coro is not None:
+            try:
+                if not self._ws_loop.is_closed():
+                    asyncio.run_coroutine_threadsafe(self._ws_flush_coro(), self._ws_loop)
+            except RuntimeError:
+                pass
+        return decision
 
     def _touch_activity(self) -> None:
         self.state.last_activity_mono_ns = self._mono_clock()
@@ -736,11 +759,27 @@ class ConversationRelayGateway:
         # 9. Direct OpenAI turn (OUTSIDE DB transactions; fail-closed, zero fallback)
         self.state.speech_generation += 1
         turn_generation = self.state.speech_generation
+        oem_context = ""
+        if self.controller is not None and self.state.job_id:
+            verified_recs = self.controller.evidence_cache.get_for(
+                self.state.job_id, pre_asset_epoch
+            )
+            if verified_recs:
+                snippets = [
+                    (
+                        f"[{r.entry_id}] {r.vendor} {r.model} {r.fault_code} "
+                        f"(pub {r.manual_number} {r.manual_revision} p.{r.printed_page}): "
+                        f"{r.summary}"
+                    )
+                    for r in verified_recs
+                ]
+                oem_context = " | verified_oem_evidence: " + " ; ".join(snippets)
         prompt_context = (
             f"job={self.state.job_id} equipment={self.state.last_equipment or 'unknown'} "
             f"fault={self.state.last_fault_code or 'unknown'} "
             f"asset_epoch={pre_asset_epoch} "
-            f"safety_tier={int(self.state.safety_tier)} | utterance: {query.normalized_text}"
+            f"safety_tier={int(self.state.safety_tier)}"
+            f"{oem_context} | utterance: {query.normalized_text}"
         )
         llm_req = LLMRequest(
             job_id=self.state.job_id or "job-unassigned",
@@ -1122,6 +1161,8 @@ class ConversationRelayGateway:
                         await res
 
         try:
+            self._ws_loop = asyncio.get_running_loop()
+            self._ws_flush_coro = _flush_outbound
             if bound_call_sid and not _try_acquire_call_sid(bound_call_sid):
                 await websocket.close(code=4409, reason="duplicate_call_sid")
                 return
@@ -1163,6 +1204,8 @@ class ConversationRelayGateway:
         except Exception:
             pass
         finally:
+            self._ws_loop = None
+            self._ws_flush_coro = None
             if keepalive_task is not None and not keepalive_task.done():
                 keepalive_task.cancel()
                 try:
