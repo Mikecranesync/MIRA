@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mira-safety-guard"
+version = "0.1.0"
+description = "Deterministic text screening for industrial maintenance hazards"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[tool.setuptools]
+package-dir = { "" = "python" }
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["mira_safety_guard"]
+
+[tool.setuptools.package-data]
+mira_safety_guard = ["rules.json", "py.typed"]
