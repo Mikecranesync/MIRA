@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import os
 import re
+import secrets
 import sqlite3
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -17,7 +21,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from mira_voice.acl_auth import SQLiteACLStore
 from mira_voice.incident_controller import IncidentController, ManualDiscoveryProvider
-from mira_voice.interfaces import LLMProvider, LLMRequest, SafetyTier
+from mira_voice.interfaces import ACLRole, LLMProvider, LLMRequest, SafetyTier
 from mira_voice.normalizer import NormalizedVoiceQuery, normalize_voice_utterance
 from mira_voice.openai_adapter import LLMProviderError, LLMTimeoutError
 from mira_voice.pending_checks import PendingSafetyCheckStore
@@ -31,6 +35,122 @@ from mira_voice.safety_enforcer import (
 from mira_voice.sender_gate import P1, P3, P4, P5, SendDecision, SingleOutboundSenderGate
 
 DEFAULT_RELAY_EVENTS = "interrupt,prompt,dtmf,error"
+DEFAULT_KEEPALIVE_INTERVAL_S = 20.0
+DEFAULT_INDUSTRIAL_HINTS = (
+    "ABB, ACS150, ACS580, ACS880, PowerFlex 525, PowerFlex 755, Allen-Bradley, Rockwell, "
+    "AutomationDirect, DURApulse, GS10, GS20, GS4, SINAMICS G120, Siemens, "
+    "F0001, F004, F005, F30001, A2001, ocA, ocd, ocn, GFF, oL, Lvd, oH1, EF, P01.12, "
+    "VFD, LOTO, lockout, tagout, E-stop, overcurrent, undervoltage, DC bus, contactor, megger, 480V"
+)
+DEFAULT_VOICE_PROFILES: dict[str, str] = {
+    "morgan": "UgBBYS2sOqTuMpoF3BR0",
+    "devon": "pNInz6obpgDQGcFmaJgB",
+}
+
+_ACTIVE_CALL_SOCKETS_LOCK = threading.RLock()
+_ACTIVE_CALL_SOCKETS: set[str] = set()
+
+_TTS_DIGIT_WORDS: dict[str, str] = {
+    "0": "zero",
+    "1": "one",
+    "2": "two",
+    "3": "three",
+    "4": "four",
+    "5": "five",
+    "6": "six",
+    "7": "seven",
+    "8": "eight",
+    "9": "nine",
+}
+_TTS_MODEL_SPEAK: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bPowerFlex\s+525\b", re.I), "PowerFlex five twenty-five"),
+    (re.compile(r"\bPowerFlex\s+755\b", re.I), "PowerFlex seven fifty-five"),
+    (re.compile(r"\bPowerFlex\s+40\b", re.I), "PowerFlex forty"),
+    (re.compile(r"\bPF\s*525\b", re.I), "PowerFlex five twenty-five"),
+    (re.compile(r"\bPF\s*755\b", re.I), "PowerFlex seven fifty-five"),
+    (re.compile(r"\bPF\s*40\b", re.I), "PowerFlex forty"),
+    (re.compile(r"\bACS\s*150\b", re.I), "A-C-S one fifty"),
+    (re.compile(r"\bACS\s*355\b", re.I), "A-C-S three fifty-five"),
+    (re.compile(r"\bACS\s*580\b", re.I), "A-C-S five eighty"),
+    (re.compile(r"\bACS\s*880\b", re.I), "A-C-S eight eighty"),
+    (re.compile(r"\bGS\s*10\b", re.I), "G-S ten"),
+    (re.compile(r"\bGS\s*20\b", re.I), "G-S twenty"),
+    (re.compile(r"\bGS\s*4\b", re.I), "G-S four"),
+    (re.compile(r"\bSINAMICS\s+G120C\b", re.I), "Sinamics G one twenty C"),
+    (re.compile(r"\bSINAMICS\s+G120\b", re.I), "Sinamics G one twenty"),
+    (re.compile(r"\bSINAMICS\s+V20\b", re.I), "Sinamics V twenty"),
+    (re.compile(r"\bMicro\s*810\b", re.I), "Micro eight ten"),
+    (re.compile(r"\bMicro\s*820\b", re.I), "Micro eight twenty"),
+    (re.compile(r"\bATV\s*320\b", re.I), "Altivar three twenty"),
+)
+_TTS_MNEMONIC_SPEAK: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bLOTO\b"), "lockout tagout"),
+    (re.compile(r"\bVFD\b"), "V-F-D"),
+    (re.compile(r"\bMCC\b"), "M-C-C"),
+    (re.compile(r"\bPLC\b"), "P-L-C"),
+    (re.compile(r"\bHMI\b"), "H-M-I"),
+    (re.compile(r"\bocA\b"), "O-C-A"),
+    (re.compile(r"\bocd\b"), "O-C-D"),
+    (re.compile(r"\bocn\b"), "O-C-N"),
+    (re.compile(r"\bocS\b"), "O-C-S"),
+    (re.compile(r"\bGFF\b"), "G-F-F"),
+    (re.compile(r"\bb4GF\b"), "B-four-G-F"),
+    (re.compile(r"\bLvd\b"), "L-V-D"),
+    (re.compile(r"\boH1\b"), "O-H one"),
+    (re.compile(r"\boL\b"), "O-L"),
+    (re.compile(r"\bEF\b"), "E-F"),
+)
+_TTS_PARAM_RE = re.compile(r"\b([A-Za-z])(\d{1,3})\.(\d{1,3})\b")
+_TTS_CODE_RE = re.compile(r"\b([FAECP])(\d{2,5})\b")
+
+_PAIR_PHONE_COMMAND_RE = re.compile(
+    r"\b(?:put\s+the\s+guide\s+on\s+my\s+phone|pair\s+my\s+phone"
+    r"|open\s+(?:the\s+)?(?:guide|companion)\s+on\s+my\s+phone"
+    r"|send\s+(?:the\s+)?(?:guide|link)\s+to\s+my\s+phone)\b",
+    re.IGNORECASE,
+)
+
+_PASSDOWN_READBACK_COMMAND_RE = re.compile(
+    r"\b(?:read\s+(?:back\s+)?my\s+(?:passdown|summary))\b",
+    re.IGNORECASE,
+)
+
+_CALLBACK_CODE_COMMAND_RE = re.compile(
+    r"\b(?:give\s+me\s+a\s+callback\s+code|callback\s+(?:recovery\s+)?code"
+    r"|recovery\s+code)\b",
+    re.IGNORECASE,
+)
+
+
+def format_tts_speech(text: str) -> str:
+    """Format drive models, industrial acronyms & fault codes for natural TTS pronunciation."""
+    out = text or ""
+    for pat, repl in _TTS_MODEL_SPEAK:
+        out = pat.sub(repl, out)
+    for pat, repl in _TTS_MNEMONIC_SPEAK:
+        out = pat.sub(repl, out)
+
+    def _spell_param(m: re.Match[str]) -> str:
+        ltr, left, right = m.group(1).upper(), m.group(2), m.group(3)
+        l_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in left)
+        r_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in right)
+        return f"{ltr} {l_sp} point {r_sp}"
+
+    def _spell_code(m: re.Match[str]) -> str:
+        ltr, digits = m.group(1).upper(), m.group(2)
+        d_sp = " ".join(_TTS_DIGIT_WORDS[d] for d in digits)
+        return f"{ltr} {d_sp}"
+
+    out = _TTS_PARAM_RE.sub(_spell_param, out)
+    out = _TTS_CODE_RE.sub(_spell_code, out)
+    return out
+
+
+def _format_digits_for_voice(code: str) -> str:
+    """Space a numeric code digit-by-digit for clear telephone readback."""
+    digits = [ch for ch in code.strip() if ch.isdigit()]
+    return " ".join(digits) if digits else code.strip()
+
 
 _HOLD_PHRASE_RE = re.compile(
     r"\b(?:hold\s+on|give\s+me\s+a\s+(?:sec|second|minute|moment)"
@@ -77,22 +197,49 @@ def build_conversation_relay_twiml(
     *,
     ws_url: str,
     welcome_greeting: Optional[str] = None,
-    events: str = DEFAULT_RELAY_EVENTS,
+    events: Optional[str] = DEFAULT_RELAY_EVENTS,
     interruptible: str = "any",
     report_input_during_agent_speech: str = "any",
+    transcription_provider: Optional[str] = None,
+    tts_provider: Optional[str] = None,
+    voice: Optional[str] = None,
+    voice_key: str = "morgan",
+    hints: Optional[str] = None,
+    dtmf_detection: bool = True,
+    strict_twilio: bool = False,
     parameters: Optional[Mapping[str, str]] = None,
 ) -> str:
-    """Build TwiML connecting a call to Twilio ConversationRelay with barge-in enabled."""
+    """Build TwiML connecting a call to Twilio ConversationRelay with proven real-call attrs."""
     if not ws_url or not ws_url.strip():
         raise ValueError("ws_url is required")
+
+    effective_stt = transcription_provider or os.getenv("MIRA_VOICE_STT_PROVIDER", "Deepgram")
+    effective_tts = tts_provider or os.getenv("MIRA_VOICE_TTS_PROVIDER", "ElevenLabs")
+    effective_voice = (
+        voice
+        or os.getenv("MIRA_VOICE_TTS_VOICE")
+        or os.getenv(f"MIRA_VOICE_ELEVENLABS_{voice_key.upper()}")
+        or DEFAULT_VOICE_PROFILES.get(voice_key.lower(), DEFAULT_VOICE_PROFILES["morgan"])
+    )
+    effective_hints = DEFAULT_INDUSTRIAL_HINTS if hints is None else hints
+
     response = ET.Element("Response")
     connect = ET.SubElement(response, "Connect")
     relay_attrs: dict[str, str] = {
         "url": ws_url.strip(),
-        "events": events,
+        "transcriptionProvider": effective_stt,
+        "ttsProvider": effective_tts,
+        "voice": effective_voice,
         "interruptible": interruptible,
         "reportInputDuringAgentSpeech": report_input_during_agent_speech,
+        "dtmfDetection": "true" if dtmf_detection else "false",
     }
+    if effective_tts.lower() == "elevenlabs":
+        relay_attrs["elevenlabsTextNormalization"] = "on"
+    if effective_hints:
+        relay_attrs["hints"] = effective_hints
+    if not strict_twilio and events:
+        relay_attrs["events"] = events
     if welcome_greeting is not None:
         relay_attrs["welcomeGreeting"] = welcome_greeting
     relay = ET.SubElement(connect, "ConversationRelay", relay_attrs)
@@ -131,6 +278,7 @@ class LiveCallState:
     last_activity_mono_ns: int = 0
     active_utterance_id: Optional[str] = None
     last_stop_correlation_id: Optional[str] = None
+    keepalive_pings_sent: int = 0
 
 
 def _split_speech_chunks(text: str, max_chunk_chars: int = 120) -> list[str]:
@@ -152,6 +300,8 @@ def _split_speech_chunks(text: str, max_chunk_chars: int = 120) -> list[str]:
             current_len += extra
     if current:
         chunks.append(" ".join(current))
+    if len(chunks) > 1:
+        return [chunk + (" " if idx < len(chunks) - 1 else "") for idx, chunk in enumerate(chunks)]
     return chunks
 
 
@@ -170,6 +320,9 @@ class ConversationRelayGateway:
         server_boot_id: str = "boot-local",
         wall_clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
         mono_clock: Callable[[], int] = time.monotonic_ns,
+        format_tts: Optional[bool] = None,
+        keepalive_interval_s: float = DEFAULT_KEEPALIVE_INTERVAL_S,
+        active_call_registry: Optional[set[str]] = None,
     ) -> None:
         self.llm_provider = llm_provider
         self.sender_gate = sender_gate or SingleOutboundSenderGate(
@@ -181,6 +334,19 @@ class ConversationRelayGateway:
         self._wall_clock = wall_clock
         self._mono_clock = mono_clock
         self._seen_event_ids: set[str] = set()
+        if format_tts is None:
+            self._format_tts = os.getenv("MIRA_VOICE_FORMAT_TTS", "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+        else:
+            self._format_tts = bool(format_tts)
+        self._keepalive_interval_s = float(keepalive_interval_s)
+        self._active_calls = (
+            active_call_registry if active_call_registry is not None else _ACTIVE_CALL_SOCKETS
+        )
+        self._active_calls_lock = _ACTIVE_CALL_SOCKETS_LOCK
 
         if controller is not None:
             self.controller: Optional[IncidentController] = controller
@@ -470,7 +636,10 @@ class ConversationRelayGateway:
                     message=msg,
                     reason="terminal_hold_call_end",
                 )
-            if not newly_triggered and IncidentController.is_recap_request(raw_prompt):
+            if not newly_triggered and (
+                IncidentController.is_recap_request(raw_prompt)
+                or _PASSDOWN_READBACK_COMMAND_RE.search(raw_prompt)
+            ):
                 recap = (
                     self.controller.build_factual_recap(self.state.job_id)
                     if self.controller is not None and self.state.job_id
@@ -540,6 +709,15 @@ class ConversationRelayGateway:
                 reason="resume_after_hold",
             )
             return {"status": "resumed", "recap": recap, "decision": decision, "query": query}
+
+        # 7b. Spoken demo commands (owner pairing, passdown readback, callback recovery code)
+        demo_result = self._handle_spoken_demo_command(
+            raw_prompt=raw_prompt,
+            query=query,
+            source_event_id=source_event_id,
+        )
+        if demo_result is not None:
+            return demo_result
 
         # 8. Equipment extraction, BD-5 3-scope correction & manual discovery
         if self.controller is not None and self.state.job_id:
@@ -648,6 +826,193 @@ class ConversationRelayGateway:
             "query": query,
         }
 
+    def _build_passdown_readback(self) -> str:
+        """Build a full spoken passdown from authoritative reporting/ledger state."""
+        self._sync_state_from_db()
+        if self.state.safety_tier >= SafetyTier.HAZARD_TERMINAL:
+            if self.controller is not None and self.state.job_id:
+                return self.controller.build_factual_recap(self.state.job_id)
+            return TERMINAL_EMERGENCY_MESSAGE
+
+        if self.controller is not None and self.state.job_id:
+            try:
+                snap = self.controller.reporting.build_snapshot(self.state.job_id, ACLRole.OWNER)
+            except Exception:
+                snap = None
+            if snap is not None:
+                rel = snap.get("release_state") or {}
+                is_confirmed = rel.get("content_confirmation_state") == "confirmed"
+                header = snap.get("safety_header") or {}
+                rev = header.get("job_revision", self.state.job_revision)
+                parts: list[str] = [
+                    f"{'Confirmed' if is_confirmed else 'Active'} passdown for job "
+                    f"{self.state.job_id}, revision {rev}."
+                ]
+                if self.state.safety_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED or header.get(
+                    "hazard_active"
+                ):
+                    parts.append(
+                        "Safety hold is active; keep equipment isolated and locked out. "
+                        "Restart is not authorized."
+                    )
+                elif self.state.safety_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED:
+                    parts.append(
+                        "Safety hold remains active; keep equipment isolated before any live check."
+                    )
+                equip = snap.get("equipment") or {}
+                equip_bits = [
+                    str(equip.get(k))
+                    for k in ("confirmed_vendor", "confirmed_model", "confirmed_code")
+                    if equip.get(k)
+                ]
+                unit = str(equip.get("physical_unit") or "")
+                if unit and unit.upper() != "UNCONFIRMED":
+                    equip_bits.append(f"unit {unit}")
+                if equip_bits:
+                    parts.append("Equipment: " + " ".join(equip_bits) + ".")
+                obs_list = snap.get("observations") or []
+                if obs_list:
+                    obs_texts = "; ".join(str(o.get("text", "")).strip() for o in obs_list[:6])
+                    parts.append(f"Recorded observations: {obs_texts}.")
+                elif self.state.last_step_summary:
+                    parts.append(f"Last step: {self.state.last_step_summary}")
+                else:
+                    parts.append("No active observations recorded yet.")
+                return " ".join(parts)
+
+        parts = [f"Active passdown for job {self.state.job_id or 'current'}."]
+        if self.state.safety_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED:
+            parts.append(
+                "Safety hold is active; keep equipment isolated and locked out. "
+                "Restart is not authorized."
+            )
+        elif self.state.safety_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED:
+            parts.append(
+                "Safety hold remains active; keep equipment isolated before any live check."
+            )
+        if self.state.last_equipment or self.state.last_fault_code:
+            equip_desc = " ".join(
+                p for p in (self.state.last_equipment, self.state.last_fault_code) if p
+            )
+            parts.append(f"Equipment: {equip_desc}.")
+        if self.state.last_step_summary:
+            parts.append(f"Last step: {self.state.last_step_summary}")
+        else:
+            parts.append("No active observations recorded yet.")
+        return " ".join(parts)
+
+    def _handle_spoken_demo_command(
+        self,
+        *,
+        raw_prompt: str,
+        query: NormalizedVoiceQuery,
+        source_event_id: str,
+    ) -> Optional[dict[str, Any]]:
+        """Handle deterministic spoken demo commands without invoking the LLM."""
+        if _PAIR_PHONE_COMMAND_RE.search(raw_prompt):
+            if self.controller is not None and self.state.job_id:
+                cred = self.controller.acl_store.issue_owner_pair_code(
+                    job_id=self.state.job_id,
+                    plant_did=self.state.plant_did,
+                    created_call_sid=self.state.call_sid or None,
+                    now=self._wall_clock(),
+                )
+                code = cred.code
+            else:
+                code = f"{secrets.randbelow(900000) + 100000}"
+            spaced = _format_digits_for_voice(code)
+            reply = (
+                f"Open the companion guide on your phone and enter owner pairing code {spaced}. "
+                f"That code is {spaced}."
+            )
+            self.state.speech_generation += 1
+            decision = self.sender_gate.send_chunks(
+                P1,
+                _split_speech_chunks(reply),
+                source_event_id=source_event_id,
+                reason="demo_command_pair_phone",
+            )
+            self.state.active_utterance_id = decision.utterance_id
+            return {
+                "status": "command_handled",
+                "command": "pair_phone",
+                "code": code,
+                "reply_text": reply,
+                "safety_tier": int(self.state.safety_tier),
+                "decision": decision,
+                "query": query,
+            }
+
+        if _CALLBACK_CODE_COMMAND_RE.search(raw_prompt):
+            if self.controller is not None and self.state.job_id:
+                cred = self.controller.acl_store.issue_callback_recovery_code(
+                    job_id=self.state.job_id,
+                    plant_did=self.state.plant_did,
+                    created_call_sid=self.state.call_sid or None,
+                    now=self._wall_clock(),
+                )
+                code = cred.code
+            else:
+                code = f"{secrets.randbelow(900000) + 100000}"
+            spaced = _format_digits_for_voice(code)
+            reply = (
+                f"Your callback recovery code is {spaced}. "
+                f"That code is {spaced}. Use it to reconnect to this incident if the call drops."
+            )
+            self.state.speech_generation += 1
+            decision = self.sender_gate.send_chunks(
+                P1,
+                _split_speech_chunks(reply),
+                source_event_id=source_event_id,
+                reason="demo_command_callback_code",
+            )
+            self.state.active_utterance_id = decision.utterance_id
+            return {
+                "status": "command_handled",
+                "command": "callback_code",
+                "code": code,
+                "reply_text": reply,
+                "safety_tier": int(self.state.safety_tier),
+                "decision": decision,
+                "query": query,
+            }
+
+        if _PASSDOWN_READBACK_COMMAND_RE.search(raw_prompt):
+            passdown_text = self._build_passdown_readback()
+            priority = P5 if self.state.safety_tier >= SafetyTier.HAZARD_TERMINAL else P1
+            self.state.speech_generation += 1
+            decision = self.sender_gate.send_chunks(
+                priority,
+                _split_speech_chunks(passdown_text),
+                source_event_id=source_event_id,
+                reason="demo_command_passdown_readback",
+            )
+            self.state.active_utterance_id = decision.utterance_id
+            return {
+                "status": "command_handled",
+                "command": "passdown_readback",
+                "reply_text": passdown_text,
+                "safety_tier": int(self.state.safety_tier),
+                "decision": decision,
+                "query": query,
+            }
+
+        return None
+
+    def _format_ws_text_frame(self, frame: Mapping[str, Any]) -> dict[str, Any]:
+        """Convert an internal sender-gate text frame to a ConversationRelay outbound JSON frame."""
+        token = str(frame.get("token") or "")
+        if self._format_tts and token:
+            trailing_space = " " if token.endswith(" ") else ""
+            token = format_tts_speech(token.rstrip()) + trailing_space
+        priority_val = int(frame.get("priority", int(P1)))
+        return {
+            "type": "text",
+            "token": token,
+            "last": bool(frame.get("last")),
+            "interruptible": priority_val < int(P5),
+        }
+
     def handle_event(self, event: Mapping[str, Any]) -> dict[str, Any]:
         """Process one inbound ConversationRelay JSON event."""
         self._touch_activity()
@@ -680,29 +1045,132 @@ class ConversationRelayGateway:
             except Exception:
                 pass
 
-    async def handle_websocket(self, websocket: Any) -> None:
-        """Starlette/FastAPI WebSocket loop forwarding outbound frames from the sender gate."""
+    async def handle_websocket(
+        self,
+        websocket: Any,
+        *,
+        expected_call_sid: Optional[str] = None,
+        keepalive_interval_s: Optional[float] = None,
+    ) -> None:
+        """Async ConversationRelay WebSocket loop with barge-in cancel, 4403/4409, and keepalive."""
         await websocket.accept()
+        bound_call_sid = (
+            expected_call_sid if expected_call_sid is not None else self.state.call_sid
+        ).strip()
+        effective_keepalive_s = (
+            self._keepalive_interval_s
+            if keepalive_interval_s is None
+            else float(keepalive_interval_s)
+        )
+        acquired_call_sid: Optional[str] = None
         emitted_cursor = len(self.sender_gate.emitted_frames)
-        try:
-            while True:
-                raw_msg = await websocket.receive_text()
-                event = json.loads(raw_msg)
-                self.handle_event(event)
+        send_lock = asyncio.Lock()
+        in_flight_task: Optional[asyncio.Task[None]] = None
+        keepalive_task: Optional[asyncio.Task[None]] = None
+
+        def _try_acquire_call_sid(call_sid: str) -> bool:
+            nonlocal acquired_call_sid
+            if not call_sid:
+                return True
+            if acquired_call_sid == call_sid:
+                return True
+            with self._active_calls_lock:
+                if call_sid in self._active_calls:
+                    return False
+                if acquired_call_sid:
+                    self._active_calls.discard(acquired_call_sid)
+                self._active_calls.add(call_sid)
+                acquired_call_sid = call_sid
+                return True
+
+        async def _flush_outbound() -> None:
+            nonlocal emitted_cursor
+            async with send_lock:
                 new_frames: Sequence[dict[str, Any]] = self.sender_gate.emitted_frames[
                     emitted_cursor:
                 ]
                 emitted_cursor = len(self.sender_gate.emitted_frames)
                 for frame in new_frames:
                     if frame.get("type") == "text":
-                        await websocket.send_text(
-                            json.dumps(
-                                {
-                                    "type": "text",
-                                    "token": frame["token"],
-                                    "last": frame["last"],
-                                }
-                            )
-                        )
+                        await websocket.send_text(json.dumps(self._format_ws_text_frame(frame)))
+
+        async def _cancel_in_flight() -> None:
+            nonlocal in_flight_task
+            if in_flight_task is not None and not in_flight_task.done():
+                in_flight_task.cancel()
+                try:
+                    await in_flight_task
+                except asyncio.CancelledError:
+                    pass
+                in_flight_task = None
+
+        async def _run_prompt_turn(prompt_event: Mapping[str, Any]) -> None:
+            try:
+                await asyncio.to_thread(self.handle_event, prompt_event)
+                await _flush_outbound()
+            except asyncio.CancelledError:
+                return
+
+        async def _keepalive_loop() -> None:
+            while True:
+                await asyncio.sleep(effective_keepalive_s)
+                self.state.keepalive_pings_sent += 1
+                ping_fn = getattr(websocket, "ping", None) or getattr(websocket, "send_ping", None)
+                if callable(ping_fn):
+                    res = ping_fn()
+                    if asyncio.iscoroutine(res):
+                        await res
+
+        try:
+            if bound_call_sid and not _try_acquire_call_sid(bound_call_sid):
+                await websocket.close(code=4409, reason="duplicate_call_sid")
+                return
+
+            if effective_keepalive_s > 0:
+                keepalive_task = asyncio.create_task(_keepalive_loop())
+
+            while True:
+                raw_msg = await websocket.receive_text()
+                event = json.loads(raw_msg)
+                event_type = str(event.get("type") or "").strip().lower()
+
+                if event_type == "setup":
+                    setup_call_sid = str(event.get("callSid") or "").strip()
+                    if bound_call_sid and setup_call_sid and setup_call_sid != bound_call_sid:
+                        await websocket.close(code=4403, reason="call_sid_mismatch")
+                        return
+                    effective_sid = setup_call_sid or bound_call_sid
+                    if effective_sid and not _try_acquire_call_sid(effective_sid):
+                        await websocket.close(code=4409, reason="duplicate_call_sid")
+                        return
+                    self.handle_event(event)
+                    await _flush_outbound()
+                    continue
+
+                if event_type == "interrupt":
+                    self.handle_event(event)
+                    await _cancel_in_flight()
+                    await _flush_outbound()
+                    continue
+
+                if event_type == "prompt":
+                    await _cancel_in_flight()
+                    in_flight_task = asyncio.create_task(_run_prompt_turn(event))
+                    continue
+
+                self.handle_event(event)
+                await _flush_outbound()
         except Exception:
+            pass
+        finally:
+            if keepalive_task is not None and not keepalive_task.done():
+                keepalive_task.cancel()
+                try:
+                    await keepalive_task
+                except asyncio.CancelledError:
+                    pass
+            await _cancel_in_flight()
+            if acquired_call_sid:
+                with self._active_calls_lock:
+                    self._active_calls.discard(acquired_call_sid)
             self.handle_disconnect()
