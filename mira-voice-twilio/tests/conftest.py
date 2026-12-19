@@ -6,7 +6,9 @@ import ipaddress
 import json
 import os
 import socket
+import tempfile
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
@@ -77,12 +79,10 @@ class EgressAuditRecorder:
             fh.write(json.dumps(summary) + "\n")
 
 
-@pytest.fixture(scope="session", autouse=True)
-def zero_egress_guard() -> Iterator[EgressAuditRecorder]:
-    """Enforce $0.00 / zero external network egress across the entire offline test suite."""
-    env_path = os.environ.get("MIRA_EGRESS_LOG_PATH")
-    default_path = Path(__file__).resolve().parent.parent / "artifacts" / "zero_egress_audit.jsonl"
-    recorder = EgressAuditRecorder(Path(env_path) if env_path else default_path)
+@contextmanager
+def install_zero_egress_guard(log_path: Path) -> Iterator[EgressAuditRecorder]:
+    """Enforce $0.00 / zero non-loopback egress across an entire process run."""
+    recorder = EgressAuditRecorder(log_path)
 
     orig_create_connection = socket.create_connection
     orig_socket_connect = socket.socket.connect
@@ -133,6 +133,16 @@ def zero_egress_guard() -> Iterator[EgressAuditRecorder]:
         socket.socket.connect_ex = orig_socket_connect_ex  # type: ignore[assignment]
         urllib.request.urlopen = orig_urlopen  # type: ignore[assignment]
         recorder.write_summary()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def zero_egress_guard() -> Iterator[EgressAuditRecorder]:
+    """Enforce $0.00 / zero external network egress across the entire offline test suite."""
+    env_path = os.environ.get("MIRA_EGRESS_LOG_PATH")
+    default_path = Path(tempfile.gettempdir()) / "mira-voice-pytest-egress.jsonl"
+    target = Path(env_path) if env_path else default_path
+    with install_zero_egress_guard(target) as recorder:
+        yield recorder
 
 
 @pytest.fixture

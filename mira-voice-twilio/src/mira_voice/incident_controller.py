@@ -15,7 +15,7 @@ import sqlite3
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional, Protocol, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from mira_voice.acl_auth import SQLiteACLStore
 from mira_voice.db import transaction
@@ -30,12 +30,14 @@ from mira_voice.incident_ledger import SQLiteIncidentLedger
 from mira_voice.interfaces import (
     EvidenceRecord,
     IncidentRecord,
+    ManualDiscoveryProvider,
     ManualDiscoveryResult,
     ObservationRecord,
     ObservationScope,
     ObservationStatus,
     SafetyTier,
 )
+from mira_voice.manual_discovery import normalize_manufacturer_slug
 from mira_voice.pending_checks import PendingSafetyCheckStore, sweep_orphaned_checks
 from mira_voice.reporting import ReportingService
 from mira_voice.safety_enforcer import (
@@ -61,7 +63,8 @@ _UNREADABLE_CODE_RE = re.compile(
 )
 
 _OUTAGE_EVENT_RE = re.compile(
-    r"\b(?:conveyor|line|pump|motor|machine|drive)\s+(?:is\s+)?(?:stopped|down|tripped|faulted|stalled|shut\s+down)\b",
+    r"\b(?:conveyor|line|pump|motor|machine|drive)(?:\s+[A-Z0-9-]+)?\s+(?:is\s+)?"
+    r"(?:stopped|down|tripped|faulted|stalled|shut\s+down)\b",
     re.I,
 )
 
@@ -84,19 +87,6 @@ _CALL_END_RE = re.compile(
     r"\b(?:end\s+(?:the\s+)?call|hang\s+up|goodbye|bye\s+mira|we'?re\s+done)\b",
     re.I,
 )
-
-
-class ManualDiscoveryProvider(Protocol):
-    """Protocol for offline or official OEM manual discovery providers."""
-
-    def discover(
-        self,
-        *,
-        vendor: str,
-        model: str,
-        fault_code: Optional[str] = None,
-        catalog_number: Optional[str] = None,
-    ) -> ManualDiscoveryResult: ...
 
 
 def _utc_now() -> datetime:
@@ -586,12 +576,20 @@ class IncidentController:
             and final_identity.model
             and (final_identity.vendor, final_identity.model) not in self._known_fixture_models
         ):
-            discovery_result = self.manual_discovery.discover(
-                vendor=final_identity.vendor,
-                model=final_identity.model,
-                fault_code=final_identity.primary_fault_code,
-                catalog_number=final_identity.catalog_number,
-            )
+            if hasattr(self.manual_discovery, "discover_official_manual"):
+                slug = normalize_manufacturer_slug(final_identity.vendor) or final_identity.vendor
+                discovery_result = self.manual_discovery.discover_official_manual(
+                    manufacturer_slug=slug,
+                    part_or_model_token=final_identity.model,
+                    catalog_number=final_identity.catalog_number,
+                )
+            else:
+                discovery_result = self.manual_discovery.discover(  # type: ignore[attr-defined]
+                    vendor=final_identity.vendor,
+                    model=final_identity.model,
+                    fault_code=final_identity.primary_fault_code,
+                    catalog_number=final_identity.catalog_number,
+                )
             if discovery_result.verified and discovery_result.evidence is not None:
                 gate: VerificationGateDecision = self.verification_gate.evaluate(
                     identity=final_identity,

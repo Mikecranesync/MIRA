@@ -606,7 +606,7 @@ class ConversationRelayGateway:
                 expected_safety_version=pre_safety_version,
             )
             self._sync_state_from_db()
-            if not screened_reply:
+            if block_reason == "superseded_by_equipment_change":
                 return {"status": "superseded_ignored", "reason": block_reason}
             reply_text = screened_reply
             if not allowed and self.state.safety_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED:

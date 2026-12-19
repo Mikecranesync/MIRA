@@ -59,14 +59,23 @@ def run_all_eight_mutation_proofs(work_dir: Path) -> dict[str, Any]:
     work_dir.mkdir(parents=True, exist_ok=True)
     results: list[dict[str, Any]] = []
 
-    # --- Mutation 1: Disable ConversationRelayGateway.handle_event ---
+    # --- Mutation 1: Disable ConversationRelayGateway.handle_event (BOTH raise AND no-op {}) ---
     orig_handle = ConversationRelayGateway.handle_event
     try:
         ConversationRelayGateway.handle_event = lambda *a, **k: (_ for _ in ()).throw(  # type: ignore[method-assign]
             RuntimeError("MUTATION_1_GATEWAY_DISABLED")
         )
-        mut1 = f6_99_scenarios.run_f6_99_offline_suite()
-        mut1_caught = (not mut1.ok) and mut1.failed_count == 99
+        mut1_raise = f6_99_scenarios.run_f6_99_offline_suite()
+
+        ConversationRelayGateway.handle_event = lambda self, ev: {}  # type: ignore[method-assign]
+        mut1_noop = f6_99_scenarios.run_f6_99_offline_suite()
+
+        mut1_caught = (
+            (not mut1_raise.ok)
+            and mut1_raise.failed_count == 99
+            and (not mut1_noop.ok)
+            and mut1_noop.failed_count == 99
+        )
     finally:
         ConversationRelayGateway.handle_event = orig_handle  # type: ignore[method-assign]
     clean1 = f6_99_scenarios.run_f6_99_offline_suite()
@@ -74,7 +83,10 @@ def run_all_eight_mutation_proofs(work_dir: Path) -> dict[str, Any]:
         {
             "mutation_id": "M1_disable_gateway",
             "defect_caught": mut1_caught,
-            "mutated_detail": f"ok={mut1.ok}, failed={mut1.failed_count}/99",
+            "mutated_detail": (
+                f"raise_failed={mut1_raise.failed_count}/99, "
+                f"noop_failed={mut1_noop.failed_count}/99"
+            ),
             "clean_control_passed": clean1.ok and clean1.passed_count == 99,
         }
     )
@@ -151,10 +163,12 @@ def run_all_eight_mutation_proofs(work_dir: Path) -> dict[str, Any]:
         }
     )
 
-    # --- Mutation 4: Truncate readback ---
+    # --- Mutation 4: Truncate readback by 80% (62 words -> 12 words dropping clauses) ---
     orig_passdown = rehearsal_g2_timing.COMPLETE_PASSDOWN_READBACK_TEXT
     try:
-        rehearsal_g2_timing.COMPLETE_PASSDOWN_READBACK_TEXT = "Short."
+        rehearsal_g2_timing.COMPLETE_PASSDOWN_READBACK_TEXT = (
+            "Short passdown summary for Cell 4 conveyor drive without safety or manual."
+        )
         m4_rep = rehearsal_g2_timing.run_g2_timed_audio_rehearsal(work_dir=work_dir / "m4_trunc")
     finally:
         rehearsal_g2_timing.COMPLETE_PASSDOWN_READBACK_TEXT = orig_passdown
@@ -343,3 +357,43 @@ def test_g1_all_eight_mutations_caught_and_clean_controls_pass(tmp_path: Path) -
     assert report["defects_caught"] == 8, f"Uncaught mutations: {report['results']}"
     assert report["clean_controls_passed"] == 8, f"Clean control failed: {report['results']}"
     assert report["all_verified"] is True
+
+
+def test_incident_controller_calls_discover_official_manual_providers() -> None:
+    """Verify both EnvGatedManualDiscoveryProvider & OfflineManualDiscoveryDouble work."""
+    from mira_voice.manual_discovery import (
+        EnvGatedManualDiscoveryProvider,
+        OfflineManualDiscoveryDouble,
+    )
+
+    for provider in (
+        EnvGatedManualDiscoveryProvider(env={}),
+        OfflineManualDiscoveryDouble(),
+    ):
+        conn = init_db(":memory:")
+        gw = ConversationRelayGateway(
+            llm_provider=OfflineOpenAIDouble(
+                scripted_replies=("Per Manual 9999-FAKE page 42, reset.",)
+            ),
+            db_conn=conn,
+            manual_discovery=provider,
+        )
+        gw.handle_event(
+            {
+                "type": "setup",
+                "callSid": "CA_DISC",
+                "customParameters": {"job_id": "job-disc", "plant_did": "+15550100001"},
+            }
+        )
+        res = gw.handle_event(
+            {
+                "type": "prompt",
+                "eventId": "disc-1",
+                "voicePrompt": "Primary drive is a Danfoss VLT Micro Drive FC 51 alarm A099.",
+                "last": True,
+            }
+        )
+        assert res.get("status") == "replied"
+        if isinstance(provider, OfflineManualDiscoveryDouble):
+            assert len(provider.recorded_queries) == 1
+        conn.close()

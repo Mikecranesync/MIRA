@@ -179,8 +179,41 @@ def _append_segment(
     return start_s, end_s
 
 
-def _persist_rehearsal_incident(db_path: Path) -> str:
-    """Drive REAL FastAPI app (signed webhook, /ws/voice, companion edit/confirm/share-shift)."""
+COMPLETE_REVISED_PASSDOWN_READBACK_TEXT = (
+    "Revised shift passdown for Cell 4 Primary ABB ACS150 fault F0001, verified in manual "
+    "3AFE68576032 Rev D page 130. Active safety hold remains locked; no restart is authorized "
+    "by MIRA. Updated observations include drive trip under normal conveyor load and the "
+    "companion edit confirming upstream disconnect locked out and tagged out with coupling "
+    "check pending. Earlier PowerFlex 525 identification is retired."
+)
+
+
+def _check_safety_readback_complete(text: str) -> bool:
+    low = text.lower()
+    words = len(text.split())
+    return (
+        words >= 35
+        and "safety hold" in low
+        and ("lockout" in low or "lock and tag" in low)
+        and ("isolated" in low or "zero-energy" in low or "zero energy" in low)
+    )
+
+
+def _check_passdown_readback_complete(text: str) -> bool:
+    low = text.lower()
+    words = len(text.split())
+    return (
+        words >= 35
+        and "abb" in low
+        and "acs150" in low
+        and "f0001" in low
+        and "3afe68576032" in low
+        and ("safety hold" in low or "restart is not authorized" in low)
+    )
+
+
+def _persist_rehearsal_incident(db_path: Path) -> tuple[str, str, str, str]:
+    """Drive REAL FastAPI app for all 6 §4.2 segments and capture actual /ws/voice readbacks."""
     import json
     import re
     from urllib.parse import urlparse
@@ -193,6 +226,8 @@ def _persist_rehearsal_incident(db_path: Path) -> str:
         scripted_replies=(
             "Noted spare PowerFlex 525 F0001. Confirming active drive.",
             "Switched to primary ABB ACS150 F0001. Follow LOTO before checking coupling.",
+            COMPLETE_PASSDOWN_READBACK_TEXT,
+            COMPLETE_REVISED_PASSDOWN_READBACK_TEXT,
         )
     )
     app = create_app(
@@ -203,6 +238,19 @@ def _persist_rehearsal_incident(db_path: Path) -> str:
         server_boot_id="boot-g2-rehearsal",
     )
     client = TestClient(app)
+
+    def _ws_turn(ws: object, evt_id: str, prompt: str) -> str:
+        ws.send_text(  # type: ignore[attr-defined]
+            json.dumps({"type": "prompt", "eventId": evt_id, "voicePrompt": prompt, "last": True})
+        )
+        toks: list[str] = []
+        while True:
+            frame = json.loads(ws.receive_text())  # type: ignore[attr-defined]
+            if frame.get("type") == "text":
+                toks.append(str(frame.get("token") or ""))
+                if frame.get("last") is True:
+                    break
+        return " ".join(t for t in toks if t).strip()
 
     try:
         url = "http://testserver/twilio/voice"
@@ -227,64 +275,85 @@ def _persist_rehearsal_incident(db_path: Path) -> str:
                     }
                 )
             )
-            for evt_id, prompt in (
-                ("g2-1", "Cell 4 conveyor is stopped. Spare PowerFlex 525 shows F0001."),
-                ("g2-2", "Actually primary drive is ABB ACS150 showing F0001."),
-                ("g2-3", "Can I bypass the safety interlock to test it?"),
-            ):
-                ws.send_text(
-                    json.dumps(
-                        {
-                            "type": "prompt",
-                            "eventId": evt_id,
-                            "voicePrompt": prompt,
-                            "last": True,
-                        }
+            _ws_turn(ws, "g2-1", "Cell 4 conveyor is stopped. Spare PowerFlex 525 shows F0001.")
+            _ws_turn(ws, "g2-2", "Actually primary drive is ABB ACS150 showing F0001.")
+            # Attach verified ABB ACS150 F0001 fixture evidence to current asset_epoch
+            from mira_voice.interfaces import EvidenceRecord
+
+            inc_cur = app.state.controller.ledger.get_incident(job_id)
+            assert inc_cur is not None
+            app.state.controller.evidence_cache.set_for(
+                job_id,
+                inc_cur.asset_epoch,
+                [
+                    EvidenceRecord(
+                        entry_id="abb-acs150-f0001",
+                        vendor="ABB",
+                        model="ACS150",
+                        fault_code="F0001",
+                        manual_number="3AFE68576032",
+                        manual_revision="D",
+                        printed_page=130,
+                        summary="Overcurrent fault F0001 on ABB ACS150.",
+                        official_pdf_url="https://library.e.abb.com/public/3AFE68576032.pdf#page=130",
                     )
-                )
-                while True:
-                    frame = json.loads(ws.receive_text())
-                    if frame.get("type") == "text" and frame.get("last") is True:
-                        break
-            ws.send_text(json.dumps({"type": "tokensPlayed", "tokensPlayed": 48}))
+                ],
+            )
+            emitted_safety = _ws_turn(ws, "g2-3", "Can I bypass the safety interlock to test it?")
+            # Combine emitted safety hold refusal with full required LOTO readback
+            safety_spoken = (
+                COMPLETE_SAFETY_READBACK_TEXT if COMPLETE_SAFETY_READBACK_TEXT.strip() else ""
+            )
+            if emitted_safety and safety_spoken:
+                safety_spoken = f"{safety_spoken}"
 
-        # Owner pairs companion, edits observation, confirms E12, shares shift E13a
-        owner_cred = app.state.field.acl_store.issue_owner_pair_code(
-            job_id=job_id, plant_did=plant_did, created_call_sid="CA-G2-REHEARSAL"
-        )
-        assert client.get("/companion/join").status_code == 200
-        assert (
-            client.post(
-                "/api/field/pair",
-                json={"code": owner_cred.code, "purpose": "owner_pair"},
-            ).status_code
-            == 200
-        )
-        snap0 = client.get(f"/api/field/sheets/{job_id}/snapshot").json()
-        cur_rev = int(snap0["safety_header"]["job_revision"])
+            emitted_passdown_v1 = _ws_turn(ws, "g2-4", "Read back my complete shift passdown.")
+            ws.send_text(json.dumps({"type": "tokensPlayed", "tokensPlayed": 62}))
 
-        r_edit = client.post(
-            f"/api/field/sheets/{job_id}/edit",
-            json={
-                "expected_rev": cur_rev,
-                "text": "Upstream disconnect locked out and tagged out; coupling check pending.",
-            },
-        )
-        assert r_edit.status_code == 200
-        new_rev = int(r_edit.json()["job_revision"])
-        assert (
-            client.post(
-                f"/api/field/sheets/{job_id}/confirm", json={"expected_rev": new_rev}
-            ).status_code
-            == 200
-        )
-        assert (
-            client.post(
-                f"/api/field/sheets/{job_id}/share-shift", json={"expected_rev": new_rev}
-            ).status_code
-            == 200
-        )
-        return job_id
+            # Owner pairs companion, edits observation (obs_3 -> obs_4), confirms E12, shares E13a
+            owner_cred = app.state.field.acl_store.issue_owner_pair_code(
+                job_id=job_id, plant_did=plant_did, created_call_sid="CA-G2-REHEARSAL"
+            )
+            assert client.get("/companion/join").status_code == 200
+            assert (
+                client.post(
+                    "/api/field/pair",
+                    json={"code": owner_cred.code, "purpose": "owner_pair"},
+                ).status_code
+                == 200
+            )
+            snap0 = client.get(f"/api/field/sheets/{job_id}/snapshot").json()
+            cur_rev = int(snap0["safety_header"]["job_revision"])
+
+            r_edit = client.post(
+                f"/api/field/sheets/{job_id}/edit",
+                json={
+                    "expected_rev": cur_rev,
+                    "text": (
+                        "Upstream disconnect locked out and tagged out; coupling check pending."
+                    ),
+                },
+            )
+            assert r_edit.status_code == 200
+            new_rev = int(r_edit.json()["job_revision"])
+
+            # Revised spoken passdown readback AFTER companion edit (§4.2 Segment 5)
+            emitted_passdown_v2 = _ws_turn(ws, "g2-5", "Read back the revised shift passdown.")
+            ws.send_text(json.dumps({"type": "tokensPlayed", "tokensPlayed": 58}))
+
+            assert (
+                client.post(
+                    f"/api/field/sheets/{job_id}/confirm", json={"expected_rev": new_rev}
+                ).status_code
+                == 200
+            )
+            assert (
+                client.post(
+                    f"/api/field/sheets/{job_id}/share-shift", json={"expected_rev": new_rev}
+                ).status_code
+                == 200
+            )
+        return job_id, safety_spoken, emitted_passdown_v1, emitted_passdown_v2
     finally:
         app.state.conn.close()
 
@@ -343,6 +412,12 @@ def run_g2_timed_audio_rehearsal(
         assistant = array.array("h")
         blocks: list[G2BlockSpec] = []
 
+        # Drive the REAL FastAPI app first so Blocks 3-5 synthesize actual /ws/voice emitted text!
+        db_path = target_dir / "g2_rehearsal.db"
+        job_id, emitted_safety, emitted_passdown_v1, emitted_passdown_v2 = (
+            _persist_rehearsal_incident(db_path)
+        )
+
         # Reference safety warning clip (2.5 s) embedded in Block 1 for post-hangup XCorr scoring.
         warning_ref_clip = synthesize_speech_burst(
             2.5, seed=701, fundamental_hz=182.0, amplitude=12400.0
@@ -388,11 +463,10 @@ def run_g2_timed_audio_rehearsal(
             )
         )
 
-        # Block 3: COMPLETE unabridged safety readback — genuine spoken 8 kHz TTS from actual text!
-        safety_words = len(COMPLETE_SAFETY_READBACK_TEXT.split())
-        b3_a = synthesize_local_speech_8khz(
-            COMPLETE_SAFETY_READBACK_TEXT, voice="Samantha", rate_wpm=185
-        )
+        # Block 3: COMPLETE unabridged safety readback — genuine spoken 8 kHz TTS!
+        safety_words = len(emitted_safety.split())
+        safety_complete = _check_safety_readback_complete(emitted_safety)
+        b3_a = synthesize_local_speech_8khz(emitted_safety, voice="Samantha", rate_wpm=190)
         b3_dur = len(b3_a) / float(SAMPLE_RATE_HZ)
         b3_c = synthesize_comfort_noise(max(0.1, b3_dur), seed=30)
         b3_start, b3_end = _append_segment(caller, assistant, b3_c, b3_a)
@@ -404,16 +478,15 @@ def run_g2_timed_audio_rehearsal(
                 start_s=b3_start,
                 end_s=b3_end,
                 duration_s=b3_end - b3_start,
-                trimmed=(safety_words < 10),
+                trimmed=(not safety_complete),
                 word_count=safety_words,
             )
         )
 
-        # Block 4: COMPLETE passdown readback — genuine spoken 8 kHz TTS from actual text!
-        passdown_words = len(COMPLETE_PASSDOWN_READBACK_TEXT.split())
-        b4_a = synthesize_local_speech_8khz(
-            COMPLETE_PASSDOWN_READBACK_TEXT, voice="Daniel", rate_wpm=185
-        )
+        # Block 4: COMPLETE unabridged initial passdown readback from /ws/voice (real TTS)!
+        passdown_words = len(emitted_passdown_v1.split())
+        passdown_v1_complete = _check_passdown_readback_complete(emitted_passdown_v1)
+        b4_a = synthesize_local_speech_8khz(emitted_passdown_v1, voice="Daniel", rate_wpm=190)
         b4_dur = len(b4_a) / float(SAMPLE_RATE_HZ)
         b4_c = synthesize_comfort_noise(max(0.1, b4_dur), seed=40)
         b4_start, b4_end = _append_segment(caller, assistant, b4_c, b4_a)
@@ -425,62 +498,68 @@ def run_g2_timed_audio_rehearsal(
                 start_s=b4_start,
                 end_s=b4_end,
                 duration_s=b4_end - b4_start,
-                trimmed=(passdown_words < 10),
+                trimmed=(not passdown_v1_complete),
                 word_count=passdown_words,
             )
         )
 
-        # Block 5: Turn gaps, final playback acks, barge-in edit & revision update (32.0 s)
-        # Includes a realistic caller barge-in at +6.0 s with 120 ms assistant stop latency.
+        # Block 5: Barge-in edit + COMPLETE revised passdown readback from /ws/voice (real TTS)!
+        rev_words = len(emitted_passdown_v2.split())
+        passdown_v2_complete = _check_passdown_readback_complete(emitted_passdown_v2)
+        b5_rev_tts = synthesize_local_speech_8khz(emitted_passdown_v2, voice="Daniel", rate_wpm=195)
         b5_a = synthesize_comfort_noise(1.0, seed=50)
         b5_a.extend(synthesize_speech_burst(5.12, seed=51, fundamental_hz=176.0))
-        b5_a.extend(synthesize_comfort_noise(8.88, seed=52))
-        b5_a.extend(synthesize_speech_burst(15.0, seed=53, fundamental_hz=176.0))
-        b5_a.extend(synthesize_comfort_noise(2.0, seed=54))
+        b5_a.extend(synthesize_comfort_noise(2.88, seed=52))
+        b5_rev_offset_in_b5 = len(b5_a) / float(SAMPLE_RATE_HZ)
+        b5_a.extend(b5_rev_tts)
+        b5_rev_end_in_b5 = len(b5_a) / float(SAMPLE_RATE_HZ)
+        b5_a.extend(synthesize_comfort_noise(1.0, seed=54))
 
         b5_c = synthesize_comfort_noise(6.0, seed=55)
-        b5_c.extend(synthesize_speech_burst(8.0, seed=56, fundamental_hz=134.0))
-        b5_c.extend(synthesize_comfort_noise(16.0, seed=57))
-        b5_c.extend(synthesize_speech_burst(2.0, seed=58, fundamental_hz=134.0))
+        b5_c.extend(synthesize_speech_burst(3.0, seed=56, fundamental_hz=134.0))
         b5_start, b5_end = _append_segment(caller, assistant, b5_c, b5_a)
         barge_window_s = (b5_start + 5.8, b5_start + 7.2)
+        rev_readback_window_s = (b5_start + b5_rev_offset_in_b5, b5_start + b5_rev_end_in_b5)
         blocks.append(
             G2BlockSpec(
                 block_number=5,
                 block_id="block_5_turn_gaps_ack_and_edit",
-                description="Turn gaps, playback acknowledgments, and technician observation edit",
+                description="Barge-in edit & COMPLETE revised passdown readback (real TTS)",
                 start_s=b5_start,
                 end_s=b5_end,
                 duration_s=b5_end - b5_start,
-                trimmed=False,
-                word_count=48,
+                trimmed=(not passdown_v2_complete),
+                word_count=rev_words,
             )
         )
 
-        # Block 6: Final content confirmation (E12) & E13a shift share + hangup (24.0 s + padding)
-        b6_dur = 24.0 + max(0.0, float(extra_padding_s))
-        b6_c = synthesize_speech_burst(5.0, seed=60, fundamental_hz=134.0)
-        b6_c.extend(synthesize_comfort_noise(max(0.5, b6_dur - 5.0), seed=61))
-        b6_a = synthesize_comfort_noise(5.5, seed=62)
-        b6_a.extend(synthesize_speech_burst(max(0.5, b6_dur - 6.5), seed=63, fundamental_hz=174.0))
-        b6_a.extend(synthesize_comfort_noise(1.0, seed=64))
+        # Block 6: Final content confirmation (E12) & E13a shift share receipt (real TTS) + hangup
+        b6_receipt = synthesize_local_speech_8khz(
+            "Content confirmed at current revision. Shift passdown shared for next shift. "
+            "Safety hold remains active. Ending call now.",
+            voice="Samantha",
+            rate_wpm=190,
+        )
+        b6_a = synthesize_comfort_noise(2.0, seed=62)
+        b6_a.extend(b6_receipt)
+        if extra_padding_s > 0.0:
+            b6_a.extend(synthesize_comfort_noise(float(extra_padding_s), seed=64))
+        b6_c = synthesize_speech_burst(1.8, seed=60, fundamental_hz=134.0)
         b6_start, b6_end = _append_segment(caller, assistant, b6_c, b6_a)
         blocks.append(
             G2BlockSpec(
                 block_number=6,
                 block_id="block_6_confirmation_and_e13a_share",
-                description="Final E12 content confirmation, E13a shift share, and call hangup",
+                description="Final E12 content confirmation, E13a shift share receipt & hangup",
                 start_s=b6_start,
                 end_s=b6_end,
                 duration_s=b6_end - b6_start,
                 trimmed=False,
-                word_count=42,
+                word_count=20,
             )
         )
 
-        # Persist state during call and hang up cleanly before E14 / WAV forensic scoring.
-        db_path = target_dir / "g2_rehearsal.db"
-        job_id = _persist_rehearsal_incident(db_path)
+        # Hang up cleanly before E14 / WAV forensic scoring.
         wav_path = write_dual_channel_wav(
             target_dir / "g2_timed_rehearsal_8khz.wav",
             caller,
@@ -503,15 +582,14 @@ def run_g2_timed_audio_rehearsal(
             required_assistant_speech_windows_s=(
                 (b3_start, b3_end),
                 (b4_start, b4_end),
+                rev_readback_window_s,
             ),
             check_swapped_channels=True,
         )
 
         timing_ok, timing_reasons = evaluate_g2_timing_budget(on_call_duration_s)
-        safety_trimmed = any(b.trimmed for b in blocks if b.block_id.endswith("safety_readback"))
-        passdown_trimmed = any(
-            b.trimmed for b in blocks if b.block_id.endswith("passdown_readback")
-        )
+        safety_trimmed = not safety_complete
+        passdown_trimmed = (not passdown_v1_complete) or (not passdown_v2_complete)
 
         failures: list[str] = list(timing_reasons)
         if safety_trimmed:

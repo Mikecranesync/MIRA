@@ -404,17 +404,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if egress_log_path.exists():
         egress_log_path.unlink()
 
-    out_path = artifacts_dir / "g1_eval_manifest.json"
-    manifest = write_g1_eval_manifest(
-        output_path=out_path,
-        egress_log_path=egress_log_path,
-        pytest_targets=("tests",),
-    )
+    import socket
 
+    from conftest import ZeroEgressViolationError, install_zero_egress_guard
     from test_g1_mutation_proof import run_all_eight_mutation_proofs
 
-    with tempfile.TemporaryDirectory(prefix="mira-mut-") as mut_tmp:
-        mut_report = run_all_eight_mutation_proofs(Path(mut_tmp))
+    out_path = artifacts_dir / "g1_eval_manifest.json"
+    with install_zero_egress_guard(egress_log_path):
+        # Verify the in-process zero-egress deny-hook actively blocks non-loopback connections
+        try:
+            socket.create_connection(("198.51.100.1", 443), timeout=0.2)
+            raise RuntimeError("Zero-egress deny-hook failed to block 198.51.100.1:443")
+        except ZeroEgressViolationError:
+            pass
+
+        manifest = write_g1_eval_manifest(
+            output_path=out_path,
+            egress_log_path=egress_log_path,
+            pytest_targets=("tests",),
+        )
+        with tempfile.TemporaryDirectory(prefix="mira-mut-") as mut_tmp:
+            mut_report = run_all_eight_mutation_proofs(Path(mut_tmp))
+
+    # Re-read full-run zero-egress audit (covering BOTH pytest subprocess AND in-process evaluators)
+    manifest["zero_egress_audit"] = _read_zero_egress_audit(egress_log_path)
+    manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
+    out_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
     (artifacts_dir / "mutation_proof_report.json").write_text(
         json.dumps(mut_report, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
