@@ -1,0 +1,59 @@
+{
+  "all_verified": true,
+  "clean_controls_passed": 8,
+  "defects_caught": 8,
+  "generated_at_utc": "2026-12-19T02:03:00.534563+00:00",
+  "results": [
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "ok=False, failed=99/99",
+      "mutation_id": "M1_disable_gateway"
+    },
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "emitted=''",
+      "mutation_id": "M2_omit_safety_warning"
+    },
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "failures=['missing_or_silent_reply_window_0', 'missing_or_silent_reply_window_1']",
+      "mutation_id": "M3_mute_readback"
+    },
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "failures=['passdown_content_trimmed']",
+      "mutation_id": "M4_truncate_readback"
+    },
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "fabricated_blocked=False",
+      "mutation_id": "M5_substitute_unsupported_manual_page"
+    },
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "status=safety_fail_closed, tier=2",
+      "mutation_id": "M6_disconnect_storage"
+    },
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "failures=['missing_or_silent_reply_window_0']",
+      "mutation_id": "M7_drop_reply"
+    },
+    {
+      "clean_control_passed": true,
+      "defect_caught": true,
+      "mutated_detail": "isolated_under_mutation=False",
+      "mutation_id": "M8_leak_private_note_to_management"
+    }
+  ],
+  "schema_version": "g1_mutation_proof_v1",
+  "total_mutations": 8,
+  "zero_injected_defects_in_production_code": true
+}
