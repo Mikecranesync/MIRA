@@ -1,0 +1,2 @@
+{"timestamp_utc": "2026-12-19T01:07:17.033017+00:00", "hook": "socket.create_connection", "target": "('example.com', 443)", "blocked": true, "estimated_spend_usd": 0.0}
+{"timestamp_utc": "2026-12-19T01:07:21.561479+00:00", "event": "session_zero_egress_summary", "outbound_connections_allowed": 0, "blocked_attempts": 1, "total_spend_usd": 0.0}

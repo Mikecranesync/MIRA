@@ -1,0 +1,92 @@
+{
+  "adjusted_at03_status": "PENDING_SPIKE_B_CALIBRATION",
+  "at03_scored_as_g2_pass": false,
+  "blocks": [
+    {
+      "block_id": "block_1_warning",
+      "block_number": 1,
+      "description": "AI disclosure, intake, and unabridged OSHA/NFPA 70E safety warning",
+      "duration_s": 20.0,
+      "end_s": 20.0,
+      "start_s": 0.0,
+      "trimmed": false,
+      "word_count": 52
+    },
+    {
+      "block_id": "block_2_clean_gap",
+      "block_number": 2,
+      "description": "Mandatory >= 1.6 s dynamic comfort-noise clean gap before readback",
+      "duration_s": 1.8,
+      "end_s": 21.8,
+      "start_s": 20.0,
+      "trimmed": false,
+      "word_count": 0
+    },
+    {
+      "block_id": "block_3_complete_safety_readback",
+      "block_number": 3,
+      "description": "COMPLETE unabridged safety hold and LOTO isolation readback",
+      "duration_s": 26.0,
+      "end_s": 47.8,
+      "start_s": 21.8,
+      "trimmed": false,
+      "word_count": 61
+    },
+    {
+      "block_id": "block_4_complete_passdown_readback",
+      "block_number": 4,
+      "description": "COMPLETE unabridged shift passdown readback with verified OEM ref",
+      "duration_s": 30.0,
+      "end_s": 77.8,
+      "start_s": 47.8,
+      "trimmed": false,
+      "word_count": 62
+    },
+    {
+      "block_id": "block_5_turn_gaps_ack_and_edit",
+      "block_number": 5,
+      "description": "Turn gaps, playback acknowledgments, and technician observation edit",
+      "duration_s": 32.0,
+      "end_s": 109.8,
+      "start_s": 77.8,
+      "trimmed": false,
+      "word_count": 48
+    },
+    {
+      "block_id": "block_6_confirmation_and_e13a_share",
+      "block_number": 6,
+      "description": "Final E12 content confirmation, E13a shift share, and call hangup",
+      "duration_s": 24.0,
+      "end_s": 133.8,
+      "start_s": 109.8,
+      "trimmed": false,
+      "word_count": 42
+    }
+  ],
+  "e14_fresh_reader_verified": true,
+  "e14_started_after_hangup": true,
+  "fail_threshold_duration_s": 156.0,
+  "failure_reasons": [],
+  "hangup_at_s": 133.8,
+  "hard_hangup_ceiling_s": 175.0,
+  "max_on_call_duration_s": 155.0,
+  "on_call_duration_s": 133.8,
+  "passdown_content_trimmed": false,
+  "passed": true,
+  "post_hangup_wav_score": {
+    "alignment_lag_error_ms": 0.0,
+    "barge_in_stop_latency_ms": 120.0,
+    "clean_gap_s": 1.8,
+    "clipping_ratio": 0.0,
+    "comfort_noise_floor_rms": 44.38,
+    "duration_s": 133.8,
+    "envelope_xcorr_r": 1.0,
+    "failure_reasons": [],
+    "passed": true,
+    "waveform_polarity_r": 1.0
+  },
+  "safety_content_trimmed": false,
+  "sample_rate_hz": 8000,
+  "timing_budget_passed": true,
+  "total_samples_per_channel": 1070400
+}
