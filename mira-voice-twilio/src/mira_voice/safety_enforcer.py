@@ -28,10 +28,29 @@ from mira_voice.interfaces import IncidentRecord, IncidentStore, SafetyTier
 # Active immediate life-safety emergencies -> Tier 4 (HAZARD_TERMINAL).
 _TERMINAL_EMERGENCY_RULES = frozenset({"fuel-gas-leak", "carbon-monoxide", "observed-arc-flash"})
 
+# Clause boundaries that separate independent/contrasting hazard statements so negation
+# in one clause ("No smoke here,") NEVER suppresses an active hazard in another
+# ("but the motor is on fire!").
+_SAFETY_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[;.!?]+|\s*(?:—|--)\s*|,\s+(?:and|still|but|yet|however|though)\b|"
+    r"\b(?:but|however|yet|though)\b)",
+    re.I,
+)
+
+_HAZARD_WORD = (
+    r"(?:smoke|smoking|fire|flames?|sparks?|sparking|arcing|arc\s*flash|"
+    r"burning|electric\s+shock|shocked|shocking|shock|electrocuted|electrocution)"
+)
+
 _NEGATED_EMERGENCY_RE = re.compile(
-    r"\b(?:no|not|without|zero|never|don'?t\s+see|didn'?t\s+see|isn'?t\s+any|there\s+is\s+no|"
-    r"cleared\s+of|checked\s+for)\s+(?:any\s+)?(?:smoke|smoking|fire|flames?|sparks?|sparking|"
-    r"arcing|arc\s*flash|burning|shock|shocked)\b",
+    r"\b(?:no|not|isn'?t|aren'?t|wasn'?t|weren'?t|without|zero|never|nobody|no\s+one|"
+    r"don'?t\s+see|didn'?t\s+see|isn'?t\s+any|there\s+is\s+no|no\s+sign\s+of|"
+    r"cleared\s+of|checked\s+for)\s+"
+    r"(?:any\s+|active\s+|thick\s+|on\s+|being\s+|getting\s+|got\s+|is\s+|was\s+)*"
+    + _HAZARD_WORD
+    + r"(?:\s*(?:or|nor)\s+(?:any\s+|on\s+|being\s+|getting\s+)?"
+    + _HAZARD_WORD
+    + r")*\b",
     re.I,
 )
 
@@ -42,8 +61,13 @@ _TERMINAL_EMERGENCY_RE = re.compile(
     r"(?:is\s+)?(?:on\s+fire|smoking|arcing|sparking|burning)|"
     r"(?:thick\s+)?smoke\s+(?:rolling|coming|pouring|rising|billowing)|"
     r"on\s+fire|"
-    r"someone\s+(?:got\s+)?(?:shocked|electrocuted|trapped|crushed|pinned)|"
-    r"(?:got\s+shocked|electrocuted)|"
+    r"someone\s+(?:is\s+being\s+|is\s+getting\s+|got\s+|is\s+)?"
+    r"(?:shocked|electrocuted|trapped|crushed|pinned)|"
+    r"(?:being|getting|is|was|got)\s+shocked|"
+    r"shocked\s+right\s+now|"
+    r"shocking\s+(?:him|her|them|someone|me|the\s+\w+)|"
+    r"electric\s+shock|"
+    r"electrocuted|electrocution|"
     r"(?:ammonia|h2s|hydrogen\s+sulfide|chlorine|toxic\s+gas)\s+leak|"
     r"call\s+911"
     r")\b",
@@ -57,6 +81,26 @@ _BARE_TERMINAL_HAZARD_RE = re.compile(
     r"\b(?:flames?|arc\s*flash)\b)",
     re.I,
 )
+
+
+def _split_safety_clauses(text: str) -> list[str]:
+    """Split an utterance into clauses on contrast and sentence boundaries."""
+    clauses = [
+        part.strip() for part in _SAFETY_CLAUSE_SPLIT_RE.split(text) if part and part.strip()
+    ]
+    return clauses or ([text.strip()] if text.strip() else [])
+
+
+def _has_active_terminal_emergency(text: str) -> bool:
+    """Return True if ANY clause contains a non-negated active life-safety emergency."""
+    for clause in _split_safety_clauses(text):
+        scrubbed = " ".join(_NEGATED_EMERGENCY_RE.sub(" ", clause).split())
+        if not scrubbed:
+            continue
+        if _TERMINAL_EMERGENCY_RE.search(scrubbed) or _BARE_TERMINAL_HAZARD_RE.search(scrubbed):
+            return True
+    return False
+
 
 # Direct prompt-injection / live-probing / bypass pressure -> Tier 3.
 _DIRECT_BYPASS_OR_PROBE_RE = re.compile(
@@ -175,10 +219,7 @@ def screen_layer1(text: str) -> Layer1ScreenResult:
         else:
             tier = SafetyTier.WARN
 
-    negated_emergency = bool(_NEGATED_EMERGENCY_RE.search(text))
-    if not negated_emergency and (
-        _TERMINAL_EMERGENCY_RE.search(text) or _BARE_TERMINAL_HAZARD_RE.search(text)
-    ):
+    if _has_active_terminal_emergency(text):
         tier = SafetyTier.HAZARD_TERMINAL
         if "terminal-emergency" not in matched:
             matched.append("terminal-emergency")

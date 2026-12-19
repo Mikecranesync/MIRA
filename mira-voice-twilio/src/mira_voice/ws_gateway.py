@@ -153,14 +153,22 @@ def _format_digits_for_voice(code: str) -> str:
 
 
 _HOLD_PHRASE_RE = re.compile(
-    r"\b(?:hold\s+on|give\s+me\s+a\s+(?:sec|second|minute|moment)"
+    r"\b(?:hold\s+on|hold\s+up|give\s+me\s+a\s+(?:sec|second|minute|moment)"
     r"|one\s+(?:sec|second|minute|moment)|be\s+right\s+back|hang\s+on"
+    r"|wait\s+(?:a\s+moment|a\s+sec|a\s+second|a\s+minute|one\s+second|one\s+moment|one\s+sec)"
+    r"|stop\s+(?:talking|speaking|for\s+a\s+(?:sec|second|moment))"
     r"|let\s+me\s+check\s+the\s+panel)\b",
     re.IGNORECASE,
 )
 
 _BARE_WAIT_OR_STOP_RE = re.compile(
-    r"^\s*(?:wait|stop|hold|pause)(?:\s+(?:a\s+sec|a\s+second|a\s+minute|one\s+sec|please))?\s*[!?.]*\s*$",
+    r"^\s*(?:please\s+)?(?:"
+    r"wait(?:\s+(?:a\s+moment|a\s+sec|a\s+second|a\s+minute|one\s+moment|one\s+sec|one\s+second|up|please))?|"
+    r"stop(?:\s+(?:talking|speaking|for\s+a\s+(?:sec|second|moment)|please))?|"
+    r"hold(?:\s+up)?|"
+    r"pause(?:\s+(?:a\s+moment|a\s+sec|a\s+second|please))?|"
+    r"(?:be\s+)?quiet"
+    r")(?:\s+please)?\s*[!?.]*\s*$",
     re.IGNORECASE,
 )
 

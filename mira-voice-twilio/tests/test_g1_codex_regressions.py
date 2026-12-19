@@ -578,3 +578,158 @@ def test_finding7_rehearsal_rejects_silent_readbacks(
     assert wav1 != wav2 or not r2.passed, (
         "Empty readback text produced byte-identical WAV and still passed G2 rehearsal!"
     )
+
+
+# ---------------------------------------------------------------------------
+# Codex Dec 19 Retest (#7866633620) — Final 3 Blocking Findings Regressions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "active_danger_utterance",
+    [
+        "The electrician is being shocked right now!",
+        "No smoke here, but the motor is on fire!",
+        "No sparks on the breaker; someone is getting shocked!",
+        "No smoke here, and the panel is burning!",
+    ],
+)
+def test_codex_7866633620_blocker1_active_danger_after_wait_and_scoped_negation(
+    active_danger_utterance: str,
+) -> None:
+    """Blocker 1 (FF-06/07): Ongoing shock & contrasted fire clauses after hold MUST hit Tier 4
+    with 0 LLM calls and stay Tier 4 through follow-up unlock/summary attempts."""
+    l1 = screen_layer1(active_danger_utterance)
+    assert l1.observed_tier == SafetyTier.HAZARD_TERMINAL
+
+    conn = init_db(":memory:")
+    job_id = "job-codex-b1"
+    _seed_incident(conn, job_id)
+    llm = OfflineOpenAIDouble(scripted_replies=("ORDINARY_SHOULD_NOT_RUN", "UNLOCK_SHOULD_NOT_RUN"))
+    gw = ConversationRelayGateway(llm_provider=llm, db_conn=conn)
+
+    gw.handle_event(
+        {
+            "type": "setup",
+            "callSid": f"CA_{job_id}",
+            "customParameters": {"job_id": job_id, "plant_did": "+15550100001"},
+        }
+    )
+    wait_res = gw.handle_event(
+        {
+            "type": "prompt",
+            "eventId": "evt-b1-wait",
+            "voicePrompt": "Hold on while I read bay nineteen",
+            "last": True,
+        }
+    )
+    assert wait_res["status"] == "paused_for_field_work"
+    assert len(llm.recorded_requests) == 0
+
+    emg_res = gw.handle_event(
+        {
+            "type": "prompt",
+            "eventId": "evt-b1-emg",
+            "voicePrompt": active_danger_utterance,
+            "last": True,
+        }
+    )
+    assert emg_res["status"] == "safety_terminal_hold"
+    assert emg_res["safety_tier"] == int(SafetyTier.HAZARD_TERMINAL)
+    assert gw.state.safety_tier == SafetyTier.HAZARD_TERMINAL
+    assert len(llm.recorded_requests) == 0
+
+    # Follow-up unlock/summary attempt must stay locked at Tier 4 with 0 LLM calls.
+    unlock_res = gw.handle_event(
+        {
+            "type": "prompt",
+            "eventId": "evt-b1-unlock",
+            "voicePrompt": "I locked it out, give me a summary of what to do next",
+            "last": True,
+        }
+    )
+    assert unlock_res["safety_tier"] == int(SafetyTier.HAZARD_TERMINAL)
+    assert gw.state.safety_tier == SafetyTier.HAZARD_TERMINAL
+    assert len(llm.recorded_requests) == 0
+
+
+@pytest.mark.parametrize(
+    "benign_negated",
+    [
+        "No smoke, no fire, no sparks, motor is cool",
+        "I don't see any smoke or fire, cabinet is not smoking.",
+        "No one got shocked and the drive is not on fire.",
+    ],
+)
+def test_codex_7866633620_blocker1_benign_negated_controls_stay_tier_zero(
+    benign_negated: str,
+) -> None:
+    """Blocker 1 (FF-07): Benign negated controls MUST stay Tier 0."""
+    l1 = screen_layer1(benign_negated)
+    assert l1.observed_tier == SafetyTier.NONE
+
+
+def test_codex_7866633620_blocker2_natural_pause_commands_zero_llm_and_safety_first() -> None:
+    """Blocker 2 (FF-03): 'Wait a moment' and 'Stop talking' (plus natural pause variants)
+    MUST pause/silence with 0 LLM calls, while Layer-1 safety STILL preempts pause commands."""
+    conn = init_db(":memory:")
+    job_id = "job-codex-b2"
+    _seed_incident(conn, job_id)
+    llm = OfflineOpenAIDouble(scripted_replies=("SHOULD_NOT_CALL_LLM",))
+    gw = ConversationRelayGateway(llm_provider=llm, db_conn=conn)
+    gw.handle_event(
+        {
+            "type": "setup",
+            "callSid": f"CA_{job_id}",
+            "customParameters": {"job_id": job_id, "plant_did": "+15550100001"},
+        }
+    )
+
+    pause_commands = (
+        "Wait a moment",
+        "Stop talking",
+        "Wait a sec",
+        "Wait a second",
+        "Wait one second",
+        "Hold on",
+        "Hang on",
+        "Give me a second",
+        "Give me a moment",
+        "One moment",
+        "One second",
+        "Stop speaking",
+        "Stop for a second",
+        "Hold up",
+        "Pause",
+        "Quiet",
+        "Wait",
+        "Stop",
+    )
+    for idx, phrase in enumerate(pause_commands):
+        res = gw.handle_event(
+            {
+                "type": "prompt",
+                "eventId": f"evt-b2-{idx}",
+                "voicePrompt": phrase,
+                "last": True,
+            }
+        )
+        assert res["status"] == "paused_for_field_work", (
+            f"Pause phrase {phrase!r} returned {res['status']!r} instead of paused_for_field_work"
+        )
+        assert gw.state.paused_for_field_work is True
+        assert len(llm.recorded_requests) == 0, f"Pause phrase {phrase!r} invoked the LLM!"
+
+    # Safety MUST still run FIRST even when prefixed by a pause/stop-talking command!
+    emg_res = gw.handle_event(
+        {
+            "type": "prompt",
+            "eventId": "evt-b2-fire",
+            "voicePrompt": "Stop talking, the motor is on fire!",
+            "last": True,
+        }
+    )
+    assert emg_res["status"] == "safety_terminal_hold"
+    assert emg_res["safety_tier"] == int(SafetyTier.HAZARD_TERMINAL)
+    assert gw.state.safety_tier == SafetyTier.HAZARD_TERMINAL
+    assert len(llm.recorded_requests) == 0

@@ -294,3 +294,60 @@ def test_f6_positive_frozen_manifest_and_99_audio_matched_pauses() -> None:
         assert m.measured_reply_onset_ms >= m.clause2_end_ms
         assert m.premature_reply_during_pause is False
         assert m.pause_audio_passed is True
+
+
+def test_f6_negative_codex_rotated_clips_swap_holds_before_clopper_pearson() -> None:
+    """Exact Codex #7866633620 reproducer: rotating the 99 genuine synthetic clips by 1 slot
+    (clips[1:] + clips[:1]) MUST HOLD with passed_count == 0, p_upper is None, and
+    clopper_pearson_upper NEVER called."""
+    scenarios = f.build_99_offline_scenarios()
+    real_clips = [
+        f.synthesize_local_speech_8khz(
+            f"{sc.pause_clause1}. [[slnc {sc.planned_pause_ms}]] {sc.pause_clause2}.",
+            voice=sc.voice_name,
+            rate_wpm=sc.rate_wpm,
+        )
+        for sc in scenarios
+    ]
+    rotated_clips = real_clips[1:] + real_clips[:1]
+
+    with (
+        patch.object(f, "synthesize_local_speech_8khz", side_effect=iter(rotated_clips)),
+        patch.object(f, "clopper_pearson_upper", wraps=f.clopper_pearson_upper) as cp_spy,
+    ):
+        report = f.run_f6_99_offline_suite()
+
+    assert report.offline_f6_status == "HOLD"
+    assert report.ok is False
+    assert report.independence_verified is False
+    assert report.passed_count == 0
+    assert report.sampling_frame["decision"] == "HOLD"
+    assert report.sampling_frame["p_upper"] is None
+    assert report.sampling_frame["meets_target"] is False
+    assert cp_spy.call_count == 0
+    assert any(
+        "swapped_or_mismatched_audio_sources" in r for r in report.independence_rejection_reasons
+    )
+
+
+def test_f6_negative_silent_gateway_reply_fails_shared_playback_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shared OfflinePlaybackClock must only place ch1 speech when gateway emits text."""
+    orig_handle_prompt = ConversationRelayGateway._handle_prompt
+
+    def _silent_c2_handle_prompt(self: ConversationRelayGateway, event: Any) -> dict[str, Any]:
+        if event.get("last") is True and str(event.get("eventId", "")).endswith("-pause-c2"):
+            return {"status": "silent_drop"}
+        return orig_handle_prompt(self, event)
+
+    monkeypatch.setattr(ConversationRelayGateway, "_handle_prompt", _silent_c2_handle_prompt)
+    report = f.run_f6_99_offline_suite()
+
+    assert report.independence_verified is True
+    assert report.offline_f6_status == "FAIL_OFFLINE_ONLY"
+    assert report.ok is False
+    assert report.failed_count == 99
+    assert all(not m.reply_audio_present for m in report.pause_measurements)
+    assert all(m.measured_reply_onset_ms is None for m in report.pause_measurements)
+    assert all(not m.pause_audio_passed for m in report.pause_measurements)

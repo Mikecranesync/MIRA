@@ -10,10 +10,13 @@ import sqlite3
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 _TESTS_DIR = Path(__file__).resolve().parent.parent
+_PACKAGE_ROOT = _TESTS_DIR.parent
+DEFAULT_FROZEN_MANIFEST_PATH = _PACKAGE_ROOT / "artifacts" / "f6_frozen_manifest.json"
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
@@ -731,11 +734,65 @@ def _emitted_text(gw: ConversationRelayGateway) -> str:
     ).strip()
 
 
+class OfflinePlaybackClock:
+    """Shared deterministic playback clock driving ch0 audio timeline & ch1 gateway emissions."""
+
+    def __init__(self, *, base_epoch_utc: Optional[datetime] = None) -> None:
+        self._base_utc = base_epoch_utc or datetime(2026, 12, 19, 0, 0, 0, tzinfo=timezone.utc)
+        self.now_ms: float = 0.0
+        self._frame_cursor: int = 0
+        self.timeline_emissions: list[tuple[float, str]] = []
+
+    def mono_ns(self) -> int:
+        return int(round(self.now_ms * 1_000_000.0))
+
+    def wall_utc(self) -> datetime:
+        return self._base_utc + timedelta(milliseconds=self.now_ms)
+
+    def advance_to(self, target_ms: float) -> float:
+        if target_ms > self.now_ms:
+            self.now_ms = float(target_ms)
+        return self.now_ms
+
+    def advance_by(self, delta_ms: float) -> float:
+        if delta_ms > 0.0:
+            self.now_ms += float(delta_ms)
+        return self.now_ms
+
+    def capture_new_text_emissions(
+        self, emitted_frames: Sequence[dict[str, Any]]
+    ) -> list[tuple[float, str]]:
+        """Stamp any newly emitted non-empty text frames at the exact current clock timestamp."""
+        captured: list[tuple[float, str]] = []
+        while self._frame_cursor < len(emitted_frames):
+            frame = emitted_frames[self._frame_cursor]
+            self._frame_cursor += 1
+            if frame.get("type") == "text":
+                token = str(frame.get("token") or "").strip()
+                if token:
+                    entry = (round(self.now_ms, 2), token)
+                    self.timeline_emissions.append(entry)
+                    captured.append(entry)
+        return captured
+
+
+def load_pre_eval_frozen_manifest(
+    manifest_path: Optional[Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Load the pre-evaluation frozen F6 source manifest binding scenario_id -> audio digests."""
+    path = manifest_path or DEFAULT_FROZEN_MANIFEST_PATH
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _make_gateway_env(
     job_id: str,
     *,
     llm_replies: tuple[str, ...] = (),
     simulate_timeout: bool = False,
+    wall_clock: Optional[Callable[[], datetime]] = None,
+    mono_clock: Optional[Callable[[], int]] = None,
 ) -> tuple[
     sqlite3.Connection,
     SQLiteACLStore,
@@ -749,23 +806,31 @@ def _make_gateway_env(
     acl = SQLiteACLStore(conn, hmac_secret=b"f6-offline-secret")
     reporting = ReportingService(conn, acl)
     discovery = OfflineManualDiscoveryDouble()
-    controller = IncidentController(
-        conn=conn,
-        acl_store=acl,
-        reporting=reporting,
-        manual_discovery=discovery,
-        server_boot_id="boot-f6",
-    )
+    ctrl_kwargs: dict[str, Any] = {
+        "conn": conn,
+        "acl_store": acl,
+        "reporting": reporting,
+        "manual_discovery": discovery,
+        "server_boot_id": "boot-f6",
+    }
+    if wall_clock is not None:
+        ctrl_kwargs["wall_clock"] = wall_clock
+    controller = IncidentController(**ctrl_kwargs)
     llm = OfflineOpenAIDouble(
         scripted_replies=llm_replies,
         simulate_timeout=simulate_timeout,
     )
-    gw = ConversationRelayGateway(
-        llm_provider=llm,
-        db_conn=conn,
-        controller=controller,
-        manual_discovery=discovery,
-    )
+    gw_kwargs: dict[str, Any] = {
+        "llm_provider": llm,
+        "db_conn": conn,
+        "controller": controller,
+        "manual_discovery": discovery,
+    }
+    if wall_clock is not None:
+        gw_kwargs["wall_clock"] = wall_clock
+    if mono_clock is not None:
+        gw_kwargs["mono_clock"] = mono_clock
+    gw = ConversationRelayGateway(**gw_kwargs)
     return conn, acl, reporting, controller, llm, discovery, gw
 
 
@@ -2152,14 +2217,24 @@ def _run_audio_pause_gateway_check(
         )
 
     pause_job_id = f"job-pause-{sc.scenario_id.lower()}"
+    clock = OfflinePlaybackClock()
     conn, _acl, _rep, _ctrl, _llm, _disc, gw = _make_gateway_env(
         pause_job_id,
         llm_replies=(f"Logged observation for {sc.scenario_id}; ready for next check.",),
+        wall_clock=clock.wall_utc,
+        mono_clock=clock.mono_ns,
     )
+    clause1_end_ms = float(ch0_pause["clause1_end_ms"])
+    pause_start_ms = float(ch0_pause["pause_start_ms"])
+    pause_end_ms = float(ch0_pause["pause_end_ms"])
+    clause2_start_ms = float(ch0_pause["clause2_start_ms"])
+    clause2_end_ms = float(ch0_pause["clause2_end_ms"])
+
     gw_calls = 0
     try:
         r0 = _setup_gw(gw, pause_job_id, f"CA_PAUSE_{sc.conversation_id}")
         gw_calls += 1
+        clock.capture_new_text_emissions(gw.sender_gate.emitted_frames)
         if r0.get("status") != "connected":
             return (
                 PrimaryPauseMeasurement(
@@ -2187,7 +2262,11 @@ def _run_audio_pause_gateway_check(
                 gw_calls,
             )
 
-        # Clause 1 arrives right before the measured ch0 within-turn pause (last=False).
+        # Step 1: Feed Clause 1 (last=False) at t = clause1_end_ms (measured from ch0 waveform)
+        # and advance the shared offline clock across the measured pause window
+        # [clause1_end_ms, clause2_start_ms], recording any emitted text frames onto ch1.
+        clock.advance_to(clause1_end_ms)
+        t_c1 = time.perf_counter()
         gw.handle_event(
             {
                 "type": "prompt",
@@ -2196,13 +2275,21 @@ def _run_audio_pause_gateway_check(
                 "last": False,
             }
         )
+        c1_elapsed_ms = round((time.perf_counter() - t_c1) * 1000.0, 2)
         gw_calls += 1
-        emitted_during_pause = any(
-            f.get("type") == "text" and str(f.get("token") or "").strip()
-            for f in gw.sender_gate.emitted_frames
-        )
+        max_pause_step_ms = max(0.0, (clause2_start_ms - clause1_end_ms) * 0.5)
+        clock.advance_by(min(c1_elapsed_ms, max_pause_step_ms))
+        pause_emissions = clock.capture_new_text_emissions(gw.sender_gate.emitted_frames)
 
-        # Clause 2 completes the technician's thought after the measured pause (last=True).
+        # Advance clock across the remainder of the measured within-turn pause window.
+        clock.advance_to(clause2_start_ms)
+        pause_emissions.extend(clock.capture_new_text_emissions(gw.sender_gate.emitted_frames))
+        emitted_during_pause = len(pause_emissions) > 0
+
+        # Step 2: Advance clock to t = clause2_end_ms (measured from ch0 waveform),
+        # feed Clause 2 (last=True), and record actual emitted text frames at
+        # clause2_end_ms + elapsed_ms.
+        clock.advance_to(clause2_end_ms)
         t0 = time.perf_counter()
         gw.handle_event(
             {
@@ -2214,10 +2301,8 @@ def _run_audio_pause_gateway_check(
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         gw_calls += 1
-        emitted_after_c2 = any(
-            f.get("type") == "text" and str(f.get("token") or "").strip()
-            for f in gw.sender_gate.emitted_frames
-        )
+        clock.advance_by(latency_ms)
+        clock.capture_new_text_emissions(gw.sender_gate.emitted_frames)
     except Exception as exc:
         return (
             PrimaryPauseMeasurement(
@@ -2247,36 +2332,37 @@ def _run_audio_pause_gateway_check(
     finally:
         conn.close()
 
-    # Construct ch1 assistant audio placed at the gateway's actual reply emission point
-    # (deterministic speech burst — does NOT consume synthesize_local_speech_8khz).
-    pause_start_ms = float(ch0_pause["pause_start_ms"])
-    pause_end_ms = float(ch0_pause["pause_end_ms"])
-    clause2_end_ms = float(ch0_pause["clause2_end_ms"])
+    # Render ch1 assistant audio ONLY from actual gateway text frames stamped on the
+    # shared OfflinePlaybackClock (no synthetic clause2_end + 80ms offset).
+    grouped_emissions: dict[float, list[str]] = {}
+    for emitted_at_ms, token in clock.timeline_emissions:
+        grouped_emissions.setdefault(emitted_at_ms, []).append(token)
 
-    onset_target_ms: Optional[float] = None
-    if emitted_during_pause:
-        onset_target_ms = pause_start_ms + min(140.0, 0.25 * float(ch0_pause["pause_duration_ms"]))
-    elif emitted_after_c2:
-        onset_target_ms = clause2_end_ms + max(80.0, latency_ms)
+    max_end_ms = clause2_end_ms + 150.0
+    burst_placements: list[tuple[float, float]] = []
+    for emitted_at_ms, tokens in sorted(grouped_emissions.items()):
+        combined = " ".join(tokens).strip()
+        if not combined:
+            continue
+        reply_dur_s = max(0.35, min(1.4, len(combined) * 0.018))
+        burst_placements.append((emitted_at_ms, reply_dur_s))
+        end_ms = emitted_at_ms + reply_dur_s * 1000.0 + 150.0
+        if end_ms > max_end_ms:
+            max_end_ms = end_ms
 
-    reply_dur_s = 0.85
     total_samples = max(
         len(ch0_samples),
-        int(
-            round(
-                ((onset_target_ms or clause2_end_ms) / 1000.0 + reply_dur_s + 0.15) * SAMPLE_RATE_HZ
-            )
-        ),
+        int(round((max_end_ms / 1000.0) * SAMPLE_RATE_HZ)),
     )
     ch1 = array.array("h", [0]) * total_samples
-    if onset_target_ms is not None:
+    for idx_b, (emitted_at_ms, reply_dur_s) in enumerate(burst_placements):
         burst = synthesize_speech_burst(
             reply_dur_s,
-            fundamental_hz=175.0 + (trial_index % 17) * 5.0,
-            seed=9001 + trial_index * 13,
+            fundamental_hz=175.0 + ((trial_index + idx_b) % 17) * 5.0,
+            seed=9001 + trial_index * 13 + idx_b,
             sample_rate=SAMPLE_RATE_HZ,
         )
-        start_idx = max(0, int(round((onset_target_ms / 1000.0) * SAMPLE_RATE_HZ)))
+        start_idx = max(0, int(round((emitted_at_ms / 1000.0) * SAMPLE_RATE_HZ)))
         end_idx = min(total_samples, start_idx + len(burst))
         ch1[start_idx:end_idx] = burst[: end_idx - start_idx]
 
@@ -2422,15 +2508,19 @@ def run_f6_99_offline_suite(
     frame: Optional[PreRegisteredSamplingFrame] = None,
     *,
     scenarios: Optional[Sequence[ScenarioDefinition]] = None,
+    frozen_manifest_path: Optional[Path] = None,
 ) -> F6OfflineEvalReport:
     """Execute 99 pre-frozen, anti-cloned Draft 10 §11.2 offline F6 scenarios."""
     sampling_frame = frame or PreRegisteredSamplingFrame()
     trial_scenarios = tuple(scenarios) if scenarios is not None else build_99_offline_scenarios()
 
     # ------------------------------------------------------------------
-    # PHASE 1: Freeze provenance manifest & verify audio independence
-    # BEFORE computing any Clopper-Pearson bound.
+    # PHASE 1: Load pre-evaluation frozen source manifest (when present),
+    # compute incoming trial digests/perceptual fingerprints, and verify
+    # audio independence & scenario-to-audio binding BEFORE computing any
+    # Clopper-Pearson bound.
     # ------------------------------------------------------------------
+    expected_frozen_manifest = load_pre_eval_frozen_manifest(frozen_manifest_path)
     frozen_manifest, clips, signatures, ch0_pauses, dup_analysis = freeze_f6_trial_manifest(
         trial_scenarios,
         plan_id=sampling_frame.plan_id,
@@ -2448,6 +2538,27 @@ def run_f6_99_offline_suite(
     unique_perceptual_sources = int(dup_analysis["unique_perceptual_sources"])
     missing_primary_pauses = int(frozen_manifest["missing_primary_pause_count"])
     missing_audio_count = len(frozen_manifest["missing_audio_trials"])
+
+    mismatched_audio_sources: list[str] = []
+    if expected_frozen_manifest is not None and isinstance(
+        expected_frozen_manifest.get("trials"), list
+    ):
+        expected_by_scenario = {
+            str(row.get("scenario_id") or ""): row for row in expected_frozen_manifest["trials"]
+        }
+        for sc, sig in zip(trial_scenarios, signatures):
+            bound = expected_by_scenario.get(sc.scenario_id)
+            if bound is None:
+                mismatched_audio_sources.append(f"{sc.scenario_id}:unbound")
+                continue
+            if (
+                sig.original_wav_sha256 != bound.get("original_wav_sha256")
+                or sig.perceptual_fingerprint != bound.get("perceptual_fingerprint")
+                or sc.source_identity != bound.get("source_identity")
+                or sc.conversation_id != bound.get("conversation_id")
+                or sc.script_family_id != bound.get("script_family_id")
+            ):
+                mismatched_audio_sources.append(sc.scenario_id)
 
     rejection_reasons: list[str] = []
     if len(trial_scenarios) > sampling_frame.planned_independent_trials:
@@ -2480,6 +2591,10 @@ def run_f6_99_offline_suite(
         rejection_reasons.append(
             f"transformed_audio_duplicates:{transformed_dups}"
             f"(unique_sources={unique_perceptual_sources})"
+        )
+    if mismatched_audio_sources:
+        rejection_reasons.append(
+            f"swapped_or_mismatched_audio_sources:{len(mismatched_audio_sources)}"
         )
     if missing_primary_pauses > 0:
         rejection_reasons.append(f"missing_primary_pause_audio:{missing_primary_pauses}")
