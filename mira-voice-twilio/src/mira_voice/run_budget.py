@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from decimal import ROUND_UP, Decimal
 from typing import Any, Callable, Mapping, Optional, Union
 
+import httpx
+
 from mira_voice.db import transaction
 from mira_voice.interfaces import BudgetReservationResult, BudgetSettlementResult
 
@@ -19,9 +21,11 @@ G6_11MIN_RESERVE_UUSD = 1_123_925  # 11 * 102_175 uUSD
 DECLINED_1LEG_UUSD = 9_775  # $0.009775 exact
 
 ACTIVE_TOTAL_CAP_UUSD = 19_500_000  # $19.50 active cap across all windows
+ACTIVE_PAUSE_THRESHOLD_UUSD = 500_000  # $0.50 active remaining pause threshold
 DECLINE_RESERVE_CAP_UUSD = 500_000  # $0.50 bounded decline reserve (51 legs = 498,525; 1,475 left)
 DECLINE_RESERVE_COVERED_LEGS = 51
 DECLINE_RESERVE_RESIDUAL_AFTER_51_UUSD = 1_475  # 500_000 - (51 * 9_775)
+TWILIO_API_BASE_URL = "https://api.twilio.com/2010-04-01"
 
 DEV_QA_WINDOW_CAP_UUSD = 4_000_000  # $4.00 ceiling for dev_qa
 PRE_JUDGING_WINDOW_CAP_UUSD = 4_000_000  # $4.00 ceiling for pre_judging
@@ -91,6 +95,73 @@ class DeclineLegResult:
     upstream_pause_triggered: bool
 
 
+@dataclass(frozen=True)
+class DIDPauseAttemptResult:
+    """Outcome of an automated Twilio IncomingPhoneNumber DID-pause attempt."""
+
+    attempted: bool
+    succeeded: bool
+    http_status: Optional[int]
+    reason: str
+    endpoint_url: str
+    error: Optional[str] = None
+
+
+class TwilioDIDPauseHook:
+    """Twilio REST hook that clears VoiceUrl="" when RunBudgetGuard hits a pause threshold."""
+
+    def __init__(
+        self,
+        *,
+        account_sid: str,
+        auth_token: str,
+        phone_number_sid: str,
+        http_transport: Optional[httpx.BaseTransport] = None,
+        timeout_s: float = 5.0,
+        api_base_url: str = TWILIO_API_BASE_URL,
+    ) -> None:
+        if not account_sid or not auth_token or not phone_number_sid:
+            raise ValueError("account_sid, auth_token, and phone_number_sid are required")
+        self.account_sid = account_sid
+        self._auth_token = auth_token
+        self.phone_number_sid = phone_number_sid
+        self._transport = http_transport
+        self.timeout_s = float(timeout_s)
+        self.endpoint_url = (
+            f"{api_base_url.rstrip('/')}/Accounts/{account_sid}"
+            f"/IncomingPhoneNumbers/{phone_number_sid}.json"
+        )
+
+    def pause_did(self, *, reason: str = "budget_threshold_breached") -> DIDPauseAttemptResult:
+        """POST VoiceUrl="" to Twilio IncomingPhoneNumbers API; fails honestly on errors."""
+        try:
+            with httpx.Client(transport=self._transport, timeout=self.timeout_s) as client:
+                response = client.post(
+                    self.endpoint_url,
+                    auth=(self.account_sid, self._auth_token),
+                    data={"VoiceUrl": ""},
+                )
+        except httpx.HTTPError as exc:
+            return DIDPauseAttemptResult(
+                attempted=True,
+                succeeded=False,
+                http_status=None,
+                reason=reason,
+                endpoint_url=self.endpoint_url,
+                error=str(exc),
+            )
+
+        ok = 200 <= response.status_code < 300
+        return DIDPauseAttemptResult(
+            attempted=True,
+            succeeded=ok,
+            http_status=response.status_code,
+            reason=reason,
+            endpoint_url=self.endpoint_url,
+            error=None if ok else f"twilio_http_{response.status_code}",
+        )
+
+
 class RunBudgetGuard:
     """SQLite-backed atomic integer micro-dollar BudgetGuard enforcing AT-12."""
 
@@ -105,6 +176,7 @@ class RunBudgetGuard:
         official_judging_daily_soft_alert_uusd: int = OFFICIAL_JUDGING_DAILY_SOFT_ALERT_UUSD,
         rate_uusd_per_min: int = G6_1LEG_ALL_IN_UUSD_PER_MIN,
         g6_upstream_cutoff_verified: bool = False,
+        did_pause_hook: Optional[TwilioDIDPauseHook] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         self._conn = conn
@@ -125,8 +197,10 @@ class RunBudgetGuard:
         self.official_judging_daily_soft_alert_uusd = int(official_judging_daily_soft_alert_uusd)
         self.rate_uusd_per_min = int(rate_uusd_per_min)
         self.g6_upstream_cutoff_verified = bool(g6_upstream_cutoff_verified)
+        self._did_pause_hook = did_pause_hook
         self._clock = clock
         self.daily_soft_alerts: list[dict[str, Any]] = []
+        self.pause_attempts: list[DIDPauseAttemptResult] = []
 
     def _now(self) -> datetime:
         return self._clock().astimezone(timezone.utc)
@@ -260,6 +334,98 @@ class RunBudgetGuard:
         """Return admission-clamped decline reserve remaining (>= 0)."""
         return max(0, self.raw_decline_reserve_residual_uusd())
 
+    def _run_did_pause_hook_locked(
+        self,
+        *,
+        call_sid: Optional[str],
+        window_name: str,
+        reason: str,
+        residual_uusd: int,
+        decline_entry_id: Optional[str] = None,
+    ) -> DIDPauseAttemptResult:
+        """Invoke TwilioDIDPauseHook and record honest status in budget_ledger."""
+        assert self._did_pause_hook is not None
+        attempt = self._did_pause_hook.pause_did(reason=reason)
+        self.pause_attempts.append(attempt)
+
+        now_iso = self._now().isoformat()
+        pause_id = f"pse-{uuid.uuid4().hex[:12]}"
+        triggered_flag = 1 if attempt.succeeded else 0
+        status_value = "SETTLED" if attempt.succeeded else "PENDING_SETTLEMENT"
+        decline_rem = self.decline_reserve_cap_uusd - self._committed_declines_uusd_locked()
+
+        with transaction(self._conn, immediate=True):
+            self._conn.execute(
+                """
+                INSERT INTO budget_ledger (
+                    entry_id,
+                    call_sid,
+                    window_name,
+                    entry_type,
+                    amount_uusd,
+                    reserved_uusd,
+                    settled_uusd,
+                    residual_uusd,
+                    decline_reserve_uusd,
+                    window_cap_uusd,
+                    daily_cap_uusd,
+                    upstream_pause_triggered,
+                    settlement_status,
+                    created_at
+                ) VALUES (?, ?, ?, 'did_pause', 0, 0, 0, ?, ?, ?, NULL, ?, ?, ?)
+                """,
+                (
+                    pause_id,
+                    call_sid,
+                    window_name,
+                    residual_uusd,
+                    decline_rem,
+                    self.window_caps_uusd[window_name],
+                    triggered_flag,
+                    status_value,
+                    now_iso,
+                ),
+            )
+            if decline_entry_id is not None and attempt.succeeded:
+                self._conn.execute(
+                    """
+                    UPDATE budget_ledger
+                       SET upstream_pause_triggered = 1
+                     WHERE entry_id = ?
+                    """,
+                    (decline_entry_id,),
+                )
+        return attempt
+
+    def evaluate_and_trigger_did_pause(
+        self,
+        *,
+        call_sid: Optional[str] = None,
+        window_name: str = "official_judging",
+    ) -> Optional[DIDPauseAttemptResult]:
+        """Trigger TwilioDIDPauseHook if active < 500,000 uUSD or decline < 9,775 uUSD."""
+        self._validate_window(window_name)
+        if self._did_pause_hook is None:
+            return None
+        with self._lock:
+            active_rem = self.active_total_cap_uusd - self._committed_active_uusd_locked()
+            decline_rem = self.decline_reserve_cap_uusd - self._committed_declines_uusd_locked()
+            if active_rem < ACTIVE_PAUSE_THRESHOLD_UUSD:
+                return self._run_did_pause_hook_locked(
+                    call_sid=call_sid,
+                    window_name=window_name,
+                    reason="active_budget_threshold_breached",
+                    residual_uusd=active_rem,
+                )
+            if decline_rem < DECLINED_1LEG_UUSD:
+                return self._run_did_pause_hook_locked(
+                    call_sid=call_sid,
+                    window_name=window_name,
+                    reason="decline_reserve_threshold_breached",
+                    residual_uusd=decline_rem,
+                )
+            return None
+
     def reserve_exact_uusd(
         self,
         call_sid: str,
@@ -385,15 +551,32 @@ class RunBudgetGuard:
                     )
 
                 new_remaining = max(0, effective_rem - amount_uusd)
-                return BudgetReservationResult(
-                    admitted=True,
-                    reservation_id=reservation_id,
-                    reserved_uusd=amount_uusd,
-                    allowed_minutes=allowed_minutes,
-                    remaining_uusd=new_remaining,
-                    upstream_pause_triggered=False,
-                    reason=reason_out,
+                new_total_active_rem = self.active_total_cap_uusd - (
+                    int(limits["total_committed"] or 0) + amount_uusd
                 )
+
+            upstream_paused = False
+            if (
+                self._did_pause_hook is not None
+                and new_total_active_rem < ACTIVE_PAUSE_THRESHOLD_UUSD
+            ):
+                attempt = self._run_did_pause_hook_locked(
+                    call_sid=call_sid,
+                    window_name=window_name,
+                    reason="active_budget_threshold_breached",
+                    residual_uusd=new_total_active_rem,
+                )
+                upstream_paused = attempt.succeeded
+
+            return BudgetReservationResult(
+                admitted=True,
+                reservation_id=reservation_id,
+                reserved_uusd=amount_uusd,
+                allowed_minutes=allowed_minutes,
+                remaining_uusd=new_remaining,
+                upstream_pause_triggered=upstream_paused,
+                reason=reason_out,
+            )
 
     def reserve_call(
         self,
@@ -522,6 +705,7 @@ class RunBudgetGuard:
                 trigger_pause = effective_with_in_flight < DECLINED_1LEG_UUSD
 
                 entry_id = f"dec-{uuid.uuid4().hex[:12]}"
+                initial_pause_flag = 1 if (trigger_pause and self._did_pause_hook is None) else 0
                 self._conn.execute(
                     """
                     INSERT INTO budget_ledger (
@@ -550,12 +734,12 @@ class RunBudgetGuard:
                         raw_residual,
                         raw_residual,
                         self.window_caps_uusd[window_name],
-                        1 if trigger_pause else 0,
+                        initial_pause_flag,
                         now_iso,
                     ),
                 )
 
-                if trigger_pause:
+                if trigger_pause and self._did_pause_hook is None:
                     pause_id = f"pse-{uuid.uuid4().hex[:12]}"
                     self._conn.execute(
                         """
@@ -587,12 +771,23 @@ class RunBudgetGuard:
                         ),
                     )
 
-                return DeclineLegResult(
-                    entry_id=entry_id,
-                    billed_uusd=billed_uusd,
-                    total_declines_uusd=new_total_declines,
-                    raw_residual_uusd=raw_residual,
-                    admitted_remaining_uusd=max(0, raw_residual),
-                    in_flight_arrivals=in_flight_arrivals,
-                    upstream_pause_triggered=trigger_pause,
+            upstream_pause_result = trigger_pause
+            if trigger_pause and self._did_pause_hook is not None:
+                attempt = self._run_did_pause_hook_locked(
+                    call_sid=call_sid,
+                    window_name=window_name,
+                    reason="decline_reserve_threshold_breached",
+                    residual_uusd=raw_residual,
+                    decline_entry_id=entry_id,
                 )
+                upstream_pause_result = attempt.succeeded
+
+            return DeclineLegResult(
+                entry_id=entry_id,
+                billed_uusd=billed_uusd,
+                total_declines_uusd=new_total_declines,
+                raw_residual_uusd=raw_residual,
+                admitted_remaining_uusd=max(0, raw_residual),
+                in_flight_arrivals=in_flight_arrivals,
+                upstream_pause_triggered=upstream_pause_result,
+            )

@@ -17,6 +17,52 @@ DEFAULT_TIMEOUT_MS = 4_000
 MAX_TRANSIENT_RETRIES = 1
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
+VALID_SAFETY_VERDICTS = frozenset({"OK", "WARN", "HOLD", "BLOCK"})
+
+INDUSTRIAL_VOICE_SYSTEM_INSTRUCTIONS = (
+    "You are MIRA, a hands-free industrial maintenance voice assistant for field technicians. "
+    "Use concise, clear spoken sentences suited for noisy plant environments. "
+    "Always prioritize safety first: require lockout/tagout (LOTO), capacitor discharge waits, "
+    "and zero-voltage verification before any inspection or terminal contact. "
+    "Cite ONLY verified OEM evidence explicitly provided in the prompt; never fabricate manual "
+    "numbers, revisions, page numbers, voltage ratings, or field measurements. "
+    "Never authorize equipment restart or clear an active safety hold. "
+    "Respond strictly in JSON matching the schema with safety_verdict, reply_text, "
+    "evidence_refs, and non_claims."
+)
+
+VOICE_TURN_RESPONSE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["safety_verdict", "reply_text", "evidence_refs", "non_claims"],
+    "properties": {
+        "safety_verdict": {
+            "type": "string",
+            "enum": ["OK", "WARN", "HOLD", "BLOCK"],
+        },
+        "reply_text": {
+            "type": "string",
+            "minLength": 1,
+        },
+        "evidence_refs": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "non_claims": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+}
+
+
+@dataclass(frozen=True)
+class StructuredLLMResponse(LLMResponse):
+    """LLMResponse carrying parsed Structured Outputs fields alongside core fields."""
+
+    safety_verdict: str = "OK"
+    evidence_refs: tuple[str, ...] = ()
+    non_claims: tuple[str, ...] = ()
 
 
 class LLMTimeoutError(RuntimeError):
@@ -81,6 +127,43 @@ def _extract_response_text(payload: dict[str, Any]) -> str:
     raise LLMProviderError("OpenAI response payload missing assistant text")
 
 
+def _coerce_str_tuple(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    return tuple(item.strip() for item in raw if isinstance(item, str) and item.strip())
+
+
+def parse_structured_voice_output(
+    raw_text: str,
+) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
+    """Parse strict Structured Outputs JSON or fall back safely to plain assistant text."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        raise LLMProviderError("OpenAI response payload contained empty assistant text")
+
+    try:
+        parsed = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return "OK", cleaned, (), ()
+
+    if not isinstance(parsed, dict):
+        return "OK", cleaned, (), ()
+
+    reply = parsed.get("reply_text")
+    if not isinstance(reply, str) or not reply.strip():
+        return "OK", cleaned, (), ()
+
+    raw_verdict = parsed.get("safety_verdict")
+    verdict = (
+        raw_verdict.strip().upper()
+        if isinstance(raw_verdict, str) and raw_verdict.strip().upper() in VALID_SAFETY_VERDICTS
+        else "WARN"
+    )
+    evidence_refs = _coerce_str_tuple(parsed.get("evidence_refs"))
+    non_claims = _coerce_str_tuple(parsed.get("non_claims"))
+    return verdict, reply.strip(), evidence_refs, non_claims
+
+
 class DirectOpenAIAdapter:
     """Direct single-provider OpenAI gpt-5.4-mini adapter with strict fail-closed bounds."""
 
@@ -93,6 +176,8 @@ class DirectOpenAIAdapter:
         max_retries: int = MAX_TRANSIENT_RETRIES,
         endpoint_url: str = OPENAI_RESPONSES_URL,
         http_transport: Optional[httpx.BaseTransport] = None,
+        system_instructions: str = INDUSTRIAL_VOICE_SYSTEM_INSTRUCTIONS,
+        structured_outputs: bool = True,
         mono_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not api_key or not api_key.strip():
@@ -110,9 +195,12 @@ class DirectOpenAIAdapter:
         self.max_retries = max_retries
         self.endpoint_url = endpoint_url
         self._transport = http_transport
+        self.system_instructions = system_instructions
+        self.structured_outputs = bool(structured_outputs)
         self._mono_clock = mono_clock
         self.last_sanitized_payload: Optional[dict[str, Any]] = None
         self.last_redactions: tuple[str, ...] = ()
+        self.last_structured_response: Optional[StructuredLLMResponse] = None
         self.attempt_count: int = 0
 
     def build_payload(self, request: LLMRequest) -> dict[str, Any]:
@@ -124,6 +212,7 @@ class DirectOpenAIAdapter:
         payload: dict[str, Any] = {
             "model": self.model_id,
             "store": False,
+            "instructions": self.system_instructions,
             "max_output_tokens": min(int(request.max_output_tokens), 320),
             "input": sanitized_prompt,
             "metadata": {
@@ -131,10 +220,19 @@ class DirectOpenAIAdapter:
                 "turn_id": request.turn_id,
             },
         }
+        if self.structured_outputs:
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": "mira_voice_turn",
+                    "strict": True,
+                    "schema": VOICE_TURN_RESPONSE_SCHEMA,
+                }
+            }
         self.last_sanitized_payload = payload
         return payload
 
-    def complete_turn(self, request: LLMRequest) -> LLMResponse:
+    def complete_turn(self, request: LLMRequest) -> StructuredLLMResponse:
         """Execute a bounded direct OpenAI turn with <=1 transient retry and zero fallback."""
         payload = self.build_payload(request)
         headers = {
@@ -184,15 +282,23 @@ class DirectOpenAIAdapter:
                     )
 
                 data = response.json()
-                reply_text = _extract_response_text(data)
+                raw_text = _extract_response_text(data)
+                safety_verdict, reply_text, evidence_refs, non_claims = (
+                    parse_structured_voice_output(raw_text)
+                )
                 usage = data.get("usage", {}) if isinstance(data, dict) else {}
-                return LLMResponse(
-                    verdict="OK",
+                structured = StructuredLLMResponse(
+                    verdict=safety_verdict,
                     reply_text=reply_text,
                     input_tokens=int(usage.get("input_tokens", 0)),
                     output_tokens=int(usage.get("output_tokens", 0)),
                     model_id=self.model_id,
+                    safety_verdict=safety_verdict,
+                    evidence_refs=evidence_refs,
+                    non_claims=non_claims,
                 )
+                self.last_structured_response = structured
+                return structured
 
         raise LLMProviderError("OpenAI request failed closed without response")
 
