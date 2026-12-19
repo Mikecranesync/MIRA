@@ -717,7 +717,7 @@ class IncidentController:
             job_id=job_id,
             text=text,
             source_event_id=evt_id,
-            expected_revision=expected_revision,
+            expected_revision=expected_rev,
         )
         if hold_res.stale_revision_conflict:
             return 409, {
