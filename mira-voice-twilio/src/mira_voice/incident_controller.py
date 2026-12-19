@@ -296,6 +296,27 @@ class IncidentController:
             )
         )
 
+    def clear_active_call(self, *, job_id: str, call_sid: Optional[str] = None) -> None:
+        """Clear incidents.active_call_sid on call disconnect so callback recovery can attach."""
+        if not job_id:
+            return
+        now_iso = _utc_iso(self._wall_clock())
+        with transaction(self.conn, immediate=True):
+            if call_sid:
+                self.conn.execute(
+                    """
+                    UPDATE incidents
+                    SET active_call_sid = NULL, updated_at = ?
+                    WHERE job_id = ? AND active_call_sid = ?
+                    """,
+                    (now_iso, job_id, call_sid),
+                )
+            else:
+                self.conn.execute(
+                    "UPDATE incidents SET active_call_sid = NULL, updated_at = ? WHERE job_id = ?",
+                    (now_iso, job_id),
+                )
+
     def publish_sse(
         self,
         job_id: str,

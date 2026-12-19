@@ -664,10 +664,18 @@ class ConversationRelayGateway:
         return {"status": "ignored", "type": event_type}
 
     def handle_disconnect(self) -> None:
-        """Cleanly close call state on WebSocket disconnect."""
+        """Cleanly close call state on WebSocket disconnect and release active_call_sid."""
         self.state.connected = False
         self.sender_gate.preempt_or_stop(priority=P4, reason="ws_disconnect")
         self.state.active_utterance_id = None
+        if self.controller is not None and self.state.job_id:
+            try:
+                self.controller.clear_active_call(
+                    job_id=self.state.job_id,
+                    call_sid=self.state.call_sid or None,
+                )
+            except Exception:
+                pass
 
     async def handle_websocket(self, websocket: Any) -> None:
         """Starlette/FastAPI WebSocket loop forwarding outbound frames from the sender gate."""
