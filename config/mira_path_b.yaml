@@ -7,7 +7,7 @@
 # --- Inference ---
 local_model: "gemma4:e4b"          # Change to gemma4:e2b for mobile testing
 embedding_model: "nomic-embed-text" # Shared with Path A — no re-ingest needed
-local_ollama_url: "http://${LOCAL_OLLAMA_HOST:-127.0.0.1}:11434"  # Override via LOCAL_OLLAMA_HOST for remote Charlie Tailscale IP
+local_ollama_url: "http://127.0.0.1:11434"  # Set to private Charlie Tailscale IP when running remotely
 
 # --- Vector DB ---
 chroma_path: "/data/chroma"
