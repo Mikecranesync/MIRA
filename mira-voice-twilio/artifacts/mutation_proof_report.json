@@ -2,7 +2,7 @@
   "all_verified": true,
   "clean_controls_passed": 8,
   "defects_caught": 8,
-  "generated_at_utc": "2026-12-19T02:13:52.575492+00:00",
+  "generated_at_utc": "2026-12-19T04:11:33.737553+00:00",
   "results": [
     {
       "clean_control_passed": true,
