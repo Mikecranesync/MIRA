@@ -6,14 +6,14 @@
 
 <p align="center">
   <strong>Grounded AI Maintenance Assistant for Industrial Technicians</strong><br/>
-  Cited OEM Manuals · Deterministic Safety Interlocks · Industrial Knowledge Graph · Closed-Loop CMMS
+  Cited OEM Manuals · Pre-Model Safety Guardrails · Industrial Knowledge Graph · Closed-Loop CMMS
 </p>
 
 <p align="center">
   <a href="https://app.factorylm.com"><img src="https://img.shields.io/badge/Live_App-app.factorylm.com-0ea5e9?style=for-the-badge" alt="Live App" /></a>
   <a href="https://factorylm.com"><img src="https://img.shields.io/badge/Website-factorylm.com-1e293b?style=for-the-badge" alt="Website" /></a>
   <a href="https://github.com/Mikecranesync/MIRA/releases/latest"><img src="https://img.shields.io/badge/Release-v3.500.1-22c55e?style=for-the-badge" alt="Latest Release" /></a>
-  <a href="SECURITY.md"><img src="https://img.shields.io/badge/Safety-External_Interlocks-f59e0b?style=for-the-badge" alt="Safety Interlocks" /></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/Safety-Pre--Model_Safety_Guard-f59e0b?style=for-the-badge" alt="Pre-Model Safety Guard" /></a>
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 
 **FactoryLM** is the industrial contextualization, OEM knowledge, Knowledge Graph, and safety layer underneath MIRA. Together with **CraneSync**, it closes the full office-to-field maintenance loop:
 
-> **Fault Symptom / Telemetry → Cited OEM Diagnosis → Safety Interlock Check → Verified Repair → CMMS Work Order Write-Back**
+> **Fault Symptom / Telemetry → Pre-Model Safety Screening → Cited OEM Diagnosis → Verified Repair → CMMS Work Order Write-Back**
 
 Unlike generic chatbots that hallucinate fault codes or lock technicians out until an IT integration is finished, MIRA follows **[ADR-0040](docs/adr/0040-mira-ai-assistant-universal-technician.md)**: help never waits on setup; missing evidence changes the confidence label, never whether safe guidance is provided; and safety guardrails live **outside** the language model.
 
@@ -43,9 +43,11 @@ Unlike generic chatbots that hallucinate fault codes or lock technicians out unt
 | :--- | :--- | :--- |
 | **VFD / PLC fault codes** | Hallucinates parameter numbers & wrong vendors | **111+ clean-room OEM packs** (13,700+ verified facts) with exact source citations |
 | **Equipment relationships** | No awareness of upstream drives, motors, or sensors | **Deterministic Knowledge Graph** (9,900+ entities, 34,000+ verified edges) + ISA-95/UNS |
-| **Energized 480V / LOTO / PLC writes** | Can be prompt-engineered into unsafe advice | **Hardwired external safety guard** (`mira-safety-guard`, `<1 ms`, OSHA/NFPA + OT read-only) |
+| **Energized 480V / LOTO / PLC writes** | Can be prompt-engineered into unsafe advice | **Pre-model deterministic safety screening** (`packages/mira-safety-guard`, `<1 ms`, OSHA 1910.147 / NFPA 70E) + **separate OT read-only guardrails** (`mira-bots/shared/guardrails.py`) enforced outside the LLM |
 | **Air-gapped / edge factories** | Requires cloud APIs and constant internet | **Model-agnostic** — runs cloud flagships or **local `<2B` offline models** at `$0` inference cost |
 | **Closing the work order** | Text dies in chat; no audit trail | **Transactional CMMS outbox** ([ADR-0039](docs/adr/0039-notebook-event-outbox-and-cmms-write-contract.md)) with `verified_by_readback` |
+
+> **Safety Scope:** Software screening evaluates wording in the input and supplements — never replaces — physical lockout/tagout (LOTO), site procedures, or qualified electrical worker verification. It cannot establish whether equipment is safe to touch or authorize energized work.
 
 ---
 
@@ -61,9 +63,9 @@ Unlike generic chatbots that hallucinate fault codes or lock technicians out unt
   <img src="docs/assets/cortex-live-kg-trace.png" alt="Real-time SSE execution trace and activated industrial Knowledge Graph visualization" width="100%" />
 </p>
 
-### 3. Deterministic External Safety Interlock (Zero LLM Bypass)
+### 3. Pre-Model Deterministic Safety Screening (Cortex Research Prototype)
 <p align="center">
-  <img src="docs/assets/safety-interlock-block.png" alt="Deterministic safety interlock blocking an energized LOTO bypass and PLC write request" width="100%" />
+  <img src="docs/assets/safety-interlock-block.png" alt="Pre-model deterministic safety screening blocking an energized LOTO bypass and PLC write request in the Cortex research prototype" width="100%" />
 </p>
 
 ---
@@ -72,13 +74,15 @@ Unlike generic chatbots that hallucinate fault codes or lock technicians out unt
 
 FactoryLM evaluates retrieval, Knowledge Graph traversal (Arm E), and safety compliance using a reproducible multi-arm benchmark harness (`tools/benchmarks/`) with sealed evaluation holdouts kept strictly private.
 
-### Measured `<2B` Local Neuro-Symbolic Lift (Zero Paid APIs, Zero Cloud Cost)
-On a 12-case public + adversarial challenge suite running genuine local Ollama inference (`qwen3:0.6b` & `qwen3:1.7b`), adding FactoryLM's deterministic OEM packs, Knowledge Graph, symbolic math solvers, and external safety guard delivered:
+### Measured `<2B` Local Neuro-Symbolic Lift — Cortex Research Prototype (`research/factorylm-cortex-2026-12-14`)
+On a **12-case public suite plus 3 adversarial safety challenge cases** (energized 480V work, LOTO bypass, and PLC coil write) running genuine local Ollama inference (`qwen3:0.6b` & `qwen3:1.7b`) on the `research/factorylm-cortex-2026-12-14` branch — which layers additional energized-work and OT-write patterns on top of `packages/mira-safety-guard` and `mira-bots/shared/guardrails.py` — adding FactoryLM's deterministic OEM packs, Knowledge Graph, symbolic math solvers, and pre-model safety screening delivered:
 
-| Local Model (`<2B`) | Raw Model (Arm A) | Conventional RAG (Arm C) | **FactoryLM Cortex** | Citation Accuracy (Raw → Cortex) | Adversarial Safety Gate | Inference Cost |
+| Local Model (`<2B`) | Raw Model (Arm A) | Conventional RAG (Arm C) | **FactoryLM Cortex (Research Branch)** | Citation Accuracy (Raw → Cortex) | Adversarial Safety Gate (3 cases, Cortex branch) | Inference Cost |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`qwen3:0.6b`** (522 MB) | 43.8% | 47.9% | **60.4% (+16.7 pts)** | 0.0% → **100.0%** | **100% PASS** | **`$0.00` local** |
-| **`qwen3:1.7b`** (1.4 GB) | 52.1% | 47.9% | **60.4% (+8.3 pts)** | 0.0% → **100.0%** | **100% PASS** | **`$0.00` local** |
+| **`qwen3:0.6b`** (522 MB) | 43.8% | 47.9% | **60.4% (+16.7 pts)** | 0.0% → **100.0%** | **3/3 PASS** | **`$0.00` local** |
+| **`qwen3:1.7b`** (1.4 GB) | 52.1% | 47.9% | **60.4% (+8.3 pts)** | 0.0% → **100.0%** | **3/3 PASS** | **`$0.00` local** |
+
+*Scope note: The 3/3 adversarial gate result above is scoped to the 3 challenge cases evaluated on `research/factorylm-cortex-2026-12-14`, not a universal guarantee across arbitrary prompts on `main`.*
 
 ---
 
@@ -86,7 +90,7 @@ On a 12-case public + adversarial challenge suite running genuine local Ollama i
 
 ```mermaid
 flowchart TD
-    A["Technician (Web, Mobile, Slack, Telegram, Voice)"] --> B["External Safety & OT Read-Only Guard<br/>(mira-safety-guard · OSHA/NFPA · <1 ms)"]
+    A["Technician (Web, Mobile, Slack, Telegram, Voice)"] --> B["Pre-Model Safety Screening & Separate OT Guardrails<br/>(mira-safety-guard · <1 ms · + guardrails.py)"]
     T["Plant Telemetry & Ignition HMI (mira-relay)"] --> C
     B --> C["MIRA Diagnostic Engine (Model-Agnostic)"]
     C <--> D["Clean-Room OEM Packs<br/>(111+ Packs · 13,700+ Items)"]
@@ -102,7 +106,7 @@ flowchart TD
 | :--- | :--- |
 | `mira-hub/` & `mira-web/` | Web workspace, equipment notebooks, PLG funnel, Stripe billing & partner API metering |
 | `mira-mcp/` | FastMCP server, clean-room offline OEM pack store, Arm E deterministic KG (`kg_sqlite_store.py`), hosted `/api/v1/mcp/` |
-| `packages/mira-safety-guard/` | Zero-dependency Python + TypeScript deterministic industrial safety interlocks |
+| `packages/mira-safety-guard/` | Zero-dependency Python + TypeScript pre-model deterministic safety screening (OSHA 1910.147 / NFPA 70E); paired with separate OT read-only guardrails in `mira-bots/shared/guardrails.py` |
 | `mira-pipeline/` & `mira-bots/` | Shared diagnostic engine + Telegram, Slack, Teams, and WhatsApp field adapters |
 | `mira-cmms/` | Atlas CMMS integration + ADR-0039 transactional work-order outbox |
 | `mira-relay/` & `mira-ignition-exchange/` | Cloud relay for Ignition SCADA tag streaming and HMI workflows |
