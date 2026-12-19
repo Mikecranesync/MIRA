@@ -30,7 +30,7 @@ import {
   buildVoiceCompanionReaderUrl,
   normalizeVoiceCompanionBaseUrl,
   sanitizeVoicePhoneHref,
-} from "../../lib/voice-companion";
+} from "../voice-companion";
 import { UnifiedVoiceCompanion } from "../UnifiedVoiceCompanion";
 
 beforeEach(() => {

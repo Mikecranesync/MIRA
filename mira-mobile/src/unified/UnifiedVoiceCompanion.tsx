@@ -10,7 +10,7 @@ import {
   getConfiguredVoiceHotline,
   getDefaultVoiceCompanionBaseUrl,
   normalizeVoiceCompanionBaseUrl,
-} from "../lib/voice-companion";
+} from "./voice-companion";
 
 export interface UnifiedVoiceCompanionProps {
   readonly onBack: () => void;
