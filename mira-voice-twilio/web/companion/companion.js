@@ -2,8 +2,9 @@
  * - Signed HttpOnly cookie pairing ONLY (zero ?t= URL tokens).
  * - Monotonic snapshot merge guard (job_revision + safety_version).
  * - 15 s performance.now() SSE watchdog + < 15 s tab-return [inert] resync.
- * - D7 Manual citation card + strict dual view separation (§8.1.1 vs §8.1.2).
- * - Owner controls: edit, confirm (E12), share-shift (E13a), approve-management (E13b), revoke.
+ * - D7 Verified OEM Manual Citation card + strict dual view separation (§8.1.1 vs §8.1.2).
+ * - Owner controls: edit, confirm (E12), share-shift (E13a), approve-management (E13b),
+ *   generate shift-reader claim code, and independent audience revocation.
  * - MIRA NEVER authorizes equipment restart.
  */
 (() => {
@@ -19,6 +20,7 @@
     lastSafetyVersion: -1,
     lastSafetyTier: 0,
     lastEventPerfMs: 0,
+    lastReaderCode: "",
     eventSource: null,
     watchdogTimer: null,
     revoked: false,
@@ -49,6 +51,11 @@
     btnApproveManagement: document.getElementById("btn-approve-management"),
     btnRevokeShift: document.getElementById("btn-revoke-shift"),
     btnRevokeManagement: document.getElementById("btn-revoke-management"),
+    btnReaderClaimCode: document.getElementById("btn-reader-claim-code"),
+    readerCodePanel: document.getElementById("reader-code-panel"),
+    readerCodeValue: document.getElementById("reader-code-value"),
+    readerCodeMeta: document.getElementById("reader-code-meta"),
+    btnCopyReaderCode: document.getElementById("btn-copy-reader-code"),
     ownerActionStatus: document.getElementById("owner-action-status"),
     techView: document.getElementById("tech-passdown-view"),
     techObsList: document.getElementById("tech-obs-list"),
@@ -111,41 +118,96 @@
     }
   }
 
+  function buildMetaCell(labelText, valueText) {
+    const cell = document.createElement("div");
+    cell.className = "citation-meta-cell";
+
+    const label = document.createElement("span");
+    label.className = "citation-meta-label";
+    label.textContent = labelText;
+
+    const value = document.createElement("span");
+    value.className = "citation-meta-value";
+    value.textContent = valueText || "—";
+
+    cell.appendChild(label);
+    cell.appendChild(value);
+    return cell;
+  }
+
+  function formatOfficialPdfUrl(rawUrl, printedPage) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return "";
+    if (trimmed.includes("#page=")) return trimmed;
+    const pageNum = Number(printedPage);
+    if (Number.isInteger(pageNum) && pageNum > 0) {
+      return `${trimmed}#page=${pageNum}`;
+    }
+    return trimmed;
+  }
+
   function renderCitations(citations) {
     els.citationsList.textContent = "";
     if (!Array.isArray(citations) || citations.length === 0) {
       const empty = document.createElement("p");
-      empty.className = "muted";
-      empty.textContent = "No verified OEM manual citations attached yet.";
+      empty.className = "citation-empty";
+      empty.textContent =
+        "No verified manual citation yet. MIRA only displays citations backed by an official OEM publication ID, revision, and page number.";
       els.citationsList.appendChild(empty);
       return;
     }
+
     for (const c of citations) {
       const card = document.createElement("article");
       card.className = "citation-card";
 
+      const top = document.createElement("div");
+      top.className = "citation-top";
+
       const title = document.createElement("strong");
-      title.textContent = `${c.vendor} ${c.model} — Fault ${c.fault_code}`;
-      card.appendChild(title);
+      title.className = "citation-title";
+      const vendorModel = [c.vendor, c.model].filter(Boolean).join(" ") || "Verified OEM Manual";
+      title.textContent = vendorModel;
+      top.appendChild(title);
 
-      const meta = document.createElement("div");
-      meta.className = "muted mono";
-      meta.textContent = `Manual ${c.manual_number} (Rev ${c.manual_revision}) · p. ${c.printed_page}`;
-      card.appendChild(meta);
+      if (c.fault_code) {
+        const faultBadge = document.createElement("span");
+        faultBadge.className = "pill mono";
+        faultBadge.setAttribute("data-state", "warn");
+        faultBadge.textContent = `Fault ${c.fault_code}`;
+        top.appendChild(faultBadge);
+      }
+      card.appendChild(top);
 
-      const summary = document.createElement("p");
-      summary.textContent = c.summary || "";
-      card.appendChild(summary);
+      const metaGrid = document.createElement("div");
+      metaGrid.className = "citation-meta-grid";
+      metaGrid.appendChild(buildMetaCell("Publication", c.manual_number));
+      metaGrid.appendChild(buildMetaCell("Revision", c.manual_revision));
+      metaGrid.appendChild(
+        buildMetaCell("Page", c.printed_page ? `p. ${c.printed_page}` : "—")
+      );
+      card.appendChild(metaGrid);
 
-      if (c.official_pdf_url) {
+      if (c.summary) {
+        const summary = document.createElement("p");
+        summary.className = "citation-summary";
+        summary.textContent = c.summary;
+        card.appendChild(summary);
+      }
+
+      const pdfUrl = formatOfficialPdfUrl(c.official_pdf_url, c.printed_page);
+      if (pdfUrl) {
         const link = document.createElement("a");
         link.className = "citation-link";
-        link.href = c.official_pdf_url;
+        link.href = pdfUrl;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.textContent = "Open Official OEM PDF";
+        const pageSuffix = c.printed_page ? ` (#page=${c.printed_page})` : "";
+        link.textContent = `Open Official OEM PDF${pageSuffix}`;
         card.appendChild(link);
       }
+
       els.citationsList.appendChild(card);
     }
   }
@@ -201,11 +263,18 @@
 
       els.mgmtFindingsList.textContent = "";
       const findings = Array.isArray(snapshot.verified_findings) ? snapshot.verified_findings : [];
-      for (const item of findings) {
-        const li = document.createElement("li");
-        li.className = "obs-item";
-        li.textContent = `[rev ${item.rev}] ${item.text}`;
-        els.mgmtFindingsList.appendChild(li);
+      if (findings.length === 0) {
+        const emptyLi = document.createElement("li");
+        emptyLi.className = "obs-empty";
+        emptyLi.textContent = "No verified findings recorded at the approved management revision.";
+        els.mgmtFindingsList.appendChild(emptyLi);
+      } else {
+        for (const item of findings) {
+          const li = document.createElement("li");
+          li.className = "obs-item";
+          li.textContent = `[rev ${item.rev}] ${item.text}`;
+          els.mgmtFindingsList.appendChild(li);
+        }
       }
     } else {
       els.mgmtView.classList.add("hidden");
@@ -214,11 +283,18 @@
 
       els.techObsList.textContent = "";
       const obs = Array.isArray(snapshot.observations) ? snapshot.observations : [];
-      for (const item of obs) {
-        const li = document.createElement("li");
-        li.className = "obs-item";
-        li.textContent = `[${item.scope} · rev ${item.rev}] ${item.text}`;
-        els.techObsList.appendChild(li);
+      if (obs.length === 0) {
+        const emptyLi = document.createElement("li");
+        emptyLi.className = "obs-empty";
+        emptyLi.textContent = "No field observations recorded yet.";
+        els.techObsList.appendChild(emptyLi);
+      } else {
+        for (const item of obs) {
+          const li = document.createElement("li");
+          li.className = "obs-item";
+          li.textContent = `[${item.scope} · rev ${item.rev}] ${item.text}`;
+          els.techObsList.appendChild(li);
+        }
       }
 
       if (snapshot.retired_equipment_note) {
@@ -257,7 +333,7 @@
   async function resyncSnapshot() {
     if (!state.jobId || state.revoked) return;
     els.sheetContainer.inert = true;
-    setConnState("Resyncing", "warn");
+    setConnState("Stale — Resyncing", "warn");
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), RESYNC_TIMEOUT_MS);
@@ -277,9 +353,11 @@
         state.lastEventPerfMs = performance.now();
         els.sheetContainer.inert = false;
         setConnState("Live", "ok");
+      } else {
+        setConnState("Stale — Resyncing", "warn");
       }
     } catch (_err) {
-      setConnState("Stale", "warn");
+      setConnState("Stale — Resyncing", "warn");
     } finally {
       clearTimeout(timer);
     }
@@ -306,13 +384,79 @@
     return { ok: true, status: resp.status, data };
   }
 
+  async function generateReaderClaimCode() {
+    if (!state.jobId || state.revoked) return null;
+    const resp = await fetch(
+      `/api/field/sheets/${encodeURIComponent(state.jobId)}/reader-claim-code`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: "shift_reader" }),
+      }
+    );
+    const data = await resp.json().catch(() => ({ detail: `http_${resp.status}` }));
+    if (!resp.ok) {
+      setOwnerStatus(
+        `Error (${resp.status}): ${data.detail || data.message || "could not generate reader code"}`
+      );
+      return { ok: false, status: resp.status, data };
+    }
+
+    const code = String(data.code || "");
+    state.lastReaderCode = code;
+    if (els.readerCodeValue) {
+      els.readerCodeValue.textContent = code || "------";
+    }
+    if (els.readerCodeMeta) {
+      const exp = data.expires_at ? `Expires: ${data.expires_at}` : "Single-use code";
+      els.readerCodeMeta.textContent = `Role: ${data.role || "shift_reader"} · ${exp}`;
+    }
+    if (els.readerCodePanel) {
+      els.readerCodePanel.classList.remove("hidden");
+    }
+    if (els.btnCopyReaderCode) {
+      els.btnCopyReaderCode.textContent = "Copy Code";
+    }
+    setOwnerStatus("OK (reader-claim-code): Shift-reader code issued (shift passdown only)");
+    return { ok: true, status: resp.status, data };
+  }
+
+  async function copyReaderCode() {
+    const code = state.lastReaderCode || (els.readerCodeValue && els.readerCodeValue.textContent) || "";
+    if (!code || code === "------") return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(code);
+      } else {
+        const tmp = document.createElement("textarea");
+        tmp.value = code;
+        tmp.setAttribute("readonly", "");
+        tmp.style.position = "absolute";
+        tmp.style.left = "-9999px";
+        document.body.appendChild(tmp);
+        tmp.select();
+        document.execCommand("copy");
+        document.body.removeChild(tmp);
+      }
+      if (els.btnCopyReaderCode) {
+        els.btnCopyReaderCode.textContent = "Copied!";
+        setTimeout(() => {
+          if (els.btnCopyReaderCode) els.btnCopyReaderCode.textContent = "Copy Code";
+        }, 2000);
+      }
+    } catch (_err) {
+      setOwnerStatus("Copy failed — read the 6-digit code directly from the panel.");
+    }
+  }
+
   function startWatchdog() {
     if (state.watchdogTimer) clearInterval(state.watchdogTimer);
     state.lastEventPerfMs = performance.now();
     state.watchdogTimer = setInterval(() => {
       if (state.revoked || !state.jobId) return;
       if (performance.now() - state.lastEventPerfMs > WATCHDOG_TIMEOUT_MS) {
-        setConnState("Watchdog Resync", "warn");
+        setConnState("Stale — Resyncing", "warn");
         resyncSnapshot();
         connectStream();
       }
@@ -369,7 +513,7 @@
 
     es.onerror = () => {
       if (!state.revoked) {
-        setConnState("Reconnecting", "warn");
+        setConnState("Stale — Resyncing", "warn");
       }
     };
   }
@@ -431,6 +575,18 @@
     });
   }
 
+  if (els.btnReaderClaimCode) {
+    els.btnReaderClaimCode.addEventListener("click", async () => {
+      await generateReaderClaimCode();
+    });
+  }
+
+  if (els.btnCopyReaderCode) {
+    els.btnCopyReaderCode.addEventListener("click", async () => {
+      await copyReaderCode();
+    });
+  }
+
   if (els.pairForm) {
     els.pairForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -474,6 +630,7 @@
     resyncSnapshot,
     handleSessionRevoked,
     postOwnerAction,
+    generateReaderClaimCode,
     state,
   };
 })();

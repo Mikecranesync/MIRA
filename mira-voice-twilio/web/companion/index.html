@@ -8,94 +8,191 @@
   </head>
   <body data-join-mode="__JOIN_MODE__">
     <header class="topbar">
-      <div>
-        <h1 class="topbar-title">MIRA Voice Companion</h1>
-        <div id="topbar-meta" class="topbar-meta">Unpaired</div>
+      <div class="topbar-brand">
+        <div class="topbar-title-row">
+          <h1 class="topbar-title">MIRA Voice Companion</h1>
+          <span class="topbar-tag">FIELD SHEET</span>
+        </div>
+        <div id="topbar-meta" class="topbar-meta">Unpaired · Enter 6-digit field code</div>
       </div>
-      <span id="conn-pill" class="pill" data-state="off">Disconnected</span>
+      <div class="topbar-status">
+        <span id="conn-pill" class="pill conn-pill" data-state="off" aria-live="polite">Disconnected</span>
+      </div>
     </header>
 
     <main class="main-shell">
-      <section id="pair-section" class="card" aria-label="Pair Companion">
-        <h2 class="card-title">Enter Single-Use Field Code</h2>
-        <p class="muted">
-          Signed session cookies only. URL tokens are never accepted.
+      <section id="pair-section" class="card pair-card" aria-label="Pair Companion">
+        <div class="card-header">
+          <h2 class="card-title">Enter Single-Use Field Code</h2>
+          <span class="pill" data-state="off">Cookie-Bound</span>
+        </div>
+        <p class="muted pair-hint">
+          Signed HttpOnly session cookies only. URL tokens are never accepted.
         </p>
         <form id="pair-form" class="pair-form" autocomplete="off">
+          <label class="sr-only" for="pair-code-input">6-digit pairing code</label>
           <input
             id="pair-code-input"
-            class="input"
+            class="input code-input"
             type="text"
             inputmode="numeric"
             placeholder="6-digit code"
+            maxlength="12"
             required
           />
-          <button type="submit" class="btn primary">Pair</button>
+          <button type="submit" class="btn primary">Pair Session</button>
         </form>
-        <p id="pair-error" class="muted hidden" role="alert"></p>
+        <p id="pair-error" class="alert-text hidden" role="alert"></p>
       </section>
 
       <section id="revoked-banner" class="safety-banner hidden" data-state="fault" role="alert">
-        <strong>Session Revoked</strong>
-        <span class="muted">Access to this incident sheet was revoked by the owner.</span>
+        <div class="safety-banner-copy">
+          <strong>Session Revoked</strong>
+          <span class="muted">Access to this incident sheet was revoked by the sheet owner or has not been approved for your role.</span>
+        </div>
+        <span class="pill" data-state="fault">Access Closed</span>
       </section>
 
       <div id="sheet-container" class="sheet-container hidden" aria-live="polite">
-        <section id="safety-banner" class="safety-banner" data-state="ok">
-          <div>
-            <strong id="safety-tier-label">NONE</strong>
-            <span id="safety-version-label" class="muted mono">v0 · rev 0</span>
+        <!-- Prominent Safety Hold Banner (full width) -->
+        <section id="safety-banner" class="safety-banner sheet-full" data-state="ok" aria-label="Safety Hold Status">
+          <div class="safety-banner-main">
+            <div class="safety-banner-heading">
+              <span class="safety-eyebrow">SAFETY HOLD</span>
+              <strong id="safety-tier-label" class="safety-tier">NONE</strong>
+              <span id="safety-version-label" class="muted mono">v0 · rev 0</span>
+            </div>
+            <p class="safety-note">
+              Safety holds cannot be cleared verbally. Follow site LOTO and physical isolation procedures.
+            </p>
           </div>
-          <span id="safety-status-pill" class="pill" data-state="warn">No Restart Authority — Follow Site LOTO</span>
+          <span id="safety-status-pill" class="pill safety-pill" data-state="warn">No Restart Authority — Follow Site LOTO</span>
         </section>
 
-        <section class="card" aria-label="Confirmed Equipment">
-          <h2 class="card-title">Confirmed Equipment</h2>
-          <div id="equipment-unit" class="muted">Unit: UNCONFIRMED</div>
-          <div id="equipment-identity" class="mono">UNCONFIRMED</div>
-        </section>
+        <div class="workspace-grid">
+          <div class="workspace-primary">
+            <!-- Owner Controls (visible ONLY to OWNER role) -->
+            <section id="owner-controls" class="card hidden" aria-label="Owner Sheet Controls">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Technician Controls</h2>
+                  <p class="muted card-subtitle">Private draft &amp; orthogonal release controls (owner only)</p>
+                </div>
+                <span class="pill role-pill" data-state="accent">Owner</span>
+              </div>
 
-        <!-- Owner Controls (visible ONLY to OWNER role) -->
-        <section id="owner-controls" class="card hidden" aria-label="Owner Sheet Controls">
-          <h2 class="card-title">Technician Controls</h2>
-          <div id="release-state-meta" class="muted mono">Draft · Not Shared · Not Approved</div>
-          <div class="edit-row">
-            <input
-              id="edit-obs-input"
-              class="input"
-              type="text"
-              placeholder="Add or edit observation..."
-            />
-            <button id="btn-edit-save" type="button" class="btn">Save Edit</button>
+              <div id="release-state-meta" class="state-strip mono">Draft · Not Shared · Not Approved</div>
+
+              <div class="control-block">
+                <label class="control-label" for="edit-obs-input">Add or Edit Field Observation</label>
+                <div class="edit-row">
+                  <input
+                    id="edit-obs-input"
+                    class="input"
+                    type="text"
+                    placeholder="Record verified physical check or note..."
+                  />
+                  <button id="btn-edit-save" type="button" class="btn">Save Edit</button>
+                </div>
+              </div>
+
+              <div class="control-block">
+                <span class="control-label">1. Content Confirmation</span>
+                <div class="action-row">
+                  <button id="btn-confirm-content" type="button" class="btn primary">Confirm Content (E12)</button>
+                </div>
+              </div>
+
+              <div class="release-lanes">
+                <div class="release-lane release-lane-shift">
+                  <div class="lane-header">
+                    <span class="lane-title">Shift Passdown Lane</span>
+                    <span class="pill" data-state="ok">Private / Shift</span>
+                  </div>
+                  <p class="muted lane-note">Shares technician passdown only. Never grants management access.</p>
+                  <div class="action-row">
+                    <button id="btn-share-shift" type="button" class="btn">Share Shift (E13a)</button>
+                    <button id="btn-reader-claim-code" type="button" class="btn primary">Generate Reader Code</button>
+                    <button id="btn-revoke-shift" type="button" class="btn danger-outline">Revoke Shift</button>
+                  </div>
+                  <div id="reader-code-panel" class="reader-code-panel hidden" aria-live="polite">
+                    <div class="reader-code-header">
+                      <span class="control-label">One-Time Shift Reader Code</span>
+                      <button id="btn-copy-reader-code" type="button" class="btn btn-sm">Copy Code</button>
+                    </div>
+                    <div id="reader-code-value" class="reader-code-value mono">------</div>
+                    <div id="reader-code-meta" class="muted mono"></div>
+                    <p class="reader-code-note">
+                      Grants shift-passdown view only at <span class="mono">/companion/join-reader</span>. Zero management report access.
+                    </p>
+                  </div>
+                </div>
+
+                <div class="release-lane release-lane-mgmt">
+                  <div class="lane-header">
+                    <span class="lane-title">Management Report Lane</span>
+                    <span class="pill" data-state="warn">Separate Approval</span>
+                  </div>
+                  <p class="muted lane-note">Pins verified findings only at the approved revision. Private notes stay excluded.</p>
+                  <div class="action-row">
+                    <button id="btn-approve-management" type="button" class="btn">Approve Management (E13b)</button>
+                    <button id="btn-revoke-management" type="button" class="btn danger-outline">Revoke Management</button>
+                  </div>
+                </div>
+              </div>
+
+              <p id="owner-action-status" class="status-feedback mono hidden" role="status"></p>
+            </section>
+
+            <!-- §8.1.1 Technician Passdown View (Private / Shift) -->
+            <section id="tech-passdown-view" class="card view-card view-card-shift hidden" aria-label="Technician Passdown">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Technician Passdown (§8.1.1)</h2>
+                  <p class="muted card-subtitle">Private technician &amp; shift-handoff record</p>
+                </div>
+                <span class="pill" data-state="ok">Private / Shift</span>
+              </div>
+              <ul id="tech-obs-list" class="obs-list"></ul>
+              <div id="tech-withdrawal-note" class="withdrawal-note hidden"></div>
+            </section>
+
+            <!-- §8.1.2 Management Summary View (Requires Separate Approval) -->
+            <section id="management-summary-view" class="card view-card view-card-mgmt hidden" aria-label="Management Summary">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Management Summary (§8.1.2)</h2>
+                  <p class="muted card-subtitle">Pinned verified findings only — requires separate owner approval</p>
+                </div>
+                <span class="pill" data-state="warn">Management Report</span>
+              </div>
+              <ul id="mgmt-findings-list" class="obs-list"></ul>
+            </section>
           </div>
-          <div class="action-row">
-            <button id="btn-confirm-content" type="button" class="btn primary">Confirm Content (E12)</button>
-            <button id="btn-share-shift" type="button" class="btn">Share Shift (E13a)</button>
-            <button id="btn-approve-management" type="button" class="btn">Approve Management (E13b)</button>
-            <button id="btn-revoke-shift" type="button" class="btn">Revoke Shift</button>
-            <button id="btn-revoke-management" type="button" class="btn">Revoke Management</button>
-          </div>
-          <p id="owner-action-status" class="muted mono hidden" role="status"></p>
-        </section>
 
-        <!-- §8.1.1 Technician Passdown View -->
-        <section id="tech-passdown-view" class="card hidden" aria-label="Technician Passdown">
-          <h2 class="card-title">Technician Passdown (§8.1.1)</h2>
-          <ul id="tech-obs-list" class="obs-list"></ul>
-          <div id="tech-withdrawal-note" class="withdrawal-note hidden"></div>
-        </section>
+          <aside class="workspace-secondary">
+            <section class="card equipment-card" aria-label="Confirmed Equipment">
+              <div class="card-header">
+                <h2 class="card-title">Confirmed Equipment</h2>
+                <span class="pill" data-state="off">Identity</span>
+              </div>
+              <div id="equipment-unit" class="equipment-unit">Unit: UNCONFIRMED</div>
+              <div id="equipment-identity" class="equipment-identity mono">UNCONFIRMED</div>
+            </section>
 
-        <!-- §8.1.2 Management Summary View -->
-        <section id="management-summary-view" class="card hidden" aria-label="Management Summary">
-          <h2 class="card-title">Management Summary (§8.1.2)</h2>
-          <ul id="mgmt-findings-list" class="obs-list"></ul>
-        </section>
-
-        <!-- D7 Official Manual Citation Card -->
-        <section id="d7-citations-section" class="card" aria-label="Verified Manual Citations">
-          <h2 class="card-title">Verified OEM Manual Citations (D7)</h2>
-          <div id="d7-citations-list"></div>
-        </section>
+            <!-- D7 Official Manual Citation Card -->
+            <section id="d7-citations-section" class="card" aria-label="Verified Manual Citations">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Verified OEM Manual Citations (D7)</h2>
+                  <p class="muted card-subtitle">Original MIRA summaries + official public PDF deep-links</p>
+                </div>
+                <span class="pill" data-state="accent">D7</span>
+              </div>
+              <div id="d7-citations-list" class="citations-list"></div>
+            </section>
+          </aside>
+        </div>
       </div>
     </main>
 
