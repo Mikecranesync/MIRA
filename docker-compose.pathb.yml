@@ -1,4 +1,4 @@
-# MIRA Path B — Local-first inference on Charlie (100.70.49.126)
+# MIRA Path B — Local-first inference on Charlie (see private factorylm/CLUSTER.md)
 # Deploy on Charlie: docker compose -f docker-compose.pathb.yml up -d --build
 #
 # Path A (SaaS) runs on VPS (factorylm-prod). Path B runs here on Charlie.

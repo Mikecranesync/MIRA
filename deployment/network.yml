@@ -1,46 +1,47 @@
-# FactoryLM Network Topology
-# Canonical source — other files reference this.
-# Update here first, then propagate to CLAUDE.md and Doppler.
+# FactoryLM Network Topology (Public Sanitized Template)
+# Canonical internal hostnames, SSH usernames, Tailscale/LAN IPs, and key
+# fingerprints live in the PRIVATE `Mikecranesync/factorylm` repository
+# (`deployment/network.yml` and `CLUSTER.md`) and Doppler (`SSH_NETWORK_TOPOLOGY`).
 #
 # Parseable: python3 -c "import yaml; print(yaml.safe_load(open('deployment/network.yml')))"
 
 nodes:
   alpha:
-    hostname: Michaels-Mac-mini-2.local
+    hostname: "<ALPHA_HOSTNAME>"
     role: orchestrator
-    user: factorylm
+    user: "<ALPHA_SSH_USER>"
     services: [celery-worker, celery-beat, docker-desktop]
     addresses:
-      tailscale: 100.107.140.12
-      lan: 192.168.4.28
-    subnet: 192.168.4.0/24
-    ssh_key_fingerprint: "SHA256:V7RlFNOQbo6Rq7Ky3/QDEhrRIy4IH/CsuCx9GBvMBQA"
+      tailscale: "<ALPHA_TAILSCALE_IP>"
+      lan: "<ALPHA_LAN_IP>"
+    subnet: "<ALPHA_LAN_SUBNET>"
+    ssh_key_fingerprint: "<ALPHA_SSH_FINGERPRINT>"
     doppler_key_name: SSH_ALPHA_PRIVATE_KEY
     notes: "Different subnet from Bravo/Charlie — Tailscale only for cross-node"
 
   bravo:
-    hostname: FactoryLM-Bravo.local
+    hostname: "<BRAVO_HOSTNAME>"
     role: compute
-    user: bravonode
+    user: "<BRAVO_SSH_USER>"
     services: [ollama, mira-mcp]
     addresses:
-      tailscale: 100.86.236.11
-      lan: 192.168.1.11
-    subnet: 192.168.1.0/24
-    ssh_key_fingerprint: "SHA256:Mfl3AcJv/7TFuft6nQ8JUCK0mtacx1xIlK+vnFf1NLc"
+      tailscale: "<BRAVO_TAILSCALE_IP>"
+      lan: "<BRAVO_LAN_IP>"
+    subnet: "<BRAVO_LAN_SUBNET>"
+    ssh_key_fingerprint: "<BRAVO_SSH_FINGERPRINT>"
     doppler_key_name: SSH_BRAVO_PRIVATE_KEY
-    notes: "LAN reachable from Charlie only. Ollama models: qwen2.5vl, nomic-embed-text, mira, glm-ocr"
+    notes: "LAN reachable from Charlie only. Ollama compute host."
 
   charlie:
-    hostname: CharlieNodes-Mac-mini.local
+    hostname: "<CHARLIE_HOSTNAME>"
     role: kb-host
-    user: charlienode
+    user: "<CHARLIE_SSH_USER>"
     services: [mira-core, mira-ingest, mira-bots, atlas-cmms, open-webui]
     addresses:
-      tailscale: 100.70.49.126
-      lan: 192.168.1.12
-    subnet: 192.168.1.0/24
-    ssh_key_fingerprint: "SHA256:9QDfp5OukFjZhXId3Muy+gxU1HFrRcXY165MBuJeWGY"
+      tailscale: "<CHARLIE_TAILSCALE_IP>"
+      lan: "<CHARLIE_LAN_IP>"
+    subnet: "<CHARLIE_LAN_SUBNET>"
+    ssh_key_fingerprint: "<CHARLIE_SSH_FINGERPRINT>"
     doppler_key_name: SSH_CHARLIE_PRIVATE_KEY
     notes: "Primary MIRA host. LAN reachable from Bravo only."
 
