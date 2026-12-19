@@ -84,7 +84,7 @@ def create_app(
 
     @app.post("/twilio/voice")
     async def twilio_voice_webhook(request: Request) -> Response:
-        """Signed Twilio inbound voice webhook: validates signature, reserves budget, returns TwiML."""
+        """Signed Twilio inbound voice webhook: validates sig, reserves budget, returns TwiML."""
         form_data = await request.form()
         params = {str(k): str(v) for k, v in form_data.items()}
         provided_sig = request.headers.get("X-Twilio-Signature", "")

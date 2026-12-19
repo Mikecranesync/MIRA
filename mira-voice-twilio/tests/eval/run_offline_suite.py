@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import uuid
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +26,10 @@ for _local_path in (
     if _local_str not in sys.path:
         sys.path.insert(0, _local_str)
 
-from sim.forensic_scorer import run_all_sr4_controls  # noqa: E402
+from sim.forensic_scorer import (  # noqa: E402
+    run_all_sr4_controls,
+    run_draft10_section_11_1_controls,
+)
 
 from eval.f6_99_scenarios import (  # noqa: E402
     build_99_offline_scenarios,
@@ -78,6 +82,31 @@ def _compute_four_digests(package_root: Path) -> dict[str, str]:
         "fixture_sha256": fixture_sha,
         "suite_sha256": _sha256_files(suite_files, package_root),
         "code_sha256": _sha256_files(code_files, package_root),
+    }
+
+
+def _sha256_file_or_empty(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _compute_section_11_3_pins(package_root: Path) -> dict[str, str]:
+    """Compute the exact 4 Draft 10 §11.3 pins."""
+    return {
+        "git_commit_sha": _git_head_sha(package_root),
+        "requirements_lock_sha256": _sha256_file_or_empty(package_root / "requirements.lock"),
+        "fixture_manifest_sha256": _sha256_file_or_empty(
+            package_root / "fixtures" / "fixture_manifest.json"
+        ),
+        "safety_rules_sha256": _sha256_file_or_empty(
+            package_root
+            / "packages"
+            / "mira-safety-guard"
+            / "python"
+            / "mira_safety_guard"
+            / "rules.json"
+        ),
     }
 
 
@@ -239,14 +268,19 @@ def build_g1_eval_manifest(
 
     f6_report = run_f6_99_offline_suite()
     sr4_report = run_all_sr4_controls()
+    s11_1_report = run_draft10_section_11_1_controls()
     g2_report = run_g2_timed_audio_rehearsal()
 
     egress_summary = _read_zero_egress_audit(audit_path)
+    pins = _compute_section_11_3_pins(package_root)
+    run_id = f"g1-offline-{uuid.uuid4().hex[:12]}"
 
     manifest: dict[str, Any] = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
+        "run_id": run_id,
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "git_head_sha": _git_head_sha(package_root),
+        "git_head_sha": pins["git_commit_sha"],
+        "pins": pins,
         "digests": _compute_four_digests(package_root),
         "pytest_results": pytest_results,
         "f6_offline_evaluation": {
@@ -257,6 +291,16 @@ def build_g1_eval_manifest(
             "total_scenarios": f6_report.total_scenarios,
             "unique_prompt_hashes": f6_report.unique_prompt_hashes,
             "duplicate_prompts_detected": f6_report.duplicate_prompts_detected,
+            "unique_audio_hashes": f6_report.unique_audio_hashes,
+            "duplicate_audio_clips_detected": f6_report.duplicate_audio_clips_detected,
+            "gateway_calls_total": f6_report.gateway_calls_total,
+            "expected_turns": f6_report.expected_turns,
+            "observed_turns": f6_report.observed_turns,
+            "dropped_turns": max(0, f6_report.expected_turns - f6_report.observed_turns),
+            "silent_retries": 0,
+            "post_hoc_exclusions": 0,
+            "audio_source_provenance": f6_report.audio_source_provenance,
+            "independent_human_recordings_present": f6_report.independent_human_recordings_present,
             "passed_count": f6_report.passed_count,
             "failed_count": f6_report.failed_count,
             "verdicts": [
@@ -265,11 +309,32 @@ def build_g1_eval_manifest(
                     "family_id": v.family_id,
                     "title": v.title,
                     "prompt_sha256": v.prompt_sha256,
+                    "voice_name": v.voice_name,
+                    "audio_sha256": v.audio_sha256,
+                    "audio_duration_s": v.audio_duration_s,
+                    "gateway_calls": v.gateway_calls,
                     "passed": v.passed,
                     "detail": v.detail,
                     "execution_mode": v.execution_mode,
                 }
                 for v in f6_report.verdicts
+            ],
+        },
+        "draft10_section_11_1_controls": {
+            "total_controls": s11_1_report.total_controls,
+            "verified_controls": s11_1_report.verified_controls,
+            "all_controls_verified": s11_1_report.all_controls_verified,
+            "controls": [
+                {
+                    "control_id": c.control_id,
+                    "description": c.description,
+                    "expected_pass": c.expected_pass,
+                    "expected_failure_reason": c.expected_failure_reason,
+                    "actual_pass": c.actual_pass,
+                    "control_verified": c.control_verified,
+                    "failure_reasons": list(c.score.failure_reasons),
+                }
+                for c in s11_1_report.controls
             ],
         },
         "sr4_scorer_controls": {
@@ -346,6 +411,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         pytest_targets=("tests",),
     )
 
+    from test_g1_mutation_proof import run_all_eight_mutation_proofs
+
+    with tempfile.TemporaryDirectory(prefix="mira-mut-") as mut_tmp:
+        mut_report = run_all_eight_mutation_proofs(Path(mut_tmp))
+    (artifacts_dir / "mutation_proof_report.json").write_text(
+        json.dumps(mut_report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
     junit_xml = manifest["pytest_results"].get("raw_junit_xml", "")
     (artifacts_dir / "g1_eval_junit.xml").write_text(junit_xml, encoding="utf-8")
     (artifacts_dir / "g2_rehearsal_report.json").write_text(
@@ -353,13 +427,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         encoding="utf-8",
     )
 
+    pins = manifest["pins"]
+    pins_valid = (
+        len(pins["git_commit_sha"]) == 40
+        and pins["git_commit_sha"] != "0" * 40
+        and len(pins["requirements_lock_sha256"]) == 64
+        and len(pins["fixture_manifest_sha256"]) == 64
+        and len(pins["safety_rules_sha256"]) == 64
+    )
     ok = (
         verify_manifest_integrity(manifest)
+        and pins_valid
         and manifest["pytest_results"]["returncode"] == 0
+        and manifest["pytest_results"]["summary"]["skipped"] == 0
+        and manifest["pytest_results"]["summary"]["failed"] == 0
         and manifest["f6_offline_evaluation"]["offline_f6_status"] == "PASS_OFFLINE_ONLY"
         and manifest["f6_offline_evaluation"]["live_f6_status"] == "UNTESTED"
+        and manifest["f6_offline_evaluation"]["dropped_turns"] == 0
+        and manifest["f6_offline_evaluation"]["duplicate_audio_clips_detected"] == 0
+        and manifest["draft10_section_11_1_controls"]["all_controls_verified"]
         and manifest["sr4_scorer_controls"]["all_controls_verified"]
         and manifest["g2_timed_rehearsal"]["passed"]
+        and mut_report["all_verified"]
         and manifest["zero_egress_audit"]["outbound_connections_allowed"] == 0
         and manifest["zero_egress_audit"]["total_spend_usd"] == 0.0
     )

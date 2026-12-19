@@ -361,7 +361,9 @@ class ConversationRelayGateway:
         )
         return {"status": "error_handled", "description": description, "decision": decision}
 
-    def _emit_terminal_emergency(self, *, source_event_id: str, message: str, reason: str) -> dict[str, Any]:
+    def _emit_terminal_emergency(
+        self, *, source_event_id: str, message: str, reason: str
+    ) -> dict[str, Any]:
         self.state.speech_generation += 1
         self.state.safety_tier = SafetyTier.HAZARD_TERMINAL
         self.state.paused_for_field_work = False
@@ -486,15 +488,16 @@ class ConversationRelayGateway:
             )
 
         # 5. Tier 3 hazard block or verbal unlock attempt: immediate P5 refusal, ZERO model calls!
-        if (
-            l1.observed_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED
-            or (hold_result is not None and hold_result.verbal_unlock_rejected)
+        if l1.observed_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED or (
+            hold_result is not None and hold_result.verbal_unlock_rejected
         ):
             self.state.speech_generation += 1
             decision = self.sender_gate.send_chunks(
                 P5,
                 _split_speech_chunks(
-                    hold_result.response_message if hold_result is not None else HOLD_REFUSAL_MESSAGE
+                    hold_result.response_message
+                    if hold_result is not None
+                    else HOLD_REFUSAL_MESSAGE
                 ),
                 source_event_id=source_event_id,
                 reason="safety_block",

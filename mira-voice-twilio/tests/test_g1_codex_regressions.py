@@ -10,7 +10,6 @@ repairing behavior. Every test asserts the spec-required (post-repair) contract 
 from __future__ import annotations
 
 import importlib
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +20,6 @@ from fastapi.testclient import TestClient
 from mira_voice import app as app_module
 from mira_voice.acl_auth import SQLiteACLStore
 from mira_voice.app import create_app
-from mira_voice.cmms_bridge import CMMSBridge
 from mira_voice.db import init_db
 from mira_voice.incident_ledger import SQLiteIncidentLedger
 from mira_voice.interfaces import (
@@ -444,7 +442,6 @@ def test_finding4_private_equipment_edit_never_leaks_to_pinned_management_reader
     to Unit A."""
     app = create_app(":memory:", hmac_secret=b"test-secret-f4b")
     conn = app.state.conn
-    acl: SQLiteACLStore = app.state.field.acl_store
     reporting: ReportingService = app.state.field.reporting
     ledger = SQLiteIncidentLedger(conn)
 
@@ -541,7 +538,7 @@ def test_finding5_uvicorn_app_export_twilio_routes_and_companion_controls() -> N
 def test_finding6_eval_ff11_is_manual_discovery_and_gateway_is_required(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Finding 6: FF-11 must be manual discovery (per §11.2), and disabling the gateway must fail."""
+    """Finding 6: FF-11 must be manual discovery (§11.2), and disabling gateway must fail."""
     from tests.eval import f6_99_scenarios
 
     ff11 = f6_99_scenarios.FROZEN_FAMILIES.get("FF-11", "")
@@ -554,7 +551,9 @@ def test_finding6_eval_ff11_is_manual_discovery_and_gateway_is_required(
 
     monkeypatch.setattr(ConversationRelayGateway, "handle_event", _boom)
     res = f6_99_scenarios.run_f6_evaluation()
-    assert not res.ok, "F6 evaluation passed even with ConversationRelayGateway.handle_event broken!"
+    assert not res.ok, (
+        "F6 evaluation passed even with ConversationRelayGateway.handle_event broken!"
+    )
 
 
 def test_finding7_rehearsal_rejects_silent_readbacks(

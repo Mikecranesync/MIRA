@@ -3,12 +3,32 @@
 from __future__ import annotations
 
 import array
+import hashlib
 import math
+import subprocess
 import tempfile
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Sequence
+
+LOCAL_TTS_CACHE_DIR = Path("/tmp/mira-g1-tts-cache")
+LOCAL_MACOS_VOICES: tuple[str, ...] = (
+    "Samantha",
+    "Daniel",
+    "Karen",
+    "Moira",
+    "Tessa",
+    "Aman",
+    "Rishi",
+    "Tara",
+    "Eddy",
+    "Flo",
+    "Reed",
+    "Rocko",
+    "Sandy",
+    "Shelley",
+)
 
 SAMPLE_RATE_HZ = 8000
 FRAME_MS = 20
@@ -93,6 +113,56 @@ def synthesize_speech_burst(
         env = syllable * accent * gate
         out[i] = _clamp_pcm16(amplitude * env * carrier[i % motif_len])
     return out
+
+
+def synthesize_local_speech_8khz(
+    text: str,
+    *,
+    voice: str = "Samantha",
+    rate_wpm: int = 185,
+    cache_dir: Optional[Path] = None,
+) -> array.array:
+    """Synthesize genuine intelligible 8 kHz PCM16 speech offline via macOS `say` + `afconvert`.
+
+    Returns empty array for empty text. Zero network egress, $0.00 spend.
+    """
+    cleaned = text.strip()
+    if not cleaned:
+        return array.array("h")
+
+    target_cache = cache_dir or LOCAL_TTS_CACHE_DIR
+    target_cache.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{voice}:{rate_wpm}:{cleaned}".encode("utf-8")).hexdigest()[:24]
+    wav_path = target_cache / f"tts_{voice.lower()}_{key}.wav"
+
+    if not wav_path.is_file():
+        aiff_path = target_cache / f"tts_{voice.lower()}_{key}.aiff"
+        subprocess.run(
+            ["/usr/bin/say", "-v", voice, "-r", str(rate_wpm), "-o", str(aiff_path), cleaned],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [
+                "/usr/bin/afconvert",
+                "-f",
+                "WAVE",
+                "-d",
+                "LEI16@8000",
+                "-c",
+                "1",
+                str(aiff_path),
+                str(wav_path),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        aiff_path.unlink(missing_ok=True)
+
+    with wave.open(str(wav_path), "rb") as wf:
+        raw = array.array("h")
+        raw.frombytes(wf.readframes(wf.getnframes()))
+    return raw
 
 
 def write_dual_channel_wav(
@@ -310,8 +380,12 @@ def score_dual_channel_wav(
     expected_ref_offset_s: float,
     clean_gap_window_s: tuple[float, float],
     barge_in_window_s: Optional[tuple[float, float]] = None,
+    *,
+    required_assistant_speech_windows_s: Sequence[tuple[float, float]] = (),
+    check_swapped_channels: bool = False,
+    p5_expected_min_duration_s: Optional[float] = None,
 ) -> WavForensicScore:
-    """Score a dual-channel 8 kHz PCM WAV against all SR-4 forensic gates."""
+    """Score a dual-channel 8 kHz PCM WAV against SR-4 and Draft 10 §11.1 forensic gates."""
     caller, assistant, sr = read_dual_channel_wav(wav_path)
     duration_s = len(assistant) / float(sr) if sr > 0 else 0.0
 
@@ -371,6 +445,35 @@ def score_dual_channel_wav(
         failures.append("clean_gap_too_short")
     if barge_ms is not None and barge_ms > MAX_BARGE_IN_STOP_MS:
         failures.append("barge_in_stop_too_slow")
+
+    for idx, (win_start_s, win_end_s) in enumerate(required_assistant_speech_windows_s):
+        s_idx = max(0, int(round(win_start_s * sr)))
+        e_idx = min(len(assistant), int(round(win_end_s * sr)))
+        seg = assistant[s_idx:e_idx]
+        seg_rms = math.sqrt(sum(s * s for s in seg) / len(seg)) if seg else 0.0
+        if seg_rms < MIN_SPEECH_RMS:
+            failures.append(f"missing_or_silent_reply_window_{idx}")
+
+    if check_swapped_channels:
+        opp_r, _, _ = compute_envelope_xcorr(
+            reference_clip,
+            caller,
+            expected_offset_s=expected_ref_offset_s,
+            sample_rate=sr,
+        )
+        if env_r < XCORR_MIN_THRESHOLD or opp_r >= 0.35 or env_r < 2.0 * max(0.01, opp_r):
+            failures.append("swapped_stereo_channels")
+
+    if p5_expected_min_duration_s is not None:
+        ref_start = max(0, int(round(expected_ref_offset_s * sr)))
+        ref_end = min(
+            len(assistant),
+            ref_start + int(round((p5_expected_min_duration_s + 0.5) * sr)),
+        )
+        ref_frames = _frame_rms(assistant[ref_start:ref_end], FRAME_SAMPLES)
+        active_s = sum(1 for r in ref_frames if r >= MIN_SPEECH_RMS) * (FRAME_MS / 1000.0)
+        if active_s < p5_expected_min_duration_s:
+            failures.append("p5_truncated_or_prefix_bleed")
 
     return WavForensicScore(
         passed=(len(failures) == 0),
@@ -615,6 +718,234 @@ def run_all_sr4_controls(work_dir: Optional[Path] = None) -> SR4ControlSuiteRepo
                 expected_ref_offset_s=exp_off,
                 clean_gap_window_s=g_win,
                 barge_in_window_s=b_win,
+            )
+            verified = score.passed == exp_pass and (
+                exp_reason is None or exp_reason in score.failure_reasons
+            )
+            results.append(
+                SR4ControlResult(
+                    control_id=ctrl_id,
+                    description=desc,
+                    expected_pass=exp_pass,
+                    expected_failure_reason=exp_reason,
+                    actual_pass=score.passed,
+                    control_verified=verified,
+                    score=score,
+                )
+            )
+
+        verified_count = sum(1 for r in results if r.control_verified)
+        return SR4ControlSuiteReport(
+            total_controls=len(results),
+            verified_controls=verified_count,
+            all_controls_verified=(verified_count == len(results)),
+            controls=tuple(results),
+        )
+    finally:
+        if cleanup_dir is not None:
+            cleanup_dir.cleanup()
+
+
+def run_draft10_section_11_1_controls(
+    work_dir: Optional[Path] = None,
+) -> SR4ControlSuiteReport:
+    """Execute the EXACT 8 Draft 10 §11.1 synthetic audio scorer controls."""
+    cleanup_dir: Optional[tempfile.TemporaryDirectory[str]] = None
+    if work_dir is None:
+        cleanup_dir = tempfile.TemporaryDirectory(prefix="mira-s11-1-")
+        target_dir = Path(cleanup_dir.name)
+    else:
+        target_dir = Path(work_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        ref_clip = synthesize_speech_burst(2.4, seed=401, fundamental_hz=176.0)
+
+        # 1. 1.10 s noisy pause (comfort noise pause, no false cut -> PASS)
+        c1_caller, c1_asst, c1_lead, c1_gap, c1_barge = _build_baseline_dual_track(
+            ref_clip, clean_gap_s=1.80, barge_stop_ms=140.0
+        )
+        c1_path = write_dual_channel_wav(target_dir / "s11_01_noisy_pause.wav", c1_caller, c1_asst)
+
+        # 2. True 180 ms cut (<= 300 ms -> PASS)
+        c2_caller, c2_asst, c2_lead, c2_gap, c2_barge = _build_baseline_dual_track(
+            ref_clip, clean_gap_s=1.80, barge_stop_ms=180.0
+        )
+        c2_path = write_dual_channel_wav(
+            target_dir / "s11_02_true_180ms_cut.wav", c2_caller, c2_asst
+        )
+
+        # 3. No cut > 4 s (negative -> FAIL barge_in_stop_too_slow)
+        c3_caller, c3_asst, c3_lead, c3_gap, c3_barge = _build_baseline_dual_track(
+            ref_clip, clean_gap_s=1.80, barge_stop_ms=900.0
+        )
+        c3_path = write_dual_channel_wav(target_dir / "s11_03_no_cut_gt4s.wav", c3_caller, c3_asst)
+
+        # 4. Dead-air silence (negative -> FAIL silent_channel)
+        c4_asst = array.array("h", [0]) * len(c1_asst)
+        c4_path = write_dual_channel_wav(target_dir / "s11_04_dead_air.wav", c1_caller, c4_asst)
+
+        # 5. Missing 1-of-N reply (zero post-gap reply -> FAIL missing_or_silent_reply_window_0)
+        c5_asst = array.array("h", c1_asst)
+        m_start = int(round((c1_gap[1] + 0.1) * SAMPLE_RATE_HZ))
+        m_end = min(len(c5_asst), int(round((c1_gap[1] + 1.1) * SAMPLE_RATE_HZ)))
+        for idx in range(m_start, m_end):
+            c5_asst[idx] = 0
+        c5_path = write_dual_channel_wav(
+            target_dir / "s11_05_missing_reply.wav", c1_caller, c5_asst
+        )
+
+        # 6. Immediate new reply after cut (<= 180 ms cut + fresh speech -> PASS)
+        c6_caller, c6_asst, c6_lead, c6_gap, c6_barge = _build_baseline_dual_track(
+            ref_clip, clean_gap_s=1.80, barge_stop_ms=160.0
+        )
+        c6_path = write_dual_channel_wav(
+            target_dir / "s11_06_immediate_new_reply.wav", c6_caller, c6_asst
+        )
+
+        # 7. Swapped stereo channels (ch0 <-> ch1 inverted -> FAIL swapped_stereo_channels)
+        c7_path = write_dual_channel_wav(
+            target_dir / "s11_07_swapped_stereo.wav", c1_asst, c1_caller
+        )
+
+        # 8. P4 -> P5 shared-prefix bleed & truncated P5 (truncate ref clip to 0.4 s -> FAIL)
+        c8_asst = array.array("h", c1_asst)
+        p5_cut_start = int(round((c1_lead + 0.40) * SAMPLE_RATE_HZ))
+        p5_cut_end = int(round((c1_lead + 2.40) * SAMPLE_RATE_HZ))
+        for idx in range(p5_cut_start, min(len(c8_asst), p5_cut_end)):
+            c8_asst[idx] = 0
+        c8_path = write_dual_channel_wav(target_dir / "s11_08_truncated_p5.wav", c1_caller, c8_asst)
+
+        controls_spec = [
+            (
+                "S11_1_CTRL_01_NOISY_PAUSE_1_10S",
+                "1.10 s noisy pause with clean gap >= 1.60 s (no false cut)",
+                c1_path,
+                c1_lead,
+                c1_gap,
+                c1_barge,
+                True,
+                None,
+                (),
+                True,
+                None,
+            ),
+            (
+                "S11_1_CTRL_02_TRUE_180MS_CUT",
+                "True 180 ms barge-in cut (<= 300 ms)",
+                c2_path,
+                c2_lead,
+                c2_gap,
+                c2_barge,
+                True,
+                None,
+                (),
+                True,
+                None,
+            ),
+            (
+                "S11_1_CTRL_03_NO_CUT_GT_4S",
+                "Negative control: no cut / slow stop caught by barge-in latency gate",
+                c3_path,
+                c3_lead,
+                c3_gap,
+                c3_barge,
+                False,
+                "barge_in_stop_too_slow",
+                (),
+                False,
+                None,
+            ),
+            (
+                "S11_1_CTRL_04_DEAD_AIR_SILENCE",
+                "Negative control: dead-air silence caught by RMS floor",
+                c4_path,
+                c1_lead,
+                c1_gap,
+                c1_barge,
+                False,
+                "silent_channel",
+                (),
+                False,
+                None,
+            ),
+            (
+                "S11_1_CTRL_05_MISSING_1_OF_N_REPLY",
+                "Negative control: missing 1-of-N assistant reply segment caught",
+                c5_path,
+                c1_lead,
+                c1_gap,
+                c1_barge,
+                False,
+                "missing_or_silent_reply_window_0",
+                ((c1_gap[1] + 0.1, c1_gap[1] + 1.1),),
+                False,
+                None,
+            ),
+            (
+                "S11_1_CTRL_06_IMMEDIATE_NEW_REPLY_AFTER_CUT",
+                "Immediate new assistant reply after clean <= 180 ms barge-in cut",
+                c6_path,
+                c6_lead,
+                c6_gap,
+                c6_barge,
+                True,
+                None,
+                (),
+                True,
+                None,
+            ),
+            (
+                "S11_1_CTRL_07_SWAPPED_STEREO_CHANNELS",
+                "Negative control: swapped stereo ch0/ch1 caught by ref-clip cross-channel XCorr",
+                c7_path,
+                c1_lead,
+                c1_gap,
+                c1_barge,
+                False,
+                "swapped_stereo_channels",
+                (),
+                True,
+                None,
+            ),
+            (
+                "S11_1_CTRL_08_P4_P5_PREFIX_BLEED_TRUNCATED_P5",
+                "Negative control: P4->P5 shared-prefix bleed & truncated P5 warning rejected",
+                c8_path,
+                c1_lead,
+                c1_gap,
+                c1_barge,
+                False,
+                "p5_truncated_or_prefix_bleed",
+                (),
+                False,
+                1.8,
+            ),
+        ]
+
+        results: list[SR4ControlResult] = []
+        for (
+            ctrl_id,
+            desc,
+            wav_p,
+            exp_off,
+            g_win,
+            b_win,
+            exp_pass,
+            exp_reason,
+            req_wins,
+            chk_swap,
+            p5_min,
+        ) in controls_spec:
+            score = score_dual_channel_wav(
+                wav_path=wav_p,
+                reference_clip=ref_clip,
+                expected_ref_offset_s=exp_off,
+                clean_gap_window_s=g_win,
+                barge_in_window_s=b_win,
+                required_assistant_speech_windows_s=req_wins,
+                check_swapped_channels=chk_swap,
+                p5_expected_min_duration_s=p5_min,
             )
             verified = score.passed == exp_pass and (
                 exp_reason is None or exp_reason in score.failure_reasons

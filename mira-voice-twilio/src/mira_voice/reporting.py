@@ -312,9 +312,7 @@ class ReportingService:
                 confirmed_code=incident.confirmed_code,
                 retired_equipment_flag=incident.retired_equipment_flag,
             )
-            cmms_draft = self.cmms_bridge.export_draft(
-                pinned_inc, tech_obs, ACLRole.SHIFT_READER
-            )
+            cmms_draft = self.cmms_bridge.export_draft(pinned_inc, tech_obs, ACLRole.SHIFT_READER)
             pinned_payload = {
                 "equipment": equipment,
                 "observations": active_obs,

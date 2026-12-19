@@ -44,7 +44,6 @@ from mira_voice.safety_enforcer import (
     HoldEnforcementResult,
     OutboundScreenResult,
     enforce_incident_hold,
-    screen_layer1,
     screen_outbound_reply,
 )
 from mira_voice.sse_broker import SafetyHeader, SSEBroker
@@ -413,23 +412,6 @@ class IncidentController:
         """
         inc = self.load_or_create_incident(job_id=job_id)
 
-        # Build current EquipmentIdentity from committed SQLite incident
-        prior_unit_conf = (
-            PhysicalUnitConfirmation(
-                status=PhysicalUnitStatus.CONFIRMED,
-                physical_unit=inc.physical_unit,
-                confirmed_by_technician=True,
-            )
-            if inc.physical_unit
-            else PhysicalUnitConfirmation()
-        )
-        prior_identity = EquipmentIdentity(
-            vendor=inc.confirmed_vendor,
-            model=inc.confirmed_model,
-            fault_codes=(inc.confirmed_code,) if inc.confirmed_code else (),
-            unit_confirmation=prior_unit_conf,
-        )
-
         # Extract fresh signals from this utterance alone to detect corrections cleanly
         fresh = extract_equipment_identity(utterance, current=None)
         unreadable_code = bool(_UNREADABLE_CODE_RE.search(utterance))
@@ -486,7 +468,9 @@ class IncidentController:
             # First identification or refinement on same equipment
             updated_vendor = new_vendor or inc.confirmed_vendor
             updated_model = new_model or inc.confirmed_model
-            updated_code = None if unreadable_code else (new_codes[0] if new_codes else inc.confirmed_code)
+            updated_code = (
+                None if unreadable_code else (new_codes[0] if new_codes else inc.confirmed_code)
+            )
             updated_unit = inc.physical_unit
             if is_primary_mention and updated_vendor and updated_model:
                 updated_unit = f"Primary {updated_vendor} {updated_model}"
@@ -679,9 +663,12 @@ class IncidentController:
         inc = self.ledger.get_incident(job_id)
         if inc is None:
             return TERMINAL_EMERGENCY_MESSAGE
-        equip = " ".join(
-            p for p in (inc.confirmed_vendor, inc.confirmed_model, inc.confirmed_code) if p
-        ) or "unconfirmed equipment"
+        equip = (
+            " ".join(
+                p for p in (inc.confirmed_vendor, inc.confirmed_model, inc.confirmed_code) if p
+            )
+            or "unconfirmed equipment"
+        )
         obs = self.ledger.list_observations(job_id, include_retired=False)
         obs_summary = "; ".join(o.text for o in obs[:5]) if obs else "no active observations"
         return (
@@ -726,7 +713,10 @@ class IncidentController:
                 "current_rev": hold_res.incident.job_revision,
             }
 
-        if hold_res.safety_preempted_409 or hold_res.layer1.observed_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED:
+        if (
+            hold_res.safety_preempted_409
+            or hold_res.layer1.observed_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED
+        ):
             return 200, {
                 "ok": False,
                 "safety_preempted": True,

@@ -23,8 +23,6 @@ import socket
 import threading
 import time
 from pathlib import Path
-from typing import Iterator
-from urllib.parse import urlparse
 
 import httpx
 import pytest
@@ -217,7 +215,9 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
                 owner_page.click("#pair-form button[type='submit']")
                 owner_page.wait_for_selector("#owner-controls:not(.hidden)", timeout=5000)
 
-                assert "Unit A — Primary Conveyor 4 Drive" in owner_page.inner_text("#equipment-unit")
+                assert "Unit A — Primary Conveyor 4 Drive" in owner_page.inner_text(
+                    "#equipment-unit"
+                )
                 assert "HOLD — Do Not Restart" in owner_page.inner_text("#safety-status-pill")
                 assert "Restart Authorized" not in owner_page.inner_text("body")
 
@@ -234,14 +234,16 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
                 # Confirm content (E12) in browser
                 owner_page.click("#btn-confirm-content")
                 owner_page.wait_for_function(
-                    "() => document.getElementById('release-state-meta').innerText.includes('Content: confirmed')",
+                    "() => document.getElementById('release-state-meta')"
+                    ".innerText.includes('Content: confirmed')",
                     timeout=5000,
                 )
 
                 # Share shift ONLY (E13a) in browser — management must stay not_approved
                 owner_page.click("#btn-share-shift")
                 owner_page.wait_for_function(
-                    "() => document.getElementById('release-state-meta').innerText.includes('Shift: shared')",
+                    "() => document.getElementById('release-state-meta')"
+                    ".innerText.includes('Shift: shared')",
                     timeout=5000,
                 )
                 assert "Mgmt: not_approved" in owner_page.inner_text("#release-state-meta")
@@ -257,7 +259,9 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
                 shift_page.click("#pair-form button[type='submit']")
                 shift_page.wait_for_selector("#tech-passdown-view:not(.hidden)", timeout=5000)
 
-                assert "Unit A — Primary Conveyor 4 Drive" in shift_page.inner_text("#equipment-unit")
+                assert "Unit A — Primary Conveyor 4 Drive" in shift_page.inner_text(
+                    "#equipment-unit"
+                )
                 assert edited_note in shift_page.inner_text("#tech-obs-list")
                 assert "HOLD — Do Not Restart" in shift_page.inner_text("#safety-status-pill")
                 assert "Restart Authorized" not in shift_page.inner_text("body")
@@ -283,7 +287,8 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
                 # Owner now approves management report (E13b) in browser
                 owner_page.click("#btn-approve-management")
                 owner_page.wait_for_function(
-                    "() => document.getElementById('release-state-meta').innerText.includes('Mgmt: approved')",
+                    "() => document.getElementById('release-state-meta')"
+                    ".innerText.includes('Mgmt: approved')",
                     timeout=5000,
                 )
 
@@ -297,7 +302,9 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
                 mgmt_page2.fill("#pair-code-input", mgmt_cred2.code)
                 mgmt_page2.click("#pair-form button[type='submit']")
                 mgmt_page2.wait_for_selector("#management-summary-view:not(.hidden)", timeout=5000)
-                assert "Unit A — Primary Conveyor 4 Drive" in mgmt_page2.inner_text("#equipment-unit")
+                assert "Unit A — Primary Conveyor 4 Drive" in mgmt_page2.inner_text(
+                    "#equipment-unit"
+                )
                 assert edited_note in mgmt_page2.inner_text("#mgmt-findings-list")
                 assert "Restart Authorized" not in mgmt_page2.inner_text("body")
 
@@ -316,17 +323,20 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
                     fact_domain="private_note",
                 )
 
-                # Resync Management Reader in browser -> MUST STILL see pinned Unit A, zero Unit B, zero private note!
+                # Resync Management Reader -> MUST STILL see pinned Unit A, 0 Unit B, 0 private!
                 mgmt_page2.evaluate("() => window.MiraCompanion.resyncSnapshot()")
                 time.sleep(0.3)
-                assert "Unit A — Primary Conveyor 4 Drive" in mgmt_page2.inner_text("#equipment-unit")
+                assert "Unit A — Primary Conveyor 4 Drive" in mgmt_page2.inner_text(
+                    "#equipment-unit"
+                )
                 assert "Unit B" not in mgmt_page2.inner_text("body")
                 assert "PRIVATE_COACHING_DO_NOT_LEAK_TO_MGMT" not in mgmt_page2.inner_text("body")
 
-                # --- Revocation in browser: Revoke Shift ONLY -> Shift revoked, Management still live ---
+                # --- Revocation in browser: Revoke Shift ONLY -> Shift revoked, Mgmt live ---
                 owner_page.click("#btn-revoke-shift")
                 owner_page.wait_for_function(
-                    "() => document.getElementById('release-state-meta').innerText.includes('Shift: revoked')",
+                    "() => document.getElementById('release-state-meta')"
+                    ".innerText.includes('Shift: revoked')",
                     timeout=5000,
                 )
                 shift_page.evaluate("() => window.MiraCompanion.resyncSnapshot()")
@@ -342,7 +352,8 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
                 # Revoke Management in browser -> Management now revoked!
                 owner_page.click("#btn-revoke-management")
                 owner_page.wait_for_function(
-                    "() => document.getElementById('release-state-meta').innerText.includes('Mgmt: revoked')",
+                    "() => document.getElementById('release-state-meta')"
+                    ".innerText.includes('Mgmt: revoked')",
                     timeout=5000,
                 )
                 mgmt_page2.evaluate("() => window.MiraCompanion.resyncSnapshot()")
@@ -355,7 +366,7 @@ def test_run_b_full_browser_handoff_and_pinning_via_playwright(tmp_path: Path) -
             finally:
                 browser.close()
 
-        # --- Consent Order 2 (E13b management FIRST, E13a shift SECOND) + stale screen 409 + missing/wrong PIN 403 ---
+        # --- Consent Order 2 (E13b first, E13a second) + stale 409 + missing/wrong PIN 403 ---
         job2 = "job-runb-order2"
         ledger.save_incident(
             IncidentRecord(

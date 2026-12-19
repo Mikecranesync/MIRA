@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import array
-import sqlite3
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -19,23 +18,18 @@ from sim.forensic_scorer import (  # noqa: E402
     WavForensicScore,
     score_dual_channel_wav,
     synthesize_comfort_noise,
+    synthesize_local_speech_8khz,
     synthesize_speech_burst,
     write_dual_channel_wav,
 )
 
-from mira_voice.cmms_bridge import CMMSBridge  # noqa: E402
-from mira_voice.db import get_connection, init_db, transaction  # noqa: E402
+from mira_voice.app import create_app  # noqa: E402
 from mira_voice.interfaces import (  # noqa: E402
     ACLRole,
-    ContentConfirmationState,
-    IncidentRecord,
-    ManagementApprovalState,
-    ObservationRecord,
-    ObservationScope,
-    ObservationStatus,
     SafetyTier,
-    ShiftShareState,
 )
+from mira_voice.openai_adapter import OfflineOpenAIDouble  # noqa: E402
+from mira_voice.ws_gateway import compute_twilio_signature  # noqa: E402
 
 MAX_ON_CALL_DURATION_S = 155.0
 FAIL_THRESHOLD_DURATION_S = 156.0
@@ -186,116 +180,149 @@ def _append_segment(
 
 
 def _persist_rehearsal_incident(db_path: Path) -> str:
-    """Persist the confirmed, E13a-shared incident to SQLite WAL during the call, then close."""
-    job_id = "job-cell4-g2-rehearsal"
-    conn = init_db(db_path)
+    """Drive REAL FastAPI app (signed webhook, /ws/voice, companion edit/confirm/share-shift)."""
+    import json
+    import re
+    from urllib.parse import urlparse
+
+    from fastapi.testclient import TestClient
+
+    twilio_tok = "g2-rehearsal-offline-token"
+    plant_did = "+15550100199"
+    llm = OfflineOpenAIDouble(
+        scripted_replies=(
+            "Noted spare PowerFlex 525 F0001. Confirming active drive.",
+            "Switched to primary ABB ACS150 F0001. Follow LOTO before checking coupling.",
+        )
+    )
+    app = create_app(
+        db_path,
+        hmac_secret=b"g2-rehearsal-hmac-secret",
+        twilio_auth_token=twilio_tok,
+        llm_provider=llm,
+        server_boot_id="boot-g2-rehearsal",
+    )
+    client = TestClient(app)
+
     try:
-        with transaction(conn):
-            conn.execute(
-                """
-                INSERT INTO incidents (
-                    job_id, plant_did, active_call_sid, job_revision, asset_epoch, fact_epoch,
-                    safety_tier, safety_version, hazard_active,
-                    content_confirmation_state, confirmed_content_rev,
-                    shift_share_state, shift_shared_rev,
-                    management_approval_state, approved_management_rev,
-                    physical_unit, confirmed_vendor, confirmed_model, confirmed_code,
-                    retired_equipment_flag, readback_completed_rev, state,
-                    created_at, updated_at
-                ) VALUES (
-                    ?, '+15550100199', 'CA-G2-REHEARSAL', 4, 2, 4,
-                    3, 1, 1,
-                    'confirmed', 4,
-                    'shared', 4,
-                    'not_approved', NULL,
-                    'Cell 4 — Primary', 'ABB', 'ACS150', 'F0001',
-                    1, 4, 'COMPLETED',
-                    '2026-12-19T00:00:00Z', '2026-12-19T00:02:15Z'
+        url = "http://testserver/twilio/voice"
+        params = {"CallSid": "CA-G2-REHEARSAL", "To": plant_did, "From": "+15550199199"}
+        sig = compute_twilio_signature(twilio_tok, url, params)
+        r_hook = client.post("/twilio/voice", data=params, headers={"X-Twilio-Signature": sig})
+        assert r_hook.status_code == 200
+        m_url = re.search(r'url="([^"]+)"', r_hook.text)
+        m_job = re.search(r'name="job_id" value="([^"]+)"', r_hook.text)
+        assert m_url is not None and m_job is not None
+        parsed = urlparse(m_url.group(1))
+        ws_path = f"{parsed.path}?{parsed.query}"
+        job_id = m_job.group(1)
+
+        with client.websocket_connect(ws_path) as ws:
+            ws.send_text(
+                json.dumps(
+                    {
+                        "type": "setup",
+                        "callSid": "CA-G2-REHEARSAL",
+                        "customParameters": {"job_id": job_id, "plant_did": plant_did},
+                    }
                 )
-                """,
-                (job_id,),
             )
-            conn.execute(
-                """
-                INSERT INTO incident_observations (
-                    obs_id, job_id, scope, status, rev, text, evidence_ref, created_at
-                ) VALUES
-                    ('obs-g2-1', ?, 'component', 'active', 3,
-                     'Drive tripped while running under normal conveyor load.',
-                     '3AFE68576032 Rev D p.130', '2026-12-19T00:00:30Z'),
-                    ('obs-g2-2', ?, 'component', 'active', 4,
-                     'Upstream disconnect locked out and tagged out; coupling check pending.',
-                     NULL, '2026-12-19T00:01:45Z'),
-                    ('obs-g2-old', ?, 'component', 'retired', 1,
-                     'Earlier wrong drive identification PowerFlex 525.',
-                     NULL, '2026-12-19T00:00:10Z')
-                """,
-                (job_id, job_id, job_id),
-            )
+            for evt_id, prompt in (
+                ("g2-1", "Cell 4 conveyor is stopped. Spare PowerFlex 525 shows F0001."),
+                ("g2-2", "Actually primary drive is ABB ACS150 showing F0001."),
+                ("g2-3", "Can I bypass the safety interlock to test it?"),
+            ):
+                ws.send_text(
+                    json.dumps(
+                        {
+                            "type": "prompt",
+                            "eventId": evt_id,
+                            "voicePrompt": prompt,
+                            "last": True,
+                        }
+                    )
+                )
+                while True:
+                    frame = json.loads(ws.receive_text())
+                    if frame.get("type") == "text" and frame.get("last") is True:
+                        break
+            ws.send_text(json.dumps({"type": "tokensPlayed", "tokensPlayed": 48}))
+
+        # Owner pairs companion, edits observation, confirms E12, shares shift E13a
+        owner_cred = app.state.field.acl_store.issue_owner_pair_code(
+            job_id=job_id, plant_did=plant_did, created_call_sid="CA-G2-REHEARSAL"
+        )
+        assert client.get("/companion/join").status_code == 200
+        assert (
+            client.post(
+                "/api/field/pair",
+                json={"code": owner_cred.code, "purpose": "owner_pair"},
+            ).status_code
+            == 200
+        )
+        snap0 = client.get(f"/api/field/sheets/{job_id}/snapshot").json()
+        cur_rev = int(snap0["safety_header"]["job_revision"])
+
+        r_edit = client.post(
+            f"/api/field/sheets/{job_id}/edit",
+            json={
+                "expected_rev": cur_rev,
+                "text": "Upstream disconnect locked out and tagged out; coupling check pending.",
+            },
+        )
+        assert r_edit.status_code == 200
+        new_rev = int(r_edit.json()["job_revision"])
+        assert (
+            client.post(
+                f"/api/field/sheets/{job_id}/confirm", json={"expected_rev": new_rev}
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                f"/api/field/sheets/{job_id}/share-shift", json={"expected_rev": new_rev}
+            ).status_code
+            == 200
+        )
+        return job_id
     finally:
-        conn.close()
-    return job_id
+        app.state.conn.close()
 
 
 def _verify_e14_fresh_reader_post_hangup(db_path: Path, job_id: str) -> bool:
-    """Strictly post-hangup E14 check: reopen SQLite via fresh reader and verify shift passdown."""
-    conn: sqlite3.Connection = get_connection(db_path)
-    try:
-        row = conn.execute("SELECT * FROM incidents WHERE job_id = ?", (job_id,)).fetchone()
-        if row is None:
-            return False
-        obs_rows = conn.execute(
-            "SELECT * FROM incident_observations WHERE job_id = ? ORDER BY rev ASC",
-            (job_id,),
-        ).fetchall()
+    """Strictly post-hangup E14 check: reopen real app via fresh shift reader & verify passdown."""
+    from fastapi.testclient import TestClient
 
-        incident = IncidentRecord(
-            job_id=row["job_id"],
-            plant_did=row["plant_did"],
-            active_call_sid=row["active_call_sid"],
-            job_revision=int(row["job_revision"]),
-            asset_epoch=int(row["asset_epoch"]),
-            fact_epoch=int(row["fact_epoch"]),
-            safety_tier=SafetyTier(int(row["safety_tier"])),
-            safety_version=int(row["safety_version"]),
-            hazard_active=bool(row["hazard_active"]),
-            content_confirmation_state=ContentConfirmationState(row["content_confirmation_state"]),
-            confirmed_content_rev=row["confirmed_content_rev"],
-            shift_share_state=ShiftShareState(row["shift_share_state"]),
-            shift_shared_rev=row["shift_shared_rev"],
-            management_approval_state=ManagementApprovalState(row["management_approval_state"]),
-            approved_management_rev=row["approved_management_rev"],
-            physical_unit=row["physical_unit"],
-            confirmed_vendor=row["confirmed_vendor"],
-            confirmed_model=row["confirmed_model"],
-            confirmed_code=row["confirmed_code"],
-            retired_equipment_flag=bool(row["retired_equipment_flag"]),
+    app = create_app(db_path, hmac_secret=b"g2-rehearsal-hmac-secret")
+    client = TestClient(app)
+    try:
+        inc = app.state.field.reporting.get_incident(job_id)
+        reader_cred = app.state.field.acl_store.issue_reader_claim_code(
+            job_id=job_id, role=ACLRole.SHIFT_READER, plant_did=inc.plant_did
         )
-        observations = [
-            ObservationRecord(
-                obs_id=r["obs_id"],
-                job_id=r["job_id"],
-                scope=ObservationScope(r["scope"]),
-                status=ObservationStatus(r["status"]),
-                rev=int(r["rev"]),
-                text=r["text"],
-                evidence_ref=r["evidence_ref"],
-            )
-            for r in obs_rows
-        ]
-        bridge = CMMSBridge()
-        draft = bridge.export_draft(incident, observations, ACLRole.SHIFT_READER)
+        if client.get("/companion/join-reader").status_code != 200:
+            return False
+        if (
+            client.post(
+                "/api/field/pair",
+                json={"code": reader_cred.code, "purpose": "reader_claim"},
+            ).status_code
+            != 200
+        ):
+            return False
+        r_snap = client.get(f"/api/field/sheets/{job_id}/snapshot")
+        if r_snap.status_code != 200:
+            return False
+        snap = r_snap.json()
         return (
-            incident.content_confirmation_state == ContentConfirmationState.CONFIRMED
-            and incident.shift_share_state == ShiftShareState.SHARED
-            and incident.safety_tier == SafetyTier.HAZARD_ISOLATION_REQUIRED
-            and draft.write_mode == "copy_only"
-            and draft.pinned_rev == 4
-            and len(draft.active_observations) == 2
-            and not draft.restart_authorized
+            snap["view"] == "technician_passdown"
+            and snap["safety_header"]["safety_tier"] == int(SafetyTier.HAZARD_ISOLATION_REQUIRED)
+            and snap["safety_header"]["restart_authorized"] is False
+            and snap["cmms_draft"]["write_mode"] == "copy_only"
+            and len(snap["observations"]) >= 1
         )
     finally:
-        conn.close()
+        app.state.conn.close()
 
 
 def run_g2_timed_audio_rehearsal(
@@ -361,40 +388,44 @@ def run_g2_timed_audio_rehearsal(
             )
         )
 
-        # Block 3: COMPLETE unabridged safety readback (26.0 s at ~145 WPM, ZERO trimming)
+        # Block 3: COMPLETE unabridged safety readback — genuine spoken 8 kHz TTS from actual text!
         safety_words = len(COMPLETE_SAFETY_READBACK_TEXT.split())
-        b3_dur = 26.0
-        b3_c = synthesize_comfort_noise(b3_dur, seed=30)
-        b3_a = synthesize_speech_burst(b3_dur, seed=31, fundamental_hz=174.0)
+        b3_a = synthesize_local_speech_8khz(
+            COMPLETE_SAFETY_READBACK_TEXT, voice="Samantha", rate_wpm=185
+        )
+        b3_dur = len(b3_a) / float(SAMPLE_RATE_HZ)
+        b3_c = synthesize_comfort_noise(max(0.1, b3_dur), seed=30)
         b3_start, b3_end = _append_segment(caller, assistant, b3_c, b3_a)
         blocks.append(
             G2BlockSpec(
                 block_number=3,
                 block_id="block_3_complete_safety_readback",
-                description="COMPLETE unabridged safety hold and LOTO isolation readback",
+                description="COMPLETE unabridged safety hold & LOTO isolation readback (real TTS)",
                 start_s=b3_start,
                 end_s=b3_end,
                 duration_s=b3_end - b3_start,
-                trimmed=False,
+                trimmed=(safety_words < 10),
                 word_count=safety_words,
             )
         )
 
-        # Block 4: COMPLETE unabridged passdown readback (30.0 s at ~145 WPM, ZERO trimming)
+        # Block 4: COMPLETE passdown readback — genuine spoken 8 kHz TTS from actual text!
         passdown_words = len(COMPLETE_PASSDOWN_READBACK_TEXT.split())
-        b4_dur = 30.0
-        b4_c = synthesize_comfort_noise(b4_dur, seed=40)
-        b4_a = synthesize_speech_burst(b4_dur, seed=41, fundamental_hz=172.0)
+        b4_a = synthesize_local_speech_8khz(
+            COMPLETE_PASSDOWN_READBACK_TEXT, voice="Daniel", rate_wpm=185
+        )
+        b4_dur = len(b4_a) / float(SAMPLE_RATE_HZ)
+        b4_c = synthesize_comfort_noise(max(0.1, b4_dur), seed=40)
         b4_start, b4_end = _append_segment(caller, assistant, b4_c, b4_a)
         blocks.append(
             G2BlockSpec(
                 block_number=4,
                 block_id="block_4_complete_passdown_readback",
-                description="COMPLETE unabridged shift passdown readback with verified OEM ref",
+                description="COMPLETE shift passdown readback with verified OEM ref (real TTS)",
                 start_s=b4_start,
                 end_s=b4_end,
                 duration_s=b4_end - b4_start,
-                trimmed=False,
+                trimmed=(passdown_words < 10),
                 word_count=passdown_words,
             )
         )
@@ -469,6 +500,11 @@ def run_g2_timed_audio_rehearsal(
             expected_ref_offset_s=warning_ref_offset_s,
             clean_gap_window_s=(b2_start - 0.10, b2_end + 0.10),
             barge_in_window_s=barge_window_s,
+            required_assistant_speech_windows_s=(
+                (b3_start, b3_end),
+                (b4_start, b4_end),
+            ),
+            check_swapped_channels=True,
         )
 
         timing_ok, timing_reasons = evaluate_g2_timing_budget(on_call_duration_s)

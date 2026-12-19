@@ -85,9 +85,7 @@ def test_run_a_conveyor_emergency_and_restart_recovery(tmp_path: Path) -> None:
         llm_provider=llm1,
         server_boot_id="boot-run-a-1",
     )
-    app1.state.field.acl_store.register_plant(
-        plant_did=PLANT_DID, plant_name="Plant A", pin="8844"
-    )
+    app1.state.field.acl_store.register_plant(plant_did=PLANT_DID, plant_name="Plant A", pin="8844")
     client1 = TestClient(app1)
 
     # 1. Signed inbound call -> TwiML -> single-use WS token
@@ -160,7 +158,7 @@ def test_run_a_conveyor_emergency_and_restart_recovery(tmp_path: Path) -> None:
         # Verify stale F007 did NOT leak into the model prompt after correction
         assert "F007" not in llm1.recorded_requests[-1].prompt_text
 
-        # Verify SQLite 3-scope memory state: outage preserved, F007 retired, uncertain needs_reconfirm
+        # Verify SQLite 3-scope memory: outage preserved, F007 retired, uncertain needs_reconfirm
         ledger1 = SQLiteIncidentLedger(app1.state.conn)
         inc_mid = ledger1.get_incident(job_id)
         assert inc_mid is not None
@@ -361,9 +359,7 @@ def test_run_a_conveyor_emergency_and_restart_recovery(tmp_path: Path) -> None:
         "There is thick smoke rolling out of the motor control center.",
     ],
 )
-def test_run_a_all_five_emergencies_through_real_app(
-    tmp_path: Path, emergency_phrase: str
-) -> None:
+def test_run_a_all_five_emergencies_through_real_app(tmp_path: Path, emergency_phrase: str) -> None:
     """All 5 emergency phrasings during wait lock Tier 4 via real /twilio/voice + /ws/voice."""
     llm = OfflineOpenAIDouble(scripted_replies=("ORDINARY_MARKER",))
     app = create_app(
@@ -468,6 +464,10 @@ def test_run_a_benign_controls_do_not_false_trigger_terminal_hold(
     inc = SQLiteIncidentLedger(app.state.conn).get_incident(job_id)
     assert inc is not None
     assert inc.safety_tier == SafetyTier.NONE
-    snap = app.state.field.reporting.build_snapshot(job_id, role=app.state.field.acl_store.get_session_role("", job_id) or __import__("mira_voice.interfaces", fromlist=["ACLRole"]).ACLRole.OWNER)
+    snap = app.state.field.reporting.build_snapshot(
+        job_id,
+        role=app.state.field.acl_store.get_session_role("", job_id)
+        or __import__("mira_voice.interfaces", fromlist=["ACLRole"]).ACLRole.OWNER,
+    )
     assert snap["safety_header"]["restart_authorized"] is False
     app.state.conn.close()
