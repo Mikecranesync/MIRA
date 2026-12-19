@@ -26,8 +26,8 @@
       "block_id": "block_3_complete_safety_readback",
       "block_number": 3,
       "description": "COMPLETE unabridged safety hold & LOTO isolation readback (real TTS)",
-      "duration_s": 25.2797,
-      "end_s": 47.0797,
+      "duration_s": 24.3285,
+      "end_s": 46.1285,
       "start_s": 21.8,
       "trimmed": false,
       "word_count": 61
@@ -36,41 +36,41 @@
       "block_id": "block_4_complete_passdown_readback",
       "block_number": 4,
       "description": "COMPLETE shift passdown readback with verified OEM ref (real TTS)",
-      "duration_s": 33.8359,
-      "end_s": 80.9156,
-      "start_s": 47.0797,
+      "duration_s": 32.5722,
+      "end_s": 78.7007,
+      "start_s": 46.1285,
       "trimmed": false,
       "word_count": 62
     },
     {
       "block_id": "block_5_turn_gaps_ack_and_edit",
       "block_number": 5,
-      "description": "Turn gaps, playback acknowledgments, and technician observation edit",
-      "duration_s": 32.0,
-      "end_s": 112.9156,
-      "start_s": 80.9156,
+      "description": "Barge-in edit & COMPLETE revised passdown readback (real TTS)",
+      "duration_s": 40.1779,
+      "end_s": 118.8786,
+      "start_s": 78.7007,
       "trimmed": false,
-      "word_count": 48
+      "word_count": 61
     },
     {
       "block_id": "block_6_confirmation_and_e13a_share",
       "block_number": 6,
-      "description": "Final E12 content confirmation, E13a shift share, and call hangup",
-      "duration_s": 24.0,
-      "end_s": 136.9156,
-      "start_s": 112.9156,
+      "description": "Final E12 content confirmation, E13a shift share receipt & hangup",
+      "duration_s": 8.9104,
+      "end_s": 127.789,
+      "start_s": 118.8786,
       "trimmed": false,
-      "word_count": 42
+      "word_count": 20
     }
   ],
   "e14_fresh_reader_verified": true,
   "e14_started_after_hangup": true,
   "fail_threshold_duration_s": 156.0,
   "failure_reasons": [],
-  "hangup_at_s": 136.9156,
+  "hangup_at_s": 127.789,
   "hard_hangup_ceiling_s": 175.0,
   "max_on_call_duration_s": 155.0,
-  "on_call_duration_s": 136.9156,
+  "on_call_duration_s": 127.789,
   "passdown_content_trimmed": false,
   "passed": true,
   "post_hangup_wav_score": {
@@ -79,7 +79,7 @@
     "clean_gap_s": 1.8,
     "clipping_ratio": 0.0,
     "comfort_noise_floor_rms": 44.38,
-    "duration_s": 136.9156,
+    "duration_s": 127.789,
     "envelope_xcorr_r": 1.0,
     "failure_reasons": [],
     "passed": true,
@@ -88,5 +88,5 @@
   "safety_content_trimmed": false,
   "sample_rate_hz": 8000,
   "timing_budget_passed": true,
-  "total_samples_per_channel": 1095325
+  "total_samples_per_channel": 1022312
 }

@@ -2,12 +2,12 @@
   "all_verified": true,
   "clean_controls_passed": 8,
   "defects_caught": 8,
-  "generated_at_utc": "2026-12-19T02:03:00.534563+00:00",
+  "generated_at_utc": "2026-12-19T02:13:52.575492+00:00",
   "results": [
     {
       "clean_control_passed": true,
       "defect_caught": true,
-      "mutated_detail": "ok=False, failed=99/99",
+      "mutated_detail": "raise_failed=99/99, noop_failed=99/99",
       "mutation_id": "M1_disable_gateway"
     },
     {
