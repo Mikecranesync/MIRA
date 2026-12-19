@@ -11,6 +11,9 @@ EXPECTED_TABLES: tuple[str, ...] = (
     "incidents",
     "incident_observations",
     "pending_safety_checks",
+    "processed_events",
+    "approved_snapshots",
+    "ws_session_tokens",
     "auth_credentials",
     "auth_attempt_ledger",
     "job_acl_grants",
@@ -86,6 +89,40 @@ CREATE TABLE IF NOT EXISTS pending_safety_checks (
 
 CREATE INDEX IF NOT EXISTS idx_pending_safety_checks_status
     ON pending_safety_checks(status, server_boot_id, deadline_utc);
+
+CREATE TABLE IF NOT EXISTS processed_events (
+    event_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL,
+    call_sid TEXT,
+    event_type TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_processed_events_job
+    ON processed_events(job_id, created_at);
+
+CREATE TABLE IF NOT EXISTS approved_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES incidents(job_id) ON DELETE CASCADE,
+    audience TEXT NOT NULL CHECK (audience IN ('shift', 'management')),
+    approved_rev INTEGER NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(job_id, audience, approved_rev)
+);
+
+CREATE INDEX IF NOT EXISTS idx_approved_snapshots_lookup
+    ON approved_snapshots(job_id, audience, approved_rev);
+
+CREATE TABLE IF NOT EXISTS ws_session_tokens (
+    token_hmac TEXT PRIMARY KEY,
+    call_sid TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    plant_did TEXT NOT NULL DEFAULT '',
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS auth_credentials (
     credential_id TEXT PRIMARY KEY,

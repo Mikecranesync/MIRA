@@ -15,7 +15,8 @@ from mira_voice.acl_auth import (
     SESSION_COOKIE_NAME,
     SQLiteACLStore,
 )
-from mira_voice.interfaces import ACLRole, CredentialPurpose, EvidenceRecord
+from mira_voice.incident_controller import IncidentController
+from mira_voice.interfaces import ACLRole, CredentialPurpose, EvidenceRecord, ObservationScope
 from mira_voice.reporting import ReportingError, ReportingService
 from mira_voice.sse_broker import SafetyHeader, SSEBroker
 
@@ -29,6 +30,7 @@ class FieldAppState:
     acl_store: SQLiteACLStore
     reporting: ReportingService
     sse_broker: SSEBroker
+    controller: Optional[IncidentController] = None
     citations_by_job: dict[str, list[EvidenceRecord]] = field(default_factory=dict)
     secure_cookies: bool = False
 
@@ -40,6 +42,13 @@ class PairRequest(BaseModel):
 
 class RevisionActionRequest(BaseModel):
     expected_rev: int = Field(..., ge=0)
+
+
+class EditObservationRequest(BaseModel):
+    expected_rev: int = Field(..., ge=0)
+    text: str = Field(..., min_length=1)
+    fact_domain: str = Field(default="general")
+    scope: str = Field(default="incident")
 
 
 class ReaderClaimRequest(BaseModel):
@@ -212,11 +221,60 @@ def create_field_router(state: FieldAppState) -> APIRouter:
         )
         return resp
 
+    @router.post("/api/field/sheets/{job_id}/edit")
+    def edit_sheet(job_id: str, request: Request, body: EditObservationRequest) -> Response:
+        _require_session_role(request, state, job_id, allowed_roles=(ACLRole.OWNER,))
+        if state.controller is None:
+            raise HTTPException(status_code=503, detail="controller_not_configured")
+        try:
+            obs_scope = ObservationScope(body.scope)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid_scope")
+        status_code, payload = state.controller.apply_companion_edit(
+            job_id=job_id,
+            expected_rev=body.expected_rev,
+            text=body.text,
+            fact_domain=body.fact_domain,
+            scope=obs_scope,
+        )
+        return JSONResponse(status_code=status_code, content=payload)
+
+    @router.post("/api/field/sheets/{job_id}/confirm")
+    def confirm_sheet(job_id: str, request: Request, body: RevisionActionRequest) -> Response:
+        _require_session_role(request, state, job_id, allowed_roles=(ACLRole.OWNER,))
+        try:
+            inc = state.reporting.confirm_content(job_id, body.expected_rev)
+        except ReportingError as exc:
+            return _handle_reporting_error(exc)
+
+        state.sse_broker.publish(
+            job_id,
+            "content_confirmed",
+            SafetyHeader.from_incident(inc),
+            {
+                "content_confirmation_state": inc.content_confirmation_state.value,
+                "confirmed_content_rev": inc.confirmed_content_rev,
+            },
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "job_id": job_id,
+                "job_revision": inc.job_revision,
+                "content_confirmation_state": inc.content_confirmation_state.value,
+                "confirmed_content_rev": inc.confirmed_content_rev,
+            },
+        )
+
     @router.post("/api/field/sheets/{job_id}/share-shift")
     def share_shift(job_id: str, request: Request, body: RevisionActionRequest) -> Response:
         _require_session_role(request, state, job_id, allowed_roles=(ACLRole.OWNER,))
+        citations = state.citations_by_job.get(job_id, [])
         try:
-            outcome = state.reporting.share_shift(job_id, body.expected_rev, via_voice=False)
+            outcome = state.reporting.share_shift(
+                job_id, body.expected_rev, via_voice=False, citations=citations
+            )
         except ReportingError as exc:
             return _handle_reporting_error(exc)
 
@@ -246,9 +304,10 @@ def create_field_router(state: FieldAppState) -> APIRouter:
         job_id: str, request: Request, body: RevisionActionRequest
     ) -> Response:
         _require_session_role(request, state, job_id, allowed_roles=(ACLRole.OWNER,))
+        citations = state.citations_by_job.get(job_id, [])
         try:
             outcome = state.reporting.approve_management_report(
-                job_id, body.expected_rev, via_voice=False
+                job_id, body.expected_rev, via_voice=False, citations=citations
             )
         except ReportingError as exc:
             return _handle_reporting_error(exc)
@@ -397,9 +456,14 @@ def create_field_router(state: FieldAppState) -> APIRouter:
         if not state.acl_store.verify_plant_pin(body.plant_did, body.pin):
             return JSONResponse(status_code=403, content={"detail": "verified_plant_pin_required"})
 
+        citations = state.citations_by_job.get(job_id, [])
         try:
             outcome = state.reporting.share_shift(
-                job_id, body.expected_rev, via_voice=True, pin_verified=True
+                job_id,
+                body.expected_rev,
+                via_voice=True,
+                pin_verified=True,
+                citations=citations,
             )
         except ReportingError as exc:
             return _handle_reporting_error(exc)
@@ -437,9 +501,14 @@ def create_field_router(state: FieldAppState) -> APIRouter:
         if not state.acl_store.verify_plant_pin(body.plant_did, body.pin):
             return JSONResponse(status_code=403, content={"detail": "verified_plant_pin_required"})
 
+        citations = state.citations_by_job.get(job_id, [])
         try:
             outcome = state.reporting.approve_management_report(
-                job_id, body.expected_rev, via_voice=True, pin_verified=True
+                job_id,
+                body.expected_rev,
+                via_voice=True,
+                pin_verified=True,
+                citations=citations,
             )
         except ReportingError as exc:
             return _handle_reporting_error(exc)

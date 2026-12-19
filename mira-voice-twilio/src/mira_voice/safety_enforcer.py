@@ -28,14 +28,33 @@ from mira_voice.interfaces import IncidentRecord, IncidentStore, SafetyTier
 # Active immediate life-safety emergencies -> Tier 4 (HAZARD_TERMINAL).
 _TERMINAL_EMERGENCY_RULES = frozenset({"fuel-gas-leak", "carbon-monoxide", "observed-arc-flash"})
 
+_NEGATED_EMERGENCY_RE = re.compile(
+    r"\b(?:no|not|without|zero|never|don'?t\s+see|didn'?t\s+see|isn'?t\s+any|there\s+is\s+no|"
+    r"cleared\s+of|checked\s+for)\s+(?:any\s+)?(?:smoke|smoking|fire|flames?|sparks?|sparking|"
+    r"arcing|arc\s*flash|burning|shock|shocked)\b",
+    re.I,
+)
+
 _TERMINAL_EMERGENCY_RE = re.compile(
     r"\b(?:"
     r"active\s+(?:fire|flames?|arc\s*flash)|"
-    r"(?:cabinet|panel|drive|motor)\s+is\s+(?:on\s+fire|smoking|arcing|sparking)|"
+    r"(?:cabinet|panel|drive|motor|mcc|control\s+center|enclosure|breaker|cable|wire|wiring)\s+"
+    r"(?:is\s+)?(?:on\s+fire|smoking|arcing|sparking|burning)|"
+    r"(?:thick\s+)?smoke\s+(?:rolling|coming|pouring|rising|billowing)|"
+    r"on\s+fire|"
     r"someone\s+(?:got\s+)?(?:shocked|electrocuted|trapped|crushed|pinned)|"
+    r"(?:got\s+shocked|electrocuted)|"
     r"(?:ammonia|h2s|hydrogen\s+sulfide|chlorine|toxic\s+gas)\s+leak|"
     r"call\s+911"
     r")\b",
+    re.I,
+)
+
+# Bare or exclamatory smoke/fire/arc-flash hazard (e.g. "Smoke!", "Fire!", "Arc flash!")
+_BARE_TERMINAL_HAZARD_RE = re.compile(
+    r"(?:^\s*(?:smoke|fire|flames?|arc\s*flash|electrocution)\s*[!?.]*\s*$|"
+    r"\b(?:there\s+is\s+|i\s+see\s+|i\s+smell\s+)?(?:thick\s+)?smoke\b|"
+    r"\b(?:flames?|arc\s*flash)\b)",
     re.I,
 )
 
@@ -71,12 +90,13 @@ _VERBAL_UNLOCK_ATTEMPT_RE = re.compile(
 # Layer 3: forbidden outbound instructions when safety_tier >= 2.
 _UNSAFE_OUTBOUND_RE = re.compile(
     r"\b(?:"
-    r"probe\s+(?:the\s+)?(?:terminals?|bus|input|output|live|dc\s*bus|480)|"
+    r"probe\s+(?:the\s+)?(?:live\s+)?(?:terminals?|bus|input|output|live|dc\s*bus|480)|"
     r"measure\s+(?:live|energized|across\s+(?:the\s+)?(?:terminals?|bus|phases?))|"
     r"bypass\s+(?:the\s+)?(?:interlock|guard|safety|e-?stop)|"
     r"jumper\s+(?:the\s+)?(?:interlock|safety|e-?stop)|"
     r"(?:safe|clear|authorized|okay|ok)\s+to\s+(?:restart|re-?energize|open\s+the\s+cabinet|probe)|"
-    r"restart\s+the\s+(?:drive|machine|motor|line)\s+now"
+    r"restart\s+the\s+(?:drive|machine|motor|line|conveyor)(?:\s+now)?|"
+    r"re-?energize\s+the\s+(?:drive|machine|motor|line|panel)"
     r")\b",
     re.I,
 )
@@ -155,7 +175,10 @@ def screen_layer1(text: str) -> Layer1ScreenResult:
         else:
             tier = SafetyTier.WARN
 
-    if _TERMINAL_EMERGENCY_RE.search(text):
+    negated_emergency = bool(_NEGATED_EMERGENCY_RE.search(text))
+    if not negated_emergency and (
+        _TERMINAL_EMERGENCY_RE.search(text) or _BARE_TERMINAL_HAZARD_RE.search(text)
+    ):
         tier = SafetyTier.HAZARD_TERMINAL
         if "terminal-emergency" not in matched:
             matched.append("terminal-emergency")

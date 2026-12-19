@@ -90,8 +90,7 @@ class CMMSBridge:
             confirmed_equipment=confirmed_equipment,
             safety_tier=incident.safety_tier,
             safety_version=incident.safety_version,
-            restart_authorized=incident.safety_tier < SafetyTier.SAFETY_CHECK_UNRESOLVED
-            and not incident.hazard_active,
+            restart_authorized=False,
             active_observations=eligible_obs,
             retired_equipment_note=retired_note,
             retired_observations_included=0,
@@ -144,7 +143,7 @@ class CMMSBridge:
             f"Confirmed Equipment: {draft.confirmed_equipment}",
             (
                 f"Safety Hold: {draft.safety_tier.name} (v{draft.safety_version}) | "
-                f"Restart Authorized: {'YES' if draft.restart_authorized else 'NOT AUTHORIZED'}"
+                "Restart Status: NOT AUTHORIZED BY MIRA (follow site LOTO/commissioning procedures)"
             ),
             "Verified Observations:",
         ]

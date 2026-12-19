@@ -46,13 +46,36 @@
             <strong id="safety-tier-label">NONE</strong>
             <span id="safety-version-label" class="muted mono">v0 · rev 0</span>
           </div>
-          <span id="restart-pill" class="pill" data-state="ok">Restart Authorized</span>
+          <span id="safety-status-pill" class="pill" data-state="warn">No Restart Authority — Follow Site LOTO</span>
         </section>
 
         <section class="card" aria-label="Confirmed Equipment">
           <h2 class="card-title">Confirmed Equipment</h2>
           <div id="equipment-unit" class="muted">Unit: UNCONFIRMED</div>
           <div id="equipment-identity" class="mono">UNCONFIRMED</div>
+        </section>
+
+        <!-- Owner Controls (visible ONLY to OWNER role) -->
+        <section id="owner-controls" class="card hidden" aria-label="Owner Sheet Controls">
+          <h2 class="card-title">Technician Controls</h2>
+          <div id="release-state-meta" class="muted mono">Draft · Not Shared · Not Approved</div>
+          <div class="edit-row">
+            <input
+              id="edit-obs-input"
+              class="input"
+              type="text"
+              placeholder="Add or edit observation..."
+            />
+            <button id="btn-edit-save" type="button" class="btn">Save Edit</button>
+          </div>
+          <div class="action-row">
+            <button id="btn-confirm-content" type="button" class="btn primary">Confirm Content (E12)</button>
+            <button id="btn-share-shift" type="button" class="btn">Share Shift (E13a)</button>
+            <button id="btn-approve-management" type="button" class="btn">Approve Management (E13b)</button>
+            <button id="btn-revoke-shift" type="button" class="btn">Revoke Shift</button>
+            <button id="btn-revoke-management" type="button" class="btn">Revoke Management</button>
+          </div>
+          <p id="owner-action-status" class="muted mono hidden" role="status"></p>
         </section>
 
         <!-- §8.1.1 Technician Passdown View -->

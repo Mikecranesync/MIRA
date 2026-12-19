@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from dataclasses import dataclass
@@ -165,13 +166,209 @@ class ReportingService:
             ).fetchall()
         return [_row_to_observation(r) for r in rows]
 
+    def _assert_no_pending_safety_checks_locked(self, job_id: str) -> None:
+        row = self.conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM pending_safety_checks
+            WHERE job_id = ? AND status = 'PENDING'
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is not None and int(row["cnt"]) > 0:
+            raise ReportingConflictError(
+                "pending_safety_check_active",
+                "Cannot confirm or release while a safety check is pending",
+            )
+
+    def _serialize_citations(self, citations: Sequence[EvidenceRecord]) -> list[dict[str, Any]]:
+        return [
+            {
+                "entry_id": c.entry_id,
+                "vendor": c.vendor,
+                "model": c.model,
+                "fault_code": c.fault_code,
+                "manual_number": c.manual_number,
+                "manual_revision": c.manual_revision,
+                "printed_page": c.printed_page,
+                "summary": c.summary,
+                "official_pdf_url": c.official_pdf_url,
+            }
+            for c in citations
+        ]
+
+    def _save_approved_snapshot_locked(
+        self,
+        *,
+        incident: IncidentRecord,
+        audience: str,
+        approved_rev: int,
+        citations: Sequence[EvidenceRecord],
+        ts: str,
+    ) -> None:
+        observations = self.list_observations(incident.job_id, include_retired=False)
+        equipment = {
+            "physical_unit": incident.physical_unit or "UNCONFIRMED",
+            "confirmed_vendor": incident.confirmed_vendor,
+            "confirmed_model": incident.confirmed_model,
+            "confirmed_code": incident.confirmed_code,
+        }
+        serialized_citations = self._serialize_citations(citations)
+        if audience == "management":
+            mgmt_obs = [
+                obs
+                for obs in observations
+                if obs.status == ObservationStatus.ACTIVE
+                and obs.rev <= approved_rev
+                and obs.fact_domain not in MANAGEMENT_EXCLUDED_DOMAINS
+            ]
+            verified_findings = [
+                {
+                    "obs_id": obs.obs_id,
+                    "rev": obs.rev,
+                    "fact_domain": obs.fact_domain,
+                    "kind": obs.kind,
+                    "text": obs.text,
+                }
+                for obs in mgmt_obs
+            ]
+            # Construct temporary incident with approved_management_rev set for CMMSBridge export
+            pinned_inc = IncidentRecord(
+                job_id=incident.job_id,
+                plant_did=incident.plant_did,
+                active_call_sid=incident.active_call_sid,
+                job_revision=incident.job_revision,
+                asset_epoch=incident.asset_epoch,
+                fact_epoch=incident.fact_epoch,
+                safety_tier=incident.safety_tier,
+                safety_version=incident.safety_version,
+                hazard_active=incident.hazard_active,
+                content_confirmation_state=incident.content_confirmation_state,
+                confirmed_content_rev=incident.confirmed_content_rev,
+                shift_share_state=incident.shift_share_state,
+                shift_shared_rev=incident.shift_shared_rev,
+                management_approval_state=ManagementApprovalState.APPROVED,
+                approved_management_rev=approved_rev,
+                physical_unit=incident.physical_unit,
+                confirmed_vendor=incident.confirmed_vendor,
+                confirmed_model=incident.confirmed_model,
+                confirmed_code=incident.confirmed_code,
+                retired_equipment_flag=incident.retired_equipment_flag,
+            )
+            cmms_draft = self.cmms_bridge.export_draft(
+                pinned_inc, mgmt_obs, ACLRole.MANAGEMENT_READER
+            )
+            pinned_payload: dict[str, Any] = {
+                "equipment": equipment,
+                "verified_findings": verified_findings,
+                "citations": serialized_citations,
+                "cmms_draft": {
+                    "write_mode": cmms_draft.write_mode,
+                    "clipboard_text": self.cmms_bridge.format_clipboard_text(cmms_draft),
+                },
+            }
+        else:
+            tech_obs = [
+                obs
+                for obs in observations
+                if obs.status == ObservationStatus.ACTIVE
+                and obs.rev <= approved_rev
+                and obs.fact_domain != "retired_equipment"
+            ]
+            active_obs = [
+                {
+                    "obs_id": obs.obs_id,
+                    "scope": obs.scope.value,
+                    "status": obs.status.value,
+                    "fact_domain": obs.fact_domain,
+                    "kind": obs.kind,
+                    "rev": obs.rev,
+                    "text": obs.text,
+                }
+                for obs in tech_obs
+            ]
+            retired_note: Optional[str] = (
+                C1_D1_RETIRED_EQUIPMENT_NOTE if incident.retired_equipment_flag else None
+            )
+            pinned_inc = IncidentRecord(
+                job_id=incident.job_id,
+                plant_did=incident.plant_did,
+                active_call_sid=incident.active_call_sid,
+                job_revision=incident.job_revision,
+                asset_epoch=incident.asset_epoch,
+                fact_epoch=incident.fact_epoch,
+                safety_tier=incident.safety_tier,
+                safety_version=incident.safety_version,
+                hazard_active=incident.hazard_active,
+                content_confirmation_state=incident.content_confirmation_state,
+                confirmed_content_rev=incident.confirmed_content_rev,
+                shift_share_state=ShiftShareState.SHARED,
+                shift_shared_rev=approved_rev,
+                management_approval_state=incident.management_approval_state,
+                approved_management_rev=incident.approved_management_rev,
+                physical_unit=incident.physical_unit,
+                confirmed_vendor=incident.confirmed_vendor,
+                confirmed_model=incident.confirmed_model,
+                confirmed_code=incident.confirmed_code,
+                retired_equipment_flag=incident.retired_equipment_flag,
+            )
+            cmms_draft = self.cmms_bridge.export_draft(
+                pinned_inc, tech_obs, ACLRole.SHIFT_READER
+            )
+            pinned_payload = {
+                "equipment": equipment,
+                "observations": active_obs,
+                "retired_equipment_note": retired_note,
+                "citations": serialized_citations,
+                "cmms_draft": {
+                    "write_mode": cmms_draft.write_mode,
+                    "clipboard_text": self.cmms_bridge.format_clipboard_text(cmms_draft),
+                },
+            }
+
+        snap_id = f"snap_{uuid.uuid4().hex[:16]}"
+        self.conn.execute(
+            """
+            INSERT INTO approved_snapshots
+                (snapshot_id, job_id, audience, approved_rev, snapshot_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(job_id, audience, approved_rev) DO UPDATE SET
+                snapshot_json = excluded.snapshot_json,
+                created_at = excluded.created_at
+            """,
+            (
+                snap_id,
+                incident.job_id,
+                audience,
+                approved_rev,
+                json.dumps(pinned_payload),
+                ts,
+            ),
+        )
+
+    def _load_approved_snapshot(
+        self, job_id: str, audience: str, approved_rev: int
+    ) -> Optional[dict[str, Any]]:
+        row = self.conn.execute(
+            """
+            SELECT snapshot_json
+            FROM approved_snapshots
+            WHERE job_id = ? AND audience = ? AND approved_rev = ?
+            """,
+            (job_id, audience, approved_rev),
+        ).fetchone()
+        if row is None:
+            return None
+        return dict(json.loads(str(row["snapshot_json"])))
+
     def confirm_content(
         self, job_id: str, expected_rev: int, *, now: Optional[datetime] = None
     ) -> IncidentRecord:
-        """E12 content confirmation at expected_rev (stale expected_rev -> 409)."""
+        """E12 content confirmation at expected_rev (stale expected_rev or pending check -> 409)."""
         ts = _utc_iso(now)
         with transaction(self.conn, immediate=True):
             inc = self.get_incident(job_id)
+            self._assert_no_pending_safety_checks_locked(job_id)
             if inc.job_revision != expected_rev:
                 raise ReportingConflictError(
                     "stale_revision",
@@ -196,6 +393,7 @@ class ReportingService:
         *,
         via_voice: bool = False,
         pin_verified: bool = False,
+        citations: Sequence[EvidenceRecord] = (),
         now: Optional[datetime] = None,
     ) -> ReleaseOutcome:
         """E13a shift passdown release (orthogonal to E13b management approval)."""
@@ -207,6 +405,7 @@ class ReportingService:
         ts = _utc_iso(now)
         with transaction(self.conn, immediate=True):
             inc = self.get_incident(job_id)
+            self._assert_no_pending_safety_checks_locked(job_id)
             if inc.job_revision != expected_rev:
                 raise ReportingConflictError(
                     "stale_revision",
@@ -230,6 +429,13 @@ class ReportingService:
                 """,
                 (expected_rev, ts, job_id),
             )
+            self._save_approved_snapshot_locked(
+                incident=inc,
+                audience="shift",
+                approved_rev=expected_rev,
+                citations=citations,
+                ts=ts,
+            )
         return ReleaseOutcome(
             incident=self.get_incident(job_id),
             event_name="release_state_changed",
@@ -243,6 +449,7 @@ class ReportingService:
         *,
         via_voice: bool = False,
         pin_verified: bool = False,
+        citations: Sequence[EvidenceRecord] = (),
         now: Optional[datetime] = None,
     ) -> ReleaseOutcome:
         """E13b management report approval (orthogonal to E13a shift share)."""
@@ -255,6 +462,7 @@ class ReportingService:
         approval_id = f"mappr_{uuid.uuid4().hex}"
         with transaction(self.conn, immediate=True):
             inc = self.get_incident(job_id)
+            self._assert_no_pending_safety_checks_locked(job_id)
             if inc.job_revision != expected_rev:
                 raise ReportingConflictError(
                     "stale_revision",
@@ -286,6 +494,13 @@ class ReportingService:
                 VALUES (?, ?, ?, ?, ?, NULL)
                 """,
                 (approval_id, job_id, expected_rev, int(pin_verified), ts),
+            )
+            self._save_approved_snapshot_locked(
+                incident=inc,
+                audience="management",
+                approved_rev=expected_rev,
+                citations=citations,
+                ts=ts,
             )
         return ReleaseOutcome(
             incident=self.get_incident(job_id),
@@ -483,10 +698,7 @@ class ReportingService:
             "safety_version": incident.safety_version,
             "hazard_active": incident.hazard_active,
             "job_revision": incident.job_revision,
-            "restart_authorized": (
-                incident.safety_tier < SafetyTier.SAFETY_CHECK_UNRESOLVED
-                and not incident.hazard_active
-            ),
+            "restart_authorized": False,
         }
 
         equipment = {
@@ -496,23 +708,24 @@ class ReportingService:
             "confirmed_code": incident.confirmed_code,
         }
 
-        serialized_citations = [
-            {
-                "entry_id": c.entry_id,
-                "vendor": c.vendor,
-                "model": c.model,
-                "fault_code": c.fault_code,
-                "manual_number": c.manual_number,
-                "manual_revision": c.manual_revision,
-                "printed_page": c.printed_page,
-                "summary": c.summary,
-                "official_pdf_url": c.official_pdf_url,
-            }
-            for c in citations
-        ]
+        serialized_citations = self._serialize_citations(citations)
 
         if role == ACLRole.MANAGEMENT_READER:
-            # §8.1.2 Management Summary: 0 raw transcript, 0 coaching, 0 shift-only, 0 retired.
+            pinned = self._load_approved_snapshot(job_id, "management", pinned_rev)
+            if pinned is not None:
+                return {
+                    "view": "management_summary",
+                    "section": "8.1.2",
+                    "job_id": incident.job_id,
+                    "role": role.value,
+                    "pinned_rev": pinned_rev,
+                    "safety_header": safety_header,
+                    "equipment": pinned["equipment"],
+                    "verified_findings": pinned["verified_findings"],
+                    "citations": pinned.get("citations") or serialized_citations,
+                    "cmms_draft": pinned["cmms_draft"],
+                }
+            # Fallback if approved without snapshot row (legacy direct DB insert)
             verified_findings = [
                 {
                     "obs_id": obs.obs_id,
@@ -526,7 +739,6 @@ class ReportingService:
                 and obs.rev <= pinned_rev
                 and obs.fact_domain not in MANAGEMENT_EXCLUDED_DOMAINS
             ]
-            # Filter observations passed to CMMSBridge as well so clipboard export stays clean.
             mgmt_obs = [
                 obs
                 for obs in observations
@@ -552,6 +764,22 @@ class ReportingService:
             }
 
         # §8.1.1 Technician Passdown (OWNER or SHIFT_READER)
+        if role == ACLRole.SHIFT_READER:
+            pinned = self._load_approved_snapshot(job_id, "shift", pinned_rev)
+            if pinned is not None:
+                return {
+                    "view": "technician_passdown",
+                    "section": "8.1.1",
+                    "job_id": incident.job_id,
+                    "role": role.value,
+                    "pinned_rev": pinned_rev,
+                    "safety_header": safety_header,
+                    "equipment": pinned["equipment"],
+                    "observations": pinned["observations"],
+                    "retired_equipment_note": pinned.get("retired_equipment_note"),
+                    "citations": pinned.get("citations") or serialized_citations,
+                    "cmms_draft": pinned["cmms_draft"],
+                }
         active_obs = [
             {
                 "obs_id": obs.obs_id,

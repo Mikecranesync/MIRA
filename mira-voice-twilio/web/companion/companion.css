@@ -274,3 +274,20 @@ body {
 .hidden {
   display: none;
 }
+
+.edit-row {
+  display: flex;
+  gap: var(--fl-space-2);
+  margin: var(--fl-space-2) 0;
+}
+
+.edit-row .input {
+  flex: 1;
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fl-space-2);
+  margin-top: var(--fl-space-2);
+}

@@ -3,6 +3,8 @@
  * - Monotonic snapshot merge guard (job_revision + safety_version).
  * - 15 s performance.now() SSE watchdog + < 15 s tab-return [inert] resync.
  * - D7 Manual citation card + strict dual view separation (§8.1.1 vs §8.1.2).
+ * - Owner controls: edit, confirm (E12), share-shift (E13a), approve-management (E13b), revoke.
+ * - MIRA NEVER authorizes equipment restart.
  */
 (() => {
   "use strict";
@@ -35,9 +37,19 @@
     safetyBanner: document.getElementById("safety-banner"),
     safetyTierLabel: document.getElementById("safety-tier-label"),
     safetyVersionLabel: document.getElementById("safety-version-label"),
-    restartPill: document.getElementById("restart-pill"),
+    safetyStatusPill: document.getElementById("safety-status-pill"),
     equipmentUnit: document.getElementById("equipment-unit"),
     equipmentIdentity: document.getElementById("equipment-identity"),
+    ownerControls: document.getElementById("owner-controls"),
+    releaseStateMeta: document.getElementById("release-state-meta"),
+    editObsInput: document.getElementById("edit-obs-input"),
+    btnEditSave: document.getElementById("btn-edit-save"),
+    btnConfirmContent: document.getElementById("btn-confirm-content"),
+    btnShareShift: document.getElementById("btn-share-shift"),
+    btnApproveManagement: document.getElementById("btn-approve-management"),
+    btnRevokeShift: document.getElementById("btn-revoke-shift"),
+    btnRevokeManagement: document.getElementById("btn-revoke-management"),
+    ownerActionStatus: document.getElementById("owner-action-status"),
     techView: document.getElementById("tech-passdown-view"),
     techObsList: document.getElementById("tech-obs-list"),
     techWithdrawalNote: document.getElementById("tech-withdrawal-note"),
@@ -52,8 +64,14 @@
     els.connPill.setAttribute("data-state", dataState);
   }
 
+  function setOwnerStatus(msg) {
+    if (!els.ownerActionStatus) return;
+    els.ownerActionStatus.textContent = msg;
+    els.ownerActionStatus.classList.remove("hidden");
+  }
+
   function safetyStateToken(tier, hazardActive) {
-    if (hazardActive || tier >= 3) return "fault";
+    if (hazardActive || tier >= 2) return "fault";
     if (tier >= 1) return "warn";
     return "ok";
   }
@@ -80,9 +98,17 @@
       incomingRev
     )}`;
 
-    const restartOk = Boolean(header.restart_authorized) && !hazardActive && state.lastSafetyTier < 2;
-    els.restartPill.textContent = restartOk ? "Restart Authorized" : "HOLD — Do Not Restart";
-    els.restartPill.setAttribute("data-state", restartOk ? "ok" : "fault");
+    // MIRA NEVER authorizes equipment restart.
+    if (hazardActive || state.lastSafetyTier >= 2) {
+      els.safetyStatusPill.textContent = "HOLD — Do Not Restart";
+      els.safetyStatusPill.setAttribute("data-state", "fault");
+    } else if (state.lastSafetyTier === 1) {
+      els.safetyStatusPill.textContent = "WARN — Verify Isolation";
+      els.safetyStatusPill.setAttribute("data-state", "warn");
+    } else {
+      els.safetyStatusPill.textContent = "No Restart Authority — Follow Site LOTO";
+      els.safetyStatusPill.setAttribute("data-state", "warn");
+    }
   }
 
   function renderCitations(citations) {
@@ -150,6 +176,20 @@
     els.equipmentUnit.textContent = `Unit: ${eq.physical_unit || "UNCONFIRMED"}`;
     const parts = [eq.confirmed_vendor, eq.confirmed_model, eq.confirmed_code].filter(Boolean);
     els.equipmentIdentity.textContent = parts.length ? parts.join(" · ") : "UNCONFIRMED";
+
+    // Owner controls visibility & release status
+    if (snapshot.role === "owner" && els.ownerControls) {
+      els.ownerControls.classList.remove("hidden");
+      const rs = snapshot.release_state || {};
+      if (els.releaseStateMeta) {
+        els.releaseStateMeta.textContent =
+          `Content: ${rs.content_confirmation_state || "unconfirmed_draft"} (rev ${rs.confirmed_content_rev ?? "-"}) · ` +
+          `Shift: ${rs.shift_share_state || "not_shared"} (rev ${rs.shift_shared_rev ?? "-"}) · ` +
+          `Mgmt: ${rs.management_approval_state || "not_approved"} (rev ${rs.approved_management_rev ?? "-"})`;
+      }
+    } else if (els.ownerControls) {
+      els.ownerControls.classList.add("hidden");
+    }
 
     // Strict dual view separation (§8.1.1 Technician Passdown vs §8.1.2 Management Summary).
     if (snapshot.view === "management_summary") {
@@ -245,6 +285,27 @@
     }
   }
 
+  async function postOwnerAction(pathSuffix, bodyObj) {
+    if (!state.jobId || state.revoked) return null;
+    const resp = await fetch(
+      `/api/field/sheets/${encodeURIComponent(state.jobId)}/${pathSuffix}`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyObj),
+      }
+    );
+    const data = await resp.json().catch(() => ({ detail: `http_${resp.status}` }));
+    if (!resp.ok) {
+      setOwnerStatus(`Error (${resp.status}): ${data.detail || data.message || "action failed"}`);
+      return { ok: false, status: resp.status, data };
+    }
+    setOwnerStatus(`OK (${pathSuffix}): rev ${data.job_revision ?? state.lastJobRevision}`);
+    await resyncSnapshot();
+    return { ok: true, status: resp.status, data };
+  }
+
   function startWatchdog() {
     if (state.watchdogTimer) clearInterval(state.watchdogTimer);
     state.lastEventPerfMs = performance.now();
@@ -320,6 +381,56 @@
     }
   });
 
+  if (els.btnEditSave) {
+    els.btnEditSave.addEventListener("click", async () => {
+      const text = (els.editObsInput.value || "").trim();
+      if (!text) return;
+      const res = await postOwnerAction("edit", {
+        expected_rev: Math.max(0, state.lastJobRevision),
+        text,
+      });
+      if (res && res.ok) {
+        els.editObsInput.value = "";
+      }
+    });
+  }
+
+  if (els.btnConfirmContent) {
+    els.btnConfirmContent.addEventListener("click", async () => {
+      await postOwnerAction("confirm", {
+        expected_rev: Math.max(0, state.lastJobRevision),
+      });
+    });
+  }
+
+  if (els.btnShareShift) {
+    els.btnShareShift.addEventListener("click", async () => {
+      await postOwnerAction("share-shift", {
+        expected_rev: Math.max(0, state.lastJobRevision),
+      });
+    });
+  }
+
+  if (els.btnApproveManagement) {
+    els.btnApproveManagement.addEventListener("click", async () => {
+      await postOwnerAction("approve-management-report", {
+        expected_rev: Math.max(0, state.lastJobRevision),
+      });
+    });
+  }
+
+  if (els.btnRevokeShift) {
+    els.btnRevokeShift.addEventListener("click", async () => {
+      await postOwnerAction("revoke", { audience: "shift" });
+    });
+  }
+
+  if (els.btnRevokeManagement) {
+    els.btnRevokeManagement.addEventListener("click", async () => {
+      await postOwnerAction("revoke", { audience: "management" });
+    });
+  }
+
   if (els.pairForm) {
     els.pairForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -362,6 +473,7 @@
     mergeSnapshot,
     resyncSnapshot,
     handleSessionRevoked,
+    postOwnerAction,
     state,
   };
 })();
