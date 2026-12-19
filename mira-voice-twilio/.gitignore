@@ -2,7 +2,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
-artifacts/
+artifacts/*
+!artifacts/g1_eval_manifest.json
+!artifacts/g1_eval_junit.xml
+!artifacts/zero_egress_audit.jsonl
+!artifacts/g2_rehearsal_report.json
 *.db
 *.db-wal
 *.db-shm

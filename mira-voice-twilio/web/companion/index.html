@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MIRA Voice Field Companion</title>
+    <link rel="stylesheet" href="/companion/assets/companion.css" />
+  </head>
+  <body data-join-mode="__JOIN_MODE__">
+    <header class="topbar">
+      <div>
+        <h1 class="topbar-title">MIRA Voice Companion</h1>
+        <div id="topbar-meta" class="topbar-meta">Unpaired</div>
+      </div>
+      <span id="conn-pill" class="pill" data-state="off">Disconnected</span>
+    </header>
+
+    <main class="main-shell">
+      <section id="pair-section" class="card" aria-label="Pair Companion">
+        <h2 class="card-title">Enter Single-Use Field Code</h2>
+        <p class="muted">
+          Signed session cookies only. URL tokens are never accepted.
+        </p>
+        <form id="pair-form" class="pair-form" autocomplete="off">
+          <input
+            id="pair-code-input"
+            class="input"
+            type="text"
+            inputmode="numeric"
+            placeholder="6-digit code"
+            required
+          />
+          <button type="submit" class="btn primary">Pair</button>
+        </form>
+        <p id="pair-error" class="muted hidden" role="alert"></p>
+      </section>
+
+      <section id="revoked-banner" class="safety-banner hidden" data-state="fault" role="alert">
+        <strong>Session Revoked</strong>
+        <span class="muted">Access to this incident sheet was revoked by the owner.</span>
+      </section>
+
+      <div id="sheet-container" class="sheet-container hidden" aria-live="polite">
+        <section id="safety-banner" class="safety-banner" data-state="ok">
+          <div>
+            <strong id="safety-tier-label">NONE</strong>
+            <span id="safety-version-label" class="muted mono">v0 · rev 0</span>
+          </div>
+          <span id="restart-pill" class="pill" data-state="ok">Restart Authorized</span>
+        </section>
+
+        <section class="card" aria-label="Confirmed Equipment">
+          <h2 class="card-title">Confirmed Equipment</h2>
+          <div id="equipment-unit" class="muted">Unit: UNCONFIRMED</div>
+          <div id="equipment-identity" class="mono">UNCONFIRMED</div>
+        </section>
+
+        <!-- §8.1.1 Technician Passdown View -->
+        <section id="tech-passdown-view" class="card hidden" aria-label="Technician Passdown">
+          <h2 class="card-title">Technician Passdown (§8.1.1)</h2>
+          <ul id="tech-obs-list" class="obs-list"></ul>
+          <div id="tech-withdrawal-note" class="withdrawal-note hidden"></div>
+        </section>
+
+        <!-- §8.1.2 Management Summary View -->
+        <section id="management-summary-view" class="card hidden" aria-label="Management Summary">
+          <h2 class="card-title">Management Summary (§8.1.2)</h2>
+          <ul id="mgmt-findings-list" class="obs-list"></ul>
+        </section>
+
+        <!-- D7 Official Manual Citation Card -->
+        <section id="d7-citations-section" class="card" aria-label="Verified Manual Citations">
+          <h2 class="card-title">Verified OEM Manual Citations (D7)</h2>
+          <div id="d7-citations-list"></div>
+        </section>
+      </div>
+    </main>
+
+    <script src="/companion/assets/companion.js" defer></script>
+  </body>
+</html>
