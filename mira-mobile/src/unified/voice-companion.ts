@@ -2,6 +2,7 @@
 // HTTPS-only origin, zero ?t= URL tokens, zero hardcoded private numbers or hosts).
 
 export const VOICE_COMPANION_URL_KEY = "flm.voice.companionUrl.v1";
+export const DEFAULT_VOICE_COMPANION_BASE_URL = "https://voice.factorylm.com";
 
 /**
  * Validate and normalize a MIRA Voice Companion base URL.
@@ -53,7 +54,7 @@ export function sanitizeVoicePhoneHref(raw: string | null | undefined): string |
 export function getDefaultVoiceCompanionBaseUrl(): string | null {
   const envVal = (import.meta as unknown as { env?: Record<string, string | undefined> }).env
     ?.VITE_MIRA_VOICE_BASE_URL;
-  return normalizeVoiceCompanionBaseUrl(envVal);
+  return normalizeVoiceCompanionBaseUrl(envVal) ?? DEFAULT_VOICE_COMPANION_BASE_URL;
 }
 
 export function getConfiguredVoiceHotline(): { display: string; href: string } | null {
