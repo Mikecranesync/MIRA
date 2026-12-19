@@ -1,5 +1,7 @@
 # MIRA Voice | Real Telephone AI Architecture & Competition Specification
 
+> **December 19 · Independent G1 retest · HOLD.** The offline suite passed 137 tests, but one recording played at 99 different volumes qualified as 99 independent trials. [AG’s repair and reproduction steps](#december-19--g1-audio-independence-retest) apply alongside [Mike’s existing assignment](https://github.com/Mikecranesync/MIRA/pull/6592#issuecomment-7858623722). G2 stays closed.
+
 > **Draft 10 Finding-by-Finding Response (Supersedes Draft 9 Disposition · Addresses Codex Round 6 `#7856953209` on `d71f1e404`):** Narrow specification revision updating `MIRA_VOICE_SPEC.md` only (`$0.00` authorized spend; preserves `BD-1`–`BD-9`, `D2`, `D6`, `C1-D1`, `D7`, `#6594` direct OpenAI / zero Claude):
 > 1. **High · `BD-6` Voice Authorization (§§6.5.1, 6.5.3, 8.2, `AT-15`):** Removed "optional PIN" contradiction. Dedicated plant DID selects the plant directory ONLY and CANNOT authenticate the caller; verified plant PIN is mandatory before either voice release (`E13a` or `E13b`). Missing/incorrect PIN leaves passdown private, creates `0` grants/codes, never announces success, and preserves immediate safe help (`BD-4`). Added missing/incorrect/valid PIN cases for both orders in `AT-15`.
 > 2. **High · `D6` Shared Plant Wi-Fi (§§6.5.1, 8.2, 8.3, `AT-15`):** Decoupled per-challenge throttle (`>= 3` misses on one `mira_join_challenge` → `429` for THAT challenge only) from shared-network aggregate IP ceiling (`>= 30` misses/`15 min` per public IP) with explicit `403`/`429` precedence so 3 misses by Tech A on shared plant Wi-Fi NEVER throttle Tech B (`200 OK` single-use). Added same-IP, separate-IP, and post-restart tests in `AT-15`.
@@ -1005,6 +1007,37 @@ All binding policies (**`BD-1`–`BD-9`**, **`D6`**, **`C1-D1`**, **`#6594`**, *
 ---
 
 ## 14. Revision & Independent Adversarial Review History
+
+### December 19 · G1 audio independence retest
+
+**AG — keep the offline repair on `feat/mira-voice-g1-offline`.** Preserve the passing emergency recovery and browser handoff tests. Fix the evidence gap below before requesting another independent review. This receipt leaves the [Draft 10 acceptance criteria](https://github.com/Mikecranesync/MIRA/blob/835baf6f8d953f60c2e2f69c17729089557314b6/MIRA_VOICE_SPEC.md#L894-L910) unchanged.
+
+**What reproduced.** From [1f19dc2](https://github.com/Mikecranesync/MIRA/commit/1f19dc2d0539011705e87b6a59f2a3b77b2125ce), macOS Python 3.9.6, pytest 8.4.2, run inside `mira-voice-twilio/` with the local voices and browser installed. Run `python3 tests/eval/run_offline_suite.py --output-dir "$(mktemp -d)"`. Independent result was 137 passed, zero skipped, failed or errored, all eight §11.1 controls verified, 183/183 turns and 99/99 scenario verdicts. The hook recorded zero allowed outbound connections and $0 spend. All four builder digests matched. The manifest pins code parent `5047b69295971d1109b916f752a4c81d61da59c0`. Only four evidence files changed between that parent and the tested tip.
+
+**Blocking counterexample · F6 / SR-13.** The [runner](https://github.com/Mikecranesync/MIRA/blob/1f19dc2d0539011705e87b6a59f2a3b77b2125ce/mira-voice-twilio/tests/eval/f6_99_scenarios.py#L1097-L1168) synthesizes a numbered first utterance, hashes the samples and checks loudness. It passes only the scenario to the grader. For example, [FF-02](https://github.com/Mikecranesync/MIRA/blob/1f19dc2d0539011705e87b6a59f2a3b77b2125ce/mira-voice-twilio/tests/eval/f6_99_scenarios.py#L361-L389) sends completed text prompts. A technician's audible pause can be absent from the recording and the text test can still pass. Run this negative control from the same directory. It replaces only the speech source in memory.
+
+```bash
+PYTHONPATH=src:tests:packages/mira-safety-guard/python python3 - <<'PY'
+from array import array
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from conftest import install_zero_egress_guard
+from eval import f6_99_scenarios as f
+
+with TemporaryDirectory() as tmp, install_zero_egress_guard(Path(tmp) / "audit.jsonl"):
+    clip = f.synthesize_local_speech_8khz("I heard a noise by the conveyor.")
+    copies = (array("h", (int(x * (0.80 + i/500)) for x in clip)) for i in range(99))
+    with patch.object(f, "synthesize_local_speech_8khz", side_effect=copies):
+        r = f.run_f6_99_offline_suite()
+    print(r.offline_f6_status, r.passed_count, r.unique_audio_hashes,
+          r.duplicate_audio_clips_detected, r.observed_turns)
+PY
+```
+
+**Observed** `PASS_OFFLINE_ONLY 99 99 0 183`. **Required** `HOLD` for a single source reused 99 times. The reported 2.98% upper bound cannot establish the rate of premature interruptions from this evidence.
+
+**Retest criteria.** Keep the scenario results as component coverage. Add this failing control and noise/time-shift variants. Freeze source identity, conversation, script family, original WAV digest and perceptual fingerprint before evaluation. Match each primary pause to the actual audio and measured reply onset. Reject missing trials or transformed duplicates before computing the bound. Return before/after outputs, the frozen manifest, 99 independent pause measurements and the new engineering SHA. Keep missing evidence on HOLD. This targeted retest does not certify unseen wording across all 12 families, live timing or readiness for paid use.
 
 - **3.0-draft.10 (Dec 18, 2026):** Narrow revision closing all 4 High findings and the `G2` timing correction from independent Codex Round 6 (`#7856953209` on `d71f1e404`): (1) `BD-6` mandatory verified plant PIN before either voice release (`E13a`/`E13b`; DID selects directory only) + missing/incorrect/valid PIN tests for both orders in `AT-15`, (2) `D6` shared-plant-Wi-Fi separation (`>= 3` misses per `mira_join_challenge` vs. `>= 30` aggregate misses/`15 min` per public IP, explicit `429`-before-`403` precedence, same-IP & separate-IP + post-restart tests in `AT-15`), (3) `AT-09` callback isolation (issuance binding without future `call_sid` or Caller ID; pre-job failures charged strictly to `incoming_recovery_call_sid`; atomic `BEGIN IMMEDIATE` ownership transfer with live-call conflict rejection + simultaneous A/B, active-prior-call, race, and replay tests), (4) `AT-12` integer micro-dollar (`ROUND_UP`) accounting (`11-min` `$1.123925` exact / `$1.12393` ceil; declined leg `$0.009775` / `$0.00978`), `$0.50` bounded decline reserve + mandatory upstream Twilio DID pause (live unattended `G6` flagged blocked without wired DID pause), `$3.00/day` Official Judging alert-only reconciliation, and all 6 boundary offline tests, and (5) `CALL-G2-01` `<= 155 s` (`152 s` rehearsal / `175 s` hangup) timed offline rehearsal plan + explicit post-hangup steps (`E14`, scoring, deletion, settlement). **Stopped strictly at Phase 1 handoff for independent Codex Round 7 review (NO self-approval).**
 - **3.0-draft.9 (Dec 18, 2026 · `d71f1e404`):** Closed Codex Round 5 (`#7856573748` / `07637cf27c`) + film timing fix; Codex Round 6 (`#7856953209`) confirmed all Draft 9 improvements and requested 4 narrow High fixes + G2 timing.
