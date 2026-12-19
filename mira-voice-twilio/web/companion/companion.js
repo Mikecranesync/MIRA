@@ -21,6 +21,7 @@
     lastSafetyTier: 0,
     lastEventPerfMs: 0,
     lastReaderCode: "",
+    lastMgmtReaderCode: "",
     eventSource: null,
     watchdogTimer: null,
     revoked: false,
@@ -56,6 +57,15 @@
     readerCodeValue: document.getElementById("reader-code-value"),
     readerCodeMeta: document.getElementById("reader-code-meta"),
     btnCopyReaderCode: document.getElementById("btn-copy-reader-code"),
+    btnMgmtReaderCode: document.getElementById("btn-management-reader-code"),
+    mgmtReaderCodePanel: document.getElementById("management-reader-code-panel"),
+    mgmtReaderCodeValue: document.getElementById("management-reader-code-value"),
+    mgmtReaderCodeMeta: document.getElementById("management-reader-code-meta"),
+    btnCopyMgmtReaderCode: document.getElementById("btn-copy-management-reader-code"),
+    ownerMgmtPreview: document.getElementById("owner-management-preview"),
+    ownerMgmtPreviewBadge: document.getElementById("owner-mgmt-preview-badge"),
+    ownerMgmtPreviewEmpty: document.getElementById("owner-mgmt-preview-empty"),
+    ownerMgmtPreviewList: document.getElementById("owner-mgmt-preview-list"),
     ownerActionStatus: document.getElementById("owner-action-status"),
     techView: document.getElementById("tech-passdown-view"),
     techObsList: document.getElementById("tech-obs-list"),
@@ -249,6 +259,7 @@
           `Shift: ${rs.shift_share_state || "not_shared"} (rev ${rs.shift_shared_rev ?? "-"}) · ` +
           `Mgmt: ${rs.management_approval_state || "not_approved"} (rev ${rs.approved_management_rev ?? "-"})`;
       }
+      renderOwnerManagementPreview(snapshot.management_preview);
     } else if (els.ownerControls) {
       els.ownerControls.classList.add("hidden");
     }
@@ -310,6 +321,57 @@
     els.sheetContainer.classList.remove("hidden");
     els.topbarMeta.textContent = `Job ${snapshot.job_id} · ${snapshot.role} · pinned rev ${snapshot.pinned_rev}`;
     return true;
+  }
+
+  function renderOwnerManagementPreview(preview) {
+    if (!els.ownerMgmtPreview) return;
+    const isApproved = Boolean(preview && preview.approved);
+    if (!isApproved) {
+      if (els.ownerMgmtPreviewBadge) {
+        els.ownerMgmtPreviewBadge.textContent = "Not Approved";
+        els.ownerMgmtPreviewBadge.setAttribute("data-state", "off");
+      }
+      if (els.ownerMgmtPreviewEmpty) {
+        els.ownerMgmtPreviewEmpty.textContent = "Not yet approved for management.";
+        els.ownerMgmtPreviewEmpty.classList.remove("hidden");
+      }
+      if (els.ownerMgmtPreviewList) {
+        els.ownerMgmtPreviewList.textContent = "";
+        els.ownerMgmtPreviewList.classList.add("hidden");
+      }
+      if (els.mgmtReaderCodePanel) {
+        els.mgmtReaderCodePanel.classList.add("hidden");
+      }
+      return;
+    }
+
+    if (els.ownerMgmtPreviewBadge) {
+      els.ownerMgmtPreviewBadge.textContent = `Approved · rev ${preview.approved_rev}`;
+      els.ownerMgmtPreviewBadge.setAttribute("data-state", "ok");
+    }
+    const findings = Array.isArray(preview.verified_findings) ? preview.verified_findings : [];
+    if (els.ownerMgmtPreviewList) {
+      els.ownerMgmtPreviewList.textContent = "";
+      if (findings.length === 0) {
+        els.ownerMgmtPreviewList.classList.add("hidden");
+        if (els.ownerMgmtPreviewEmpty) {
+          els.ownerMgmtPreviewEmpty.textContent =
+            "Approved for management (no verified findings recorded at this revision).";
+          els.ownerMgmtPreviewEmpty.classList.remove("hidden");
+        }
+      } else {
+        if (els.ownerMgmtPreviewEmpty) {
+          els.ownerMgmtPreviewEmpty.classList.add("hidden");
+        }
+        for (const item of findings) {
+          const li = document.createElement("li");
+          li.className = "obs-item";
+          li.textContent = `[rev ${item.rev}] ${item.text}`;
+          els.ownerMgmtPreviewList.appendChild(li);
+        }
+        els.ownerMgmtPreviewList.classList.remove("hidden");
+      }
+    }
   }
 
   function handleSessionRevoked() {
@@ -422,8 +484,46 @@
     return { ok: true, status: resp.status, data };
   }
 
-  async function copyReaderCode() {
-    const code = state.lastReaderCode || (els.readerCodeValue && els.readerCodeValue.textContent) || "";
+  async function generateManagementReaderCode() {
+    if (!state.jobId || state.revoked) return null;
+    const resp = await fetch(
+      `/api/field/sheets/${encodeURIComponent(state.jobId)}/management-reader-code`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+    const data = await resp.json().catch(() => ({ detail: `http_${resp.status}` }));
+    if (!resp.ok) {
+      setOwnerStatus(
+        `Error (${resp.status}): ${data.message || data.detail || "could not generate management reader code"}`
+      );
+      return { ok: false, status: resp.status, data };
+    }
+
+    const code = String(data.code || "");
+    state.lastMgmtReaderCode = code;
+    if (els.mgmtReaderCodeValue) {
+      els.mgmtReaderCodeValue.textContent = code || "------";
+    }
+    if (els.mgmtReaderCodeMeta) {
+      const exp = data.expires_at ? `Expires: ${data.expires_at}` : "Single-use code";
+      els.mgmtReaderCodeMeta.textContent = `Role: ${data.role || "management_reader"} · ${exp}`;
+    }
+    if (els.mgmtReaderCodePanel) {
+      els.mgmtReaderCodePanel.classList.remove("hidden");
+    }
+    if (els.btnCopyMgmtReaderCode) {
+      els.btnCopyMgmtReaderCode.textContent = "Copy Code";
+    }
+    setOwnerStatus(
+      "OK (management-reader-code): Management reader code issued (pinned Management Report only)"
+    );
+    return { ok: true, status: resp.status, data };
+  }
+
+  async function copyCodeToClipboard(code, buttonEl) {
     if (!code || code === "------") return;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -439,15 +539,28 @@
         document.execCommand("copy");
         document.body.removeChild(tmp);
       }
-      if (els.btnCopyReaderCode) {
-        els.btnCopyReaderCode.textContent = "Copied!";
+      if (buttonEl) {
+        buttonEl.textContent = "Copied!";
         setTimeout(() => {
-          if (els.btnCopyReaderCode) els.btnCopyReaderCode.textContent = "Copy Code";
+          buttonEl.textContent = "Copy Code";
         }, 2000);
       }
     } catch (_err) {
       setOwnerStatus("Copy failed — read the 6-digit code directly from the panel.");
     }
+  }
+
+  async function copyReaderCode() {
+    const code = state.lastReaderCode || (els.readerCodeValue && els.readerCodeValue.textContent) || "";
+    await copyCodeToClipboard(code, els.btnCopyReaderCode);
+  }
+
+  async function copyManagementReaderCode() {
+    const code =
+      state.lastMgmtReaderCode ||
+      (els.mgmtReaderCodeValue && els.mgmtReaderCodeValue.textContent) ||
+      "";
+    await copyCodeToClipboard(code, els.btnCopyMgmtReaderCode);
   }
 
   function startWatchdog() {
@@ -587,6 +700,18 @@
     });
   }
 
+  if (els.btnMgmtReaderCode) {
+    els.btnMgmtReaderCode.addEventListener("click", async () => {
+      await generateManagementReaderCode();
+    });
+  }
+
+  if (els.btnCopyMgmtReaderCode) {
+    els.btnCopyMgmtReaderCode.addEventListener("click", async () => {
+      await copyManagementReaderCode();
+    });
+  }
+
   if (els.pairForm) {
     els.pairForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -631,6 +756,7 @@
     handleSessionRevoked,
     postOwnerAction,
     generateReaderClaimCode,
+    generateManagementReaderCode,
     state,
   };
 })();

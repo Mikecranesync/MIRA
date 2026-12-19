@@ -411,7 +411,7 @@ class IncidentController:
 
         # Extract fresh signals from this utterance alone to detect corrections cleanly
         fresh = extract_equipment_identity(utterance, current=None)
-        unreadable_code = bool(_UNREADABLE_CODE_RE.search(utterance))
+        raw_unreadable = bool(_UNREADABLE_CODE_RE.search(utterance))
         is_primary_mention = bool(_PRIMARY_UNIT_RE.search(utterance))
 
         equipment_corrected = False
@@ -419,6 +419,10 @@ class IncidentController:
         new_vendor = fresh.vendor
         new_model = fresh.model
         new_codes = extract_fault_codes(utterance)
+        # Only treat the fault code as unreadable when NO explicit fault code is stated.
+        # Historical symptom phrases (e.g. "display went dark before the trip") MUST NOT
+        # wipe an explicitly stated fault code or an already-confirmed fault code.
+        unreadable_code = raw_unreadable and not new_codes
 
         # Detect mid-incident equipment switch (e.g., PowerFlex 525 -> ABB ACS150)
         if has_prior_equip and (
@@ -432,7 +436,7 @@ class IncidentController:
             equipment_corrected = True
             target_vendor = new_vendor or inc.confirmed_vendor or ""
             target_model = new_model or inc.confirmed_model or ""
-            target_code = None if unreadable_code else (new_codes[0] if new_codes else None)
+            target_code = new_codes[0] if new_codes else None
             target_unit = (
                 f"Primary {target_vendor} {target_model}".strip()
                 if is_primary_mention
@@ -466,9 +470,7 @@ class IncidentController:
             # First identification or refinement on same equipment
             updated_vendor = new_vendor or inc.confirmed_vendor
             updated_model = new_model or inc.confirmed_model
-            updated_code = (
-                None if unreadable_code else (new_codes[0] if new_codes else inc.confirmed_code)
-            )
+            updated_code = new_codes[0] if new_codes else inc.confirmed_code
             updated_unit = inc.physical_unit
             if is_primary_mention and updated_vendor and updated_model:
                 updated_unit = f"Primary {updated_vendor} {updated_model}"
@@ -555,9 +557,10 @@ class IncidentController:
             inc = refreshed
 
         # Reconstruct authoritative EquipmentIdentity after DB update
+        effective_unreadable = unreadable_code and not inc.confirmed_code
         unit_status = (
             PhysicalUnitStatus.UNREADABLE_LABEL
-            if unreadable_code
+            if effective_unreadable
             else (
                 PhysicalUnitStatus.CONFIRMED
                 if inc.physical_unit
@@ -572,7 +575,7 @@ class IncidentController:
             unit_confirmation=PhysicalUnitConfirmation(
                 status=unit_status,
                 physical_unit=inc.physical_unit,
-                confirmed_by_technician=bool(inc.physical_unit) and not unreadable_code,
+                confirmed_by_technician=bool(inc.physical_unit) and not effective_unreadable,
             ),
         )
 

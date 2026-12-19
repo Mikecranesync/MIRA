@@ -303,6 +303,82 @@ class DirectOpenAIAdapter:
         raise LLMProviderError("OpenAI request failed closed without response")
 
 
+_EQUIP_CTX_RE = re.compile(r"\bequipment=([^\n|]+?)(?=\s+fault=|\s*\||$)")
+_FAULT_CTX_RE = re.compile(r"\bfault=([^\s|]+)")
+_EPOCH_CTX_RE = re.compile(r"\basset_epoch=(\d+)")
+_OEM_EVIDENCE_CTX_RE = re.compile(
+    r"verified_oem_evidence:\s*\[[^\]]+\]\s*(?P<subject>[^(\n]+?)\s*"
+    r"\(pub\s+(?P<pub>[^)\n]+)\):\s*(?P<summary>[^|\n]+)"
+)
+_UTTERANCE_CTX_RE = re.compile(r"\|\s*utterance:\s*(.+)$", re.DOTALL)
+_UNREADABLE_HINT_RE = re.compile(
+    r"\b(?:unreadable|illegible|blank|scratched|can'?t\s+read|cannot\s+read)\b",
+    re.I,
+)
+
+
+def _build_offline_contextual_reply(request: LLMRequest, sanitized_prompt: str) -> str:
+    """Construct a helpful, equipment- and OEM-aware deterministic reply for offline mode."""
+    equip_m = _EQUIP_CTX_RE.search(sanitized_prompt)
+    fault_m = _FAULT_CTX_RE.search(sanitized_prompt)
+    epoch_m = _EPOCH_CTX_RE.search(sanitized_prompt)
+    oem_m = _OEM_EVIDENCE_CTX_RE.search(sanitized_prompt)
+    utt_m = _UTTERANCE_CTX_RE.search(sanitized_prompt)
+
+    equipment = equip_m.group(1).strip() if equip_m else ""
+    fault = fault_m.group(1).strip() if fault_m else ""
+    asset_epoch = int(epoch_m.group(1)) if epoch_m else 1
+    utterance = utt_m.group(1).strip() if utt_m else ""
+
+    has_equipment = bool(equipment and equipment.lower() != "unknown")
+    has_fault = bool(fault and fault.lower() != "unknown")
+
+    if oem_m is not None:
+        subject = oem_m.group("subject").strip()
+        pub_ref = oem_m.group("pub").strip()
+        summary = oem_m.group("summary").strip().rstrip(".")
+        lead = (
+            f"Updated active equipment to {subject}" if asset_epoch >= 2 else f"Confirmed {subject}"
+        )
+        return (
+            f"{lead}. Verified OEM manual ({pub_ref}): {summary}. "
+            "Follow site lockout/tagout and verify zero voltage before inspection."
+        )
+
+    if has_equipment and not has_fault:
+        lead = (
+            f"Updated active equipment to {equipment}"
+            if asset_epoch >= 2
+            else f"Logged {equipment}"
+        )
+        if utterance and _UNREADABLE_HINT_RE.search(utterance):
+            return (
+                f"{lead} with an unreadable fault code. Keep the enclosure closed, "
+                "follow site lockout/tagout, and verify the nameplate and keypad safely."
+            )
+        return (
+            f"{lead}. Follow site lockout/tagout and confirm the active fault code on "
+            "the drive keypad before equipment-specific steps."
+        )
+
+    if has_equipment and has_fault:
+        lead = (
+            f"Updated active equipment to {equipment} showing {fault}"
+            if asset_epoch >= 2
+            else f"Logged {equipment} showing {fault}"
+        )
+        return (
+            f"{lead}. No verified OEM reference is on file for this code yet; "
+            "verify lockout/tagout, confirm the drive nameplate, and check the keypad code."
+        )
+
+    return (
+        f"Logged turn {request.turn_id} for {request.job_id}. "
+        "Verify isolation and lockout/tagout before inspection, and confirm the "
+        "equipment nameplate and fault code on the keypad."
+    )
+
+
 @dataclass
 class OfflineOpenAIDouble:
     """Deterministic, zero-network offline double implementing LLMProvider."""
@@ -356,10 +432,7 @@ class OfflineOpenAIDouble:
                 reply = self.scripted_replies[self._reply_index]
                 self._reply_index += 1
             else:
-                reply = (
-                    f"Acknowledged turn {request.turn_id} for {request.job_id}. "
-                    "Verify isolation before inspection and confirm the fault code on the keypad."
-                )
+                reply = _build_offline_contextual_reply(request, sanitized_prompt)
 
             in_tokens = max(1, len(sanitized_prompt.split()))
             out_tokens = max(1, len(reply.split()))

@@ -40,8 +40,20 @@ Execute the offline 99-scenario `F6` evaluation harness and synthetic scorer con
 python3 tests/eval/run_offline_suite.py
 ```
 
-### 5. Local Server & Mobile Companion UI Walkthrough
-Start the standalone FastAPI server locally (single worker required for SQLite WAL + in-process SSE):
+### 5. 60-Second Interactive Judge Walkthrough (1 Command, `$0`, Zero Network)
+Run the 1-command local demo script to boot the server, drive the full 5-turn ABB ACS150 conveyor call (wrong PowerFlex 525 → correction to ABB ACS150 `F0001` → phone pairing → smoke emergency hold + rejected verbal unlock → shift passdown readback), and print a live **6-digit pairing code** + clickable Companion URL:
+
+```bash
+python3 scripts/demo_local_call.py --serve
+```
+
+For non-interactive CI/scripted verification (runs the full call, prints the transcript, verified OEM citation, and pairing code, then exits cleanly):
+
+```bash
+python3 scripts/demo_local_call.py --oneshot
+```
+
+Or start the standalone FastAPI server directly (single worker required for SQLite WAL + in-process SSE):
 
 ```bash
 uvicorn mira_voice.app:app --host 127.0.0.1 --port 8080 --workers 1
@@ -58,11 +70,11 @@ Open the Field Companion in your browser:
 - **Shift / Management Reader Join:** `http://127.0.0.1:8080/companion/join-reader`
 
 **Companion Walkthrough (Owner → Shift Reader → Management Report):**
-1. **Pair Session:** Enter a single-use 6-digit field code at `/companion/join` (sets a signed `HttpOnly` cookie; URL tokens are always rejected with `400`).
-2. **Inspect Safety Hold & Equipment:** Confirm the prominent **Safety Hold Banner** (monotonic `safety_version` / `safety_tier`), confirmed equipment identity, and **Verified OEM Manual Citations (`D7`)** with publication ID, revision, printed page, and official public PDF `#page=N` link.
-3. **Edit & Confirm (`E12`):** Add or revise a physical observation and click **Confirm Content (E12)** to lock the exact revision.
-4. **Share Shift Passdown (`E13a`) & Generate Reader Code:** Click **Share Shift (E13a)**, then click **Generate Reader Code** to issue a one-time 6-digit code for `/companion/join-reader`. This grants **Technician Passdown (§8.1.1)** view only — zero management access.
-5. **Separate Management Approval (`E13b`):** Click **Approve Management (E13b)** to pin a separate **Management Summary (§8.1.2)** snapshot containing verified findings only (private technician notes stay excluded even after later edits).
+1. **Pair Session:** Enter the 6-digit pairing code printed by `demo_local_call.py` at `/companion/join` (sets a signed `HttpOnly` cookie; URL tokens are always rejected with `400`).
+2. **Inspect Safety Hold & Equipment:** Confirm the prominent **Safety Hold Banner** (monotonic `safety_version` / `safety_tier`), confirmed equipment identity (`ABB · ACS150 · F0001`), and **Verified OEM Manual** card with publication ID (`3AFE68576032`), revision (`Rev D`), printed page (`p. 130`), and official public PDF `#page=130` link.
+3. **Edit & Confirm Passdown:** Add or revise a physical observation and click **Confirm Passdown** to lock the exact revision.
+4. **Share with Next Shift & Generate Reader Code:** Click **Share with Next Shift**, then click **Generate Reader Code** to issue a one-time 6-digit code for `/companion/join-reader`. This grants **Technician Passdown** view only — zero management access.
+5. **Approve Management Summary & Preview:** Click **Approve Management Summary** to pin a separate **Management Report** snapshot containing verified findings only (private technician notes stay excluded even after later edits), inspect the live **Management Summary Preview**, and click **Generate Management Reader Code** to open the pinned Management Report in an incognito browser.
 6. **Independent Revocation:** Click **Revoke Shift** or **Revoke Management** to immediately close that audience's SSE stream and block further snapshot reads without affecting the other audience.
 
 ---

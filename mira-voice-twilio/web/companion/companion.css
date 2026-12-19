@@ -755,6 +755,29 @@ body {
   font-size: var(--fl-fs-sm);
 }
 
+.mgmt-preview-panel {
+  margin-top: var(--fl-space-3);
+  padding: var(--fl-space-3);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius-sm);
+  background: var(--fl-surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+}
+
+.mgmt-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fl-space-2);
+  flex-wrap: wrap;
+}
+
+.mgmt-preview-empty {
+  margin: 0;
+}
+
 .hidden {
   display: none;
 }

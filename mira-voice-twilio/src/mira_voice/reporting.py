@@ -820,6 +820,49 @@ class ReportingService:
                 "management_approval_state": incident.management_approval_state.value,
                 "approved_management_rev": incident.approved_management_rev,
             }
+            if (
+                incident.management_approval_state == ManagementApprovalState.APPROVED
+                and incident.approved_management_rev is not None
+            ):
+                approved_rev = incident.approved_management_rev
+                pinned_mgmt = self._load_approved_snapshot(job_id, "management", approved_rev)
+                if pinned_mgmt is not None:
+                    payload["management_preview"] = {
+                        "approved": True,
+                        "approved_rev": approved_rev,
+                        "equipment": pinned_mgmt["equipment"],
+                        "verified_findings": pinned_mgmt["verified_findings"],
+                        "citations": pinned_mgmt.get("citations") or serialized_citations,
+                    }
+                else:
+                    fallback_findings = [
+                        {
+                            "obs_id": obs.obs_id,
+                            "rev": obs.rev,
+                            "fact_domain": obs.fact_domain,
+                            "kind": obs.kind,
+                            "text": obs.text,
+                        }
+                        for obs in observations
+                        if obs.status == ObservationStatus.ACTIVE
+                        and obs.rev <= approved_rev
+                        and obs.fact_domain not in MANAGEMENT_EXCLUDED_DOMAINS
+                    ]
+                    payload["management_preview"] = {
+                        "approved": True,
+                        "approved_rev": approved_rev,
+                        "equipment": equipment,
+                        "verified_findings": fallback_findings,
+                        "citations": serialized_citations,
+                    }
+            else:
+                payload["management_preview"] = {
+                    "approved": False,
+                    "approved_rev": None,
+                    "equipment": None,
+                    "verified_findings": [],
+                    "citations": [],
+                }
 
         # Include copy-only CMMS draft when authorized at the current role's state.
         if role == ACLRole.SHIFT_READER or (

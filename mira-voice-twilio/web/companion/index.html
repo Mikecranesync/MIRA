@@ -99,7 +99,7 @@
               <div class="control-block">
                 <span class="control-label">1. Content Confirmation</span>
                 <div class="action-row">
-                  <button id="btn-confirm-content" type="button" class="btn primary">Confirm Content (E12)</button>
+                  <button id="btn-confirm-content" type="button" class="btn primary">Confirm Passdown</button>
                 </div>
               </div>
 
@@ -111,7 +111,7 @@
                   </div>
                   <p class="muted lane-note">Shares technician passdown only. Never grants management access.</p>
                   <div class="action-row">
-                    <button id="btn-share-shift" type="button" class="btn">Share Shift (E13a)</button>
+                    <button id="btn-share-shift" type="button" class="btn">Share with Next Shift</button>
                     <button id="btn-reader-claim-code" type="button" class="btn primary">Generate Reader Code</button>
                     <button id="btn-revoke-shift" type="button" class="btn danger-outline">Revoke Shift</button>
                   </div>
@@ -135,8 +135,30 @@
                   </div>
                   <p class="muted lane-note">Pins verified findings only at the approved revision. Private notes stay excluded.</p>
                   <div class="action-row">
-                    <button id="btn-approve-management" type="button" class="btn">Approve Management (E13b)</button>
+                    <button id="btn-approve-management" type="button" class="btn">Approve Management Summary</button>
+                    <button id="btn-management-reader-code" type="button" class="btn primary">Generate Management Reader Code</button>
                     <button id="btn-revoke-management" type="button" class="btn danger-outline">Revoke Management</button>
+                  </div>
+                  <div id="management-reader-code-panel" class="reader-code-panel hidden" aria-live="polite">
+                    <div class="reader-code-header">
+                      <span class="control-label">One-Time Management Reader Code</span>
+                      <button id="btn-copy-management-reader-code" type="button" class="btn btn-sm">Copy Code</button>
+                    </div>
+                    <div id="management-reader-code-value" class="reader-code-value mono">------</div>
+                    <div id="management-reader-code-meta" class="muted mono"></div>
+                    <p class="reader-code-note">
+                      Grants pinned Management Report view only at <span class="mono">/companion/join-reader</span>. Shift passdown and private notes stay blocked.
+                    </p>
+                  </div>
+                  <div id="owner-management-preview" class="mgmt-preview-panel" aria-live="polite">
+                    <div class="mgmt-preview-header">
+                      <span class="control-label">Management Summary Preview</span>
+                      <span id="owner-mgmt-preview-badge" class="pill" data-state="off">Not Approved</span>
+                    </div>
+                    <p id="owner-mgmt-preview-empty" class="muted mgmt-preview-empty">
+                      Not yet approved for management.
+                    </p>
+                    <ul id="owner-mgmt-preview-list" class="obs-list hidden"></ul>
                   </div>
                 </div>
               </div>
@@ -144,11 +166,11 @@
               <p id="owner-action-status" class="status-feedback mono hidden" role="status"></p>
             </section>
 
-            <!-- §8.1.1 Technician Passdown View (Private / Shift) -->
+            <!-- Technician Passdown View (Private / Shift) -->
             <section id="tech-passdown-view" class="card view-card view-card-shift hidden" aria-label="Technician Passdown">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Technician Passdown (§8.1.1)</h2>
+                  <h2 class="card-title">Technician Passdown</h2>
                   <p class="muted card-subtitle">Private technician &amp; shift-handoff record</p>
                 </div>
                 <span class="pill" data-state="ok">Private / Shift</span>
@@ -157,11 +179,11 @@
               <div id="tech-withdrawal-note" class="withdrawal-note hidden"></div>
             </section>
 
-            <!-- §8.1.2 Management Summary View (Requires Separate Approval) -->
-            <section id="management-summary-view" class="card view-card view-card-mgmt hidden" aria-label="Management Summary">
+            <!-- Management Report View (Requires Separate Approval) -->
+            <section id="management-summary-view" class="card view-card view-card-mgmt hidden" aria-label="Management Report">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Management Summary (§8.1.2)</h2>
+                  <h2 class="card-title">Management Report</h2>
                   <p class="muted card-subtitle">Pinned verified findings only — requires separate owner approval</p>
                 </div>
                 <span class="pill" data-state="warn">Management Report</span>
@@ -180,14 +202,14 @@
               <div id="equipment-identity" class="equipment-identity mono">UNCONFIRMED</div>
             </section>
 
-            <!-- D7 Official Manual Citation Card -->
-            <section id="d7-citations-section" class="card" aria-label="Verified Manual Citations">
+            <!-- Official Manual Citation Card -->
+            <section id="d7-citations-section" class="card" aria-label="Verified OEM Manual">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">Verified OEM Manual Citations (D7)</h2>
+                  <h2 class="card-title">Verified OEM Manual</h2>
                   <p class="muted card-subtitle">Original MIRA summaries + official public PDF deep-links</p>
                 </div>
-                <span class="pill" data-state="accent">D7</span>
+                <span class="pill" data-state="accent">Verified</span>
               </div>
               <div id="d7-citations-list" class="citations-list"></div>
             </section>

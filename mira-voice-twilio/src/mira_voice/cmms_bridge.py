@@ -17,7 +17,8 @@ from mira_voice.interfaces import (
 )
 
 C1_D1_RETIRED_EQUIPMENT_NOTE = (
-    "Earlier drive identification withdrawn. Use the confirmed equipment above."
+    "Earlier drive identification withdrawn. "
+    "Use the confirmed equipment shown in Confirmed Equipment."
 )
 
 

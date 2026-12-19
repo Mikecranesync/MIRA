@@ -19,7 +19,13 @@ from mira_voice.acl_auth import (
     SQLiteACLStore,
 )
 from mira_voice.incident_controller import IncidentController
-from mira_voice.interfaces import ACLRole, CredentialPurpose, EvidenceRecord, ObservationScope
+from mira_voice.interfaces import (
+    ACLRole,
+    CredentialPurpose,
+    EvidenceRecord,
+    ManagementApprovalState,
+    ObservationScope,
+)
 from mira_voice.reporting import ReportingError, ReportingService
 from mira_voice.sse_broker import SafetyHeader, SSEBroker
 
@@ -447,6 +453,48 @@ def create_field_router(state: FieldAppState) -> APIRouter:
                 "code": cred.code,
                 "role": cred.target_role.value,
                 "purpose": cred.purpose.value,
+                "expires_at": cred.expires_at,
+            },
+        )
+
+    @router.post("/api/field/sheets/{job_id}/management-reader-code")
+    def issue_management_reader_code(job_id: str, request: Request) -> Response:
+        _require_session_role(request, state, job_id, allowed_roles=(ACLRole.OWNER,))
+        try:
+            inc = state.reporting.get_incident(job_id)
+        except ReportingError as exc:
+            return _handle_reporting_error(exc)
+
+        if (
+            inc.management_approval_state != ManagementApprovalState.APPROVED
+            or inc.approved_management_rev is None
+        ):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "management_not_approved",
+                    "message": (
+                        "Management summary must be approved before issuing a "
+                        "management reader code."
+                    ),
+                },
+            )
+
+        cred = state.acl_store.issue_reader_claim_code(
+            job_id=job_id,
+            role=ACLRole.MANAGEMENT_READER,
+            plant_did=inc.plant_did,
+            ttl_seconds=900,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "credential_id": cred.credential_id,
+                "code": cred.code,
+                "role": cred.target_role.value,
+                "purpose": cred.purpose.value,
+                "approved_management_rev": inc.approved_management_rev,
                 "expires_at": cred.expires_at,
             },
         )
