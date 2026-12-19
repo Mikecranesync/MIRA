@@ -149,10 +149,46 @@ _UNIT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
 )
 
 _EQUIPMENT_PATTERNS: tuple[tuple[re.Pattern[str], str, str], ...] = (
-    (re.compile(r"\b(?:power\s*flex\s*525|pf\s*-?\s*525)\b", re.I), "PowerFlex 525", "PF525"),
-    (re.compile(r"\b(?:a\s*c\s*s\s*-?\s*150|acs\s*-?\s*150)\b", re.I), "ACS150", "ACS150"),
-    (re.compile(r"\b(?:a\s*c\s*s\s*-?\s*580|acs\s*-?\s*580)\b", re.I), "ACS580", "ACS580"),
-    (re.compile(r"\b(?:a\s*c\s*s\s*-?\s*880|acs\s*-?\s*880)\b", re.I), "ACS880", "ACS880"),
+    (
+        re.compile(
+            r"\b(?:power\s*flex|pf)\s*-?\s*(?:5\s*25|five\s+twenty[\s-]?five|five\s+two\s+five)\b",
+            re.I,
+        ),
+        "PowerFlex 525",
+        "PF525",
+    ),
+    (
+        re.compile(
+            r"\b(?:power\s*flex|pf)\s*-?\s*(?:7\s*55|seven\s+fifty[\s-]?five|seven\s+five\s+five)\b",
+            re.I,
+        ),
+        "PowerFlex 755",
+        "PF755",
+    ),
+    (
+        re.compile(
+            r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:1\s*50|one\s+fifty|one\s+five\s+(?:zero|oh)|150)\b",
+            re.I,
+        ),
+        "ACS150",
+        "ACS150",
+    ),
+    (
+        re.compile(
+            r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:5\s*80|five\s+eighty|five\s+eight\s+(?:zero|oh)|580)\b",
+            re.I,
+        ),
+        "ACS580",
+        "ACS580",
+    ),
+    (
+        re.compile(
+            r"\b(?:a\s*c\s*s|acs)\s*-?\s*(?:8\s*80|eight\s+eighty|eight\s+eight\s+(?:zero|oh)|880)\b",
+            re.I,
+        ),
+        "ACS880",
+        "ACS880",
+    ),
 )
 
 _RESUME_PHRASE_RE = re.compile(

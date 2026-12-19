@@ -258,6 +258,7 @@ def create_app(
                 "Hello, this is MIRA, an AI maintenance assistant. "
                 "Always follow your site lockout and safety procedures. How can I help?"
             ),
+            strict_twilio=not offline_only_mode,
             parameters={"job_id": job_id, "plant_did": plant_did, "call_sid": call_sid},
         )
         return Response(content=twiml, media_type="application/xml", status_code=200)

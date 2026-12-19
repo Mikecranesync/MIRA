@@ -264,6 +264,13 @@ def test_companion_reader_code_d7_citations_and_responsive_viewports(tmp_path: P
                 )
                 assert overflow_desktop, "Horizontal overflow detected at 1280x800 desktop viewport"
 
+                # Reload /companion/join -> cookie session auto-resumes without re-entering code
+                owner_page.reload(wait_until="domcontentloaded")
+                owner_page.wait_for_selector("#owner-controls:not(.hidden)", timeout=5000)
+                assert owner_page.locator("#pair-section").evaluate(
+                    "el => el.classList.contains('hidden')"
+                )
+
                 # Use generated 6-digit code in a fresh Shift Reader browser context
                 reader_ctx = browser.new_context(viewport={"width": 390, "height": 844})
                 reader_page = reader_ctx.new_page()
@@ -278,6 +285,13 @@ def test_companion_reader_code_d7_citations_and_responsive_viewports(tmp_path: P
                     "el => el.classList.contains('hidden')"
                 )
                 assert "Restart Authorized" not in reader_page.inner_text("body")
+
+                # Reload /companion/join-reader -> reader session auto-resumes cleanly
+                reader_page.reload(wait_until="domcontentloaded")
+                reader_page.wait_for_selector("#tech-passdown-view:not(.hidden)", timeout=5000)
+                assert reader_page.locator("#owner-controls").evaluate(
+                    "el => el.classList.contains('hidden')"
+                )
 
                 reader_ctx.close()
                 owner_ctx.close()

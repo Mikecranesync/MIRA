@@ -434,8 +434,15 @@ class IncidentController:
             )
         ):
             equipment_corrected = True
+            vendor_changed = bool(
+                new_vendor
+                and inc.confirmed_vendor
+                and new_vendor.lower() != inc.confirmed_vendor.lower()
+            )
             target_vendor = new_vendor or inc.confirmed_vendor or ""
-            target_model = new_model or inc.confirmed_model or ""
+            target_model = (
+                new_model if new_model else ("" if vendor_changed else (inc.confirmed_model or ""))
+            )
             target_code = new_codes[0] if new_codes else None
             target_unit = (
                 f"Primary {target_vendor} {target_model}".strip()

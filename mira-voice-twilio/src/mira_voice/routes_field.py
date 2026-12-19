@@ -253,6 +253,24 @@ def create_field_router(state: FieldAppState) -> APIRouter:
         )
         return resp
 
+    @router.get("/api/field/session")
+    def get_active_session(request: Request, mode: str = "owner") -> dict[str, Any]:
+        """Return active cookie session metadata so reloads/pull-to-refresh resume seamlessly."""
+        cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+        session_hmac = state.acl_store.session_hmac_from_cookie(cookie_val)
+        if not session_hmac:
+            return {"authenticated": False}
+        allowed = (
+            (ACLRole.SHIFT_READER, ACLRole.MANAGEMENT_READER)
+            if mode == "reader"
+            else (ACLRole.OWNER,)
+        )
+        found = state.acl_store.get_latest_active_session(session_hmac, allowed_roles=allowed)
+        if found is None:
+            return {"authenticated": False}
+        job_id, role = found
+        return {"authenticated": True, "job_id": job_id, "role": role.value}
+
     @router.post("/api/field/pair")
     def pair_companion(request: Request, body: PairRequest) -> Response:
         raw_cookie = request.cookies.get(JOIN_CHALLENGE_COOKIE_NAME)

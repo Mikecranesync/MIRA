@@ -726,6 +726,35 @@ class SQLiteACLStore:
                 return preferred
         return None
 
+    def get_latest_active_session(
+        self,
+        session_hmac: str,
+        *,
+        allowed_roles: Optional[tuple[ACLRole, ...]] = None,
+        now: Optional[datetime] = None,
+    ) -> Optional[tuple[str, ACLRole]]:
+        """Return (job_id, role) for the most recent active grant matching allowed_roles."""
+        if not session_hmac:
+            return None
+        now_iso = _iso(_utc_now(now))
+        rows = self.conn.execute(
+            """
+            SELECT job_id, role
+            FROM job_acl_grants
+            WHERE session_hmac = ?
+              AND revoked_at IS NULL
+              AND (expires_at IS NULL OR expires_at > ?)
+            ORDER BY rowid DESC
+            """,
+            (session_hmac, now_iso),
+        ).fetchall()
+        for row in rows:
+            role = ACLRole(row["role"])
+            if allowed_roles is not None and role not in allowed_roles:
+                continue
+            return str(row["job_id"]), role
+        return None
+
     def grant_access(
         self,
         session_hmac: str,

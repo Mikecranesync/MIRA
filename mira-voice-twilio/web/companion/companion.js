@@ -1,10 +1,11 @@
 /* MIRA Voice Mobile Companion client logic.
  * - Signed HttpOnly cookie pairing ONLY (zero ?t= URL tokens).
+ * - Auto-resumes an active cookie session on reload/pull-to-refresh.
  * - Monotonic snapshot merge guard (job_revision + safety_version).
  * - 15 s performance.now() SSE watchdog + < 15 s tab-return [inert] resync.
- * - D7 Verified OEM Manual Citation card + strict dual view separation (§8.1.1 vs §8.1.2).
- * - Owner controls: edit, confirm (E12), share-shift (E13a), approve-management (E13b),
- *   generate shift-reader claim code, and independent audience revocation.
+ * - D7 Verified OEM Manual Citation card + strict dual view separation.
+ * - Owner controls: edit, confirm, share-shift, approve-management,
+ *   generate shift/management reader codes, and independent audience revocation.
  * - MIRA NEVER authorizes equipment restart.
  */
 (() => {
@@ -32,6 +33,8 @@
     topbarMeta: document.getElementById("topbar-meta"),
     connPill: document.getElementById("conn-pill"),
     pairSection: document.getElementById("pair-section"),
+    pairHeading: document.getElementById("pair-heading"),
+    pairHint: document.getElementById("pair-hint"),
     pairForm: document.getElementById("pair-form"),
     pairInput: document.getElementById("pair-code-input"),
     pairError: document.getElementById("pair-error"),
@@ -44,6 +47,9 @@
     equipmentUnit: document.getElementById("equipment-unit"),
     equipmentIdentity: document.getElementById("equipment-identity"),
     ownerControls: document.getElementById("owner-controls"),
+    pillContentState: document.getElementById("pill-content-state"),
+    pillShiftState: document.getElementById("pill-shift-state"),
+    pillMgmtState: document.getElementById("pill-mgmt-state"),
     releaseStateMeta: document.getElementById("release-state-meta"),
     editObsInput: document.getElementById("edit-obs-input"),
     btnEditSave: document.getElementById("btn-edit-save"),
@@ -75,6 +81,16 @@
     citationsList: document.getElementById("d7-citations-list"),
   };
 
+  function configureJoinCopy() {
+    const joinMode = els.body.getAttribute("data-join-mode") || "owner";
+    if (joinMode === "reader") {
+      if (els.pairHeading) els.pairHeading.textContent = "Open Shared Field Sheet";
+      if (els.pairHint) {
+        els.pairHint.textContent = "Enter the 6-digit code shared by the technician.";
+      }
+    }
+  }
+
   function setConnState(label, dataState) {
     if (!els.connPill) return;
     els.connPill.textContent = label;
@@ -93,6 +109,35 @@
     return "ok";
   }
 
+  function humanSafetyLabel(rawName, tier, hazardActive) {
+    const normalized = String(rawName || "").toUpperCase();
+    if (normalized === "HAZARD_TERMINAL" || tier >= 3) {
+      return "Emergency Safety Hold";
+    }
+    if (normalized === "HAZARD_ISOLATION_REQUIRED" || hazardActive || tier >= 2) {
+      return "Safety Hold — Isolation Required";
+    }
+    if (tier === 1 || normalized.includes("CAUTION") || normalized.includes("WARN")) {
+      return "Safety Caution";
+    }
+    return "Standard Safety Check";
+  }
+
+  function humanScopeLabel(scope) {
+    const s = String(scope || "").toLowerCase();
+    if (s === "component" || s === "equipment") return "Equipment Check";
+    if (s === "incident") return "Call Note";
+    return "Field Note";
+  }
+
+  function humanRoleLabel(role, view) {
+    if (role === "owner") return "Your Field Sheet";
+    if (view === "management_summary" || role === "management_reader") {
+      return "Management Report (Read-Only)";
+    }
+    return "Next Shift Passdown (Read-Only)";
+  }
+
   function applySafetyHeader(header) {
     if (!header) return;
     const incomingVer = Number(header.safety_version ?? 0);
@@ -109,11 +154,12 @@
     const hazardActive = Boolean(header.hazard_active);
     const token = safetyStateToken(state.lastSafetyTier, hazardActive);
     els.safetyBanner.setAttribute("data-state", token);
-    els.safetyTierLabel.textContent = header.safety_tier_name || `TIER_${state.lastSafetyTier}`;
-    els.safetyVersionLabel.textContent = `v${state.lastSafetyVersion} · rev ${Math.max(
-      state.lastJobRevision,
-      incomingRev
-    )}`;
+    els.safetyTierLabel.textContent = humanSafetyLabel(
+      header.safety_tier_name,
+      state.lastSafetyTier,
+      hazardActive
+    );
+    els.safetyVersionLabel.textContent = `Rev ${Math.max(state.lastJobRevision, incomingRev)}`;
 
     // MIRA NEVER authorizes equipment restart.
     if (hazardActive || state.lastSafetyTier >= 2) {
@@ -213,12 +259,54 @@
         link.href = pdfUrl;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        const pageSuffix = c.printed_page ? ` (#page=${c.printed_page})` : "";
+        const pageSuffix = c.printed_page ? ` (Page ${c.printed_page})` : "";
         link.textContent = `Open Official OEM PDF${pageSuffix}`;
         card.appendChild(link);
       }
 
       els.citationsList.appendChild(card);
+    }
+  }
+
+  function updateOwnerGuidance(rs) {
+    const contentConfirmed = rs.content_confirmation_state === "confirmed";
+    const shiftShared = rs.shift_share_state === "shared";
+    const mgmtApproved = rs.management_approval_state === "approved";
+
+    if (els.pillContentState) {
+      els.pillContentState.textContent = contentConfirmed ? "1. Notes Confirmed" : "1. Draft Notes";
+      els.pillContentState.setAttribute("data-state", contentConfirmed ? "ok" : "warn");
+    }
+    if (els.pillShiftState) {
+      els.pillShiftState.textContent = shiftShared ? "2. Shift: Shared" : "2. Shift: Private";
+      els.pillShiftState.setAttribute("data-state", shiftShared ? "ok" : "off");
+    }
+    if (els.pillMgmtState) {
+      els.pillMgmtState.textContent = mgmtApproved ? "3. Mgmt: Approved" : "3. Mgmt: Private";
+      els.pillMgmtState.setAttribute("data-state", mgmtApproved ? "ok" : "off");
+    }
+
+    // Highlight the single clearest next action in each step
+    if (els.btnConfirmContent) {
+      els.btnConfirmContent.classList.toggle("primary", !contentConfirmed);
+      els.btnConfirmContent.classList.toggle("confirmed-btn", contentConfirmed);
+      els.btnConfirmContent.textContent = contentConfirmed
+        ? "Passdown Confirmed"
+        : "Confirm Passdown";
+    }
+    if (els.btnShareShift) {
+      els.btnShareShift.classList.toggle("primary", contentConfirmed && !shiftShared);
+      els.btnShareShift.classList.toggle("confirmed-btn", shiftShared);
+    }
+    if (els.btnReaderClaimCode) {
+      els.btnReaderClaimCode.classList.toggle("primary", shiftShared);
+    }
+    if (els.btnApproveManagement) {
+      els.btnApproveManagement.classList.toggle("primary", contentConfirmed && !mgmtApproved);
+      els.btnApproveManagement.classList.toggle("confirmed-btn", mgmtApproved);
+    }
+    if (els.btnMgmtReaderCode) {
+      els.btnMgmtReaderCode.classList.toggle("primary", mgmtApproved);
     }
   }
 
@@ -245,9 +333,13 @@
     applySafetyHeader(header);
 
     const eq = snapshot.equipment || {};
-    els.equipmentUnit.textContent = `Unit: ${eq.physical_unit || "UNCONFIRMED"}`;
     const parts = [eq.confirmed_vendor, eq.confirmed_model, eq.confirmed_code].filter(Boolean);
-    els.equipmentIdentity.textContent = parts.length ? parts.join(" · ") : "UNCONFIRMED";
+    els.equipmentIdentity.textContent = parts.length ? parts.join(" · ") : "Not identified yet";
+    const unitRaw = String(eq.physical_unit || "").trim();
+    els.equipmentUnit.textContent =
+      unitRaw && unitRaw.toUpperCase() !== "UNCONFIRMED"
+        ? `Location / Unit: ${unitRaw}`
+        : "Location / Unit: Not named yet";
 
     // Owner controls visibility & release status
     if (snapshot.role === "owner" && els.ownerControls) {
@@ -259,12 +351,13 @@
           `Shift: ${rs.shift_share_state || "not_shared"} (rev ${rs.shift_shared_rev ?? "-"}) · ` +
           `Mgmt: ${rs.management_approval_state || "not_approved"} (rev ${rs.approved_management_rev ?? "-"})`;
       }
+      updateOwnerGuidance(rs);
       renderOwnerManagementPreview(snapshot.management_preview);
     } else if (els.ownerControls) {
       els.ownerControls.classList.add("hidden");
     }
 
-    // Strict dual view separation (§8.1.1 Technician Passdown vs §8.1.2 Management Summary).
+    // Strict dual view separation (Technician Passdown vs Management Summary).
     if (snapshot.view === "management_summary") {
       els.techView.classList.add("hidden");
       els.mgmtView.classList.remove("hidden");
@@ -283,7 +376,17 @@
         for (const item of findings) {
           const li = document.createElement("li");
           li.className = "obs-item";
-          li.textContent = `[rev ${item.rev}] ${item.text}`;
+
+          const tag = document.createElement("span");
+          tag.className = "obs-item-tag";
+          tag.textContent = "Verified Finding";
+
+          const txt = document.createElement("span");
+          txt.className = "obs-item-text";
+          txt.textContent = item.text;
+
+          li.appendChild(tag);
+          li.appendChild(txt);
           els.mgmtFindingsList.appendChild(li);
         }
       }
@@ -303,7 +406,17 @@
         for (const item of obs) {
           const li = document.createElement("li");
           li.className = "obs-item";
-          li.textContent = `[${item.scope} · rev ${item.rev}] ${item.text}`;
+
+          const tag = document.createElement("span");
+          tag.className = "obs-item-tag";
+          tag.textContent = humanScopeLabel(item.scope);
+
+          const txt = document.createElement("span");
+          txt.className = "obs-item-text";
+          txt.textContent = item.text;
+
+          li.appendChild(tag);
+          li.appendChild(txt);
           els.techObsList.appendChild(li);
         }
       }
@@ -319,7 +432,7 @@
 
     renderCitations(snapshot.citations || []);
     els.sheetContainer.classList.remove("hidden");
-    els.topbarMeta.textContent = `Job ${snapshot.job_id} · ${snapshot.role} · pinned rev ${snapshot.pinned_rev}`;
+    els.topbarMeta.textContent = humanRoleLabel(snapshot.role, snapshot.view);
     return true;
   }
 
@@ -366,7 +479,7 @@
         for (const item of findings) {
           const li = document.createElement("li");
           li.className = "obs-item";
-          li.textContent = `[rev ${item.rev}] ${item.text}`;
+          li.textContent = item.text;
           els.ownerMgmtPreviewList.appendChild(li);
         }
         els.ownerMgmtPreviewList.classList.remove("hidden");
@@ -425,6 +538,21 @@
     }
   }
 
+  function humanActionMessage(pathSuffix) {
+    if (pathSuffix === "edit") return "Field note saved.";
+    if (pathSuffix === "confirm") {
+      return "Passdown confirmed. You can now share with the next shift or approve a management summary.";
+    }
+    if (pathSuffix === "share-shift") {
+      return "Shared with next shift. Tap 'Get Shift Code' to hand off a 6-digit code.";
+    }
+    if (pathSuffix === "approve-management-report") {
+      return "Management summary approved. Tap 'Get Management Code' to share.";
+    }
+    if (pathSuffix === "revoke") return "Access revoked.";
+    return "Updated.";
+  }
+
   async function postOwnerAction(pathSuffix, bodyObj) {
     if (!state.jobId || state.revoked) return null;
     const resp = await fetch(
@@ -438,10 +566,10 @@
     );
     const data = await resp.json().catch(() => ({ detail: `http_${resp.status}` }));
     if (!resp.ok) {
-      setOwnerStatus(`Error (${resp.status}): ${data.detail || data.message || "action failed"}`);
+      setOwnerStatus(data.message || data.detail || "Action could not be completed.");
       return { ok: false, status: resp.status, data };
     }
-    setOwnerStatus(`OK (${pathSuffix}): rev ${data.job_revision ?? state.lastJobRevision}`);
+    setOwnerStatus(humanActionMessage(pathSuffix));
     await resyncSnapshot();
     return { ok: true, status: resp.status, data };
   }
@@ -460,7 +588,7 @@
     const data = await resp.json().catch(() => ({ detail: `http_${resp.status}` }));
     if (!resp.ok) {
       setOwnerStatus(
-        `Error (${resp.status}): ${data.detail || data.message || "could not generate reader code"}`
+        data.message || data.detail || "Confirm and share with next shift before generating a code."
       );
       return { ok: false, status: resp.status, data };
     }
@@ -471,8 +599,7 @@
       els.readerCodeValue.textContent = code || "------";
     }
     if (els.readerCodeMeta) {
-      const exp = data.expires_at ? `Expires: ${data.expires_at}` : "Single-use code";
-      els.readerCodeMeta.textContent = `Role: ${data.role || "shift_reader"} · ${exp}`;
+      els.readerCodeMeta.textContent = "Single-use 6-digit code · valid for 15 minutes";
     }
     if (els.readerCodePanel) {
       els.readerCodePanel.classList.remove("hidden");
@@ -480,7 +607,7 @@
     if (els.btnCopyReaderCode) {
       els.btnCopyReaderCode.textContent = "Copy Code";
     }
-    setOwnerStatus("OK (reader-claim-code): Shift-reader code issued (shift passdown only)");
+    setOwnerStatus("Shift code ready. Share this 6-digit code with the incoming technician.");
     return { ok: true, status: resp.status, data };
   }
 
@@ -497,7 +624,7 @@
     const data = await resp.json().catch(() => ({ detail: `http_${resp.status}` }));
     if (!resp.ok) {
       setOwnerStatus(
-        `Error (${resp.status}): ${data.message || data.detail || "could not generate management reader code"}`
+        data.message || data.detail || "Approve the Management Summary first before generating a code."
       );
       return { ok: false, status: resp.status, data };
     }
@@ -508,8 +635,7 @@
       els.mgmtReaderCodeValue.textContent = code || "------";
     }
     if (els.mgmtReaderCodeMeta) {
-      const exp = data.expires_at ? `Expires: ${data.expires_at}` : "Single-use code";
-      els.mgmtReaderCodeMeta.textContent = `Role: ${data.role || "management_reader"} · ${exp}`;
+      els.mgmtReaderCodeMeta.textContent = "Single-use 6-digit code · valid for 15 minutes";
     }
     if (els.mgmtReaderCodePanel) {
       els.mgmtReaderCodePanel.classList.remove("hidden");
@@ -517,9 +643,7 @@
     if (els.btnCopyMgmtReaderCode) {
       els.btnCopyMgmtReaderCode.textContent = "Copy Code";
     }
-    setOwnerStatus(
-      "OK (management-reader-code): Management reader code issued (pinned Management Report only)"
-    );
+    setOwnerStatus("Management code ready. Shares verified findings only.");
     return { ok: true, status: resp.status, data };
   }
 
@@ -631,6 +755,28 @@
     };
   }
 
+  async function tryResumeExistingSession() {
+    const joinMode = els.body.getAttribute("data-join-mode") || "owner";
+    try {
+      const resp = await fetch(`/api/field/session?mode=${encodeURIComponent(joinMode)}`, {
+        method: "GET",
+        credentials: "same-origin",
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && data.authenticated && data.job_id) {
+        state.jobId = data.job_id;
+        state.role = data.role;
+        els.pairSection.classList.add("hidden");
+        startWatchdog();
+        await resyncSnapshot();
+        connectStream();
+      }
+    } catch (_err) {
+      // stay on join screen
+    }
+  }
+
   // < 15 s tab-return [inert] resync
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && state.jobId && !state.revoked) {
@@ -732,7 +878,7 @@
         els.pairError.textContent =
           resp.status === 429
             ? "Too many attempts. Please wait 15 minutes before retrying."
-            : err.detail || "Invalid pairing code.";
+            : err.detail || "Invalid or expired code. Ask MIRA for a fresh code.";
         els.pairError.classList.remove("hidden");
         return;
       }
@@ -746,6 +892,9 @@
       connectStream();
     });
   }
+
+  configureJoinCopy();
+  tryResumeExistingSession();
 
   // Expose pure helpers for deterministic testing if needed.
   window.MiraCompanion = {
