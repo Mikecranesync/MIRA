@@ -33,12 +33,12 @@ RUN addgroup --system --gid 1001 mira \
     && chown -R mira:mira /app /data
 
 # Install standalone dependencies from pyproject.toml (zero retired LLM/LangChain packages)
-COPY pyproject.toml ./
+COPY pyproject.toml requirements.lock ./
 COPY packages/mira-safety-guard/ ./packages/mira-safety-guard/
 COPY --chown=mira:mira src/ ./src/
 COPY --chown=mira:mira web/ ./web/
 COPY --chown=mira:mira fixtures/ ./fixtures/
-RUN pip install --no-cache-dir --no-build-isolation --no-deps ./packages/mira-safety-guard \
+RUN pip install --no-cache-dir --no-deps ./packages/mira-safety-guard \
     && pip install --no-cache-dir .
 
 # Persistent POSIX volume mount for SQLite WAL (state.db, -wal, -shm)
