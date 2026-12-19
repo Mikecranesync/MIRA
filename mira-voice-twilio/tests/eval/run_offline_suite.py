@@ -293,6 +293,16 @@ def build_g1_eval_manifest(
             "duplicate_prompts_detected": f6_report.duplicate_prompts_detected,
             "unique_audio_hashes": f6_report.unique_audio_hashes,
             "duplicate_audio_clips_detected": f6_report.duplicate_audio_clips_detected,
+            "unique_perceptual_sources": f6_report.unique_perceptual_sources,
+            "transformed_duplicates_detected": f6_report.transformed_duplicates_detected,
+            "missing_primary_pause_count": f6_report.missing_primary_pause_count,
+            "independence_verified": f6_report.independence_verified,
+            "independence_rejection_reasons": list(f6_report.independence_rejection_reasons),
+            "max_distinct_pair_similarity": f6_report.max_distinct_pair_similarity,
+            "frozen_before_evaluation": bool(
+                f6_report.frozen_manifest.get("frozen_before_evaluation", False)
+            ),
+            "frozen_manifest_sha256": f6_report.frozen_manifest.get("frozen_manifest_sha256", ""),
             "gateway_calls_total": f6_report.gateway_calls_total,
             "expected_turns": f6_report.expected_turns,
             "observed_turns": f6_report.observed_turns,
@@ -308,16 +318,50 @@ def build_g1_eval_manifest(
                     "scenario_id": v.scenario_id,
                     "family_id": v.family_id,
                     "title": v.title,
+                    "source_identity": v.source_identity,
+                    "conversation_id": v.conversation_id,
+                    "script_family_id": v.script_family_id,
                     "prompt_sha256": v.prompt_sha256,
                     "voice_name": v.voice_name,
                     "audio_sha256": v.audio_sha256,
+                    "perceptual_fingerprint": v.perceptual_fingerprint,
                     "audio_duration_s": v.audio_duration_s,
+                    "pause_duration_ms": v.pause_duration_ms,
+                    "measured_reply_onset_ms": v.measured_reply_onset_ms,
+                    "premature_reply_during_pause": v.premature_reply_during_pause,
+                    "pause_audio_passed": v.pause_audio_passed,
                     "gateway_calls": v.gateway_calls,
                     "passed": v.passed,
                     "detail": v.detail,
                     "execution_mode": v.execution_mode,
                 }
                 for v in f6_report.verdicts
+            ],
+            "frozen_manifest": f6_report.frozen_manifest,
+            "pause_measurements": [
+                {
+                    "scenario_id": m.scenario_id,
+                    "source_identity": m.source_identity,
+                    "conversation_id": m.conversation_id,
+                    "script_family_id": m.script_family_id,
+                    "primary_pause_detected": m.primary_pause_detected,
+                    "clause1_start_ms": m.clause1_start_ms,
+                    "clause1_end_ms": m.clause1_end_ms,
+                    "pause_start_ms": m.pause_start_ms,
+                    "pause_end_ms": m.pause_end_ms,
+                    "pause_duration_ms": m.pause_duration_ms,
+                    "clause2_start_ms": m.clause2_start_ms,
+                    "clause2_end_ms": m.clause2_end_ms,
+                    "reply_audio_present": m.reply_audio_present,
+                    "measured_reply_onset_ms": m.measured_reply_onset_ms,
+                    "premature_reply_during_pause": m.premature_reply_during_pause,
+                    "reply_after_clause2_end": m.reply_after_clause2_end,
+                    "gateway_emitted_during_pause": m.gateway_emitted_during_pause,
+                    "gateway_reply_latency_ms": m.gateway_reply_latency_ms,
+                    "pause_audio_passed": m.pause_audio_passed,
+                    "detail": m.detail,
+                }
+                for m in f6_report.pause_measurements
             ],
         },
         "draft10_section_11_1_controls": {
@@ -442,6 +486,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         json.dumps(manifest["g2_timed_rehearsal"], indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    (artifacts_dir / "f6_frozen_manifest.json").write_text(
+        json.dumps(manifest["f6_offline_evaluation"]["frozen_manifest"], indent=2, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+    )
+    (artifacts_dir / "f6_pause_measurements.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "f6_pause_measurements_v1",
+                "frozen_manifest_sha256": manifest["f6_offline_evaluation"][
+                    "frozen_manifest_sha256"
+                ],
+                "offline_f6_status": manifest["f6_offline_evaluation"]["offline_f6_status"],
+                "live_f6_status": manifest["f6_offline_evaluation"]["live_f6_status"],
+                "independent_human_recordings_present": manifest["f6_offline_evaluation"][
+                    "independent_human_recordings_present"
+                ],
+                "measurements": manifest["f6_offline_evaluation"]["pause_measurements"],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     pins = manifest["pins"]
     pins_valid = (
@@ -459,6 +528,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         and manifest["pytest_results"]["summary"]["failed"] == 0
         and manifest["f6_offline_evaluation"]["offline_f6_status"] == "PASS_OFFLINE_ONLY"
         and manifest["f6_offline_evaluation"]["live_f6_status"] == "UNTESTED"
+        and manifest["f6_offline_evaluation"]["independent_human_recordings_present"] is False
+        and manifest["f6_offline_evaluation"]["independence_verified"] is True
+        and manifest["f6_offline_evaluation"]["unique_perceptual_sources"] == 99
+        and manifest["f6_offline_evaluation"]["transformed_duplicates_detected"] == 0
+        and manifest["f6_offline_evaluation"]["missing_primary_pause_count"] == 0
         and manifest["f6_offline_evaluation"]["dropped_turns"] == 0
         and manifest["f6_offline_evaluation"]["duplicate_audio_clips_detected"] == 0
         and manifest["draft10_section_11_1_controls"]["all_controls_verified"]
