@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import sqlite3
 import uuid
@@ -46,6 +48,7 @@ class IntegratedSessionService:
         budget_guard: IntegratedBudgetGuard,
         hmac_secret: bytes,
         integrated_enabled: Optional[bool] = None,
+        offline_only: Optional[bool] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         self._conn = conn
@@ -53,7 +56,14 @@ class IntegratedSessionService:
         self._budget = budget_guard
         self._hmac_secret = hmac_secret
         self._integrated_enabled = integrated_enabled
+        self._offline_only = offline_only
         self._clock = clock
+
+    def _is_offline_only(self) -> bool:
+        if self._offline_only is not None:
+            return bool(self._offline_only)
+        raw = os.environ.get("MIRA_OFFLINE_ONLY", "1").strip().lower()
+        return raw not in ("0", "false", "no", "off")
 
     def _now(self) -> datetime:
         return self._clock().astimezone(timezone.utc)
@@ -69,14 +79,85 @@ class IntegratedSessionService:
             hashlib.sha256,
         ).hexdigest()
 
+    @staticmethod
+    def _b64url(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+    def _mint_twilio_voice_jwt(
+        self,
+        *,
+        account_sid: str,
+        api_key_sid: str,
+        api_key_secret: str,
+        twiml_app_sid: str,
+        sdk_identity: str,
+        attempt_id: str,
+        nbf_ts: int,
+        exp_ts: int,
+    ) -> str:
+        """Mint an RFC 7519 HS256 Twilio AccessToken with outgoing-only VoiceGrant (pure stdlib)."""
+        header = {"typ": "JWT", "alg": "HS256", "cty": "twilio-fpa;v=1"}
+        payload = {
+            "jti": f"{api_key_sid}-{nbf_ts}-{attempt_id}",
+            "iss": api_key_sid,
+            "sub": account_sid,
+            "nbf": int(nbf_ts),
+            "exp": int(exp_ts),
+            "grants": {
+                "identity": sdk_identity,
+                "voice": {
+                    "outgoing": {
+                        "application_sid": twiml_app_sid,
+                    }
+                },
+            },
+        }
+        hdr_b64 = self._b64url(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+        pay_b64 = self._b64url(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
+        signing_input = f"{hdr_b64}.{pay_b64}".encode("ascii")
+        sig = hmac.new(api_key_secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
+        return f"{hdr_b64}.{pay_b64}.{self._b64url(sig)}"
+
     def _mint_sdk_grant(
         self,
         *,
         attempt_id: str,
         sdk_identity: str,
         expires_at: str,
+        now: Optional[datetime] = None,
     ) -> dict[str, Any]:
-        """Mint an opaque outgoing-only SDK grant (never persisted in SQLite)."""
+        """Mint an outgoing-only SDK grant (never persisted in SQLite).
+
+        When MIRA_OFFLINE_ONLY=0 and Twilio API Key + TwiML App SID are configured,
+        mints a genuine HS256 Twilio AccessToken + outgoing VoiceGrant JWT.
+        Otherwise returns a deterministic offline synthetic grant (`mira_grant_v1.*`).
+        """
+        if not self._is_offline_only():
+            account_sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+            api_key_sid = os.environ.get("TWILIO_API_KEY_SID", "").strip()
+            api_key_secret = os.environ.get("TWILIO_API_KEY_SECRET", "").strip()
+            twiml_app_sid = os.environ.get("TWILIO_TWIML_APP_SID", "").strip()
+            if account_sid and api_key_sid and api_key_secret and twiml_app_sid:
+                dt_now = self._now() if now is None else now.astimezone(timezone.utc)
+                nbf_ts = int(dt_now.timestamp())
+                exp_ts = nbf_ts + DEFAULT_GRANT_TTL_SECONDS
+                jwt_token = self._mint_twilio_voice_jwt(
+                    account_sid=account_sid,
+                    api_key_sid=api_key_sid,
+                    api_key_secret=api_key_secret,
+                    twiml_app_sid=twiml_app_sid,
+                    sdk_identity=sdk_identity,
+                    attempt_id=attempt_id,
+                    nbf_ts=nbf_ts,
+                    exp_ts=exp_ts,
+                )
+                return {
+                    "token": jwt_token,
+                    "identity": sdk_identity,
+                    "outgoing_only": True,
+                    "expires_at": expires_at,
+                }
+
         payload = f"{attempt_id}:{sdk_identity}:{expires_at}:outgoing_only".encode("utf-8")
         sig = hmac.new(self._hmac_secret, payload, hashlib.sha256).hexdigest()
         return {
@@ -550,7 +631,7 @@ class IntegratedSessionService:
 
         # Committed in SQLite before returning in-memory secrets.
         grant = self._mint_sdk_grant(
-            attempt_id=attempt_id, sdk_identity=sdk_identity, expires_at=expires_at
+            attempt_id=attempt_id, sdk_identity=sdk_identity, expires_at=expires_at, now=dt_now
         )
         return (
             201,
@@ -692,6 +773,36 @@ class IntegratedSessionService:
                 "attempt_id": str(row["attempt_id"]),
                 "ws_ticket": ws_ticket,
                 "expires_at": expires_at,
+            }
+
+    def lookup_bound_attempt_for_relay(
+        self, *, attempt_id: str, call_sid: str
+    ) -> Optional[dict[str, Any]]:
+        """Verify that an integrated attempt is currently bound to the exact CallSid for relay."""
+        if not attempt_id or not call_sid:
+            return None
+        with transaction(self._conn, immediate=False):
+            row = self._conn.execute(
+                """
+                SELECT attempt_id, session_id, tenant_id, user_id, authenticated_device_id,
+                       job_id, state, call_sid
+                FROM integrated_sessions
+                WHERE attempt_id = ?;
+                """,
+                (attempt_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if str(row["state"]) != "bound" or str(row["call_sid"] or "") != call_sid:
+                return None
+            return {
+                "attempt_id": str(row["attempt_id"]),
+                "session_id": str(row["session_id"]),
+                "tenant_id": str(row["tenant_id"]),
+                "user_id": str(row["user_id"]),
+                "authenticated_device_id": str(row["authenticated_device_id"]),
+                "job_id": str(row["job_id"]),
+                "call_sid": str(row["call_sid"]),
             }
 
     def consume_ws_ticket(

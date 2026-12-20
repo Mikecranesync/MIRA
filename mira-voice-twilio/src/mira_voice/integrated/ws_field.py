@@ -36,6 +36,7 @@ class ConnectedFieldClient:
     job_id: str
     last_renewal_seq: int = 0
     server_lease_expires_at_ms: int = 0
+    acked_watermarks: Optional[tuple[int, ...]] = None
 
 
 class IntegratedFieldBroker:
@@ -59,6 +60,31 @@ class IntegratedFieldBroker:
 
     def _now_ms(self) -> int:
         return int(self._clock().astimezone(timezone.utc).timestamp() * 1000)
+
+    def has_valid_sheet_ack(self, *, session_id: str, snap: dict[str, Any]) -> bool:
+        """Return True iff session holds an unexpired sheet_ack matching current watermarks."""
+        client = self._clients.get(session_id)
+        if client is None:
+            return False
+        if self._now_ms() >= client.server_lease_expires_at_ms:
+            return False
+        if (
+            str(snap.get("effective_hold") or "") != "NONE"
+            or str(snap.get("lease_state") or "") != "none"
+            or bool(snap.get("unresolved_correction_fence"))
+        ):
+            return False
+        expected_wm = (
+            int(snap["safety_version"]),
+            int(snap["site_hold_version"]),
+            int(snap["asset_hold_version"]),
+            int(snap["external_latch_version"]),
+            int(snap["correction_fence_version"]),
+            int(snap["lease_epoch"]),
+            int(snap["asset_epoch"]),
+            int(snap["fact_epoch"]),
+        )
+        return client.acked_watermarks == expected_wm
 
     def active_peer_sessions_for_job(
         self, *, tenant_id: str, job_id: str, exclude_device_id: Optional[str] = None
@@ -232,6 +258,16 @@ class IntegratedFieldBroker:
         expires_at_ms = now_ms + GRANTED_DISPLAY_TTL_MS
         client.last_renewal_seq = renewal_seq
         client.server_lease_expires_at_ms = expires_at_ms
+        client.acked_watermarks = (
+            int(snap["safety_version"]),
+            int(snap["site_hold_version"]),
+            int(snap["asset_hold_version"]),
+            int(snap["external_latch_version"]),
+            int(snap["correction_fence_version"]),
+            int(snap["lease_epoch"]),
+            int(snap["asset_epoch"]),
+            int(snap["fact_epoch"]),
+        )
 
         proof = compute_media_boundary_proof(
             secret_key=self._hmac_secret,

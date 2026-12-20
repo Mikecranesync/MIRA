@@ -21,11 +21,14 @@ DEFAULT_ATTEMPT_RESERVE_UUSD = 11 * DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN  # 1_06
 
 
 def is_integrated_voice_enabled(explicit: Optional[bool] = None) -> bool:
-    """Return True only when INTEGRATED_VOICE_ENABLED is explicitly enabled."""
+    """Return True only when INTEGRATED_VOICE_ENABLED or MIRA_INTEGRATED_ENABLED is enabled."""
     if explicit is not None:
         return bool(explicit)
-    raw = os.environ.get("INTEGRATED_VOICE_ENABLED", "false").strip().lower()
-    return raw in ("1", "true", "yes", "on")
+    for var in ("INTEGRATED_VOICE_ENABLED", "MIRA_INTEGRATED_ENABLED"):
+        raw = os.environ.get(var, "").strip().lower()
+        if raw in ("1", "true", "yes", "on"):
+            return True
+    return False
 
 
 class IntegratedBudgetError(Exception):

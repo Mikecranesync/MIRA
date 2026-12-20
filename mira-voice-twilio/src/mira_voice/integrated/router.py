@@ -15,11 +15,18 @@ from mira_voice.integrated.auth import (
     IntegratedAuthContext,
     IntegratedAuthError,
     IntegratedDeviceRegistry,
+    validate_device_secret_hex,
+    verify_internal_hub_secret,
 )
 from mira_voice.integrated.budget import IntegratedBudgetError, IntegratedBudgetGuard
 from mira_voice.integrated.ledger import IntegratedLedger, IntegratedLedgerError
 from mira_voice.integrated.sessions import IntegratedSessionError, IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
+from mira_voice.integrated.ws_relay import (
+    CORRECTION_FENCE_HOLD_MESSAGE,
+    IntegratedRelayBroker,
+)
+from mira_voice.safety_enforcer import TERMINAL_EMERGENCY_MESSAGE
 
 
 @dataclass
@@ -31,7 +38,13 @@ class IntegratedAppState:
     budget: IntegratedBudgetGuard
     sessions: IntegratedSessionService
     field_broker: IntegratedFieldBroker
+    relay_broker: Optional[IntegratedRelayBroker] = None
     twilio_auth_token: str = ""
+
+
+class EnrollDeviceBody(BaseModel):
+    device_id: str = Field(..., min_length=1, max_length=128)
+    device_secret_hex: str = Field(..., min_length=1)
 
 
 class UpdateSettingsBody(BaseModel):
@@ -92,6 +105,14 @@ class OperationBody(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     resolved_candidate_ids: Optional[list[str]] = None
     expected_correction_fence_version: Optional[int] = None
+
+
+class CreateAttachmentBody(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255)
+    content_type: str = Field(..., min_length=1)
+    data_base64: str = Field(..., min_length=1)
+    caption: str = Field(default="")
+    is_private: bool = True
 
 
 class SpokenCorrectionBody(BaseModel):
@@ -187,6 +208,7 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
     router = APIRouter()
 
     async def _auth(request: Request) -> IntegratedAuthContext:
+        verify_internal_hub_secret(request.headers)
         body = await request.body()
         return state.devices.verify_signed_request(
             headers=request.headers,
@@ -194,6 +216,42 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
             path=request.url.path,
             body_bytes=body,
         )
+
+    # ------------------------------------------------------------------
+    # Device Enrollment (Hub-authenticated, no prior device signature)
+    # ------------------------------------------------------------------
+
+    @router.post("/api/voice/devices/enroll")
+    async def enroll_device(request: Request, body: EnrollDeviceBody) -> Response:
+        try:
+            verify_internal_hub_secret(request.headers)
+            norm = {k.lower(): v for k, v in request.headers.items()}
+            tenant_id = (norm.get("x-mira-tenant-id") or "").strip()
+            user_id = (norm.get("x-mira-user-id") or "").strip()
+            if not tenant_id or not user_id:
+                raise IntegratedAuthError(401, "UNAUTHENTICATED", "Missing tenant or user identity")
+            device_id = body.device_id.strip()
+            if not device_id:
+                raise IntegratedAuthError(400, "INVALID_DEVICE_ID", "device_id is required")
+            secret_hex = validate_device_secret_hex(body.device_secret_hex)
+            state.devices.enroll_device(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                device_id=device_id,
+                device_secret_hex=secret_hex,
+            )
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "enrolled": True,
+                    "device_id": device_id,
+                    "tenant_id": tenant_id,
+                    "user_id": user_id,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as exc:
+            return _error_response(exc)
 
     # ------------------------------------------------------------------
     # Settings
@@ -362,6 +420,13 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 job_id=job_id,
                 message=job_snap,
             )
+            if state.relay_broker is not None:
+                await state.relay_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="escalate_hold",
+                    speak_message=TERMINAL_EMERGENCY_MESSAGE,
+                )
             return JSONResponse(
                 status_code=200, content=result, headers={"Cache-Control": "no-store"}
             )
@@ -470,7 +535,46 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 job_id=job_id,
                 message=job_snap,
             )
+            if state.relay_broker is not None:
+                await state.relay_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="escalate_hold",
+                    speak_message=TERMINAL_EMERGENCY_MESSAGE,
+                )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/attachments")
+    async def create_attachment(
+        request: Request, job_id: str, body: CreateAttachmentBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            att = state.ledger.add_attachment(
+                auth=auth,
+                job_id=job_id,
+                filename=body.filename,
+                content_type=body.content_type,
+                data_base64=body.data_base64,
+                caption=body.caption,
+                is_private=body.is_private,
+            )
+            job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=job_snap,
+            )
+            if state.relay_broker is not None:
+                await state.relay_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="escalate_hold",
+                    speak_message=TERMINAL_EMERGENCY_MESSAGE,
+                )
+            return JSONResponse(status_code=201, content=att, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error_response(exc)
 
@@ -493,6 +597,13 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                     "correction_fence_version": res["correction_fence_version"],
                 },
             )
+            if state.relay_broker is not None:
+                await state.relay_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="spoken_correction_detected",
+                    speak_message=CORRECTION_FENCE_HOLD_MESSAGE,
+                )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error_response(exc)
@@ -637,5 +748,12 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
     @router.websocket("/integrated/field")
     async def integrated_field_ws(websocket: WebSocket) -> None:
         await state.field_broker.handle_websocket(websocket)
+
+    @router.websocket("/integrated/relay")
+    async def integrated_relay_ws(websocket: WebSocket) -> None:
+        if state.relay_broker is None:
+            await websocket.close(code=1011, reason="relay_unconfigured")
+            return
+        await state.relay_broker.handle_websocket(websocket)
 
     return router

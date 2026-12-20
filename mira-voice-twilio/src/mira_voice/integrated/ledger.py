@@ -7,6 +7,8 @@ public competition ledger.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import sqlite3
@@ -43,6 +45,22 @@ class IntegratedLedgerError(Exception):
         self.status_code = status_code
         self.code = code
         self.message = message
+
+
+ALLOWED_ATTACHMENT_CONTENT_TYPES = frozenset({"image/jpeg", "image/png"})
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024  # 5 MiB
+
+
+def _jpeg_has_exif_app1(raw_bytes: bytes) -> bool:
+    """Return True if raw JPEG bytes contain an EXIF APP1 header (0xFF 0xE1 .. Exif\\x00\\x00)."""
+    idx = 0
+    while True:
+        pos = raw_bytes.find(b"\xff\xe1", idx)
+        if pos == -1:
+            return False
+        if raw_bytes[pos + 4 : pos + 10] == b"Exif\x00\x00":
+            return True
+        idx = pos + 2
 
 
 def max_hold(*holds: str) -> str:
@@ -1092,7 +1110,10 @@ class IntegratedLedger:
 
             # 6. Optional correction-fence candidate resolution CAS.
             cur_fence_ver = int(job["correction_fence_version"])
-            if resolved_candidate_ids is not None:
+            should_clear_fence = resolved_candidate_ids is not None or (
+                kind == "correct_equipment" and expected_correction_fence_version is not None
+            )
+            if should_clear_fence:
                 if (
                     expected_correction_fence_version is None
                     or int(expected_correction_fence_version) != cur_fence_ver
@@ -1102,14 +1123,25 @@ class IntegratedLedger:
                         "STALE_CORRECTION_FENCE_VERSION",
                         "expected_correction_fence_version does not match current version",
                     )
-                for cid in resolved_candidate_ids:
+                if resolved_candidate_ids is not None:
+                    for cid in resolved_candidate_ids:
+                        self._conn.execute(
+                            """
+                            UPDATE integrated_correction_candidates
+                            SET status = 'resolved', resolved_at = ?, resolved_by_device_id = ?
+                            WHERE tenant_id = ? AND job_id = ? AND candidate_id = ?
+                              AND status = 'open';
+                            """,
+                            (ts, auth.authenticated_device_id, auth.tenant_id, job_id, str(cid)),
+                        )
+                else:
                     self._conn.execute(
                         """
                         UPDATE integrated_correction_candidates
                         SET status = 'resolved', resolved_at = ?, resolved_by_device_id = ?
-                        WHERE tenant_id = ? AND job_id = ? AND candidate_id = ? AND status = 'open';
+                        WHERE tenant_id = ? AND job_id = ? AND status = 'open';
                         """,
-                        (ts, auth.authenticated_device_id, auth.tenant_id, job_id, str(cid)),
+                        (ts, auth.authenticated_device_id, auth.tenant_id, job_id),
                     )
                 cur_fence_ver += 1
                 self._conn.execute(
@@ -1148,7 +1180,12 @@ class IntegratedLedger:
 
                 new_asset_id = str(body.get("new_asset_id") or cur_asset_id)
                 new_site_id = str(body.get("new_site_id") or job["site_id"])
+                vendor_val = body.get("manufacturer") or body.get("vendor")
+                model_val = body.get("model")
+                fault_code_val = body.get("fault_code")
                 next_asset_epoch = cur_asset_epoch + 1
+                if any(v is not None for v in (vendor_val, model_val, fault_code_val)):
+                    next_fact_epoch = cur_fact_epoch + 1
                 self._conn.execute(
                     """
                     UPDATE integrated_observations
@@ -1164,6 +1201,7 @@ class IntegratedLedger:
                     SET site_id = ?,
                         asset_id = ?,
                         asset_epoch = ?,
+                        fact_epoch = ?,
                         job_revision = ?,
                         confirmed_vendor = COALESCE(?, confirmed_vendor),
                         confirmed_model = COALESCE(?, confirmed_model),
@@ -1176,10 +1214,11 @@ class IntegratedLedger:
                         new_site_id,
                         new_asset_id,
                         next_asset_epoch,
+                        next_fact_epoch,
                         next_rev,
-                        body.get("vendor"),
-                        body.get("model"),
-                        body.get("fault_code"),
+                        vendor_val,
+                        model_val,
+                        fault_code_val,
                         body.get("physical_unit"),
                         ts,
                         auth.tenant_id,
@@ -1337,6 +1376,143 @@ class IntegratedLedger:
             "candidate_id": candidate_id,
             "kind": kind,
             "correction_fence_version": next_fence_ver,
+        }
+
+    def add_attachment(
+        self,
+        *,
+        auth: IntegratedAuthContext,
+        job_id: str,
+        filename: str,
+        content_type: str,
+        data_base64: str,
+        caption: str = "",
+        is_private: bool = True,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Validate, EXIF-check, and persist a job photo attachment + observation."""
+        norm_ct = (content_type or "").strip().lower()
+        if norm_ct not in ALLOWED_ATTACHMENT_CONTENT_TYPES:
+            raise IntegratedLedgerError(
+                400,
+                "INVALID_CONTENT_TYPE",
+                f"Unsupported attachment content_type {content_type!r}; "
+                "allowed: image/jpeg, image/png",
+            )
+        clean_b64 = (data_base64 or "").strip()
+        if clean_b64.startswith("data:") and "," in clean_b64:
+            clean_b64 = clean_b64.split(",", 1)[1].strip()
+        try:
+            raw_bytes = base64.b64decode(clean_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise IntegratedLedgerError(
+                400, "INVALID_BASE64", "Attachment data_base64 is not valid base64"
+            ) from exc
+        if len(raw_bytes) == 0:
+            raise IntegratedLedgerError(400, "EMPTY_ATTACHMENT", "Attachment payload is empty")
+        if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+            raise IntegratedLedgerError(
+                413,
+                "ATTACHMENT_TOO_LARGE",
+                f"Attachment exceeds maximum allowed size of {MAX_ATTACHMENT_BYTES} bytes",
+            )
+        if norm_ct == "image/jpeg" and _jpeg_has_exif_app1(raw_bytes):
+            raise IntegratedLedgerError(
+                400,
+                "EXIF_METADATA_PRESENT",
+                "Raw JPEG contains EXIF APP1 metadata; strip EXIF before uploading",
+            )
+
+        sha256_hex = hashlib.sha256(raw_bytes).hexdigest()
+        safe_name = (filename or "photo.jpg").strip()[:200] or "photo.jpg"
+        safe_caption = (caption or "").strip()[:500]
+        priv_int = 1 if is_private else 0
+        ts = self._utc_iso(now)
+        attachment_id = f"iattch_{uuid.uuid4().hex[:12]}"
+        obs_id = f"iobs_{uuid.uuid4().hex[:12]}"
+        obs_text = (
+            f"Photo attachment: {safe_caption} ({safe_name}, sha256:{sha256_hex[:12]})"
+            if safe_caption
+            else f"Photo attachment: {safe_name} (sha256:{sha256_hex[:12]})"
+        )
+
+        with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            next_seq = int(job["seq"]) + 1
+            self._conn.execute(
+                """
+                INSERT INTO integrated_observations (
+                    obs_id, tenant_id, job_id, kind, scope, status,
+                    submitted_asset_id, submitted_asset_epoch,
+                    submitted_fact_epoch, effective_fact_epoch,
+                    rev, text, value, unit, actor_user_id, actor_device_id,
+                    is_private, created_at
+                ) VALUES (?, ?, ?, 'photo_attachment', 'incident', 'active',
+                          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    obs_id,
+                    auth.tenant_id,
+                    job_id,
+                    str(job["asset_id"]),
+                    int(job["asset_epoch"]),
+                    int(job["fact_epoch"]),
+                    int(job["fact_epoch"]),
+                    int(job["job_revision"]),
+                    obs_text,
+                    sha256_hex,
+                    norm_ct,
+                    auth.user_id,
+                    auth.authenticated_device_id,
+                    priv_int,
+                    ts,
+                ),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO integrated_attachments (
+                    attachment_id, tenant_id, job_id, obs_id, filename, content_type,
+                    size_bytes, sha256, caption, is_private,
+                    actor_user_id, actor_device_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    attachment_id,
+                    auth.tenant_id,
+                    job_id,
+                    obs_id,
+                    safe_name,
+                    norm_ct,
+                    len(raw_bytes),
+                    sha256_hex,
+                    safe_caption,
+                    priv_int,
+                    auth.user_id,
+                    auth.authenticated_device_id,
+                    ts,
+                ),
+            )
+            self._conn.execute(
+                """
+                UPDATE integrated_jobs
+                SET seq = ?, updated_at = ?
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (next_seq, ts, auth.tenant_id, job_id),
+            )
+
+        return {
+            "attachment_id": attachment_id,
+            "job_id": job_id,
+            "obs_id": obs_id,
+            "filename": safe_name,
+            "content_type": norm_ct,
+            "size_bytes": len(raw_bytes),
+            "sha256": sha256_hex,
+            "caption": safe_caption,
+            "is_private": bool(is_private),
+            "seq": next_seq,
+            "created_at": ts,
         }
 
     def record_spoken_correction(

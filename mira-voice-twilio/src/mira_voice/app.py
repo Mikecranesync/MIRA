@@ -24,6 +24,7 @@ from mira_voice.integrated.router import IntegratedAppState, create_integrated_r
 from mira_voice.integrated.schema import init_integrated_db
 from mira_voice.integrated.sessions import IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
+from mira_voice.integrated.ws_relay import IntegratedRelayBroker
 from mira_voice.interfaces import EvidenceProvider, EvidenceRecord, LLMProvider
 from mira_voice.oem_knowledge import OEMKnowledgeStore
 from mira_voice.openai_adapter import DirectOpenAIAdapter, OfflineOpenAIDouble
@@ -228,13 +229,28 @@ def create_app(
         budget_guard=int_budget,
         hmac_secret=int_hmac,
         integrated_enabled=integrated_voice_enabled,
+        offline_only=offline_only_mode,
         clock=int_clock,
     )
+    eff_allowed_origins: Optional[Sequence[str]] = integrated_allowed_origins
+    if eff_allowed_origins is None:
+        raw_origins = os.environ.get("MIRA_WS_ALLOWED_ORIGINS", "").strip()
+        if raw_origins:
+            eff_allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
     int_broker = IntegratedFieldBroker(
         ledger=int_ledger,
         sessions=int_sessions,
         hmac_secret=int_hmac,
-        allowed_origins=integrated_allowed_origins,
+        allowed_origins=eff_allowed_origins,
+        clock=int_clock,
+    )
+    int_relay_broker = IntegratedRelayBroker(
+        ledger=int_ledger,
+        sessions=int_sessions,
+        field_broker=int_broker,
+        llm_provider=provider,
+        oem_store=effective_oem_store,
+        controller=controller,
         clock=int_clock,
     )
     integrated_state = IntegratedAppState(
@@ -243,6 +259,7 @@ def create_app(
         budget=int_budget,
         sessions=int_sessions,
         field_broker=int_broker,
+        relay_broker=int_relay_broker,
         twilio_auth_token=effective_twilio_token,
     )
     app.state.integrated = integrated_state

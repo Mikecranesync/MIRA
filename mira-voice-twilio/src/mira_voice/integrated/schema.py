@@ -28,6 +28,7 @@ INTEGRATED_TABLES: tuple[str, ...] = (
     "integrated_disclosures",
     "integrated_escalation_acks",
     "integrated_twiml_decisions",
+    "integrated_attachments",
 )
 
 INTEGRATED_SCHEMA_SQL = """
@@ -354,6 +355,27 @@ CREATE TABLE IF NOT EXISTS integrated_twiml_decisions (
     decision_status TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS integrated_attachments (
+    attachment_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    obs_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN ('image/jpeg', 'image/png')),
+    size_bytes INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    caption TEXT NOT NULL DEFAULT '',
+    is_private INTEGER NOT NULL DEFAULT 1 CHECK (is_private IN (0, 1)),
+    actor_user_id TEXT NOT NULL,
+    actor_device_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (tenant_id, job_id) REFERENCES integrated_jobs(tenant_id, job_id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_integrated_attachments_job
+    ON integrated_attachments(tenant_id, job_id, created_at);
 """
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 import re
 import secrets
 import sqlite3
@@ -17,6 +18,39 @@ from mira_voice.db import transaction
 _E164_FORBIDDEN_RE = re.compile(r"(?:^[a-zA-Z]+:|ext|x\d|[,;*#])", re.IGNORECASE)
 _E164_SEPARATORS_RE = re.compile(r"[\s\-().]")
 _E164_VALID_RE = re.compile(r"^\+[1-9]\d{6,14}$")
+_HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def verify_internal_hub_secret(
+    headers: Mapping[str, str], *, expected_secret: Optional[str] = None
+) -> None:
+    """Enforce X-Mira-Hub-Secret via constant-time compare when internal secret is set."""
+    expected = (
+        expected_secret.strip()
+        if expected_secret is not None
+        else os.environ.get("MIRA_VOICE_INTERNAL_SECRET", "").strip()
+    )
+    if not expected:
+        return
+    norm = {k.lower(): v for k, v in headers.items()}
+    provided = (norm.get("x-mira-hub-secret") or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise IntegratedAuthError(
+            403,
+            "INTERNAL_PROXY_AUTH_FAILED",
+            "Missing or invalid Hub internal proxy secret",
+        )
+
+
+def validate_device_secret_hex(raw: str) -> str:
+    """Validate that an enrolled device secret is exactly 64 hex characters (32 bytes)."""
+    if not isinstance(raw, str) or not _HEX64_RE.match(raw.strip()):
+        raise IntegratedAuthError(
+            400,
+            "INVALID_DEVICE_SECRET",
+            "device_secret_hex must be exactly 64 hexadecimal characters",
+        )
+    return raw.strip().lower()
 
 
 class IntegratedAuthError(Exception):
