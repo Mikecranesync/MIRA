@@ -302,6 +302,16 @@
   box-sizing: border-box;
 }
 
+.osm-workspace input[type="checkbox"] {
+  width: 24px;
+  inline-size: 24px;
+  block-size: 24px;
+  min-height: 24px;
+  min-block-size: 24px;
+  flex: 0 0 auto;
+  margin: 0;
+}
+
 .osm-mono {
   font-family: var(--flm-font-mono);
   font-size: var(--fl-fs-sm);

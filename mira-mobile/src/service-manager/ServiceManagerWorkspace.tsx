@@ -1,5 +1,9 @@
 import "./service-manager.css";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { Camera, CameraResultType, CameraSource } from "@capacitor/camera";
+import { resolveApiBase } from "../plugins/build-config";
+import { fileToDataUrl, reencodeStripExifToJpeg } from "./camera-exif";
+import { OemManualViewer } from "./OemManualViewer";
 import ServiceManagerVoice, {
   ServiceManagerBridgeError,
   type AccountScope,
@@ -10,6 +14,7 @@ import ServiceManagerVoice, {
 import {
   HttpIntegratedServiceManagerClient,
   loadLocalFixtureBaseUrl,
+  normalizeFieldSnapshotFrame,
   normalizeLoopbackFixtureBaseUrl,
   saveLocalFixtureBaseUrl,
   type FieldSocketHandle,
@@ -121,6 +126,24 @@ export function ServiceManagerWorkspace({
     allowLocalFixture ? (loadLocalFixtureBaseUrl(backendRef.current) ?? "") : "",
   );
   const [fixtureUrlMessage, setFixtureUrlMessage] = useState<string | null>(null);
+  const [hubBaseUrl, setHubBaseUrl] = useState<string | null>(null);
+
+  // Resolve configured Hub origin (e.g. https://app-staging.factorylm.com in staging)
+  // so unplugged cloud staging works with zero USB tunnel when no loopback fixture URL is set.
+  useEffect(() => {
+    if (providedClient !== undefined) return;
+    let active = true;
+    void resolveApiBase()
+      .then((base) => {
+        if (active) setHubBaseUrl(base);
+      })
+      .catch(() => {
+        if (active) setHubBaseUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [providedClient]);
 
   // Load persisted loopback fixture URL ONLY when explicitly enabled in stagingDebug builds
   useEffect(() => {
@@ -136,12 +159,22 @@ export function ServiceManagerWorkspace({
 
   const activeClient = useMemo<IntegratedServiceManagerClient | null>(() => {
     if (providedClient !== undefined) return providedClient;
-    if (!localFixtureEnabled || !fixtureBaseUrl) return null;
-    return new HttpIntegratedServiceManagerClient({
-      baseUrl: fixtureBaseUrl,
-      accountScope,
-    });
-  }, [providedClient, localFixtureEnabled, fixtureBaseUrl, accountScope]);
+    if (localFixtureEnabled && fixtureBaseUrl) {
+      return new HttpIntegratedServiceManagerClient({
+        baseUrl: fixtureBaseUrl,
+        accountScope,
+        storageBackend: backendRef.current,
+      });
+    }
+    if (hubBaseUrl) {
+      return new HttpIntegratedServiceManagerClient({
+        baseUrl: hubBaseUrl,
+        accountScope,
+        storageBackend: backendRef.current,
+      });
+    }
+    return null;
+  }, [providedClient, localFixtureEnabled, fixtureBaseUrl, hubBaseUrl, accountScope]);
 
   const [state, rawDispatch] = useReducer(
     serviceManagerReducer,
@@ -173,12 +206,17 @@ export function ServiceManagerWorkspace({
   const [reconcileCorrectionChecked, setReconcileCorrectionChecked] = useState(false);
   const [correctionModelInput, setCorrectionModelInput] = useState("");
   const [correctionReadingInput, setCorrectionReadingInput] = useState("");
+  const [correctionBusy, setCorrectionBusy] = useState(false);
+  const [reopeningJobId, setReopeningJobId] = useState<string | null>(null);
+  const [cameraBusy, setCameraBusy] = useState(false);
   const [elapsedActiveSec, setElapsedActiveSec] = useState(0);
+  const fileFallbackInputRef = useRef<HTMLInputElement | null>(null);
 
   const wsRef = useRef<FieldSocketHandle | null>(null);
   const renewalSeqRef = useRef(0);
   const readinessGenRef = useRef(1);
   const startInFlightRef = useRef(false);
+  const offlineSyntheticGrantActiveRef = useRef(false);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
 
@@ -434,6 +472,8 @@ export function ServiceManagerWorkspace({
               renewalSeq: ack.renewalSeq,
               audioDeadlineMonoMs: nowMono + ack.grantedAudioTtlMs,
               displayDeadlineMonoMs: nowMono + ack.grantedDisplayTtlMs,
+              gateDurationMs: ack.grantedAudioTtlMs,
+              gateUntilEpochMs: nowMono + ack.grantedAudioTtlMs,
               tenantId: accountScope.tenantId,
               siteId: cur.siteId ?? sessionInfo.siteId,
               assetId: cur.assetId ?? sessionInfo.assetId,
@@ -455,12 +495,13 @@ export function ServiceManagerWorkspace({
               dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
             })
             .catch((err) => {
-              // Only lift WebView veil when no native call leg exists (local fixture no-SDK mode);
-              // NEVER lift veil on native safety/watermark/proof rejections.
+              // Only lift WebView veil when no native call leg exists (local fixture no-SDK mode or
+              // $0 staging offline synthetic grant mode); NEVER lift veil on safety/watermark/proof rejections.
               if (
-                client.isLocalFixture &&
+                (client.isLocalFixture || offlineSyntheticGrantActiveRef.current) &&
                 (matchesBridgeErrorCode(err, "STALE_ATTEMPT_ID") ||
-                  matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM"))
+                  matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") ||
+                  matchesBridgeErrorCode(err, "OFFLINE_SYNTHETIC_GRANT"))
               ) {
                 dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
               }
@@ -668,6 +709,17 @@ export function ServiceManagerWorkspace({
       const { accountGeneration } = await pluginRef.current.currentAccountGeneration();
 
       if (activeClient) {
+        // Fail closed before creating a cloud session if Twilio Voice SDK is not packaged
+        if (!activeClient.isLocalFixture && !caps.integratedVoiceSupported) {
+          dispatch({
+            type: "CONNECT_FAILED",
+            reason:
+              "Integrated VoIP is unavailable on this build (Twilio Voice SDK not packaged). Run Preflight or use verified human escalation.",
+          });
+          return;
+        }
+        offlineSyntheticGrantActiveRef.current = false;
+
         // Real app-to-backend path (POST /api/voice/sessions + /integrated/field WS + native bridge connect)
         const sess = await activeClient.createSession({
           operationKey: opKey,
@@ -716,6 +768,18 @@ export function ServiceManagerWorkspace({
           }
         } catch (err) {
           const detail = describeBridgeError(err);
+          if (matchesBridgeErrorCode(err, "OFFLINE_SYNTHETIC_GRANT") && sess.wsTicket) {
+            offlineSyntheticGrantActiveRef.current = true;
+            // Honest $0 staging status: Twilio SDK is packaged & ready, server is in $0 offline mode,
+            // and live /integrated/field WebSocket stays open over Wi-Fi/cell (NEVER fake connected audio!).
+            dispatch({
+              type: "CONNECT_FAILED",
+              keepSheetLive: true,
+              reason:
+                "Twilio Voice SDK packaged & ready · Staging server in $0 offline mode · Live Field Sheet synced over Wi-Fi/cell",
+            });
+            return;
+          }
           if (
             matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") &&
             activeClient.isLocalFixture &&
@@ -1095,6 +1159,254 @@ export function ServiceManagerWorkspace({
     dispatch,
   ]);
 
+  const handleReopenHistoryJob = useCallback(
+    async (jobId: string) => {
+      if (reopeningJobId) return;
+      if (activeClient?.getJob && online) {
+        setReopeningJobId(jobId);
+        try {
+          const snapshot = await activeClient.getJob(jobId);
+          dispatch({ type: "REOPEN_HISTORY_JOB", jobId, snapshot });
+        } catch (err) {
+          dispatch({
+            type: "SET_BANNER",
+            message: `Could not reopen job ${jobId}: ${err instanceof Error ? err.message : "network error"}`,
+          });
+        } finally {
+          setReopeningJobId(null);
+        }
+        return;
+      }
+      dispatch({ type: "REOPEN_HISTORY_JOB", jobId });
+    },
+    [activeClient, online, reopeningJobId, dispatch],
+  );
+
+  const handleSubmitIsolatedCorrection = useCallback(async () => {
+    if (correctionBusy) return;
+    const cur = stateRef.current;
+    const modelText = correctionModelInput.trim();
+    const readingText = correctionReadingInput.trim();
+    if (!modelText && !readingText) {
+      dispatch({
+        type: "SET_BANNER",
+        message: "Enter an equipment model/tag or measured reading before submitting correction.",
+      });
+      return;
+    }
+
+    if (activeClient?.submitEquipmentCorrection && cur.jobId && online) {
+      setCorrectionBusy(true);
+      try {
+        const opRes = await activeClient.submitEquipmentCorrection(cur.jobId, {
+          operationId: createOperationKey(),
+          expectedRevision: cur.jobRevision,
+          submittedAssetId: cur.assetId ?? "unassigned",
+          submittedAssetEpoch: cur.assetEpoch,
+          submittedFactEpoch: cur.factEpoch,
+          model: modelText || undefined,
+          reading: readingText || undefined,
+          expectedCorrectionFenceVersion: cur.unresolvedCorrectionFence
+            ? cur.correctionFenceVersion
+            : undefined,
+        });
+
+        const stillFenced =
+          opRes.unresolved_correction_fence === true ||
+          (cur.unresolvedCorrectionFence && opRes.unresolved_correction_fence !== false);
+
+        if (stillFenced && activeClient.clearCorrectionFence) {
+          const clearedSnap = await activeClient.clearCorrectionFence(cur.jobId, {
+            resolvedCandidateIds: [...cur.openCorrectionCandidateIds],
+            expectedCorrectionFenceVersion: cur.correctionFenceVersion,
+            reason: "isolated_correction_submitted",
+          });
+          dispatch({ type: "APPLY_FIELD_FRAME", frame: clearedSnap });
+          if (
+            clearedSnap.effective_hold === "NONE" &&
+            !clearedSnap.unresolved_correction_fence
+          ) {
+            dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+          }
+        } else if (typeof opRes.seq === "number" && typeof opRes.job_revision === "number") {
+          dispatch({
+            type: "APPLY_FIELD_FRAME",
+            frame: normalizeFieldSnapshotFrame(opRes),
+          });
+        }
+
+        setCorrectionModelInput("");
+        setCorrectionReadingInput("");
+        dispatch({ type: "EXIT_ISOLATED_CORRECTION" });
+        dispatch({
+          type: "SET_BANNER",
+          message: "Equipment / measurement correction submitted and fence cleared.",
+        });
+      } catch (err) {
+        dispatch({
+          type: "SET_BANNER",
+          message: `Correction rejected: ${err instanceof Error ? err.message : "server error"}`,
+        });
+      } finally {
+        setCorrectionBusy(false);
+      }
+      return;
+    }
+
+    setCorrectionModelInput("");
+    setCorrectionReadingInput("");
+    dispatch({ type: "EXIT_ISOLATED_CORRECTION" });
+  }, [activeClient, online, correctionBusy, correctionModelInput, correctionReadingInput, dispatch]);
+
+  const handleCaptureStillPhoto = useCallback(async () => {
+    if (cameraBusy) return;
+    setCameraBusy(true);
+    try {
+      const shot = await Camera.getPhoto({
+        source: CameraSource.Camera,
+        resultType: CameraResultType.DataUrl,
+        quality: 90,
+        correctOrientation: true,
+        saveToGallery: false,
+      });
+
+      let rawDataUrl = shot.dataUrl ?? "";
+      if (!rawDataUrl && shot.webPath) {
+        const blob = await (await fetch(shot.webPath)).blob();
+        rawDataUrl = await fileToDataUrl(blob);
+      }
+      if (!rawDataUrl) {
+        dispatch({
+          type: "SET_BANNER",
+          message: "Camera did not return an image. Try again or choose an image file.",
+        });
+        return;
+      }
+
+      const sanitized = await reencodeStripExifToJpeg(rawDataUrl);
+      const photoId = createOperationKey();
+      dispatch({
+        type: "STAGE_PHOTO",
+        photo: {
+          photoId,
+          previewDataUrl: sanitized.dataUrl,
+          filename: `field_${photoId}.jpg`,
+          contentType: sanitized.contentType,
+          dataBase64: sanitized.base64,
+          caption: "",
+          sha256: sanitized.sha256,
+          isPrivate: true,
+          exifStripped: true,
+          uploadConsent: false,
+          modelOptIn: false,
+          status: "preview",
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? "");
+      if (/cancel/i.test(msg)) {
+        dispatch({ type: "SET_BANNER", message: "Photo capture canceled." });
+      } else if (/denied|permission|not authorized|unauthorized/i.test(msg)) {
+        dispatch({
+          type: "SET_BANNER",
+          message:
+            "Camera permission denied. Enable Camera in Android App Settings to attach field photos.",
+        });
+      } else {
+        dispatch({
+          type: "SET_BANNER",
+          message: `Camera unavailable (${msg || "unknown error"}). You can choose an image file instead.`,
+        });
+      }
+    } finally {
+      setCameraBusy(false);
+    }
+  }, [cameraBusy, dispatch]);
+
+  const handleFallbackPhotoFile = useCallback(
+    async (file: File | null) => {
+      if (!file) return;
+      setCameraBusy(true);
+      try {
+        const rawDataUrl = await fileToDataUrl(file);
+        const sanitized = await reencodeStripExifToJpeg(rawDataUrl);
+        const photoId = createOperationKey();
+        dispatch({
+          type: "STAGE_PHOTO",
+          photo: {
+            photoId,
+            previewDataUrl: sanitized.dataUrl,
+            filename: file.name.replace(/\.[^.]+$/, "") + ".jpg",
+            contentType: sanitized.contentType,
+            dataBase64: sanitized.base64,
+            caption: "",
+            sha256: sanitized.sha256,
+            isPrivate: true,
+            exifStripped: true,
+            uploadConsent: false,
+            modelOptIn: false,
+            status: "preview",
+          },
+        });
+      } catch (err) {
+        dispatch({
+          type: "SET_BANNER",
+          message: `Could not sanitize selected photo: ${err instanceof Error ? err.message : "unknown error"}`,
+        });
+      } finally {
+        setCameraBusy(false);
+      }
+    },
+    [dispatch],
+  );
+
+  const handleAttachStagedPhoto = useCallback(async () => {
+    const staged = stateRef.current.stagedPhoto;
+    if (!staged || !staged.uploadConsent) return;
+
+    const jobId = stateRef.current.jobId;
+    if (activeClient?.uploadAttachment && jobId && online && staged.dataBase64) {
+      dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "uploading" });
+      try {
+        const uploaded = await activeClient.uploadAttachment(jobId, {
+          filename: staged.filename ?? `field_${staged.photoId}.jpg`,
+          contentType: staged.contentType ?? "image/jpeg",
+          dataBase64: staged.dataBase64,
+          caption: staged.caption ?? "",
+          isPrivate: true,
+        });
+        dispatch({
+          type: "UPDATE_PHOTO_CONSENT",
+          status: "attached",
+          attachmentId: uploaded.attachmentId,
+          sha256: uploaded.sha256 || staged.sha256,
+          isPrivate: uploaded.isPrivate,
+        });
+        dispatch({
+          type: "SET_BANNER",
+          message: `Attached sanitized photo (${(uploaded.sha256 || staged.sha256 || "").slice(0, 12)}…) — private by default.`,
+        });
+      } catch (err) {
+        dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "preview" });
+        dispatch({
+          type: "SET_BANNER",
+          message: `Photo upload failed: ${err instanceof Error ? err.message : "network error"}`,
+        });
+      }
+      return;
+    }
+
+    if (!online) {
+      dispatch({
+        type: "SET_BANNER",
+        message: "Offline — cannot upload photo to job record right now.",
+      });
+      return;
+    }
+
+    dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "attached", isPrivate: true });
+  }, [activeClient, online, dispatch]);
+
   const handleSaveSettings = useCallback(async () => {
     const normalized: ServiceManagerSettings = {
       ...settingsDraft,
@@ -1446,13 +1758,15 @@ export function ServiceManagerWorkspace({
                   <button
                     type="button"
                     className="osm-btn osm-btn--primary"
-                    onClick={() => dispatch({ type: "EXIT_ISOLATED_CORRECTION" })}
+                    disabled={correctionBusy}
+                    onClick={() => void handleSubmitIsolatedCorrection()}
                   >
-                    Submit Correction
+                    {correctionBusy ? "Submitting…" : "Submit Correction"}
                   </button>
                   <button
                     type="button"
                     className="osm-btn"
+                    disabled={correctionBusy}
                     onClick={() => dispatch({ type: "EXIT_ISOLATED_CORRECTION" })}
                   >
                     Cancel
@@ -1781,7 +2095,34 @@ export function ServiceManagerWorkspace({
               <button type="button" className="osm-btn osm-btn--primary" onClick={() => void handleAddPrivateNote()}>
                 Add Note
               </button>
+              <button
+                type="button"
+                className="osm-btn"
+                onClick={() =>
+                  dispatch({ type: "ENTER_ISOLATED_CORRECTION", leaseEpoch: state.leaseEpoch + 1 })
+                }
+              >
+                Correct Equipment
+              </button>
             </div>
+
+            {state.citations.length > 0 ? (
+              <div className="osm-card" data-testid="osm-field-sheet-citations">
+                <h3>Cited OEM References</h3>
+                <div className="osm-row">
+                  {state.citations.map((cit) => (
+                    <button
+                      key={cit.id}
+                      type="button"
+                      className="osm-btn"
+                      onClick={() => dispatch({ type: "OPEN_MANUAL", citationId: cit.id })}
+                    >
+                      {cit.model} · {cit.edition} ({cit.pageLabel})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {state.observations.map((obs) => (
               <article key={obs.id} className="osm-card">
@@ -1806,37 +2147,11 @@ export function ServiceManagerWorkspace({
           <section className="osm-card" data-testid="osm-screen-manual">
             <h2>OEM Manual / Diagram Viewer</h2>
             {activeCitation ? (
-              activeCitation.available ? (
-                <>
-                  <p className="osm-mono">
-                    {activeCitation.model} · {activeCitation.edition} · {activeCitation.pageLabel}
-                  </p>
-                  <p className="osm-mono">Doc Hash: {activeCitation.documentHash}</p>
-                  <div className="osm-row">
-                    <button
-                      type="button"
-                      className="osm-btn"
-                      onClick={() => dispatch({ type: "SET_MANUAL_ZOOM", zoom: state.manualZoom - 0.25 })}
-                    >
-                      Zoom -
-                    </button>
-                    <span className="osm-mono">{Math.round(state.manualZoom * 100)}%</span>
-                    <button
-                      type="button"
-                      className="osm-btn"
-                      onClick={() => dispatch({ type: "SET_MANUAL_ZOOM", zoom: state.manualZoom + 0.25 })}
-                    >
-                      Zoom +
-                    </button>
-                  </div>
-                  <div className="osm-card">{activeCitation.excerpt ?? activeCitation.title}</div>
-                </>
-              ) : (
-                <div className="osm-banner osm-banner--safety" data-testid="osm-manual-missing">
-                  Cited PDF for {activeCitation.model} ({activeCitation.edition}, {activeCitation.pageLabel}) is not
-                  available locally. No substitute source will be shown.
-                </div>
-              )
+              <OemManualViewer
+                citation={activeCitation}
+                zoom={state.manualZoom}
+                onZoomChange={(zoom) => dispatch({ type: "SET_MANUAL_ZOOM", zoom })}
+              />
             ) : (
               <p>No cited manual page selected.</p>
             )}
@@ -1849,31 +2164,86 @@ export function ServiceManagerWorkspace({
             <h2>Camera Still Capture</h2>
             <p>Stills only. EXIF/GPS metadata is stripped before upload. Private by default.</p>
             {!state.stagedPhoto ? (
-              <button
-                type="button"
-                className="osm-btn osm-btn--primary"
-                onClick={() =>
-                  dispatch({
-                    type: "STAGE_PHOTO",
-                    photo: {
-                      photoId: createOperationKey(),
-                      previewDataUrl: "data:image/png;base64,iVBORw0KGgo=",
-                      exifStripped: true,
-                      uploadConsent: false,
-                      modelOptIn: false,
-                      status: "preview",
-                    },
-                  })
-                }
-              >
-                Capture Still Photo
-              </button>
+              <div className="osm-row">
+                <button
+                  type="button"
+                  className="osm-btn osm-btn--primary"
+                  disabled={cameraBusy}
+                  onClick={() => void handleCaptureStillPhoto()}
+                >
+                  {cameraBusy ? "Capturing…" : "Capture Still Photo"}
+                </button>
+                <button
+                  type="button"
+                  className="osm-btn"
+                  disabled={cameraBusy}
+                  onClick={() => fileFallbackInputRef.current?.click()}
+                >
+                  Choose Image File
+                </button>
+                <input
+                  ref={fileFallbackInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  style={{ display: "none" }}
+                  aria-label="Choose image file fallback"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    e.target.value = "";
+                    void handleFallbackPhotoFile(file);
+                  }}
+                />
+              </div>
             ) : (
               <div className="osm-card">
-                <p>EXIF / GPS stripped: {state.stagedPhoto.exifStripped ? "Yes" : "No"}</p>
+                <img
+                  data-testid="osm-photo-preview-img"
+                  src={state.stagedPhoto.previewDataUrl}
+                  alt={state.stagedPhoto.caption || "Sanitized field still"}
+                  style={{
+                    width: "100%",
+                    maxBlockSize: "240px",
+                    objectFit: "contain",
+                    borderRadius: "var(--fl-radius)",
+                    border: "1px solid var(--fl-line)",
+                    background: "var(--fl-bg)",
+                  }}
+                />
+                <div className="osm-row">
+                  <span className="osm-pill osm-pill--ok">
+                    EXIF / GPS stripped: {state.stagedPhoto.exifStripped ? "Yes" : "No"}
+                  </span>
+                  <span className="osm-pill" data-testid="osm-photo-private-badge">
+                    {state.stagedPhoto.isPrivate !== false ? "Private (Default)" : "Shared"}
+                  </span>
+                  {state.stagedPhoto.sha256 ? (
+                    <span className="osm-mono" data-testid="osm-photo-sha256">
+                      SHA-256: {state.stagedPhoto.sha256.slice(0, 16)}…
+                    </span>
+                  ) : null}
+                  {state.stagedPhoto.status === "attached" ? (
+                    <span className="osm-pill osm-pill--ok" data-testid="osm-photo-attached-pill">
+                      Uploaded
+                    </span>
+                  ) : null}
+                </div>
+                <label className="osm-field">
+                  <span>Photo Caption (optional)</span>
+                  <input
+                    type="text"
+                    disabled={state.stagedPhoto.status === "uploading" || state.stagedPhoto.status === "attached"}
+                    value={state.stagedPhoto.caption ?? ""}
+                    onChange={(e) =>
+                      dispatch({ type: "UPDATE_PHOTO_CONSENT", caption: e.target.value })
+                    }
+                    placeholder="e.g. VFD nameplate or terminal strip"
+                  />
+                </label>
                 <label className="osm-row">
                   <input
                     type="checkbox"
+                    disabled={state.stagedPhoto.status === "uploading" || state.stagedPhoto.status === "attached"}
                     checked={state.stagedPhoto.uploadConsent}
                     onChange={(e) =>
                       dispatch({ type: "UPDATE_PHOTO_CONSENT", uploadConsent: e.target.checked })
@@ -1884,6 +2254,7 @@ export function ServiceManagerWorkspace({
                 <label className="osm-row">
                   <input
                     type="checkbox"
+                    disabled={state.stagedPhoto.status === "uploading" || state.stagedPhoto.status === "attached"}
                     checked={state.stagedPhoto.modelOptIn}
                     onChange={(e) =>
                       dispatch({ type: "UPDATE_PHOTO_CONSENT", modelOptIn: e.target.checked })
@@ -1895,17 +2266,26 @@ export function ServiceManagerWorkspace({
                   <button
                     type="button"
                     className="osm-btn osm-btn--primary"
-                    disabled={!state.stagedPhoto.uploadConsent}
-                    onClick={() => dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "attached" })}
+                    disabled={
+                      !state.stagedPhoto.uploadConsent ||
+                      state.stagedPhoto.status === "uploading" ||
+                      state.stagedPhoto.status === "attached"
+                    }
+                    onClick={() => void handleAttachStagedPhoto()}
                   >
-                    Attach Photo
+                    {state.stagedPhoto.status === "uploading"
+                      ? "Uploading…"
+                      : state.stagedPhoto.status === "attached"
+                        ? "Attached"
+                        : "Attach Photo"}
                   </button>
                   <button
                     type="button"
                     className="osm-btn"
+                    disabled={state.stagedPhoto.status === "uploading"}
                     onClick={() => dispatch({ type: "STAGE_PHOTO", photo: null })}
                   >
-                    Cancel
+                    {state.stagedPhoto.status === "attached" ? "Take Another" : "Cancel"}
                   </button>
                 </div>
               </div>
@@ -2094,9 +2474,10 @@ export function ServiceManagerWorkspace({
                   <button
                     type="button"
                     className="osm-btn"
-                    onClick={() => dispatch({ type: "REOPEN_HISTORY_JOB", jobId: item.jobId })}
+                    disabled={reopeningJobId === item.jobId}
+                    onClick={() => void handleReopenHistoryJob(item.jobId)}
                   >
-                    Reopen Job (No Call)
+                    {reopeningJobId === item.jobId ? "Opening…" : "Reopen Job (No Call)"}
                   </button>
                 </div>
               ))

@@ -66,6 +66,8 @@ export interface ManualCitation {
   readonly edition: string;
   readonly documentHash: string;
   readonly pageLabel: string;
+  readonly pageNumber?: number;
+  readonly fileUrl?: string;
   readonly title: string;
   readonly available: boolean;
   readonly excerpt?: string;
@@ -76,6 +78,13 @@ export interface ManualCitation {
 export interface StagedPhotoCapture {
   readonly photoId: string;
   readonly previewDataUrl: string;
+  readonly filename?: string;
+  readonly contentType?: "image/jpeg" | "image/png";
+  readonly dataBase64?: string;
+  readonly caption?: string;
+  readonly sha256?: string;
+  readonly attachmentId?: string;
+  readonly isPrivate?: boolean;
   readonly exifStripped: boolean;
   readonly uploadConsent: boolean;
   readonly modelOptIn: boolean;
@@ -361,6 +370,10 @@ export type ServiceManagerAction =
       readonly type: "UPDATE_PHOTO_CONSENT";
       readonly uploadConsent?: boolean;
       readonly modelOptIn?: boolean;
+      readonly caption?: string;
+      readonly sha256?: string;
+      readonly attachmentId?: string;
+      readonly isPrivate?: boolean;
       readonly status?: StagedPhotoCapture["status"];
     }
   | {
@@ -386,7 +399,11 @@ export type ServiceManagerAction =
       readonly grantGeneration?: number;
     }
   | { readonly type: "SET_HISTORY"; readonly history: readonly SessionHistoryItem[] }
-  | { readonly type: "REOPEN_HISTORY_JOB"; readonly jobId: string }
+  | {
+      readonly type: "REOPEN_HISTORY_JOB";
+      readonly jobId: string;
+      readonly snapshot?: FieldSnapshotFrame;
+    }
   | { readonly type: "SET_BANNER"; readonly message: string | null };
 
 function invalidatePreviews(
@@ -763,6 +780,9 @@ export function serviceManagerReducer(
         unresolvedCorrectionFence: true,
         proceduralVeilRaised: true,
         veilReason: "spoken_correction_detected",
+        isolatedSurface: state.reconciliationRequired
+          ? state.isolatedSurface
+          : "isolated_correction",
         statusBanner:
           "Spoken equipment or measurement correction detected — procedural guidance paused until verified.",
       };
@@ -901,7 +921,7 @@ export function serviceManagerReducer(
     case "SET_MANUAL_ZOOM":
       return {
         ...state,
-        manualZoom: Math.min(3, Math.max(0.75, action.zoom)),
+        manualZoom: Math.min(2.0, Math.max(0.75, Number(action.zoom.toFixed(2)))),
       };
 
     case "STAGE_PHOTO":
@@ -918,6 +938,10 @@ export function serviceManagerReducer(
           ...state.stagedPhoto,
           uploadConsent: action.uploadConsent ?? state.stagedPhoto.uploadConsent,
           modelOptIn: action.modelOptIn ?? state.stagedPhoto.modelOptIn,
+          caption: action.caption ?? state.stagedPhoto.caption,
+          sha256: action.sha256 ?? state.stagedPhoto.sha256,
+          attachmentId: action.attachmentId ?? state.stagedPhoto.attachmentId,
+          isPrivate: action.isPrivate ?? state.stagedPhoto.isPrivate,
           status: action.status ?? state.stagedPhoto.status,
         },
       };
@@ -997,16 +1021,89 @@ export function serviceManagerReducer(
     case "SET_HISTORY":
       return { ...state, history: action.history };
 
-    case "REOPEN_HISTORY_JOB":
+    case "REOPEN_HISTORY_JOB": {
       // Explicit reopen of same job with fresh authorization and ZERO automatic call
+      if (!action.snapshot) {
+        return {
+          ...state,
+          jobId: action.jobId,
+          callPhase: "idle",
+          activeOperationKey: null,
+          screen: "field_sheet",
+          statusBanner: `Opened job ${action.jobId} for review (no call started).`,
+        };
+      }
+
+      const f = action.snapshot;
+      const nextJobHold = normalizeHoldTier(f.job_hold);
+      const nextLatched = normalizeHoldTier(f.latched_external_hold);
+      const nextEffective = maxHold(maxHold(nextJobHold, nextLatched), f.effective_hold);
+      const nextLeaseState: LeaseState = isValidLeaseState(f.lease_state)
+        ? f.lease_state
+        : "none";
+      const nextUnresolvedCorrection =
+        f.unresolved_correction_fence === true ||
+        (f.open_correction_candidate_ids?.length ?? 0) > 0;
+      const safeToView =
+        !isBlockingSafetyHold(nextEffective) &&
+        !nextUnresolvedCorrection &&
+        nextLeaseState === "none" &&
+        !state.reconciliationRequired;
+
       return {
         ...state,
-        jobId: action.jobId,
+        jobId: f.job || action.jobId,
+        sessionId: f.session || state.sessionId,
+        siteId: f.site || state.siteId,
+        assetId: f.asset_id || state.assetId,
         callPhase: "idle",
         activeOperationKey: null,
-        screen: "field_sheet",
-        statusBanner: `Opened job ${action.jobId} for review (no call started).`,
+        sheetStatus: "live",
+        lastAppliedSeq: f.seq,
+        jobRevision: f.job_revision,
+        safetyVersion: f.safety_version,
+        siteHoldVersion: f.site_hold_version,
+        assetHoldVersion: f.asset_hold_version,
+        externalLatchVersion: f.external_latch_version,
+        correctionFenceVersion: f.correction_fence_version,
+        openCorrectionCandidateIds: [...(f.open_correction_candidate_ids ?? [])],
+        leaseEpoch: f.lease_epoch,
+        leaseState: nextLeaseState,
+        unresolvedCorrectionFence: nextUnresolvedCorrection,
+        jobHold: nextJobHold,
+        latchedExternalHold: nextLatched,
+        effectiveHold: nextEffective,
+        assetEpoch: f.asset_epoch,
+        factEpoch: f.fact_epoch,
+        observations: f.observations ?? [],
+        citations: f.citations ?? [],
+        activeCitationId: null,
+        stagedPhoto: null,
+        shiftReport: {
+          ...createInitialAudience("shift"),
+          grantGeneration: f.shift_grant_generation ?? 1,
+        },
+        managementReport: {
+          ...createInitialAudience("management"),
+          grantGeneration: f.management_grant_generation ?? 1,
+        },
+        proceduralVeilRaised: !safeToView,
+        veilReason: safeToView
+          ? null
+          : isBlockingSafetyHold(nextEffective)
+            ? "safety_hold_active"
+            : nextUnresolvedCorrection
+              ? "correction_fence_active"
+              : "reopen_review_fenced",
+        isolatedSurface: nextUnresolvedCorrection
+          ? "isolated_correction"
+          : state.reconciliationRequired
+            ? "recovery_reconciliation"
+            : "none",
+        screen: isBlockingSafetyHold(nextEffective) ? "safety_hold" : "field_sheet",
+        statusBanner: `Opened job ${f.job || action.jobId} for review (no call started).`,
       };
+    }
 
     case "SET_BANNER":
       return { ...state, statusBanner: action.message };

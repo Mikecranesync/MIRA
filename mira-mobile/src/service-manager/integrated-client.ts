@@ -12,6 +12,8 @@
  *   (`127.0.0.1` / `localhost`) and never sent to remote production/staging hosts.
  */
 
+import { Capacitor, CapacitorHttp } from "@capacitor/core";
+import { Preferences } from "@capacitor/preferences";
 import type { AccountScope, HoldTier, VoiceGrant } from "../plugins/service-manager-voice";
 import {
   hmacSha256BytesHex,
@@ -29,10 +31,120 @@ import {
 } from "./state-machine";
 
 export const KEY_LOCAL_FIXTURE_BASE_URL = "osm.local_fixture_base_url.v1";
+export const KEY_DEVICE_IDENTITY = "osm.device_identity.v1";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost"]);
 const LOCAL_FIXTURE_DEVICE_SEED_LABEL = "mira-osm-local-fixture-device-v1";
+const COOKIE_JAR_PREF_KEY = "flm.cookiejar.v1";
+const HEX64_RE = /^[0-9a-f]{64}$/;
 const textEncoder = new TextEncoder();
+
+export interface PersistedDeviceIdentity {
+  readonly deviceId: string;
+  readonly deviceSecretHex: string;
+  readonly enrolledScopes?: readonly string[];
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim().toLowerCase();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i += 1) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function generateRandomBytes(length: number): Uint8Array {
+  const buf = new Uint8Array(length);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(buf);
+  } else {
+    for (let i = 0; i < length; i += 1) {
+      buf[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return buf;
+}
+
+export function loadOrCreateDeviceIdentity(
+  backend?: StorageBackend,
+): PersistedDeviceIdentity {
+  if (backend) {
+    try {
+      const raw = backend.getItem(KEY_DEVICE_IDENTITY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PersistedDeviceIdentity>;
+        if (
+          typeof parsed.deviceId === "string" &&
+          parsed.deviceId.trim().length >= 4 &&
+          typeof parsed.deviceSecretHex === "string" &&
+          HEX64_RE.test(parsed.deviceSecretHex.trim().toLowerCase())
+        ) {
+          return {
+            deviceId: parsed.deviceId.trim(),
+            deviceSecretHex: parsed.deviceSecretHex.trim().toLowerCase(),
+            enrolledScopes: Array.isArray(parsed.enrolledScopes)
+              ? parsed.enrolledScopes.filter((s): s is string => typeof s === "string")
+              : [],
+          };
+        }
+      }
+    } catch {
+      // Regenerate below if storage is unreadable/corrupt
+    }
+  }
+
+  const created: PersistedDeviceIdentity = {
+    deviceId: `osm_dev_${bytesToHex(generateRandomBytes(8))}`,
+    deviceSecretHex: bytesToHex(generateRandomBytes(32)),
+    enrolledScopes: [],
+  };
+  if (backend) {
+    try {
+      backend.setItem(KEY_DEVICE_IDENTITY, JSON.stringify(created));
+    } catch {
+      // Proceed in-memory if storage quota/write fails
+    }
+  }
+  return created;
+}
+
+export function signDeviceRequest(opts: {
+  readonly deviceSecretHex: string;
+  readonly method: string;
+  readonly path: string;
+  readonly nonce: string;
+  readonly rawBody: string;
+}): string {
+  const bodyHash = sha256Hex(opts.rawBody);
+  const payload = `${opts.method.toUpperCase()}|${opts.path}|${opts.nonce}|${bodyHash}`;
+  return hmacSha256BytesHex(
+    hexToBytes(opts.deviceSecretHex),
+    textEncoder.encode(payload),
+  );
+}
+
+async function loadNativeCookieHeader(): Promise<string> {
+  try {
+    const { value } = await Preferences.get({ key: COOKIE_JAR_PREF_KEY });
+    if (!value) return "";
+    const parsed = JSON.parse(value) as Record<string, string>;
+    return Object.entries(parsed)
+      .filter(([k, v]) => Boolean(k) && typeof v === "string")
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+  } catch {
+    return "";
+  }
+}
 
 export interface LocalFixtureIdentity {
   readonly tenantId: string;
@@ -176,6 +288,16 @@ export interface ReportPreviewResponse {
   readonly grantGeneration: number;
 }
 
+export interface UploadAttachmentResponse {
+  readonly attachmentId: string;
+  readonly jobId: string;
+  readonly filename: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  readonly sha256: string;
+  readonly isPrivate: boolean;
+}
+
 export interface SheetAckGrantedEvent {
   readonly renewalSeq: number;
   readonly readinessGeneration: number;
@@ -223,6 +345,7 @@ export interface IntegratedServiceManagerClient {
   endSession(sessionId: string): Promise<{ readonly status: string }>;
   issueTicket(sessionId: string): Promise<{ readonly wsTicket: string }>;
   listJobs(): Promise<readonly SessionHistoryItem[]>;
+  getJob?(jobId: string): Promise<FieldSnapshotFrame>;
   escalateHold(
     jobId: string,
     opts: {
@@ -247,6 +370,39 @@ export interface IntegratedServiceManagerClient {
       readonly unit?: string;
     },
   ): Promise<void>;
+  uploadAttachment?(
+    jobId: string,
+    opts: {
+      readonly filename: string;
+      readonly contentType: "image/jpeg" | "image/png";
+      readonly dataBase64: string;
+      readonly caption?: string;
+      readonly isPrivate?: boolean;
+    },
+  ): Promise<UploadAttachmentResponse>;
+  submitEquipmentCorrection?(
+    jobId: string,
+    opts: {
+      readonly operationId: string;
+      readonly expectedRevision: number;
+      readonly submittedAssetId: string;
+      readonly submittedAssetEpoch: number;
+      readonly submittedFactEpoch: number;
+      readonly manufacturer?: string;
+      readonly model?: string;
+      readonly faultCode?: string;
+      readonly reading?: string;
+      readonly expectedCorrectionFenceVersion?: number;
+    },
+  ): Promise<Record<string, unknown>>;
+  clearCorrectionFence?(
+    jobId: string,
+    opts: {
+      readonly resolvedCandidateIds: readonly string[];
+      readonly expectedCorrectionFenceVersion: number;
+      readonly reason?: string;
+    },
+  ): Promise<FieldSnapshotFrame>;
   createReportPreview(
     jobId: string,
     audience: "shift" | "management",
@@ -358,12 +514,20 @@ export function normalizeObservation(raw: Record<string, unknown>): FieldObserva
 }
 
 export function normalizeCitation(raw: Record<string, unknown>): ManualCitation {
+  const fileUrlCandidate = raw.fileUrl ?? raw.file_url ?? raw.pdf_url ?? raw.manual_url;
+  const pageNumRaw = raw.pageNumber ?? raw.page_number;
+  const parsedPage =
+    typeof pageNumRaw === "number" && Number.isInteger(pageNumRaw) && pageNumRaw >= 1
+      ? pageNumRaw
+      : undefined;
   return {
     id: String(raw.id ?? raw.citation_id ?? `cit_${Date.now()}`),
     model: String(raw.model ?? raw.equipment_model ?? "Unknown OEM Model"),
     edition: String(raw.edition ?? raw.manual_edition ?? "Verified OEM Edition"),
     documentHash: String(raw.documentHash ?? raw.document_hash ?? "unverified"),
     pageLabel: String(raw.pageLabel ?? raw.page_label ?? raw.page ?? "p. 1"),
+    pageNumber: parsedPage,
+    fileUrl: typeof fileUrlCandidate === "string" && fileUrlCandidate.trim() ? fileUrlCandidate.trim() : undefined,
     title: String(raw.title ?? raw.section ?? "OEM Reference"),
     available: raw.available !== false,
     excerpt: typeof raw.excerpt === "string" ? raw.excerpt : typeof raw.text === "string" ? raw.text : undefined,
@@ -474,6 +638,7 @@ export function fromBackendSettingsResponse(
 export interface HttpIntegratedClientOptions {
   readonly baseUrl: string;
   readonly accountScope?: AccountScope;
+  readonly storageBackend?: StorageBackend;
   readonly localFixtureIdentity?: LocalFixtureIdentity;
   readonly fetchImpl?: typeof fetch;
   readonly webSocketFactory?: (url: string) => WebSocket;
@@ -482,15 +647,23 @@ export interface HttpIntegratedClientOptions {
 export class HttpIntegratedServiceManagerClient implements IntegratedServiceManagerClient {
   readonly baseUrl: string;
   readonly isLocalFixture: boolean;
+  private readonly accountScope?: AccountScope;
+  private readonly storageBackend?: StorageBackend;
   private readonly identity: LocalFixtureIdentity;
+  private readonly hasCustomFetch: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly webSocketFactory: (url: string) => WebSocket;
+  private deviceIdentity: PersistedDeviceIdentity | null = null;
+  private enrollInFlight: Promise<void> | null = null;
   private nonceCounter = 0;
 
   constructor(options: HttpIntegratedClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.isLocalFixture = normalizeLoopbackFixtureBaseUrl(this.baseUrl) !== null;
+    this.accountScope = options.accountScope;
+    this.storageBackend = options.storageBackend;
     this.identity = options.localFixtureIdentity ?? DEFAULT_LOCAL_FIXTURE_IDENTITY;
+    this.hasCustomFetch = Boolean(options.fetchImpl);
     this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.webSocketFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
   }
@@ -503,6 +676,137 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
     return `n_${this.nonceCounter}_${rand}`;
   }
 
+  private getDeviceIdentity(): PersistedDeviceIdentity {
+    if (!this.deviceIdentity) {
+      this.deviceIdentity = loadOrCreateDeviceIdentity(this.storageBackend);
+    }
+    return this.deviceIdentity;
+  }
+
+  private enrollScopeKey(): string {
+    const t = this.accountScope?.tenantId ?? "";
+    const u = this.accountScope?.userId ?? "";
+    return `${this.baseUrl}|${t}|${u}`;
+  }
+
+  private markScopeEnrolled(identity: PersistedDeviceIdentity, scopeKey: string): void {
+    const existing = identity.enrolledScopes ?? [];
+    if (existing.includes(scopeKey)) return;
+    const updated: PersistedDeviceIdentity = {
+      ...identity,
+      enrolledScopes: [...existing, scopeKey],
+    };
+    this.deviceIdentity = updated;
+    if (this.storageBackend) {
+      try {
+        this.storageBackend.setItem(KEY_DEVICE_IDENTITY, JSON.stringify(updated));
+      } catch {
+        // Non-fatal if storage write fails
+      }
+    }
+  }
+
+  private formatRequestUrl(canonicalPath: string): string {
+    // Next.js Hub sets `trailingSlash: true`, so non-loopback Hub URLs MUST end
+    // with `/` to prevent 308 redirects (especially with CapacitorHttp disableRedirects: true),
+    // while HMAC signing always uses the canonical path WITHOUT trailing slash (matching FastAPI).
+    if (!this.isLocalFixture && !canonicalPath.endsWith("/")) {
+      return `${this.baseUrl}${canonicalPath}/`;
+    }
+    return `${this.baseUrl}${canonicalPath}`;
+  }
+
+  private async sendRaw(
+    method: "GET" | "POST" | "PUT",
+    canonicalPath: string,
+    headers: Record<string, string>,
+    rawBody?: string,
+  ): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string; readonly etag: string | null }> {
+    const url = this.formatRequestUrl(canonicalPath);
+    if (!this.hasCustomFetch && !this.isLocalFixture && Capacitor.isNativePlatform()) {
+      const cookies = await loadNativeCookieHeader();
+      const nativeHeaders: Record<string, string> = {
+        ...headers,
+        ...(cookies ? { Cookie: cookies } : {}),
+      };
+      const res = await CapacitorHttp.request({
+        url,
+        method,
+        headers: nativeHeaders,
+        data: rawBody,
+        disableRedirects: true,
+        responseType: "text",
+        readTimeout: 30_000,
+        connectTimeout: 15_000,
+      });
+      const text = typeof res.data === "string" ? res.data : JSON.stringify(res.data ?? "");
+      const resHeaders = (res.headers ?? {}) as Record<string, string>;
+      const etag = resHeaders.etag ?? resHeaders.ETag ?? resHeaders.Etag ?? null;
+      return {
+        status: res.status,
+        ok: res.status >= 200 && res.status < 300,
+        text,
+        etag,
+      };
+    }
+
+    const res = await this.fetchImpl(url, {
+      method,
+      headers,
+      body: rawBody,
+      ...(this.isLocalFixture ? {} : { credentials: "include" as const }),
+    });
+    const text = await res.text();
+    return {
+      status: res.status,
+      ok: res.ok,
+      text,
+      etag: res.headers.get("etag"),
+    };
+  }
+
+  private async ensureEnrolled(force = false): Promise<PersistedDeviceIdentity> {
+    const identity = this.getDeviceIdentity();
+    const scopeKey = this.enrollScopeKey();
+    if (!force && identity.enrolledScopes?.includes(scopeKey)) {
+      return identity;
+    }
+
+    if (!this.enrollInFlight) {
+      this.enrollInFlight = (async () => {
+        const rawBody = JSON.stringify({
+          device_id: identity.deviceId,
+          device_secret_hex: identity.deviceSecretHex,
+        });
+        const res = await this.sendRaw(
+          "POST",
+          "/api/voice/devices/enroll",
+          { "Content-Type": "application/json" },
+          rawBody,
+        );
+        if (!res.ok) {
+          let parsed: Record<string, unknown> = {};
+          try {
+            parsed = res.text ? (JSON.parse(res.text) as Record<string, unknown>) : {};
+          } catch {
+            parsed = { message: res.text };
+          }
+          throw new IntegratedApiError(
+            res.status,
+            String(parsed.detail ?? "DEVICE_ENROLL_FAILED"),
+            String(parsed.message ?? parsed.detail ?? `Device enroll failed (${res.status})`),
+          );
+        }
+        this.markScopeEnrolled(identity, scopeKey);
+      })().finally(() => {
+        this.enrollInFlight = null;
+      });
+    }
+
+    await this.enrollInFlight;
+    return this.getDeviceIdentity();
+  }
+
   private async requestJson<T>(
     method: "GET" | "POST" | "PUT",
     path: string,
@@ -510,6 +814,7 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       readonly body?: Record<string, unknown>;
       readonly extraHeaders?: Record<string, string>;
     },
+    allowReenrollRetry = true,
   ): Promise<{ readonly status: number; readonly data: T; readonly etag: string | null }> {
     const rawBody = opts?.body ? JSON.stringify(opts.body) : "";
     const headers: Record<string, string> = {
@@ -532,28 +837,47 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
         nonce,
         rawBody,
       });
+    } else {
+      // Cloud / Hub proxy mode: auto-enroll device key once and sign with device HMAC only.
+      // NEVER send X-Mira-Tenant-Id / X-Mira-User-Id / X-Mira-Roles / X-Mira-Entitled / X-Mira-Site-Id.
+      const device = await this.ensureEnrolled(false);
+      const nonce = this.nextNonce();
+      headers["X-Mira-Device-Id"] = device.deviceId;
+      headers["X-Mira-Device-Nonce"] = nonce;
+      headers["X-Mira-Device-Signature"] = signDeviceRequest({
+        deviceSecretHex: device.deviceSecretHex,
+        method,
+        path,
+        nonce,
+        rawBody,
+      });
     }
 
-    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      body: opts?.body ? rawBody : undefined,
-    });
+    const res = await this.sendRaw(method, path, headers, opts?.body ? rawBody : undefined);
 
-    const text = await res.text();
     let parsed: Record<string, unknown> = {};
-    if (text) {
+    if (res.text) {
       try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
+        parsed = JSON.parse(res.text) as Record<string, unknown>;
       } catch {
-        parsed = { message: text };
+        parsed = { message: res.text };
       }
     }
 
     if (!res.ok) {
+      const errCode = String(parsed.detail ?? "HTTP_ERROR");
+      if (
+        !this.isLocalFixture &&
+        allowReenrollRetry &&
+        res.status === 403 &&
+        errCode === "DEVICE_IDENTITY_MISMATCH"
+      ) {
+        await this.ensureEnrolled(true);
+        return this.requestJson<T>(method, path, opts, false);
+      }
       throw new IntegratedApiError(
         res.status,
-        String(parsed.detail ?? "HTTP_ERROR"),
+        errCode,
         String(parsed.message ?? parsed.detail ?? `Request failed (${res.status})`),
       );
     }
@@ -561,7 +885,7 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
     return {
       status: res.status,
       data: parsed as T,
-      etag: res.headers.get("etag"),
+      etag: res.etag,
     };
   }
 
@@ -694,6 +1018,14 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
     });
   }
 
+  async getJob(jobId: string): Promise<FieldSnapshotFrame> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "GET",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}`,
+    );
+    return normalizeFieldSnapshotFrame(data);
+  }
+
   async escalateHold(
     jobId: string,
     opts: {
@@ -755,6 +1087,103 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
         },
       },
     );
+  }
+
+  async uploadAttachment(
+    jobId: string,
+    opts: {
+      readonly filename: string;
+      readonly contentType: "image/jpeg" | "image/png";
+      readonly dataBase64: string;
+      readonly caption?: string;
+      readonly isPrivate?: boolean;
+    },
+  ): Promise<UploadAttachmentResponse> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/attachments`,
+      {
+        body: {
+          filename: opts.filename,
+          content_type: opts.contentType,
+          data_base64: opts.dataBase64,
+          caption: opts.caption ?? "",
+          is_private: opts.isPrivate ?? true,
+        },
+      },
+    );
+    return {
+      attachmentId: String(data.attachment_id ?? data.id ?? ""),
+      jobId: String(data.job_id ?? jobId),
+      filename: String(data.filename ?? opts.filename),
+      contentType: String(data.content_type ?? opts.contentType),
+      sizeBytes: Number(data.size_bytes ?? 0),
+      sha256: String(data.sha256 ?? data.digest ?? ""),
+      isPrivate: data.is_private !== false,
+    };
+  }
+
+  async submitEquipmentCorrection(
+    jobId: string,
+    opts: {
+      readonly operationId: string;
+      readonly expectedRevision: number;
+      readonly submittedAssetId: string;
+      readonly submittedAssetEpoch: number;
+      readonly submittedFactEpoch: number;
+      readonly manufacturer?: string;
+      readonly model?: string;
+      readonly faultCode?: string;
+      readonly reading?: string;
+      readonly expectedCorrectionFenceVersion?: number;
+    },
+  ): Promise<Record<string, unknown>> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/operations`,
+      {
+        body: {
+          operation_id: opts.operationId,
+          kind: "correct_equipment",
+          expected_revision: opts.expectedRevision,
+          submitted_asset_id: opts.submittedAssetId,
+          submitted_asset_epoch: opts.submittedAssetEpoch,
+          submitted_fact_epoch: opts.submittedFactEpoch,
+          payload: {
+            ...(opts.manufacturer ? { manufacturer: opts.manufacturer } : {}),
+            ...(opts.model ? { model: opts.model } : {}),
+            ...(opts.faultCode ? { fault_code: opts.faultCode } : {}),
+            ...(opts.reading ? { reading: opts.reading } : {}),
+            ...(opts.expectedCorrectionFenceVersion !== undefined
+              ? { expected_correction_fence_version: opts.expectedCorrectionFenceVersion }
+              : {}),
+          },
+        },
+      },
+    );
+    return data;
+  }
+
+  async clearCorrectionFence(
+    jobId: string,
+    opts: {
+      readonly resolvedCandidateIds: readonly string[];
+      readonly expectedCorrectionFenceVersion: number;
+      readonly reason?: string;
+    },
+  ): Promise<FieldSnapshotFrame> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/correction-fence/clear`,
+      {
+        body: {
+          resolved_candidate_ids: [...opts.resolvedCandidateIds],
+          expected_correction_fence_version: opts.expectedCorrectionFenceVersion,
+          reason: opts.reason ?? "isolated_correction_submitted",
+        },
+      },
+    );
+    return normalizeFieldSnapshotFrame(data);
   }
 
   async createReportPreview(

@@ -156,6 +156,8 @@ export interface SetPlaybackGateOptions {
   readonly renewalSeq: number;
   readonly audioDeadlineMonoMs: number;
   readonly displayDeadlineMonoMs: number;
+  readonly gateDurationMs?: number;
+  readonly gateUntilEpochMs?: number;
   readonly tenantId: string;
   readonly siteId: string;
   readonly assetId: string;
@@ -227,7 +229,9 @@ export type ServiceManagerNativeErrorCode =
   | "MEDIA_BOUNDARY_PROOF_REQUIRED"
   | "MEDIA_BOUNDARY_PROOF_MISMATCH"
   | "WEBVIEW_INSTANCE_MISMATCH"
-  | "UNSUPPORTED_ON_PLATFORM";
+  | "UNSUPPORTED_ON_PLATFORM"
+  | "OFFLINE_SYNTHETIC_GRANT"
+  | "DUPLICATE_CALL_ATTEMPT";
 
 export class ServiceManagerBridgeError extends Error {
   readonly code: ServiceManagerNativeErrorCode;
