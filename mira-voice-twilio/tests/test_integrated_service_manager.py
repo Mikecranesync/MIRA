@@ -1566,7 +1566,33 @@ def test_local_fixture_server_cors_oem_evidence_wrong_equipment_and_emergency_ho
         assert any(c["id"] == "rockwell-pf525-f004" for c in oem_body["citations"])
         ws_oem = ws.receive_json()
         assert ws_oem["type"] == "snapshot"
+        assert ws_oem["seq"] > init_snap["seq"]
         assert any(c["id"] == "rockwell-pf525-f004" for c in ws_oem["citations"])
+
+        # 1b. Direct private_note operation strictly increments WS seq without bumping job_revision
+        r_note = _req(
+            client,
+            "POST",
+            f"/api/voice/jobs/{sess['job_id']}/operations",
+            tenant_id=LOCAL_FIXTURE_TENANT_ID,
+            user_id=LOCAL_FIXTURE_USER_ID,
+            device_id=LOCAL_FIXTURE_DEVICE_ID,
+            secret=seed,
+            json_body={
+                "operation_id": "op-fixture-note-1",
+                "kind": "private_note",
+                "expected_revision": ws_oem["job_revision"],
+                "submitted_asset_id": ws_oem["asset_id"],
+                "submitted_asset_epoch": ws_oem["asset_epoch"],
+                "submitted_fact_epoch": ws_oem["fact_epoch"],
+                "payload": {"text": "Measured 412 VDC on DC bus"},
+            },
+        )
+        assert r_note.status_code == 200
+        ws_note = ws.receive_json()
+        assert ws_note["type"] == "snapshot"
+        assert ws_note["seq"] > ws_oem["seq"]
+        assert ws_note["job_revision"] == ws_oem["job_revision"]
 
         # 2. Wrong-equipment spoken correction -> spoken_correction_detected + fence raised
         r_wrong = _req(
@@ -1591,6 +1617,7 @@ def test_local_fixture_server_cors_oem_evidence_wrong_equipment_and_emergency_ho
         assert ws_corr_evt["type"] == "spoken_correction_detected"
         ws_corr_snap = ws.receive_json()
         assert ws_corr_snap["type"] == "snapshot"
+        assert ws_corr_snap["seq"] > ws_note["seq"]
         assert ws_corr_snap["unresolved_correction_fence"] is True
 
         # 3. Emergency safety utterance -> immediate HAZARD_TERMINAL hold + WS snapshot broadcast
@@ -1612,6 +1639,7 @@ def test_local_fixture_server_cors_oem_evidence_wrong_equipment_and_emergency_ho
         assert r_emerg.json()["snapshot"]["effective_hold"] == "HAZARD_TERMINAL"
         ws_hold = ws.receive_json()
         assert ws_hold["type"] == "snapshot"
+        assert ws_hold["seq"] > ws_corr_snap["seq"]
         assert ws_hold["effective_hold"] == "HAZARD_TERMINAL"
 
         # 4. Subsequent procedural turn while held stays suppressed fail-closed

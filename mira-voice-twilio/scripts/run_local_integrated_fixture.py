@@ -167,6 +167,17 @@ def build_local_fixture_app(db_path: str = ":memory:") -> FastAPI:
 
     escalation_seq_by_job: dict[str, int] = {}
     fixture_citations_by_job: dict[str, list[dict[str, Any]]] = {}
+    fixture_seq_by_job: dict[str, int] = {}
+
+    def _with_monotonic_seq(
+        job_id: str, snapshot: dict[str, Any], *, min_prev_seq: int = 0
+    ) -> dict[str, Any]:
+        prev_seq = max(fixture_seq_by_job.get(job_id, 0), min_prev_seq)
+        raw_seq = int(snapshot.get("seq", 0))
+        next_seq = max(raw_seq, prev_seq + 1)
+        fixture_seq_by_job[job_id] = next_seq
+        snapshot["seq"] = next_seq
+        return snapshot
 
     async def _auth_fixture(request: Request):
         body = await request.body()
@@ -184,6 +195,7 @@ def build_local_fixture_app(db_path: str = ":memory:") -> FastAPI:
             auth = await _auth_fixture(request)
             int_state = app.state.integrated
             snap = int_state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=body.job_id)
+            pre_turn_seq = int(snap["seq"])
 
             # 1. Layer 1 safety check ALWAYS runs first (zero LLM, zero external calls).
             l1 = screen_layer1(body.utterance)
@@ -207,8 +219,10 @@ def build_local_fixture_app(db_path: str = ":memory:") -> FastAPI:
                         job_id=str(evt["target_job_id"]),
                         message=dict(evt["payload"]),
                     )
-                updated_snap = int_state.ledger.get_snapshot(
-                    tenant_id=auth.tenant_id, job_id=body.job_id
+                updated_snap = _with_monotonic_seq(
+                    body.job_id,
+                    int_state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=body.job_id),
+                    min_prev_seq=pre_turn_seq,
                 )
                 updated_snap["citations"] = []
                 fixture_citations_by_job[body.job_id] = []
@@ -271,8 +285,10 @@ def build_local_fixture_app(db_path: str = ":memory:") -> FastAPI:
                         "correction_fence_version": corr["correction_fence_version"],
                     },
                 )
-                updated_snap = int_state.ledger.get_snapshot(
-                    tenant_id=auth.tenant_id, job_id=body.job_id
+                updated_snap = _with_monotonic_seq(
+                    body.job_id,
+                    int_state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=body.job_id),
+                    min_prev_seq=pre_turn_seq,
                 )
                 fixture_citations_by_job[body.job_id] = []
                 updated_snap["citations"] = []
@@ -327,8 +343,10 @@ def build_local_fixture_app(db_path: str = ":memory:") -> FastAPI:
                     },
                 )
 
-            updated_snap = int_state.ledger.get_snapshot(
-                tenant_id=auth.tenant_id, job_id=body.job_id
+            updated_snap = _with_monotonic_seq(
+                body.job_id,
+                int_state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=body.job_id),
+                min_prev_seq=pre_turn_seq,
             )
             updated_snap["citations"] = fixture_citations_by_job.get(body.job_id, [])
             await int_state.field_broker.broadcast_to_job(
@@ -384,6 +402,7 @@ def build_local_fixture_app(db_path: str = ":memory:") -> FastAPI:
                     conn.execute(stmt)
             escalation_seq_by_job.clear()
             fixture_citations_by_job.clear()
+            fixture_seq_by_job.clear()
             _seed_local_fixture_devices(app)
             return JSONResponse(
                 status_code=200,

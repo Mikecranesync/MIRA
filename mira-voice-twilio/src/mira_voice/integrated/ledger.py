@@ -1013,6 +1013,14 @@ class IntegratedLedger:
                         ts,
                     ),
                 )
+                self._conn.execute(
+                    """
+                    UPDATE integrated_jobs
+                    SET seq = seq + 1, updated_at = ?
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (ts, auth.tenant_id, job_id),
+                )
                 resp = {
                     "operation_id": operation_id,
                     "kind": kind,
