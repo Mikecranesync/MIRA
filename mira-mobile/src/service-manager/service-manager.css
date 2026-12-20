@@ -5,7 +5,8 @@
    ========================================================================== */
 
 /* Persistent RED Call Service Manager action button in the top header bar
-   (directly across from the FactoryLM title/logo — zero composer overlap). */
+   (directly across from the FactoryLM title/logo — zero composer overlap).
+   Supports both normal and large Android font scale without horizontal overflow. */
 .fl-shell__header-actions .osm-call-btn,
 .unified-project-root__header-actions .osm-call-btn,
 .osm-call-btn {
@@ -13,19 +14,38 @@
   align-items: center;
   justify-content: center;
   gap: var(--fl-space-2);
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   inline-size: auto;
-  min-inline-size: 44px;
-  min-block-size: 44px;
-  padding: 0 var(--fl-space-3);
+  max-inline-size: 100%;
+  min-inline-size: 48px;
+  min-block-size: 48px;
+  padding: var(--fl-space-1) var(--fl-space-3);
   border: 1px solid var(--fl-fault);
   border-radius: var(--fl-radius-pill);
   background: var(--fl-fault);
   color: var(--flm-on-primary);
   font: var(--flm-label);
   font-weight: 700;
-  white-space: nowrap;
+  line-height: 1.15;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
   cursor: pointer;
+  box-sizing: border-box;
+}
+
+@media (max-width: 56rem) {
+  .fl-shell__header {
+    flex-wrap: wrap;
+    row-gap: var(--fl-space-2);
+  }
+  .fl-shell__header-title {
+    min-inline-size: 5.5rem;
+  }
+  .fl-shell__header-actions {
+    margin-inline-start: auto;
+    max-inline-size: 100%;
+  }
 }
 
 .fl-shell__header-actions .osm-call-btn:focus-visible,

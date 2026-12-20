@@ -21,7 +21,7 @@ export function CallServiceManagerButton({
   onPress,
 }: CallServiceManagerButtonProps) {
   const isActive = callPhase === "connecting" || callPhase === "connected" || callPhase === "reconnecting";
-  const isHold = effectiveHold === "HAZARD_TERMINAL";
+  const isHold = effectiveHold === "HAZARD_TERMINAL" || effectiveHold === "SAFETY_CHECK_UNRESOLVED";
 
   const label = isHold
     ? "Safety Hold"

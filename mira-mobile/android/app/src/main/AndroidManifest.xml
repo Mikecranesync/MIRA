@@ -71,4 +71,8 @@
          scanner degrades to its no-camera state. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- One-Touch Service Manager (ADR-0041): runtime microphone permission for
+         voice escalation; hardware is not required so devices without a mic degrade cleanly. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 </manifest>

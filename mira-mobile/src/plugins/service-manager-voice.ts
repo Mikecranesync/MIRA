@@ -1,6 +1,6 @@
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 
-export type HoldTier = "NONE" | "CAUTION" | "HAZARD_TERMINAL";
+export type HoldTier = "NONE" | "CAUTION" | "SAFETY_CHECK_UNRESOLVED" | "HAZARD_TERMINAL";
 export type LeaseState = "none" | "lease_reserved" | "lease_active";
 export type AudioEndpoint = "earpiece" | "speaker" | "bluetooth";
 export type PlaybackGateState = "open" | "closed";
@@ -169,7 +169,7 @@ export interface SetPlaybackGateOptions {
   readonly leaseState: LeaseState | string | null | undefined;
   readonly assetEpoch: number;
   readonly factEpoch: number;
-  readonly mediaBoundaryProof?: MediaBoundaryProof;
+  readonly mediaBoundaryProof?: MediaBoundaryProof | string;
 }
 
 export interface SetPlaybackGateResult {
@@ -288,6 +288,12 @@ export interface ServiceManagerVoicePlugin {
     eventName: "voiceEvent",
     listenerFunc: (event: ServiceManagerNativeEvent) => void,
   ): Promise<PluginListenerHandle>;
+  checkMicrophonePermission?(): Promise<{
+    readonly state: "granted" | "denied" | "prompt" | "unavailable";
+  }>;
+  requestMicrophonePermission?(): Promise<{
+    readonly state: "granted" | "denied" | "prompt" | "unavailable";
+  }>;
 }
 
 const ServiceManagerVoice = registerPlugin<ServiceManagerVoicePlugin>("ServiceManagerVoice", {

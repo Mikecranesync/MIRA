@@ -35,11 +35,13 @@ export interface FakeVoicePluginOptions {
   nowMonoMs?: () => number;
   webViewInstanceId?: string;
   capabilities?: Partial<ServiceManagerCapabilities>;
+  /** Initial simulated microphone permission state for offline/UI testing. */
+  initialMicPermission?: "granted" | "denied" | "prompt" | "unavailable";
   /** Optional hook to check local unacknowledged safety state (pending escalations, unverified writes, reconciliation). */
   hasBlockingLocalSafetyState?: () => boolean;
-  /** Optional cryptographic verifier for server-issued mediaBoundaryProof. */
+  /** Optional cryptographic verifier for server-issued mediaBoundaryProof (object or flat HMAC hex string). */
   verifyMediaBoundaryProof?: (
-    proof: MediaBoundaryProof,
+    proof: MediaBoundaryProof | string,
     opts: SetPlaybackGateOptions,
   ) => boolean;
 }
@@ -63,10 +65,11 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
   private readonly nowMonoMs: () => number;
   private readonly hasBlockingLocalSafetyState: () => boolean;
   private readonly verifyMediaBoundaryProof: (
-    proof: MediaBoundaryProof,
+    proof: MediaBoundaryProof | string,
     opts: SetPlaybackGateOptions,
   ) => boolean;
   private readonly caps: ServiceManagerCapabilities;
+  private micPermissionState: "granted" | "denied" | "prompt" | "unavailable";
 
   private activeAccountScope: AccountScope | null = null;
   private accountGeneration = 1;
@@ -109,27 +112,37 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     this.nowMonoMs = options.nowMonoMs ?? (() => Date.now());
     this.webViewInstanceId = options.webViewInstanceId ?? "wv-1";
     this.hasBlockingLocalSafetyState = options.hasBlockingLocalSafetyState ?? (() => false);
+    this.micPermissionState = options.initialMicPermission ?? "granted";
     this.verifyMediaBoundaryProof =
       options.verifyMediaBoundaryProof ??
-      ((proof, opts) =>
-        Boolean(proof.signature) &&
-        proof.attemptId === opts.expectedAttemptId &&
-        proof.tenantId === opts.tenantId &&
-        proof.siteId === opts.siteId &&
-        proof.assetId === opts.assetId &&
-        proof.readinessGeneration === opts.expectedReadinessGeneration &&
-        proof.jobRevision === opts.jobRevision &&
-        proof.safetyVersion === opts.safetyVersion &&
-        proof.siteHoldVersion === opts.siteHoldVersion &&
-        proof.assetHoldVersion === opts.assetHoldVersion &&
-        proof.externalLatchVersion === opts.externalLatchVersion &&
-        proof.effectiveHold === "NONE" &&
-        proof.correctionFenceVersion === opts.correctionFenceVersion &&
-        proof.unresolvedCorrectionFence === false &&
-        proof.leaseEpoch === opts.leaseEpoch &&
-        proof.leaseState === "none" &&
-        proof.assetEpoch === opts.assetEpoch &&
-        proof.factEpoch === opts.factEpoch);
+      ((proof, opts) => {
+        if (typeof proof === "string") {
+          return /^[0-9a-f]{64}$/i.test(proof.trim()) &&
+            opts.effectiveHold === "NONE" &&
+            opts.unresolvedCorrectionFence === false &&
+            opts.leaseState === "none";
+        }
+        return (
+          Boolean(proof.signature) &&
+          proof.attemptId === opts.expectedAttemptId &&
+          proof.tenantId === opts.tenantId &&
+          proof.siteId === opts.siteId &&
+          proof.assetId === opts.assetId &&
+          proof.readinessGeneration === opts.expectedReadinessGeneration &&
+          proof.jobRevision === opts.jobRevision &&
+          proof.safetyVersion === opts.safetyVersion &&
+          proof.siteHoldVersion === opts.siteHoldVersion &&
+          proof.assetHoldVersion === opts.assetHoldVersion &&
+          proof.externalLatchVersion === opts.externalLatchVersion &&
+          proof.effectiveHold === "NONE" &&
+          proof.correctionFenceVersion === opts.correctionFenceVersion &&
+          proof.unresolvedCorrectionFence === false &&
+          proof.leaseEpoch === opts.leaseEpoch &&
+          proof.leaseState === "none" &&
+          proof.assetEpoch === opts.assetEpoch &&
+          proof.factEpoch === opts.factEpoch
+        );
+      });
 
     this.caps = {
       protocolVersion: 1,
@@ -676,6 +689,25 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     };
   }
 
+  setSimulatedMicPermission(state: "granted" | "denied" | "prompt" | "unavailable"): void {
+    this.micPermissionState = state;
+  }
+
+  async checkMicrophonePermission(): Promise<{
+    readonly state: "granted" | "denied" | "prompt" | "unavailable";
+  }> {
+    return { state: this.micPermissionState };
+  }
+
+  async requestMicrophonePermission(): Promise<{
+    readonly state: "granted" | "denied" | "prompt" | "unavailable";
+  }> {
+    if (this.micPermissionState === "prompt") {
+      this.micPermissionState = "granted";
+    }
+    return { state: this.micPermissionState };
+  }
+
   async addListener(
     _eventName: "voiceEvent",
     listenerFunc: (event: ServiceManagerNativeEvent) => void,
@@ -690,9 +722,9 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
 }
 
 /**
- * Web / legacy-shell fallback: advertises integratedVoiceSupported=false so
- * unsupported shells fail closed to Mode A (verified conventional tel: dialer
- * + copy-number + static documentation only).
+ * Web / legacy-shell fallback: advertises integratedVoiceSupported=false and
+ * rejects native connect() with UNSUPPORTED_ON_PLATFORM so unsupported shells
+ * fail closed (never faking a VoIP connection).
  */
 export class ServiceManagerVoiceWeb extends FakeServiceManagerVoicePlugin {
   constructor() {
@@ -707,5 +739,12 @@ export class ServiceManagerVoiceWeb extends FakeServiceManagerVoicePlugin {
         offlineLaunchGuardSupported: false,
       },
     });
+  }
+
+  override async connect(_options: ConnectOptions): Promise<ConnectResult> {
+    throw new ServiceManagerBridgeError(
+      "UNSUPPORTED_ON_PLATFORM",
+      "Native Twilio Voice SDK / Core-Telecom not available in web fallback.",
+    );
   }
 }

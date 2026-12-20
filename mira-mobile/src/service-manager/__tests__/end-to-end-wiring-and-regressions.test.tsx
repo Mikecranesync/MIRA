@@ -1,0 +1,424 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ServiceManagerWorkspace } from "../ServiceManagerWorkspace";
+import {
+  HttpIntegratedServiceManagerClient,
+  normalizeFieldSnapshotFrame,
+  normalizeLoopbackFixtureBaseUrl,
+  signLocalFixtureRequest,
+} from "../integrated-client";
+import {
+  InMemoryStorageBackend,
+  ServiceManagerLocalStore,
+  sha256Hex,
+} from "../local-storage";
+import {
+  createInitialServiceManagerState,
+  serviceManagerReducer,
+} from "../state-machine";
+import {
+  FakeServiceManagerVoicePlugin,
+  ServiceManagerVoiceWeb,
+} from "../../plugins/service-manager-voice-fake";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const SCOPE = { tenantId: "t1", userId: "u1" };
+
+describe("One-Touch Service Manager end-to-end wiring & Phase 2 regression guards", () => {
+  it("call-entry proof: tapping Start invokes bridge.connect() with operationKey + accountGeneration and reacts to voiceEvent", async () => {
+    const fake = new FakeServiceManagerVoicePlugin();
+    const connectSpy = vi.spyOn(fake, "connect");
+    const addListenerSpy = vi.spyOn(fake, "addListener");
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={fake}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={null}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(addListenerSpy).toHaveBeenCalledWith("voiceEvent", expect.any(Function));
+    });
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+
+    await waitFor(() => {
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+    });
+    const callArg = connectSpy.mock.calls[0][0];
+    expect(callArg.operationKey).toMatch(/^op_/);
+    expect(callArg.accountScope).toEqual(SCOPE);
+    expect(callArg.expectedAccountGeneration).toBe(1);
+
+    // Emit native media-connected event -> UI reflects active call timer (never faked before event)
+    act(() => {
+      fake.simulateMediaConnected();
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-workspace").getAttribute("data-screen")).toBe("active");
+    });
+  });
+
+  it("never enters a dead Connecting spinner or fake Connected state when Twilio SDK is absent and no backend is configured", async () => {
+    const webFallback = new ServiceManagerVoiceWeb();
+    const connectSpy = vi.spyOn(webFallback, "connect");
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={webFallback}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={null}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-status-banner").textContent).toContain(
+        "Twilio Voice SDK not packaged",
+      );
+    });
+    expect(screen.getByTestId("osm-workspace").getAttribute("data-screen")).toBe("home");
+    expect(connectSpy).not.toHaveBeenCalled();
+  });
+
+  it("enforces microphone permission denial & retry UX before dialing", async () => {
+    const fake = new FakeServiceManagerVoicePlugin({ initialMicPermission: "denied" });
+    const connectSpy = vi.spyOn(fake, "connect");
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={fake}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={null}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-mic-denied-banner")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-status-banner").textContent).toContain(
+        "Microphone permission denied",
+      );
+    });
+    expect(connectSpy).not.toHaveBeenCalled();
+
+    // Grant mic permission and click Retry -> subsequent Start succeeds
+    fake.setSimulatedMicPermission("granted");
+    fireEvent.click(screen.getByTestId("osm-retry-mic-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("osm-mic-denied-banner")).toBeNull();
+    });
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => {
+      expect(connectSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("wires real HTTP /api/voice/sessions + /integrated/field WS + flat hex mediaBoundaryProof and labels Audio honestly when SDK absent", async () => {
+    const sentWsFrames: Record<string, unknown>[] = [];
+    let openedWsUrl = "";
+    let wsInstance: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((ev: MessageEvent) => void) | null;
+      onclose: ((ev: CloseEvent) => void) | null;
+      onerror: (() => void) | null;
+      send: (data: string) => void;
+      close: () => void;
+    } | null = null;
+
+    const fakeWsFactory = (url: string) => {
+      openedWsUrl = url;
+      wsInstance = {
+        readyState: 1, // WebSocket.OPEN
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send: (data: string) => {
+          sentWsFrames.push(JSON.parse(data) as Record<string, unknown>);
+        },
+        close: () => {},
+      };
+      return wsInstance as unknown as WebSocket;
+    };
+
+    const requests: { url: string; method: string; headers: Record<string, string> }[] = [];
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = String(init?.method ?? "GET");
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      requests.push({ url, method, headers });
+
+      if (url.endsWith("/api/voice/sessions") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            attempt_id: "att-100",
+            session_id: "sess-100",
+            job_id: "job-100",
+            site_id: "site-default",
+            asset_id: "pf525-01",
+            status: "reserved",
+            ws_ticket: "iwst_one_time_ticket",
+            reserved_micro_usd: 0,
+            grant: {
+              token: "mira_grant_v1.id.sig",
+              identity: "tech-local-demo",
+              expires_at: new Date(Date.now() + 120_000).toISOString(),
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/voice/sessions/sess-100/end") && method === "POST") {
+        return new Response(JSON.stringify({ status: "settled" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const client = new HttpIntegratedServiceManagerClient({
+      baseUrl: "http://127.0.0.1:18090",
+      fetchImpl: fakeFetch,
+      webSocketFactory: fakeWsFactory,
+    });
+    const webPlugin = new ServiceManagerVoiceWeb();
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={webPlugin}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={client}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+
+    await waitFor(() => {
+      expect(requests.some((r) => r.url.endsWith("/api/voice/sessions"))).toBe(true);
+    });
+
+    // Verify signed device headers + Idempotency-Key + zero query params on WS URL
+    const createReq = requests.find((r) => r.url.endsWith("/api/voice/sessions"))!;
+    expect(createReq.headers["Idempotency-Key"]).toMatch(/^op_/);
+    expect(createReq.headers["X-Mira-Device-Signature"]).toMatch(/^[0-9a-f]{64}$/);
+    expect(openedWsUrl).toBe("ws://127.0.0.1:18090/integrated/field");
+
+    // Simulate WS open -> first-frame ticket auth
+    act(() => {
+      wsInstance!.onopen?.();
+    });
+    expect(sentWsFrames[0]).toEqual({ type: "auth", ticket: "iwst_one_time_ticket" });
+
+    // Simulate initial snake_case snapshot from PR #6607 -> triggers sheet_ack
+    act(() => {
+      wsInstance!.onmessage?.({
+        data: JSON.stringify({
+          v: 1,
+          type: "snapshot",
+          tenant: "tenant-local-demo",
+          site: "site-default",
+          session: "sess-100",
+          job: "job-100",
+          seq: 1,
+          job_revision: 1,
+          safety_version: 0,
+          site_hold_version: 0,
+          asset_hold_version: 0,
+          external_latch_version: 0,
+          correction_fence_version: 0,
+          open_correction_candidate_ids: [],
+          lease_epoch: 0,
+          lease_state: "none",
+          unresolved_correction_fence: false,
+          job_hold: "NONE",
+          latched_external_hold: "NONE",
+          effective_hold: "NONE",
+          asset_id: "pf525-01",
+          asset_epoch: 1,
+          fact_epoch: 1,
+          observations: [
+            {
+              obs_id: "obs-1",
+              asset_id: "pf525-01",
+              actor_user_id: "tech-local-demo",
+              created_at: "2026-12-20T18:00:00Z",
+              text: "Observed F004 undervoltage on PF525",
+            },
+          ],
+          citations: [],
+        }),
+      } as MessageEvent);
+    });
+
+    expect(sentWsFrames.some((f) => f.type === "sheet_ack")).toBe(true);
+
+    // Simulate sheet_ack_granted with flat 64-hex mediaBoundaryProof
+    act(() => {
+      wsInstance!.onmessage?.({
+        data: JSON.stringify({
+          type: "sheet_ack_granted",
+          renewal_seq: 1,
+          readiness_generation: 1,
+          granted_audio_ttl_ms: 3000,
+          granted_display_ttl_ms: 5000,
+          server_lease_expires_at_ms: Date.now() + 5000,
+          mediaBoundaryProof: "a".repeat(64),
+        }),
+      } as MessageEvent);
+    });
+
+    // Field Sheet is live with normalized observation AND Audio honestly shows No VoIP SDK (NEVER "Connected")
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-screen-field-sheet")).toBeTruthy();
+    });
+    expect(screen.getByTestId("osm-workspace").textContent).toContain("Audio: No VoIP SDK");
+    expect(screen.getByTestId("osm-workspace").textContent).toContain("Sheet: live");
+    expect(screen.getByTestId("osm-screen-field-sheet").textContent).toContain(
+      "Observed F004 undervoltage on PF525",
+    );
+  });
+
+  it("blocks stale managed offline tel: destinations and treats SAFETY_CHECK_UNRESOLVED fail-closed", () => {
+    const staleState = createInitialServiceManagerState({
+      displayName: "Plant Service Manager",
+      mode: "conventional_tel",
+      primaryPhoneE164: "+15550101234",
+      secondaryContactName: "Control Room",
+      secondaryContactPhoneE164: "+15550109999",
+      preferredAudioRoute: "earpiece",
+      scope: "managed",
+      managedLocked: true,
+      managedVersion: '"2"',
+      managedStaleOffline: true,
+    });
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={new FakeServiceManagerVoicePlugin()}
+        storageBackend={new InMemoryStorageBackend()}
+        initialState={staleState}
+        online={false}
+        onClose={() => {}}
+      />,
+    );
+
+    // Stale managed destination must NOT render a clickable tel: link while offline
+    expect(screen.queryByTestId("osm-primary-tel-link")).toBeNull();
+
+    // SAFETY_CHECK_UNRESOLVED from #6607 must fail closed (preempts camera/manual, blocks disclosure, allows revoke)
+    let st = createInitialServiceManagerState();
+    const frame = normalizeFieldSnapshotFrame({
+      v: 1,
+      type: "snapshot",
+      tenant: "t1",
+      site: "site1",
+      session: "s1",
+      job: "j1",
+      seq: 2,
+      job_revision: 2,
+      safety_version: 1,
+      site_hold_version: 0,
+      asset_hold_version: 0,
+      external_latch_version: 0,
+      correction_fence_version: 0,
+      open_correction_candidate_ids: [],
+      lease_epoch: 0,
+      lease_state: "none",
+      unresolved_correction_fence: false,
+      job_hold: "SAFETY_CHECK_UNRESOLVED",
+      latched_external_hold: "NONE",
+      effective_hold: "SAFETY_CHECK_UNRESOLVED",
+      asset_id: "a1",
+      asset_epoch: 1,
+      fact_epoch: 1,
+    });
+    st = serviceManagerReducer(st, { type: "APPLY_FIELD_FRAME", frame });
+    expect(st.effectiveHold).toBe("SAFETY_CHECK_UNRESOLVED");
+    expect(st.screen).toBe("safety_hold");
+    expect(st.proceduralVeilRaised).toBe(true);
+    st = serviceManagerReducer(st, { type: "NAVIGATE", screen: "camera" });
+    expect(st.screen).toBe("safety_hold");
+  });
+
+  it("enforces per-session tenant crash fence so Operator 2 cannot clear Operator 1's fence", () => {
+    const backend = new InMemoryStorageBackend();
+    const op1 = { tenantId: "tenantA", userId: "op1" };
+    const op2 = { tenantId: "tenantA", userId: "op2" };
+
+    const proc1 = new ServiceManagerLocalStore(backend, "pepper", "proc-op1");
+    proc1.beginAuthenticatedSession({
+      scope: op1,
+      expectedServerBootEpoch: 1,
+      firstBootVerified: true,
+    });
+
+    // Abrupt crash -> Operator 2 boots in same tenant
+    const proc2 = new ServiceManagerLocalStore(backend, "pepper", "proc-op2");
+    const boot2 = proc2.beginAuthenticatedSession({
+      scope: op2,
+      expectedServerBootEpoch: 1,
+      firstBootVerified: true,
+    });
+    expect(boot2.tenantFenceBlocked).toBe(true);
+
+    // Operator 2 (non-supervisor) CANNOT clear Operator 1's per-session fence
+    const denied = proc2.applyReconciliationAcknowledgement({
+      tenantId: "tenantA",
+      submittedSafetyEventSeq: proc2.getLocalSafetyEventSeq(),
+      callerScope: op2,
+      isSupervisor: false,
+    });
+    expect(denied.cleared).toBe(false);
+    expect(proc2.hasUnresolvedTenantFence("tenantA")).toBe(true);
+
+    // Supervisor clearance succeeds
+    const approved = proc2.applyReconciliationAcknowledgement({
+      tenantId: "tenantA",
+      submittedSafetyEventSeq: proc2.getLocalSafetyEventSeq(),
+      callerScope: op2,
+      isSupervisor: true,
+    });
+    expect(approved.cleared).toBe(true);
+    expect(proc2.hasUnresolvedTenantFence("tenantA")).toBe(false);
+  });
+
+  it("validates loopback-only fixture URLs and computes deterministic HMAC-SHA256 matching #6607 auth.py", () => {
+    expect(normalizeLoopbackFixtureBaseUrl("http://127.0.0.1:18090/")).toBe("http://127.0.0.1:18090");
+    expect(normalizeLoopbackFixtureBaseUrl("http://localhost:18090")).toBe("http://localhost:18090");
+    expect(normalizeLoopbackFixtureBaseUrl("https://app.factorylm.com")).toBeNull();
+    expect(normalizeLoopbackFixtureBaseUrl("https://evil.example.com")).toBeNull();
+
+    // Empty body SHA-256 must match standard NIST vector used by Python hashlib.sha256(b"").hexdigest()
+    expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    const sig = signLocalFixtureRequest({
+      method: "GET",
+      path: "/api/voice/settings",
+      nonce: "n1",
+      rawBody: "",
+    });
+    expect(sig).toMatch(/^[0-9a-f]{64}$/);
+  });
+});

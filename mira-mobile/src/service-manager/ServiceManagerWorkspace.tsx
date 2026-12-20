@@ -1,15 +1,25 @@
 import "./service-manager.css";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import ServiceManagerVoice, {
+  ServiceManagerBridgeError,
   type AccountScope,
   type AudioEndpoint,
   type ServiceManagerCapabilities,
   type ServiceManagerVoicePlugin,
 } from "../plugins/service-manager-voice";
 import {
-  InMemoryStorageBackend,
+  HttpIntegratedServiceManagerClient,
+  loadLocalFixtureBaseUrl,
+  normalizeLoopbackFixtureBaseUrl,
+  saveLocalFixtureBaseUrl,
+  type FieldSocketHandle,
+  type IntegratedServiceManagerClient,
+} from "./integrated-client";
+import {
+  PersistentStorageBackend,
   ServiceManagerLocalStore,
   type ReconciliationSubmission,
+  type StorageBackend,
 } from "./local-storage";
 import {
   buildSafeTelHref,
@@ -17,11 +27,14 @@ import {
 } from "./phone-validation";
 import {
   DEFAULT_SERVICE_MANAGER_SETTINGS,
+  loadScopedServiceManagerSettings,
   runServiceManagerPreflight,
+  saveScopedServiceManagerSettings,
   type ServiceManagerSettings,
 } from "./settings";
 import {
   createInitialServiceManagerState,
+  isBlockingSafetyHold,
   isReportDisclosureBlocked,
   serviceManagerReducer,
   type ServiceManagerAction,
@@ -33,6 +46,8 @@ export interface ServiceManagerWorkspaceProps {
   readonly accountScope: AccountScope;
   readonly voicePlugin?: ServiceManagerVoicePlugin;
   readonly localStore?: ServiceManagerLocalStore;
+  readonly storageBackend?: StorageBackend;
+  readonly integratedClient?: IntegratedServiceManagerClient | null;
   readonly initialState?: ServiceManagerState;
   readonly online?: boolean;
   readonly serverFlagEnabled?: boolean;
@@ -57,6 +72,8 @@ export function ServiceManagerWorkspace({
   accountScope,
   voicePlugin: providedPlugin,
   localStore: providedStore,
+  storageBackend: providedBackend,
+  integratedClient: providedClient,
   initialState,
   online = true,
   serverFlagEnabled = true,
@@ -67,14 +84,42 @@ export function ServiceManagerWorkspace({
   const pluginRef = useRef<ServiceManagerVoicePlugin>(
     providedPlugin ?? ServiceManagerVoice,
   );
-  const storeRef = useRef<ServiceManagerLocalStore>(
-    providedStore ?? new ServiceManagerLocalStore(new InMemoryStorageBackend()),
+  const backendRef = useRef<StorageBackend>(
+    providedBackend ?? new PersistentStorageBackend(),
   );
+  const storeRef = useRef<ServiceManagerLocalStore>(
+    providedStore ?? new ServiceManagerLocalStore(backendRef.current),
+  );
+
+  const [fixtureBaseUrl, setFixtureBaseUrl] = useState<string | null>(() =>
+    loadLocalFixtureBaseUrl(backendRef.current),
+  );
+  const [fixtureUrlDraft, setFixtureUrlDraft] = useState<string>(() =>
+    loadLocalFixtureBaseUrl(backendRef.current) ?? "",
+  );
+  const [fixtureUrlMessage, setFixtureUrlMessage] = useState<string | null>(null);
+
+  const activeClient = useMemo<IntegratedServiceManagerClient | null>(() => {
+    if (providedClient !== undefined) return providedClient;
+    if (!fixtureBaseUrl) return null;
+    return new HttpIntegratedServiceManagerClient({
+      baseUrl: fixtureBaseUrl,
+      accountScope,
+    });
+  }, [providedClient, fixtureBaseUrl, accountScope]);
 
   const [state, rawDispatch] = useReducer(
     serviceManagerReducer,
-    initialState ?? createInitialServiceManagerState(DEFAULT_SERVICE_MANAGER_SETTINGS),
+    undefined,
+    () => {
+      if (initialState) return initialState;
+      const savedSettings = loadScopedServiceManagerSettings(backendRef.current, accountScope);
+      return createInitialServiceManagerState(savedSettings);
+    },
   );
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   const dispatch = useCallback((action: ServiceManagerAction) => {
     rawDispatch(action);
@@ -96,15 +141,116 @@ export function ServiceManagerWorkspace({
   const [correctionReadingInput, setCorrectionReadingInput] = useState("");
   const [elapsedActiveSec, setElapsedActiveSec] = useState(0);
 
+  const wsRef = useRef<FieldSocketHandle | null>(null);
+  const renewalSeqRef = useRef(0);
+  const readinessGenRef = useRef(1);
+  const startInFlightRef = useRef(false);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectAttemptRef = useRef(0);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const closeFieldSocket = useCallback(() => {
+    clearReconnectTimer();
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+  }, [clearReconnectTimer]);
+
+  // Cleanup WebSocket on unmount
+  useEffect(() => () => closeFieldSocket(), [closeFieldSocket]);
+
+  // Query capabilities + subscribe to real native voiceEvent stream
   useEffect(() => {
     let active = true;
-    void pluginRef.current.capabilities().then((caps) => {
-      if (active) setCapabilities(caps);
-    });
+    void pluginRef.current
+      .capabilities()
+      .then((caps) => {
+        if (active) setCapabilities(caps);
+      })
+      .catch(() => {
+        // Fail closed if plugin capabilities reject
+      });
+
+    if (pluginRef.current.checkMicrophonePermission) {
+      void pluginRef.current
+        .checkMicrophonePermission()
+        .then((res) => {
+          if (active) dispatch({ type: "SET_MIC_PERMISSION", state: res.state });
+        })
+        .catch(() => {});
+    }
+
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    void pluginRef.current
+      .addListener("voiceEvent", (evt) => {
+        if (!active) return;
+        readinessGenRef.current = evt.readinessGeneration;
+        switch (evt.type) {
+          case "call_connected":
+            dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
+            break;
+          case "call_reconnecting":
+            dispatch({ type: "AUDIO_STATUS", status: "reconnecting" });
+            break;
+          case "call_ended":
+            dispatch({ type: "END_CALL", terminationStatus: "settled" });
+            break;
+          case "headset_lost_media_suspended":
+            dispatch({ type: "HEADSET_LOST" });
+            break;
+          case "readiness_suppressed":
+            dispatch({ type: "SHEET_STATUS", status: "stale" });
+            break;
+          case "endpoint_changed": {
+            const ep = evt.detail?.endpoint;
+            if (ep === "earpiece" || ep === "speaker" || ep === "bluetooth") {
+              dispatch({ type: "SET_ENDPOINT", endpoint: ep });
+            }
+            break;
+          }
+          case "veil_state_changed":
+            if (evt.detail?.veilRaised === false) {
+              dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+            }
+            break;
+          default:
+            break;
+        }
+      })
+      .then((handle) => {
+        if (active) {
+          listenerHandle = handle;
+        } else {
+          void handle.remove();
+        }
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
+      if (listenerHandle) {
+        void listenerHandle.remove();
+      }
     };
-  }, []);
+  }, [dispatch]);
+
+  // Connecting elapsed timer: ticks every second while connecting so 15s recovery triggers automatically
+  useEffect(() => {
+    if (state.callPhase !== "connecting") return;
+    const startedAt = Date.now() - state.connectingElapsedSec * 1000;
+    const id = setInterval(() => {
+      const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      dispatch({ type: "CONNECTING_TICK", elapsedSec: elapsed });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [state.callPhase, dispatch]);
 
   // Connected timer starts ONLY after actual media connection (Spec §2.1)
   useEffect(() => {
@@ -117,6 +263,21 @@ export function ServiceManagerWorkspace({
     }, 1000);
     return () => clearInterval(id);
   }, [state.callPhase, state.mediaConnectedAtMs]);
+
+  // Load real session history when entering History screen with an active backend client
+  useEffect(() => {
+    if (state.screen !== "history" || !activeClient || !online) return;
+    let live = true;
+    void activeClient
+      .listJobs()
+      .then((jobs) => {
+        if (live) dispatch({ type: "SET_HISTORY", history: jobs });
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [state.screen, activeClient, online, dispatch]);
 
   const primaryPhoneValidation = useMemo(
     () => validateE164Phone(settingsDraft.primaryPhoneE164),
@@ -137,12 +298,19 @@ export function ServiceManagerWorkspace({
     storeRef.current.isUnverifiedSafetyWriteOccurred() ||
     storeRef.current.hasUnresolvedTenantFence(accountScope.tenantId);
 
-  const safePrimaryTelHref = buildSafeTelHref(state.settings.primaryPhoneE164, {
-    enforceHoldGuard: hasHoldOrFence,
-  });
-  const safeSecondaryTelHref = buildSafeTelHref(state.settings.secondaryContactPhoneE164, {
-    enforceHoldGuard: hasHoldOrFence,
-  });
+  const staleManagedBlocked =
+    !online && state.settings.scope === "managed" && state.settings.managedStaleOffline;
+
+  const safePrimaryTelHref = staleManagedBlocked
+    ? null
+    : buildSafeTelHref(state.settings.primaryPhoneE164, {
+        enforceHoldGuard: hasHoldOrFence,
+      });
+  const safeSecondaryTelHref = staleManagedBlocked
+    ? null
+    : buildSafeTelHref(state.settings.secondaryContactPhoneE164, {
+        enforceHoldGuard: hasHoldOrFence,
+      });
 
   const disclosureBlocked =
     isReportDisclosureBlocked(state) ||
@@ -152,6 +320,180 @@ export function ServiceManagerWorkspace({
       state.siteId,
       state.assetId,
     ).blocked;
+
+  const openLiveFieldSocket = useCallback(
+    (
+      client: IntegratedServiceManagerClient,
+      wsTicket: string,
+      sessionInfo: {
+        readonly sessionId: string;
+        readonly attemptId: string;
+        readonly jobId: string;
+        readonly siteId: string;
+        readonly assetId: string;
+      },
+    ) => {
+      closeFieldSocket();
+      const handle = client.openFieldSocket(wsTicket, {
+        onOpen: () => {
+          reconnectAttemptRef.current = 0;
+        },
+        onSnapshot: (frame) => {
+          dispatch({ type: "APPLY_FIELD_FRAME", frame });
+          if (
+            frame.effective_hold === "NONE" &&
+            frame.lease_state === "none" &&
+            frame.unresolved_correction_fence === false &&
+            (frame.open_correction_candidate_ids?.length ?? 0) === 0
+          ) {
+            renewalSeqRef.current += 1;
+            const renewalSeq = renewalSeqRef.current;
+            handle.sendSheetAck({
+              session_id: sessionInfo.sessionId,
+              attempt_id: sessionInfo.attemptId,
+              job_id: frame.job || sessionInfo.jobId,
+              tenant_id: frame.tenant || accountScope.tenantId,
+              site_id: frame.site || sessionInfo.siteId,
+              asset_id: frame.asset_id || sessionInfo.assetId,
+              readiness_generation: readinessGenRef.current,
+              renewal_seq: renewalSeq,
+              job_revision: frame.job_revision,
+              safety_version: frame.safety_version,
+              site_hold_version: frame.site_hold_version,
+              asset_hold_version: frame.asset_hold_version,
+              external_latch_version: frame.external_latch_version,
+              effective_hold: frame.effective_hold,
+              correction_fence_version: frame.correction_fence_version,
+              unresolved_correction_fence: false,
+              lease_epoch: frame.lease_epoch,
+              lease_state: frame.lease_state,
+              asset_epoch: frame.asset_epoch,
+              fact_epoch: frame.fact_epoch,
+              applied_at_ms: Date.now(),
+              ack_ttl_ms: 5000,
+            });
+          } else {
+            void pluginRef.current
+              .suppressReadiness({
+                expectedAccountScope: accountScope,
+                expectedAttemptId: sessionInfo.attemptId,
+                reason:
+                  frame.effective_hold !== "NONE"
+                    ? "safety_hold_active"
+                    : "snapshot_suppression",
+              })
+              .then((res) => {
+                readinessGenRef.current = res.readinessGeneration;
+              })
+              .catch(() => {});
+          }
+        },
+        onSheetAckGranted: (ack) => {
+          const cur = stateRef.current;
+          const nowMono = Date.now();
+          void pluginRef.current
+            .setPlaybackGate({
+              expectedAccountScope: accountScope,
+              expectedAttemptId: sessionInfo.attemptId,
+              expectedReadinessGeneration: ack.readinessGeneration,
+              state: "open",
+              renewalSeq: ack.renewalSeq,
+              audioDeadlineMonoMs: nowMono + ack.grantedAudioTtlMs,
+              displayDeadlineMonoMs: nowMono + ack.grantedDisplayTtlMs,
+              tenantId: accountScope.tenantId,
+              siteId: cur.siteId ?? sessionInfo.siteId,
+              assetId: cur.assetId ?? sessionInfo.assetId,
+              jobRevision: cur.jobRevision,
+              safetyVersion: cur.safetyVersion,
+              siteHoldVersion: cur.siteHoldVersion,
+              assetHoldVersion: cur.assetHoldVersion,
+              externalLatchVersion: cur.externalLatchVersion,
+              effectiveHold: cur.effectiveHold,
+              correctionFenceVersion: cur.correctionFenceVersion,
+              unresolvedCorrectionFence: cur.unresolvedCorrectionFence,
+              leaseEpoch: cur.leaseEpoch,
+              leaseState: cur.leaseState,
+              assetEpoch: cur.assetEpoch,
+              factEpoch: cur.factEpoch,
+              mediaBoundaryProof: ack.mediaBoundaryProof,
+            })
+            .catch(() => {
+              // When Twilio SDK is absent (local fixture sheet mode), no native activeCall exists;
+              // veil still lifts only after verified non-held snapshot + sheet_ack_granted.
+            })
+            .finally(() => {
+              dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+            });
+        },
+        onSheetAckRejected: (code) => {
+          dispatch({
+            type: "SET_BANNER",
+            message: `Field Sheet readiness gate held (${code}).`,
+          });
+        },
+        onExternalScopeHold: (externalLatchVersion) => {
+          void pluginRef.current
+            .suppressReadiness({
+              expectedAccountScope: accountScope,
+              expectedAttemptId: sessionInfo.attemptId,
+              reason: "external_scope_hold",
+              watermarks: { externalLatchVersion },
+            })
+            .catch(() => {});
+          dispatch({ type: "EXTERNAL_SCOPE_HOLD", externalLatchVersion });
+        },
+        onSpokenCorrectionDetected: (candidateId, correctionFenceVersion) => {
+          void pluginRef.current
+            .suppressReadiness({
+              expectedAccountScope: accountScope,
+              expectedAttemptId: sessionInfo.attemptId,
+              reason: "spoken_correction_detected",
+              watermarks: { correctionFenceVersion },
+            })
+            .catch(() => {});
+          dispatch({
+            type: "SPOKEN_CORRECTION_DETECTED",
+            candidateId,
+            correctionFenceVersion,
+          });
+        },
+        onClose: () => {
+          wsRef.current = null;
+          const cur = stateRef.current;
+          if (
+            cur.sessionId === sessionInfo.sessionId &&
+            (cur.callPhase === "connected" || cur.sheetStatus === "live") &&
+            cur.terminationStatus !== "settled"
+          ) {
+            dispatch({ type: "SHEET_STATUS", status: "reconnecting" });
+            const attempt = reconnectAttemptRef.current;
+            if (attempt < 4 && online) {
+              reconnectAttemptRef.current = attempt + 1;
+              const backoffMs = Math.min(8000, 1000 * 2 ** attempt);
+              clearReconnectTimer();
+              reconnectTimerRef.current = setTimeout(() => {
+                void client
+                  .issueTicket(sessionInfo.sessionId)
+                  .then((tk) => {
+                    if (tk.wsTicket && stateRef.current.sessionId === sessionInfo.sessionId) {
+                      openLiveFieldSocket(client, tk.wsTicket, sessionInfo);
+                    }
+                  })
+                  .catch(() => {
+                    dispatch({ type: "SHEET_STATUS", status: "stale" });
+                  });
+              }, backoffMs);
+            }
+          }
+        },
+        onError: (reason) => {
+          dispatch({ type: "SET_BANNER", message: reason });
+        },
+      });
+      wsRef.current = handle;
+    },
+    [accountScope, closeFieldSocket, clearReconnectTimer, dispatch, online],
+  );
 
   const handleRunPreflight = useCallback(async () => {
     const caps = capabilities ?? (await pluginRef.current.capabilities());
@@ -168,19 +510,281 @@ export function ServiceManagerWorkspace({
     dispatch({ type: "SET_PREFLIGHT", report });
   }, [capabilities, settingsDraft, accountScope, serverFlagEnabled, userEntitled, online, hasHoldOrFence, dispatch]);
 
-  const handleStartCall = useCallback(() => {
-    // Double-tap prevention: preallocate operationKey before dispatch; second tap returns to current attempt
-    const opKey = state.activeOperationKey ?? createOperationKey();
+  const handleRetryMicPermission = useCallback(async () => {
+    if (!pluginRef.current.requestMicrophonePermission) return;
+    try {
+      const res = await pluginRef.current.requestMicrophonePermission();
+      dispatch({ type: "SET_MIC_PERMISSION", state: res.state });
+      if (res.state === "granted") {
+        dispatch({
+          type: "SET_BANNER",
+          message: "Microphone permission granted. Tap Call to start.",
+        });
+      } else {
+        dispatch({
+          type: "SET_BANNER",
+          message: "Microphone permission is still denied. Enable Microphone in Android App Settings or use human escalation.",
+        });
+      }
+    } catch {
+      dispatch({ type: "SET_MIC_PERMISSION", state: "denied" });
+    }
+  }, [dispatch]);
+
+  const handleStartCall = useCallback(async () => {
+    const cur = stateRef.current;
+
+    // Double-tap / duplicate-session fence: if an attempt is already connecting or active, return to it.
+    if (
+      cur.activeOperationKey !== null &&
+      (cur.callPhase === "connecting" ||
+        cur.callPhase === "connected" ||
+        cur.callPhase === "reconnecting")
+    ) {
+      dispatch({ type: "TAP_CALL", operationKey: cur.activeOperationKey });
+      return;
+    }
+    if (startInFlightRef.current) return;
+
+    // Safety hold / reconciliation guard: never route around active safety hold
+    if (hasHoldOrFence) {
+      dispatch({
+        type: "CONNECT_FAILED",
+        reason:
+          "Safety hold or recovery fence active — integrated voice call is blocked. Use verified human escalation only.",
+      });
+      return;
+    }
+
+    // Mode A: Conventional tel: dialer only — never hit Twilio or integrated voice backend
+    if (cur.settings.mode === "conventional_tel") {
+      if (staleManagedBlocked) {
+        dispatch({
+          type: "SET_BANNER",
+          message: "Managed phone destination is stale while offline and has been disabled.",
+        });
+        return;
+      }
+      if (!safePrimaryTelHref) {
+        dispatch({
+          type: "SET_BANNER",
+          message:
+            "Conventional dialer mode selected, but no valid allowed E.164 phone number is configured in Settings.",
+        });
+        dispatch({ type: "NAVIGATE", screen: "settings" });
+        return;
+      }
+      dispatch({
+        type: "SET_BANNER",
+        message: `Conventional dialer ready — tap Dial ${cur.settings.primaryPhoneE164} to confirm in system dialer.`,
+      });
+      return;
+    }
+
+    // Mode B: Integrated MIRA — check/request microphone permission first
+    if (pluginRef.current.checkMicrophonePermission) {
+      try {
+        let perm = await pluginRef.current.checkMicrophonePermission();
+        if (perm.state === "prompt" && pluginRef.current.requestMicrophonePermission) {
+          perm = await pluginRef.current.requestMicrophonePermission();
+        }
+        dispatch({ type: "SET_MIC_PERMISSION", state: perm.state });
+        if (perm.state === "denied") {
+          dispatch({
+            type: "CONNECT_FAILED",
+            reason:
+              "Microphone permission denied — tap Retry Microphone Permission or use verified human escalation.",
+          });
+          return;
+        }
+      } catch {
+        // Proceed to capability check if permission API throws
+      }
+    }
+
+    const opKey = cur.activeOperationKey ?? createOperationKey();
+    startInFlightRef.current = true;
     dispatch({ type: "TAP_CALL", operationKey: opKey });
-  }, [state.activeOperationKey, dispatch]);
+
+    try {
+      const caps = capabilities ?? (await pluginRef.current.capabilities());
+      setCapabilities(caps);
+      const { accountGeneration } = await pluginRef.current.currentAccountGeneration();
+
+      if (activeClient) {
+        // Real app-to-backend path (POST /api/voice/sessions + /integrated/field WS + native bridge connect)
+        const sess = await activeClient.createSession({
+          operationKey: opKey,
+          jobId: cur.jobId,
+          siteId: cur.siteId,
+          assetId: cur.assetId,
+          capabilityVersion: caps.protocolVersion,
+        });
+
+        // If user canceled while createSession was in flight, cancel on server too and abort connect
+        if (stateRef.current.activeOperationKey !== opKey) {
+          void activeClient.cancelAttempt(opKey, "canceled_during_create").catch(() => {});
+          return;
+        }
+
+        const sessionInfo = {
+          sessionId: sess.sessionId,
+          attemptId: sess.attemptId,
+          jobId: sess.jobId,
+          siteId: sess.siteId,
+          assetId: sess.assetId,
+        };
+        dispatch({ type: "RESERVATION_BOUND", ...sessionInfo });
+
+        if (sess.wsTicket) {
+          openLiveFieldSocket(activeClient, sess.wsTicket, sessionInfo);
+        }
+
+        const grant = sess.grant ?? {
+          token: "ephemeral-no-grant",
+          identity: accountScope.userId,
+          expiresAtMonoMs: Date.now() + 120_000,
+        };
+
+        try {
+          const conn = await pluginRef.current.connect({
+            operationKey: opKey,
+            accountScope,
+            expectedAccountGeneration: accountGeneration,
+            attempt: sessionInfo,
+            grant,
+          });
+          readinessGenRef.current = conn.readinessGeneration;
+          if (conn.state === "connected") {
+            dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
+          }
+        } catch (err) {
+          const code =
+            err instanceof ServiceManagerBridgeError
+              ? err.code
+              : (err as { code?: string; message?: string })?.code ??
+                (err as { message?: string })?.message ??
+                "CONNECT_FAILED";
+          if (
+            String(code).includes("UNSUPPORTED_ON_PLATFORM") &&
+            activeClient.isLocalFixture &&
+            sess.wsTicket
+          ) {
+            // Honest transport labeling: real local $0 fixture Field Sheet WS is live,
+            // while native Twilio Voice SDK audio is NOT packaged (NEVER fake "Connected" audio!).
+            dispatch({
+              type: "CONNECT_FAILED",
+              keepSheetLive: true,
+              reason:
+                "Local fixture session — Field Sheet live over /integrated/field WebSocket; Twilio Voice SDK audio is not packaged in this build.",
+            });
+            return;
+          }
+          closeFieldSocket();
+          void activeClient.cancelAttempt(opKey, String(code)).catch(() => {});
+          dispatch({
+            type: "CONNECT_FAILED",
+            reason: `Could not connect voice leg (${code}).`,
+          });
+        }
+        return;
+      }
+
+      // No backend client configured:
+      // Fail honestly when native integrated VoIP is unsupported (real Android without SDK or web preview).
+      if (!caps.integratedVoiceSupported) {
+        dispatch({
+          type: "CONNECT_FAILED",
+          reason:
+            "Integrated VoIP is unavailable on this build (Twilio Voice SDK not packaged and no integrated voice backend configured). Run Preflight or use verified human escalation.",
+        });
+        return;
+      }
+
+      // Native/injected bridge supports integrated voice (e.g. FakeServiceManagerVoicePlugin in simulator/tests)
+      const attempt = {
+        attemptId: `att_${opKey}`,
+        sessionId: `sess_${opKey}`,
+        jobId: cur.jobId ?? `job_${opKey}`,
+        siteId: cur.siteId ?? "site-default",
+        assetId: cur.assetId ?? "unassigned",
+      };
+      dispatch({ type: "RESERVATION_BOUND", ...attempt });
+      const conn = await pluginRef.current.connect({
+        operationKey: opKey,
+        accountScope,
+        expectedAccountGeneration: accountGeneration,
+        attempt,
+        grant: {
+          token: `sim_grant_${opKey}`,
+          identity: accountScope.userId,
+          expiresAtMonoMs: Date.now() + 120_000,
+        },
+      });
+      readinessGenRef.current = conn.readinessGeneration;
+      if (conn.state === "connected") {
+        dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to start Service Manager session.";
+      dispatch({ type: "CONNECT_FAILED", reason: msg });
+    } finally {
+      startInFlightRef.current = false;
+    }
+  }, [
+    accountScope,
+    activeClient,
+    capabilities,
+    closeFieldSocket,
+    dispatch,
+    hasHoldOrFence,
+    openLiveFieldSocket,
+    safePrimaryTelHref,
+    staleManagedBlocked,
+  ]);
 
   const handleCancelConnecting = useCallback(async () => {
-    const opKey = state.activeOperationKey;
+    const opKey = stateRef.current.activeOperationKey;
+    closeFieldSocket();
     if (opKey) {
-      await pluginRef.current.cancelAttempt({ operationKey: opKey });
+      try {
+        await pluginRef.current.cancelAttempt({ operationKey: opKey });
+      } catch {
+        // Native cancel is best-effort if shell lacks native plugin
+      }
+      if (activeClient) {
+        try {
+          await activeClient.cancelAttempt(opKey, "user_canceled");
+        } catch {
+          // Server reconciliation handles lost cancel requests
+        }
+      }
     }
     dispatch({ type: "CANCEL_ATTEMPT" });
-  }, [state.activeOperationKey, dispatch]);
+  }, [activeClient, closeFieldSocket, dispatch]);
+
+  const handleLookupAttemptStatus = useCallback(async () => {
+    const sid = stateRef.current.sessionId;
+    if (!activeClient || !sid) {
+      dispatch({
+        type: "SET_BANNER",
+        message: "No server session bound yet — tap Cancel Call or use human escalation.",
+      });
+      return;
+    }
+    try {
+      const status = await activeClient.getSession(sid);
+      dispatch({
+        type: "SET_BANNER",
+        message: `Server status: ${status.status} (media: ${status.mediaStatus}, binding: ${status.bindingStatus}, settlement: ${status.settlementState}).`,
+      });
+    } catch (err) {
+      dispatch({
+        type: "SET_BANNER",
+        message: `Status lookup failed: ${err instanceof Error ? err.message : "network error"}.`,
+      });
+    }
+  }, [activeClient, dispatch]);
 
   const handleToggleMute = useCallback(async () => {
     const nextMuted = !state.muted;
@@ -192,7 +796,7 @@ export function ServiceManagerWorkspace({
           muted: nextMuted,
         });
       } catch {
-        // Stale attempt rejected natively
+        // Stale attempt or no active native call
       }
     }
     dispatch({ type: "SET_MUTED", muted: nextMuted });
@@ -208,7 +812,7 @@ export function ServiceManagerWorkspace({
             endpoint,
           });
         } catch {
-          // Stale attempt rejected natively
+          // Stale attempt or no active native call
         }
       }
       dispatch({ type: "SET_ENDPOINT", endpoint });
@@ -218,35 +822,74 @@ export function ServiceManagerWorkspace({
 
   const handleEndCall = useCallback(async () => {
     let status: ServiceManagerState["terminationStatus"] = "settled";
-    if (state.attemptId) {
+    closeFieldSocket();
+    if (state.attemptId && state.callPhase !== "idle") {
       try {
         await pluginRef.current.end({
           expectedAccountScope: accountScope,
           expectedAttemptId: state.attemptId,
         });
       } catch {
+        // In local-fixture sheet-only mode no native media leg was bound
+        if (state.audioStatus === "connected" || state.audioStatus === "reconnecting") {
+          status = "uncertain";
+        }
+      }
+    }
+    if (activeClient && state.sessionId) {
+      try {
+        const res = await activeClient.endSession(state.sessionId);
+        if (res.status === "uncertain") status = "uncertain";
+      } catch {
         status = "uncertain";
       }
     }
     dispatch({ type: "END_CALL", terminationStatus: status });
-  }, [state.attemptId, accountScope, dispatch]);
+  }, [activeClient, accountScope, closeFieldSocket, dispatch, state.attemptId, state.audioStatus, state.callPhase, state.sessionId]);
 
   const handleReportSafetyHazard = useCallback(async () => {
-    await pluginRef.current.suppressReadiness({
-      expectedAccountScope: accountScope,
-      expectedAttemptId: state.attemptId ?? undefined,
-      reason: "local_safety_escalation",
-    });
-    storeRef.current.recordLocalSafetyEscalation(accountScope, state.jobId ?? "unassigned", {
-      reportedSiteId: state.siteId,
-      reportedAssetId: state.assetId,
-      reportedAssetEpoch: state.assetEpoch || null,
-      holdTier: "HAZARD_TERMINAL",
-    });
+    try {
+      const sup = await pluginRef.current.suppressReadiness({
+        expectedAccountScope: accountScope,
+        expectedAttemptId: state.attemptId ?? undefined,
+        reason: "local_safety_escalation",
+      });
+      readinessGenRef.current = sup.readinessGeneration;
+    } catch {
+      // Unconditional local hold still applies
+    }
+    const localRec = storeRef.current.recordLocalSafetyEscalation(
+      accountScope,
+      state.jobId ?? "unassigned",
+      {
+        reportedSiteId: state.siteId,
+        reportedAssetId: state.assetId,
+        reportedAssetEpoch: state.assetEpoch || null,
+        holdTier: "HAZARD_TERMINAL",
+      },
+    );
     dispatch({ type: "TRIGGER_LOCAL_SAFETY_HOLD", offline: !online });
-  }, [accountScope, state.attemptId, state.jobId, state.siteId, state.assetId, state.assetEpoch, online, dispatch]);
+    if (activeClient && state.jobId && online) {
+      try {
+        await activeClient.escalateHold(state.jobId, {
+          escalationSeq: localRec.escalationSeq,
+          holdTier: "HAZARD_TERMINAL",
+          reportedSiteId: state.siteId,
+          reportedAssetId: state.assetId,
+          reportedAssetEpoch: state.assetEpoch || null,
+        });
+        storeRef.current.acknowledgeSafetyEscalation(
+          accountScope,
+          state.jobId,
+          localRec.escalationSeq,
+        );
+      } catch {
+        // Local pending_safety_escalation stays persisted until reconciled
+      }
+    }
+  }, [accountScope, activeClient, state.attemptId, state.jobId, state.siteId, state.assetId, state.assetEpoch, online, dispatch]);
 
-  const handleSubmitReconciliation = useCallback(() => {
+  const handleSubmitReconciliation = useCallback(async () => {
     const submittedSeq = storeRef.current.getLocalSafetyEventSeq();
     const pendingEsc = storeRef.current.listPendingSafetyEscalations(
       accountScope,
@@ -288,23 +931,56 @@ export function ServiceManagerWorkspace({
       return;
     }
 
+    if (activeClient && online) {
+      try {
+        await activeClient.reconcileRecovery({
+          priorBootEpoch: submission.priorBootEpoch,
+          recoveryGeneration: submission.recoveryGeneration,
+          confirmedClean: submission.confirmedClean,
+          reportedHazards: submission.reportedHazards as readonly Record<string, unknown>[],
+          reportedCorrections: submission.reportedCorrections as readonly Record<string, unknown>[],
+          pendingEscalationsPresent: pendingEsc.length > 0,
+        });
+      } catch (err) {
+        dispatch({
+          type: "SET_BANNER",
+          message: `Reconciliation rejected by server: ${err instanceof Error ? err.message : "retry required"}.`,
+        });
+        return;
+      }
+    }
+
     const ack = storeRef.current.applyReconciliationAcknowledgement({
       tenantId: accountScope.tenantId,
       submittedSafetyEventSeq: submittedSeq,
+      callerScope: accountScope,
     });
     dispatch({ type: "COMPLETE_RECONCILIATION", cleared: ack.cleared });
-  }, [accountScope, state.jobId, state.siteId, state.assetId, reconcileHazardChecked, reconcileCorrectionChecked, reconcileDetails, dispatch]);
+  }, [
+    accountScope,
+    activeClient,
+    online,
+    state.jobId,
+    state.siteId,
+    state.assetId,
+    reconcileHazardChecked,
+    reconcileCorrectionChecked,
+    reconcileDetails,
+    dispatch,
+  ]);
 
-  const handleAddPrivateNote = useCallback(() => {
+  const handleAddPrivateNote = useCallback(async () => {
     const text = noteDraft.trim();
     if (!text) return;
     const opId = createOperationKey();
+    const val = noteValue.trim() || undefined;
+    const unit = noteUnit.trim() || undefined;
     const persisted = storeRef.current.savePrivateNote(accountScope, {
       operationId: opId,
       jobId: state.jobId ?? "unassigned",
       text,
       createdAtMs: Date.now(),
-      saveStatus: online ? "saved" : "pending",
+      saveStatus: activeClient && state.jobId && online ? "saving" : online ? "saved" : "pending",
     });
     dispatch({
       type: "ADD_OBSERVATION",
@@ -315,16 +991,214 @@ export function ServiceManagerWorkspace({
         observedAtIso: new Date().toISOString(),
         receivedAtIso: online ? new Date().toISOString() : null,
         text,
-        value: noteValue.trim() || undefined,
-        unit: noteUnit.trim() || undefined,
+        value: val,
+        unit,
         provenance: "technician_report",
-        saveStatus: !persisted ? "failed" : online ? "saved" : "pending",
+        saveStatus: !persisted
+          ? "failed"
+          : activeClient && state.jobId && online
+            ? "saving"
+            : online
+              ? "saved"
+              : "pending",
       },
     });
     setNoteDraft("");
     setNoteValue("");
     setNoteUnit("");
-  }, [noteDraft, noteValue, noteUnit, accountScope, state.jobId, state.assetId, online, dispatch]);
+
+    if (activeClient && state.jobId && online) {
+      try {
+        await activeClient.submitObservation(state.jobId, {
+          operationId: opId,
+          expectedRevision: state.jobRevision,
+          submittedAssetId: state.assetId ?? "unassigned",
+          submittedAssetEpoch: state.assetEpoch,
+          submittedFactEpoch: state.factEpoch,
+          text,
+          value: val,
+          unit,
+        });
+        dispatch({ type: "UPDATE_OBSERVATION_STATUS", id: opId, saveStatus: "saved" });
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        dispatch({
+          type: "UPDATE_OBSERVATION_STATUS",
+          id: opId,
+          saveStatus: status === 409 ? "conflict_409" : "failed",
+        });
+      }
+    }
+  }, [
+    noteDraft,
+    noteValue,
+    noteUnit,
+    accountScope,
+    activeClient,
+    state.jobId,
+    state.assetId,
+    state.jobRevision,
+    state.assetEpoch,
+    state.factEpoch,
+    online,
+    dispatch,
+  ]);
+
+  const handleSaveSettings = useCallback(async () => {
+    const normalized: ServiceManagerSettings = {
+      ...settingsDraft,
+      primaryPhoneE164:
+        primaryPhoneValidation.normalizedE164 ?? settingsDraft.primaryPhoneE164,
+      secondaryContactPhoneE164:
+        secondaryPhoneValidation?.normalizedE164 ??
+        settingsDraft.secondaryContactPhoneE164,
+    };
+    saveScopedServiceManagerSettings(backendRef.current, accountScope, normalized);
+    dispatch({ type: "UPDATE_SETTINGS", settings: normalized });
+
+    if (activeClient && online) {
+      try {
+        const currentRemote = await activeClient.getSettings();
+        const res = await activeClient.putSettings(
+          normalized,
+          normalized.managedVersion ?? currentRemote.etag,
+        );
+        const synced: ServiceManagerSettings = {
+          ...normalized,
+          managedVersion: res.etag,
+        };
+        saveScopedServiceManagerSettings(backendRef.current, accountScope, synced);
+        setSettingsDraft(synced);
+        dispatch({ type: "UPDATE_SETTINGS", settings: synced });
+        dispatch({ type: "SET_BANNER", message: "Settings saved and synced." });
+        return;
+      } catch (err) {
+        dispatch({
+          type: "SET_BANNER",
+          message: `Saved locally; server sync error: ${err instanceof Error ? err.message : "unknown"}`,
+        });
+        return;
+      }
+    }
+    dispatch({ type: "SET_BANNER", message: "Settings saved on this device." });
+  }, [
+    settingsDraft,
+    primaryPhoneValidation,
+    secondaryPhoneValidation,
+    accountScope,
+    activeClient,
+    online,
+    dispatch,
+  ]);
+
+  const handleSaveFixtureUrl = useCallback(() => {
+    const trimmed = fixtureUrlDraft.trim();
+    if (!trimmed) {
+      saveLocalFixtureBaseUrl(backendRef.current, null);
+      setFixtureBaseUrl(null);
+      setFixtureUrlMessage("Cleared local fixture backend URL.");
+      return;
+    }
+    const normalized = normalizeLoopbackFixtureBaseUrl(trimmed);
+    if (!normalized) {
+      setFixtureUrlMessage(
+        "Only loopback test URLs (http://127.0.0.1:<port> or http://localhost:<port>) are permitted.",
+      );
+      return;
+    }
+    saveLocalFixtureBaseUrl(backendRef.current, normalized);
+    setFixtureBaseUrl(normalized);
+    setFixtureUrlDraft(normalized);
+    setFixtureUrlMessage(`Local fixture backend set to ${normalized} (test-only loopback).`);
+  }, [fixtureUrlDraft]);
+
+  const handlePreviewReport = useCallback(
+    async (audience: "shift" | "management") => {
+      if (disclosureBlocked) return;
+      const rep = audience === "shift" ? state.shiftReport : state.managementReport;
+      const title = audience === "shift" ? "Shift Passdown" : "Management Report";
+      if (activeClient && state.jobId && online) {
+        try {
+          const preview = await activeClient.createReportPreview(state.jobId, audience);
+          dispatch({
+            type: "SET_REPORT_PREVIEW",
+            audience,
+            previewId: preview.previewId,
+            previewDigest: preview.previewDigest,
+            renderedBytes: preview.renderedBytes,
+            revision: preview.revision,
+          });
+          return;
+        } catch (err) {
+          dispatch({
+            type: "SET_BANNER",
+            message: `Preview blocked: ${err instanceof Error ? err.message : "server error"}`,
+          });
+          return;
+        }
+      }
+      dispatch({
+        type: "SET_REPORT_PREVIEW",
+        audience,
+        previewId: `prev_${audience}_${rep.grantGeneration}`,
+        previewDigest: `sha256_${audience}_${state.jobRevision}`,
+        renderedBytes: `${title} snapshot rev=${state.jobRevision}`,
+        revision: state.jobRevision,
+      });
+    },
+    [activeClient, disclosureBlocked, dispatch, online, state.jobId, state.jobRevision, state.managementReport, state.shiftReport],
+  );
+
+  const handleReleaseReport = useCallback(
+    async (audience: "shift" | "management") => {
+      const rep = audience === "shift" ? state.shiftReport : state.managementReport;
+      if (disclosureBlocked || !rep.confirmed || !rep.previewId || !rep.previewDigest) return;
+      if (activeClient && state.jobId && online) {
+        try {
+          await activeClient.releaseReport(state.jobId, audience, {
+            previewId: rep.previewId,
+            previewDigest: rep.previewDigest,
+            grantGeneration: rep.grantGeneration,
+          });
+        } catch (err) {
+          dispatch({
+            type: "SET_BANNER",
+            message: `Release blocked: ${err instanceof Error ? err.message : "server error"}`,
+          });
+          return;
+        }
+      }
+      dispatch({
+        type: "RELEASE_REPORT",
+        audience,
+        previewId: rep.previewId,
+        grantGeneration: rep.grantGeneration,
+      });
+    },
+    [activeClient, disclosureBlocked, dispatch, online, state.jobId, state.managementReport, state.shiftReport],
+  );
+
+  const handleRevokeReport = useCallback(
+    async (audience: "shift" | "management") => {
+      // Spec §2.1: authenticated disclosure revocation is ALWAYS exempted from hold/recovery blocks!
+      if (activeClient && state.jobId && online) {
+        try {
+          await activeClient.revokeReport(state.jobId, audience);
+        } catch {
+          dispatch({
+            type: "SET_BANNER",
+            message: "Revocation recorded locally (pending server delivery).",
+          });
+        }
+      }
+      dispatch({
+        type: "REVOKE_REPORT",
+        audience,
+        revokedAtIso: new Date().toISOString(),
+      });
+    },
+    [activeClient, dispatch, online, state.jobId],
+  );
 
   const showVeilOverlay =
     state.isolatedSurface !== "none" ||
@@ -336,7 +1210,8 @@ export function ServiceManagerWorkspace({
   const isCallInProgress =
     state.callPhase === "connecting" ||
     state.callPhase === "connected" ||
-    state.callPhase === "reconnecting";
+    state.callPhase === "reconnecting" ||
+    (state.sessionId !== null && state.sheetStatus === "live" && state.terminationStatus !== "settled");
 
   return (
     <div
@@ -351,7 +1226,7 @@ export function ServiceManagerWorkspace({
           <h1 className="osm-header__title">{state.settings.displayName}</h1>
           <div className="osm-row">
             <span className={`osm-pill ${state.audioStatus === "connected" ? "osm-pill--ok" : "osm-pill--warn"}`}>
-              Audio: {state.audioStatus}
+              Audio: {state.audioStatus === "unavailable_no_sdk" ? "No VoIP SDK" : state.audioStatus}
             </span>
             <span className={`osm-pill ${state.sheetStatus === "live" ? "osm-pill--ok" : "osm-pill--warn"}`}>
               Sheet: {state.sheetStatus}
@@ -390,8 +1265,22 @@ export function ServiceManagerWorkspace({
       </nav>
 
       {state.statusBanner ? (
-        <div className="osm-banner osm-banner--safety" role="status">
+        <div className="osm-banner osm-banner--safety" role="status" data-testid="osm-status-banner">
           {state.statusBanner}
+        </div>
+      ) : null}
+
+      {state.micPermission === "denied" ? (
+        <div className="osm-banner osm-banner--fault" role="alert" data-testid="osm-mic-denied-banner">
+          <p>Microphone permission is denied. Grant Microphone access to use voice escalation.</p>
+          <button
+            type="button"
+            className="osm-btn"
+            data-testid="osm-retry-mic-btn"
+            onClick={() => void handleRetryMicPermission()}
+          >
+            Retry Microphone Permission
+          </button>
         </div>
       ) : null}
 
@@ -467,7 +1356,7 @@ export function ServiceManagerWorkspace({
                 <button
                   type="button"
                   className="osm-btn osm-btn--primary"
-                  onClick={handleSubmitReconciliation}
+                  onClick={() => void handleSubmitReconciliation()}
                 >
                   Submit Reconciliation
                 </button>
@@ -544,20 +1433,25 @@ export function ServiceManagerWorkspace({
           <section className="osm-card" data-testid="osm-screen-home">
             <h2>One-Touch Service Manager</h2>
             <p>
-              Ask immediately without choosing an asset. One tap connects voice and the live Field
-              Sheet, or opens verified human escalation.
+              Ask immediately without choosing an asset. Connects to the configured Service Manager
+              transport or opens verified human escalation.
             </p>
+            {fixtureBaseUrl ? (
+              <p className="osm-mono" data-testid="osm-fixture-target-badge">
+                Local Fixture Target: {fixtureBaseUrl}
+              </p>
+            ) : null}
             <div className="osm-row">
               <button
                 type="button"
                 className="osm-btn osm-btn--danger"
                 data-testid="osm-primary-call-btn"
-                onClick={handleStartCall}
+                onClick={() => void handleStartCall()}
               >
                 ☎ Call {state.settings.displayName}
               </button>
               {safePrimaryTelHref ? (
-                <a className="osm-btn" href={safePrimaryTelHref}>
+                <a className="osm-btn" data-testid="osm-primary-tel-link" href={safePrimaryTelHref}>
                   Dial {state.settings.primaryPhoneE164}
                 </a>
               ) : null}
@@ -673,24 +1567,13 @@ export function ServiceManagerWorkspace({
               <button
                 type="button"
                 className="osm-btn osm-btn--primary"
+                data-testid="osm-save-settings-btn"
                 disabled={
                   settingsDraft.managedLocked ||
                   (Boolean(settingsDraft.primaryPhoneE164) && !primaryPhoneValidation.valid) ||
                   (secondaryPhoneValidation !== null && !secondaryPhoneValidation.valid)
                 }
-                onClick={() =>
-                  dispatch({
-                    type: "UPDATE_SETTINGS",
-                    settings: {
-                      ...settingsDraft,
-                      primaryPhoneE164:
-                        primaryPhoneValidation.normalizedE164 ?? settingsDraft.primaryPhoneE164,
-                      secondaryContactPhoneE164:
-                        secondaryPhoneValidation?.normalizedE164 ??
-                        settingsDraft.secondaryContactPhoneE164,
-                    },
-                  })
-                }
+                onClick={() => void handleSaveSettings()}
               >
                 Save Settings
               </button>
@@ -702,6 +1585,35 @@ export function ServiceManagerWorkspace({
               >
                 Run Non-Billable Preflight Check
               </button>
+            </div>
+
+            {/* Loopback-only local fixture backend config for $0 Pixel / staging qualification */}
+            <div className="osm-card" data-testid="osm-local-fixture-config">
+              <h3>Local Synthetic Fixture Backend (Loopback Dev/Test Only)</h3>
+              <label className="osm-field">
+                <span>Loopback URL (http://127.0.0.1:&lt;port&gt;)</span>
+                <input
+                  type="url"
+                  value={fixtureUrlDraft}
+                  onChange={(e) => setFixtureUrlDraft(e.target.value)}
+                  placeholder="http://127.0.0.1:18090"
+                />
+              </label>
+              <div className="osm-row">
+                <button
+                  type="button"
+                  className="osm-btn"
+                  data-testid="osm-save-fixture-url-btn"
+                  onClick={handleSaveFixtureUrl}
+                >
+                  Apply Fixture URL
+                </button>
+              </div>
+              {fixtureUrlMessage ? (
+                <p className="osm-mono" role="status">
+                  {fixtureUrlMessage}
+                </p>
+              ) : null}
             </div>
 
             {state.preflight ? (
@@ -743,7 +1655,7 @@ export function ServiceManagerWorkspace({
                   <button
                     type="button"
                     className="osm-btn"
-                    onClick={() => dispatch({ type: "SET_BANNER", message: "Status lookup requested for current attempt." })}
+                    onClick={() => void handleLookupAttemptStatus()}
                   >
                     Lookup Attempt Status
                   </button>
@@ -775,6 +1687,11 @@ export function ServiceManagerWorkspace({
         {state.screen === "field_sheet" && !showVeilOverlay ? (
           <section className="osm-card" data-testid="osm-screen-field-sheet">
             <h2>Live Field Sheet</h2>
+            {state.jobId ? (
+              <p className="osm-mono" data-testid="osm-field-sheet-meta">
+                Job: {state.jobId} · Asset: {state.assetId ?? "Unassigned"} · Rev: {state.jobRevision}
+              </p>
+            ) : null}
             <div className="osm-row">
               <label className="osm-field">
                 <span>Blank Observation Entry</span>
@@ -803,7 +1720,7 @@ export function ServiceManagerWorkspace({
                   placeholder="VAC"
                 />
               </label>
-              <button type="button" className="osm-btn osm-btn--primary" onClick={handleAddPrivateNote}>
+              <button type="button" className="osm-btn osm-btn--primary" onClick={() => void handleAddPrivateNote()}>
                 Add Note
               </button>
             </div>
@@ -947,10 +1864,14 @@ export function ServiceManagerWorkspace({
             aria-live="assertive"
           >
             <div className="osm-banner osm-banner--fault">
-              <h2>TERMINAL SAFETY HOLD ACTIVE</h2>
+              <h2>
+                {state.effectiveHold === "SAFETY_CHECK_UNRESOLVED"
+                  ? "SAFETY CHECK UNRESOLVED — HOLD ACTIVE"
+                  : "TERMINAL SAFETY HOLD ACTIVE"}
+              </h2>
               <p>
                 Procedural guidance, camera capture, OEM manuals, and AI voice output are
-                suspended. There is no in-app unlock for a terminal safety hold.
+                suspended. There is no in-app unlock for a safety hold.
               </p>
             </div>
             {state.unnotifiedPeerWarning ? (
@@ -1063,16 +1984,7 @@ export function ServiceManagerWorkspace({
                       type="button"
                       className="osm-btn"
                       disabled={disclosureBlocked}
-                      onClick={() =>
-                        dispatch({
-                          type: "SET_REPORT_PREVIEW",
-                          audience,
-                          previewId: `prev_${audience}_${rep.grantGeneration}`,
-                          previewDigest: `sha256_${audience}_${state.jobRevision}`,
-                          renderedBytes: `${title} snapshot rev=${state.jobRevision}`,
-                          revision: state.jobRevision,
-                        })
-                      }
+                      onClick={() => void handlePreviewReport(audience)}
                     >
                       Preview {title}
                     </button>
@@ -1088,14 +2000,7 @@ export function ServiceManagerWorkspace({
                       type="button"
                       className="osm-btn osm-btn--primary"
                       disabled={disclosureBlocked || !rep.confirmed || !rep.previewId}
-                      onClick={() =>
-                        dispatch({
-                          type: "RELEASE_REPORT",
-                          audience,
-                          previewId: rep.previewId!,
-                          grantGeneration: rep.grantGeneration,
-                        })
-                      }
+                      onClick={() => void handleReleaseReport(audience)}
                     >
                       {audience === "shift" ? "Share Shift" : "Approve Management"}
                     </button>
@@ -1103,13 +2008,7 @@ export function ServiceManagerWorkspace({
                       type="button"
                       className="osm-btn osm-btn--warn"
                       disabled={!rep.released && !rep.previewId}
-                      onClick={() =>
-                        dispatch({
-                          type: "REVOKE_REPORT",
-                          audience,
-                          revokedAtIso: new Date().toISOString(),
-                        })
-                      }
+                      onClick={() => void handleRevokeReport(audience)}
                     >
                       Revoke
                     </button>
@@ -1171,7 +2070,7 @@ export function ServiceManagerWorkspace({
           <button
             type="button"
             className="osm-btn"
-            disabled={state.effectiveHold === "HAZARD_TERMINAL"}
+            disabled={isBlockingSafetyHold(state.effectiveHold)}
             onClick={() => dispatch({ type: "NAVIGATE", screen: "camera" })}
           >
             Camera

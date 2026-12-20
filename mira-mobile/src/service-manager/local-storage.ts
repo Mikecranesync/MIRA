@@ -121,8 +121,25 @@ function sha256(data: Uint8Array): Uint8Array {
   return out;
 }
 
-export function hmacSha256Hex(keyStr: string, payload: Uint8Array): string {
-  let keyBytes: Uint8Array = textEncoder.encode(keyStr);
+export function sha256Bytes(data: Uint8Array): Uint8Array {
+  return sha256(data);
+}
+
+export function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (let i = 0; i < bytes.byteLength; i++) {
+    hex += bytes[i].toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
+export function sha256Hex(data: Uint8Array | string): string {
+  const bytes = typeof data === "string" ? textEncoder.encode(data) : data;
+  return bytesToHex(sha256(bytes));
+}
+
+export function hmacSha256BytesHex(keyBytesInput: Uint8Array, payload: Uint8Array): string {
+  let keyBytes = keyBytesInput;
   if (keyBytes.byteLength > 64) {
     keyBytes = sha256(keyBytes);
   }
@@ -142,13 +159,11 @@ export function hmacSha256Hex(keyStr: string, payload: Uint8Array): string {
   const outer = new Uint8Array(64 + 32);
   outer.set(oPad);
   outer.set(innerHash, 64);
-  const digest = sha256(outer);
+  return bytesToHex(sha256(outer));
+}
 
-  let hex = "";
-  for (let i = 0; i < digest.byteLength; i++) {
-    hex += digest[i].toString(16).padStart(2, "0");
-  }
-  return hex;
+export function hmacSha256Hex(keyStr: string, payload: Uint8Array): string {
+  return hmacSha256BytesHex(textEncoder.encode(keyStr), payload);
 }
 
 export function deriveCanonicalHmacKey(
@@ -201,6 +216,54 @@ export class InMemoryStorageBackend implements StorageBackend {
   }
 }
 
+export class PersistentStorageBackend implements StorageBackend {
+  private readonly fallback = new Map<string, string>();
+  private readonly mirrorPrefix: string;
+
+  constructor(mirrorPrefix = "flm_osm:") {
+    this.mirrorPrefix = mirrorPrefix;
+  }
+
+  private getWebStorage(): Storage | null {
+    try {
+      if (typeof globalThis !== "undefined" && "localStorage" in globalThis && globalThis.localStorage) {
+        return globalThis.localStorage;
+      }
+    } catch {
+      // Storage unavailable (private mode / restricted WebView) -> fallback map
+    }
+    return null;
+  }
+
+  getItem(key: string): string | null {
+    const store = this.getWebStorage();
+    if (store) {
+      try {
+        return store.getItem(`${this.mirrorPrefix}${key}`);
+      } catch {
+        // Fall through to memory cache
+      }
+    }
+    return this.fallback.get(key) ?? null;
+  }
+
+  setItem(key: string, value: string): void {
+    this.fallback.set(key, value);
+    const store = this.getWebStorage();
+    if (store) {
+      store.setItem(`${this.mirrorPrefix}${key}`, value);
+    }
+  }
+
+  removeItem(key: string): void {
+    this.fallback.delete(key);
+    const store = this.getWebStorage();
+    if (store) {
+      store.removeItem(`${this.mirrorPrefix}${key}`);
+    }
+  }
+}
+
 export interface CleanShutdownReceipt {
   readonly sessionBootEpoch: number;
   readonly savedAtMs: number;
@@ -210,6 +273,16 @@ export interface ActiveSessionSentinel {
   readonly active: boolean;
   readonly opaqueTenantHmac: string;
   readonly sessionInstanceId: string;
+  readonly opaqueSessionFenceId?: string;
+  readonly opaqueOriginatingAccountHmac?: string;
+  readonly sessionBootEpoch?: number;
+}
+
+export interface UnresolvedTenantFenceEntry {
+  readonly opaqueSessionFenceId: string;
+  readonly opaqueOriginatingAccountHmac: string;
+  readonly sessionBootEpoch: number;
+  readonly promotedAtMs: number;
 }
 
 export type CorrectionSlotStatus =
@@ -446,23 +519,48 @@ export class ServiceManagerLocalStore {
   // ---- Startup Crash Promotion & Boot Receipt Verification ----
 
   /**
-   * Step (a) of session start: if a prior process left `active_session_sentinel.active === true`,
-   * atomically promote its `opaqueTenantHmac` into `unresolved_device_tenant_fences` before reuse.
+   * Step (a) of session start: if a prior process (or same-process dirty account switch)
+   * left `active_session_sentinel.active === true`, atomically promote a per-session
+   * fence entry bound to `(opaqueSessionFenceId, opaqueOriginatingAccountHmac, sessionBootEpoch)`
+   * into `unresolved_device_tenant_fences` before reuse.
    */
-  promoteCrashedSentinelIfAny(): boolean {
+  promoteCrashedSentinelIfAny(opts?: { readonly forcePromoteActiveForScope?: AccountScope }): boolean {
     try {
       const raw = this.backend.getItem(KEY_ACTIVE_SENTINEL);
       if (!raw) return true;
       const sentinel = JSON.parse(raw) as ActiveSessionSentinel;
-      if (sentinel.active && sentinel.sessionInstanceId !== this.sessionInstanceId) {
-        const fences = this.readJsonRecord<boolean>(KEY_TENANT_FENCES);
+      const originatingAccountHmac =
+        sentinel.opaqueOriginatingAccountHmac ?? sentinel.opaqueTenantHmac;
+      const switchingAccountDirty =
+        opts?.forcePromoteActiveForScope !== undefined &&
+        originatingAccountHmac !== this.receiptKey(opts.forcePromoteActiveForScope);
+      if (
+        sentinel.active &&
+        (sentinel.sessionInstanceId !== this.sessionInstanceId || switchingAccountDirty)
+      ) {
+        const fences = this.readJsonRecord<UnresolvedTenantFenceEntry[] | boolean>(KEY_TENANT_FENCES);
         if (!fences.ok) {
           this.meta.deviceFenceCorrupt = true;
           this.meta.reconciliationRequired = true;
           this.persistMeta();
           return false;
         }
-        fences.data[sentinel.opaqueTenantHmac] = true;
+        const existingRaw = fences.data[sentinel.opaqueTenantHmac];
+        const list: UnresolvedTenantFenceEntry[] = Array.isArray(existingRaw)
+          ? [...existingRaw]
+          : [];
+        const fenceId =
+          sentinel.opaqueSessionFenceId ??
+          `fence_${sentinel.sessionInstanceId}_${sentinel.sessionBootEpoch ?? 0}`;
+        if (!list.some((entry) => entry.opaqueSessionFenceId === fenceId)) {
+          list.push({
+            opaqueSessionFenceId: fenceId,
+            opaqueOriginatingAccountHmac: originatingAccountHmac,
+            sessionBootEpoch: sentinel.sessionBootEpoch ?? 0,
+            promotedAtMs: Date.now(),
+          });
+        }
+        fences.data[sentinel.opaqueTenantHmac] = list;
         if (!this.writeJsonRecord(KEY_TENANT_FENCES, fences.data)) {
           this.meta.deviceFenceCorrupt = true;
           this.meta.reconciliationRequired = true;
@@ -479,20 +577,94 @@ export class ServiceManagerLocalStore {
     }
   }
 
+  listUnresolvedTenantFences(tenantId: string): readonly UnresolvedTenantFenceEntry[] {
+    if (this.meta.deviceFenceCorrupt) return [];
+    const fences = this.readJsonRecord<UnresolvedTenantFenceEntry[] | boolean>(KEY_TENANT_FENCES);
+    if (!fences.ok) {
+      this.meta.deviceFenceCorrupt = true;
+      return [];
+    }
+    const val = fences.data[this.tenantFenceKey(tenantId)];
+    if (Array.isArray(val)) return val;
+    if (val === true) {
+      return [
+        {
+          opaqueSessionFenceId: "legacy_boolean_fence",
+          opaqueOriginatingAccountHmac: this.tenantFenceKey(tenantId),
+          sessionBootEpoch: 0,
+          promotedAtMs: 0,
+        },
+      ];
+    }
+    return [];
+  }
+
   hasUnresolvedTenantFence(tenantId: string): boolean {
     if (this.meta.deviceFenceCorrupt) return true;
-    const fences = this.readJsonRecord<boolean>(KEY_TENANT_FENCES);
+    const fences = this.readJsonRecord<UnresolvedTenantFenceEntry[] | boolean>(KEY_TENANT_FENCES);
     if (!fences.ok) {
       this.meta.deviceFenceCorrupt = true;
       return true;
     }
-    return Boolean(fences.data[this.tenantFenceKey(tenantId)]);
+    const val = fences.data[this.tenantFenceKey(tenantId)];
+    if (Array.isArray(val)) return val.length > 0;
+    return Boolean(val);
   }
 
-  clearTenantFence(tenantId: string): boolean {
-    const fences = this.readJsonRecord<boolean>(KEY_TENANT_FENCES);
+  /**
+   * Clears unresolved tenant fence entries authorized for the caller:
+   * - Supervisor/admin (`isSupervisor: true`) may clear all or a targeted fence entry.
+   * - Non-supervisor caller (`callerScope`) may ONLY clear entries originated by their own
+   *   `opaqueOriginatingAccountHmac` (Spec §4: Operator 2 cannot clear Operator 1's fence!).
+   */
+  clearTenantFence(
+    tenantId: string,
+    opts?: {
+      readonly callerScope?: AccountScope;
+      readonly isSupervisor?: boolean;
+      readonly opaqueSessionFenceId?: string;
+    },
+  ): boolean {
+    const fences = this.readJsonRecord<UnresolvedTenantFenceEntry[] | boolean>(KEY_TENANT_FENCES);
     if (!fences.ok) return false;
-    delete fences.data[this.tenantFenceKey(tenantId)];
+    const tKey = this.tenantFenceKey(tenantId);
+    const val = fences.data[tKey];
+    if (!val) return true;
+
+    const isSupervisor = opts?.isSupervisor ?? (opts?.callerScope === undefined);
+    if (isSupervisor && !opts?.opaqueSessionFenceId) {
+      delete fences.data[tKey];
+      return this.writeJsonRecord(KEY_TENANT_FENCES, fences.data);
+    }
+
+    const entries: UnresolvedTenantFenceEntry[] = Array.isArray(val)
+      ? val
+      : [
+          {
+            opaqueSessionFenceId: "legacy_boolean_fence",
+            opaqueOriginatingAccountHmac: tKey,
+            sessionBootEpoch: 0,
+            promotedAtMs: 0,
+          },
+        ];
+    const callerHmac = opts?.callerScope ? this.receiptKey(opts.callerScope) : null;
+    const remaining = entries.filter((entry) => {
+      if (opts?.opaqueSessionFenceId && entry.opaqueSessionFenceId !== opts.opaqueSessionFenceId) {
+        return true;
+      }
+      if (isSupervisor) return false;
+      if (callerHmac && entry.opaqueOriginatingAccountHmac === callerHmac) return false;
+      return true;
+    });
+
+    if (remaining.length === entries.length) {
+      return false;
+    }
+    if (remaining.length === 0) {
+      delete fences.data[tKey];
+    } else {
+      fences.data[tKey] = remaining;
+    }
     return this.writeJsonRecord(KEY_TENANT_FENCES, fences.data);
   }
 
@@ -509,7 +681,7 @@ export class ServiceManagerLocalStore {
     readonly expectedServerBootEpoch: number;
     readonly firstBootVerified: boolean;
   }): SessionBootEvaluation {
-    this.promoteCrashedSentinelIfAny();
+    this.promoteCrashedSentinelIfAny({ forcePromoteActiveForScope: opts.scope });
 
     if (this.meta.deviceFenceCorrupt) {
       this.meta.reconciliationRequired = true;
@@ -603,6 +775,9 @@ export class ServiceManagerLocalStore {
       active: true,
       opaqueTenantHmac: this.tenantFenceKey(opts.scope.tenantId),
       sessionInstanceId: this.sessionInstanceId,
+      opaqueSessionFenceId: `fence_${this.sessionInstanceId}_${opts.expectedServerBootEpoch}`,
+      opaqueOriginatingAccountHmac: this.receiptKey(opts.scope),
+      sessionBootEpoch: opts.expectedServerBootEpoch,
     };
     try {
       const serialized = JSON.stringify(sentinel);
@@ -994,6 +1169,8 @@ export class ServiceManagerLocalStore {
   applyReconciliationAcknowledgement(opts: {
     readonly tenantId: string;
     readonly submittedSafetyEventSeq: number;
+    readonly callerScope?: AccountScope;
+    readonly isSupervisor?: boolean;
   }): { readonly cleared: boolean; readonly reason: string } {
     if (this.meta.localSafetyEventSeq !== opts.submittedSafetyEventSeq) {
       this.meta.reconciliationRequired = true;
@@ -1001,10 +1178,20 @@ export class ServiceManagerLocalStore {
       this.persistMeta();
       return { cleared: false, reason: "newer_local_safety_event_occurred" };
     }
+    if (this.hasUnresolvedTenantFence(opts.tenantId)) {
+      const fenceCleared = this.clearTenantFence(opts.tenantId, {
+        callerScope: opts.callerScope,
+        isSupervisor: opts.isSupervisor,
+      });
+      if (!fenceCleared || this.hasUnresolvedTenantFence(opts.tenantId)) {
+        this.meta.reconciliationRequired = true;
+        this.persistMeta();
+        return { cleared: false, reason: "unresolved_device_tenant_fence_requires_originator_or_supervisor" };
+      }
+    }
     this.meta.reconciliationRequired = false;
     this.meta.unverifiedSafetyWriteOccurred = false;
     this.meta.deviceFenceCorrupt = false;
-    this.clearTenantFence(opts.tenantId);
     this.persistMeta();
     return { cleared: true, reason: "reconciled" };
   }

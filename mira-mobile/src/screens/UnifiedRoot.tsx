@@ -42,7 +42,11 @@ import { UnifiedProjectRoot } from "../unified/UnifiedProjectRoot";
 import { UnifiedVoiceCompanion } from "../unified/UnifiedVoiceCompanion";
 import { CallServiceManagerButton } from "../service-manager/CallServiceManagerButton";
 import { ServiceManagerWorkspace } from "../service-manager/ServiceManagerWorkspace";
-import type { HoldTier } from "../plugins/service-manager-voice";
+import {
+  PersistentStorageBackend,
+  ServiceManagerLocalStore,
+} from "../service-manager/local-storage";
+import ServiceManagerVoice, { type HoldTier } from "../plugins/service-manager-voice";
 import type { ServiceManagerState } from "../service-manager/state-machine";
 
 const LAST_NOTEBOOK_KEY = "flm.unified.notebook.v1";
@@ -109,8 +113,21 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [showServiceManager, setShowServiceManager] = useState(false);
+  const [serviceManagerMounted, setServiceManagerMounted] = useState(false);
   const [serviceManagerPhase, setServiceManagerPhase] = useState<ServiceManagerState["callPhase"]>("idle");
   const [serviceManagerHold, setServiceManagerHold] = useState<HoldTier>("NONE");
+  const serviceManagerBackendRef = useRef<PersistentStorageBackend | null>(null);
+  const serviceManagerStoreRef = useRef<ServiceManagerLocalStore | null>(null);
+  if (!serviceManagerBackendRef.current) {
+    serviceManagerBackendRef.current = new PersistentStorageBackend();
+  }
+  if (!serviceManagerStoreRef.current) {
+    serviceManagerStoreRef.current = new ServiceManagerLocalStore(serviceManagerBackendRef.current);
+  }
+  const openServiceManager = useCallback(() => {
+    setServiceManagerMounted(true);
+    setShowServiceManager(true);
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -259,7 +276,8 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   // is dropped even if HOME is showing again by the time it lands.
   const homeGenRef = useRef(0);
   {
-    const onHome = homeVisible && !showCreateProject && !showAbout;
+    const onHome =
+      homeVisible && !showCreateProject && !showAbout && !showVoiceCompanion && !showServiceManager;
     if (onHomeRef.current && !onHome) homeGenRef.current += 1;
     onHomeRef.current = onHome;
   }
@@ -424,7 +442,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         <CallServiceManagerButton
           callPhase={serviceManagerPhase}
           effectiveHold={serviceManagerHold}
-          onPress={() => setShowServiceManager(true)}
+          onPress={openServiceManager}
         />
       ),
       navigationFooter: (
@@ -437,6 +455,11 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
             disabled={signingOut}
             onClick={() => {
               setSigningOut(true);
+              setShowServiceManager(false);
+              setServiceManagerMounted(false);
+              if (typeof ServiceManagerVoice?.onAccountChange === "function") {
+                void ServiceManagerVoice.onAccountChange({ newAccountScope: null }).catch(() => {});
+              }
               void Promise.resolve(onSignOut()).finally(() => setSigningOut(false));
             }}
           >
@@ -446,7 +469,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
       ),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navigationNotebooks, notebooks, me.email, signingOut, open, serviceManagerPhase, serviceManagerHold]);
+  }, [navigationNotebooks, notebooks, me.email, signingOut, open, openServiceManager, serviceManagerPhase, serviceManagerHold]);
 
   // #4188: the project root's title + recent-threads list — the SAME
   // `Project` the drawer's ProjectTree renders (`host.projects`), so the
@@ -515,6 +538,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
     projectRootVisible ||
     showAbout ||
     showVoiceCompanion ||
+    showServiceManager ||
     showCreateProject ||
     Boolean(error) ||
     !notebooks ||
@@ -524,6 +548,10 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
     if (!rootOwnsBack) return;
     const previous = backRef.current;
     const handleBack = () => {
+      if (showServiceManager) {
+        setShowServiceManager(false);
+        return true;
+      }
       if (showCreateProject) {
         setShowCreateProject(false);
         return true;
@@ -551,7 +579,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
     return () => {
       if (backRef.current === handleBack) backRef.current = previous;
     };
-  }, [backRef, rootOwnsBack, homeVisible, projectRootVisible, showAbout, showVoiceCompanion, showCreateProject]);
+  }, [backRef, rootOwnsBack, homeVisible, projectRootVisible, showAbout, showVoiceCompanion, showServiceManager, showCreateProject]);
 
   if (showCreateProject) {
     return (
@@ -610,15 +638,19 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   // (homeSendPlan on an empty list), so the only thing the old
   // "No projects yet" screen guarded was a composer that would have worked.
   // `!selected` implies zero notebooks (a non-empty list always selects).
-  const serviceManagerOverlay = showServiceManager ? (
-    <ServiceManagerWorkspace
-      accountScope={{ tenantId: me.tenantId, userId: me.id }}
-      onClose={() => setShowServiceManager(false)}
-      onStateChange={(next) => {
-        setServiceManagerPhase(next.callPhase);
-        setServiceManagerHold(next.effectiveHold);
-      }}
-    />
+  const serviceManagerOverlay = serviceManagerMounted ? (
+    <div hidden={!showServiceManager} style={showServiceManager ? undefined : { display: "none" }}>
+      <ServiceManagerWorkspace
+        accountScope={{ tenantId: me.tenantId, userId: me.id }}
+        localStore={serviceManagerStoreRef.current}
+        storageBackend={serviceManagerBackendRef.current}
+        onClose={() => setShowServiceManager(false)}
+        onStateChange={(next) => {
+          setServiceManagerPhase(next.callPhase);
+          setServiceManagerHold(next.effectiveHold);
+        }}
+      />
+    </div>
   ) : null;
 
   if (homeVisible || !selected) {

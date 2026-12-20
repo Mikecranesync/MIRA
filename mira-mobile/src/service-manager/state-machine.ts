@@ -151,8 +151,16 @@ export interface ServiceManagerState {
   readonly terminationStatus: "unknown" | "ending" | "settled" | "uncertain";
 
   // Independent audio & sheet transport status
-  readonly audioStatus: "disconnected" | "connecting" | "connected" | "suspended_headset_loss" | "reconnecting";
+  readonly audioStatus:
+    | "disconnected"
+    | "connecting"
+    | "connected"
+    | "suspended_headset_loss"
+    | "reconnecting"
+    | "unavailable_no_sdk";
   readonly sheetStatus: "disconnected" | "restoring" | "live" | "stale" | "reconnecting";
+  readonly micPermission: "unknown" | "granted" | "denied" | "prompt" | "unavailable";
+  readonly transportNotice: string | null;
   readonly muted: boolean;
   readonly endpoint: AudioEndpoint;
   readonly lastAppliedSeq: number;
@@ -196,11 +204,32 @@ export interface ServiceManagerState {
 const HOLD_RANK: Record<HoldTier, number> = {
   NONE: 0,
   CAUTION: 1,
-  HAZARD_TERMINAL: 2,
+  SAFETY_CHECK_UNRESOLVED: 2,
+  HAZARD_TERMINAL: 3,
 };
 
-export function maxHold(a: HoldTier, b: HoldTier): HoldTier {
-  return HOLD_RANK[a] >= HOLD_RANK[b] ? a : b;
+function holdRank(tier: HoldTier | string | null | undefined): number {
+  if (tier === "NONE" || tier === "CAUTION" || tier === "SAFETY_CHECK_UNRESOLVED" || tier === "HAZARD_TERMINAL") {
+    return HOLD_RANK[tier];
+  }
+  // Fail closed on unknown/corrupt hold tier strings
+  return HOLD_RANK.HAZARD_TERMINAL;
+}
+
+export function normalizeHoldTier(tier: HoldTier | string | null | undefined): HoldTier {
+  if (tier === "NONE" || tier === "CAUTION" || tier === "SAFETY_CHECK_UNRESOLVED" || tier === "HAZARD_TERMINAL") {
+    return tier;
+  }
+  return "HAZARD_TERMINAL";
+}
+
+export function isBlockingSafetyHold(tier: HoldTier | string | null | undefined): boolean {
+  return holdRank(tier) >= HOLD_RANK.SAFETY_CHECK_UNRESOLVED;
+}
+
+export function maxHold(a: HoldTier, b: HoldTier | string | null | undefined): HoldTier {
+  const nb = normalizeHoldTier(b);
+  return holdRank(a) >= holdRank(nb) ? a : nb;
 }
 
 function isValidLeaseState(v: unknown): v is LeaseState {
@@ -243,6 +272,8 @@ export function createInitialServiceManagerState(
 
     audioStatus: "disconnected",
     sheetStatus: "disconnected",
+    micPermission: "unknown",
+    transportNotice: null,
     muted: false,
     endpoint: settings.preferredAudioRoute,
     lastAppliedSeq: 0,
@@ -296,6 +327,9 @@ export type ServiceManagerAction =
       readonly assetId: string;
     }
   | { readonly type: "MEDIA_CONNECTED"; readonly connectedAtMs: number }
+  | { readonly type: "CONNECT_FAILED"; readonly reason: string; readonly keepSheetLive?: boolean }
+  | { readonly type: "SET_MIC_PERMISSION"; readonly state: ServiceManagerState["micPermission"] }
+  | { readonly type: "SET_TRANSPORT_NOTICE"; readonly notice: string | null }
   | { readonly type: "CANCEL_ATTEMPT" }
   | { readonly type: "SET_MUTED"; readonly muted: boolean }
   | { readonly type: "SET_ENDPOINT"; readonly endpoint: AudioEndpoint }
@@ -386,9 +420,9 @@ export function serviceManagerReducer(
 ): ServiceManagerState {
   switch (action.type) {
     case "NAVIGATE": {
-      // Safety Hold preempts camera and manual viewer
+      // Safety Hold (HAZARD_TERMINAL or SAFETY_CHECK_UNRESOLVED) preempts camera and manual viewer
       if (
-        state.effectiveHold === "HAZARD_TERMINAL" &&
+        isBlockingSafetyHold(state.effectiveHold) &&
         (action.screen === "camera" || action.screen === "manual")
       ) {
         return {
@@ -466,12 +500,52 @@ export function serviceManagerReducer(
         audioStatus: "connected",
         mediaConnectedAtMs: action.connectedAtMs,
         screen:
-          state.effectiveHold === "HAZARD_TERMINAL"
+          isBlockingSafetyHold(state.effectiveHold)
             ? "safety_hold"
             : state.screen === "connecting"
               ? "active"
               : state.screen,
       };
+
+    case "CONNECT_FAILED":
+      if (action.keepSheetLive) {
+        // Real HTTP/WS Field Sheet is live against local fixture backend,
+        // while VoIP audio is honestly unavailable (no Twilio SDK packaged).
+        return {
+          ...state,
+          callPhase: "idle",
+          audioStatus: "unavailable_no_sdk",
+          mediaConnectedAtMs: null,
+          connectingElapsedSec: 0,
+          show15sRecoveryOptions: false,
+          transportNotice: action.reason,
+          statusBanner: action.reason,
+          screen: isBlockingSafetyHold(state.effectiveHold)
+            ? "safety_hold"
+            : state.screen === "connecting"
+              ? "field_sheet"
+              : state.screen,
+        };
+      }
+      return {
+        ...state,
+        activeOperationKey: null,
+        callPhase: "idle",
+        audioStatus: "disconnected",
+        sheetStatus: "disconnected",
+        connectingElapsedSec: 0,
+        show15sRecoveryOptions: false,
+        mediaConnectedAtMs: null,
+        transportNotice: action.reason,
+        statusBanner: action.reason,
+        screen: isBlockingSafetyHold(state.effectiveHold) ? "safety_hold" : "home",
+      };
+
+    case "SET_MIC_PERMISSION":
+      return { ...state, micPermission: action.state };
+
+    case "SET_TRANSPORT_NOTICE":
+      return { ...state, transportNotice: action.notice };
 
     case "CANCEL_ATTEMPT":
       return {
@@ -549,7 +623,7 @@ export function serviceManagerReducer(
       }
 
       // Reject duplicate or stale seq (unless same-job escalation)
-      if (f.seq <= state.lastAppliedSeq && f.job_hold !== "HAZARD_TERMINAL") {
+      if (f.seq <= state.lastAppliedSeq && !isBlockingSafetyHold(f.job_hold)) {
         return state;
       }
 
@@ -561,7 +635,7 @@ export function serviceManagerReducer(
       );
       const nextLatchedExternalHold =
         f.external_latch_version >= state.externalLatchVersion
-          ? f.latched_external_hold
+          ? normalizeHoldTier(f.latched_external_hold)
           : state.latchedExternalHold;
 
       const nextEffectiveHold = maxHold(
@@ -579,7 +653,7 @@ export function serviceManagerReducer(
       const fenceChanged = f.correction_fence_version > state.correctionFenceVersion;
       const leaseChanged = f.lease_epoch > state.leaseEpoch;
       const holdEscalated =
-        HOLD_RANK[nextEffectiveHold] > HOLD_RANK[state.effectiveHold] ||
+        holdRank(nextEffectiveHold) > holdRank(state.effectiveHold) ||
         f.safety_version > state.safetyVersion;
 
       const mustSuppress =
@@ -594,7 +668,7 @@ export function serviceManagerReducer(
         state.reconciliationRequired;
 
       const nextScreen: ServiceManagerScreen =
-        nextEffectiveHold === "HAZARD_TERMINAL" ? "safety_hold" : state.screen;
+        isBlockingSafetyHold(nextEffectiveHold) ? "safety_hold" : state.screen;
 
       const previewReset =
         mustSuppress || f.job_revision !== state.jobRevision
@@ -640,7 +714,7 @@ export function serviceManagerReducer(
                   : factChanged
                     ? "fact_epoch_changed"
                     : state.veilReason,
-        stagedPhoto: nextEffectiveHold === "HAZARD_TERMINAL" ? null : state.stagedPhoto,
+        stagedPhoto: isBlockingSafetyHold(nextEffectiveHold) ? null : state.stagedPhoto,
         activeCitationId: assetChanged ? null : state.activeCitationId,
         observations: f.observations ?? state.observations,
         citations: f.citations ?? state.citations,
@@ -788,7 +862,7 @@ export function serviceManagerReducer(
       };
 
     case "OPEN_MANUAL":
-      if (state.effectiveHold === "HAZARD_TERMINAL") {
+      if (isBlockingSafetyHold(state.effectiveHold)) {
         return { ...state, screen: "safety_hold" };
       }
       return {
@@ -805,7 +879,7 @@ export function serviceManagerReducer(
       };
 
     case "STAGE_PHOTO":
-      if (state.effectiveHold === "HAZARD_TERMINAL") {
+      if (isBlockingSafetyHold(state.effectiveHold)) {
         return { ...state, stagedPhoto: null, screen: "safety_hold" };
       }
       return { ...state, stagedPhoto: action.photo };
