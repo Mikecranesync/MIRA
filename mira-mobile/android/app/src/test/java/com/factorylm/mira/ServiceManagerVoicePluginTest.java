@@ -28,4 +28,10 @@ public class ServiceManagerVoicePluginTest {
     public void reportsTwilioSdkAbsentWhenNotPackaged() {
         assertFalse(ServiceManagerVoicePlugin.isTwilioVoiceSdkAvailable());
     }
+
+    @Test
+    public void localFixtureSwitchMatchesStagingDebugOnly() {
+        boolean expected = BuildConfig.DEBUG && "staging".equals(BuildConfig.FLAVOR);
+        assertEquals(expected, ServiceManagerVoicePlugin.isLocalFixtureAllowed());
+    }
 }

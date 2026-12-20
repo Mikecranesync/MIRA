@@ -421,4 +421,60 @@ describe("One-Touch Service Manager end-to-end wiring & Phase 2 regression guard
     });
     expect(sig).toMatch(/^[0-9a-f]{64}$/);
   });
+
+  it("hides Local Synthetic Fixture UI and ignores stale persisted fixture URL in production/default mode, while enabling it in stagingDebug", async () => {
+    const storageWithStaleFixture = new InMemoryStorageBackend();
+    storageWithStaleFixture.setItem("osm.local_fixture_base_url.v1", "http://127.0.0.1:18090");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const prodPlugin = new ServiceManagerVoiceWeb(); // localFixtureAllowed: false
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={prodPlugin}
+        storageBackend={storageWithStaleFixture}
+        onClose={() => {}}
+      />,
+    );
+
+    // Home must NOT show fixture target badge even with stale persisted URL
+    expect(screen.queryByTestId("osm-fixture-target-badge")).toBeNull();
+
+    // Tapping Start in production/default mode must ignore stale persisted URL and NEVER call fetch
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-status-banner").textContent).toContain(
+        "Twilio Voice SDK not packaged",
+      );
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Settings must NOT render the Local Synthetic Fixture section
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.queryByTestId("osm-local-fixture-config")).toBeNull();
+
+    cleanup();
+    fetchSpy.mockRestore();
+
+    // In stagingDebug (localFixtureAllowed: true), fixture UI renders and loads persisted URL
+    const stagingDebugPlugin = new FakeServiceManagerVoicePlugin({
+      capabilities: { localFixtureAllowed: true, integratedVoiceSupported: false, twilioSdkAvailable: false },
+    });
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={stagingDebugPlugin}
+        storageBackend={storageWithStaleFixture}
+        onClose={() => {}}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-fixture-target-badge").textContent).toContain(
+        "http://127.0.0.1:18090",
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByTestId("osm-local-fixture-config")).toBeTruthy();
+  });
 });

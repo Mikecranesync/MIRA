@@ -157,6 +157,7 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       nativeDisplayInterlockSupported: true,
       endpointRoutingSupported: true,
       offlineLaunchGuardSupported: true,
+      localFixtureAllowed: false,
       ...options.capabilities,
     };
   }

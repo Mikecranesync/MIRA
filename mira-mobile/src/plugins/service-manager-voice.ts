@@ -76,6 +76,8 @@ export interface ServiceManagerCapabilities {
   readonly nativeDisplayInterlockSupported: boolean;
   readonly endpointRoutingSupported: boolean;
   readonly offlineLaunchGuardSupported: boolean;
+  /** True ONLY in stagingDebug builds (`BuildConfig.DEBUG && FLAVOR=="staging"`). Defaults false. */
+  readonly localFixtureAllowed?: boolean;
 }
 
 export interface ActiveCallSnapshot {

@@ -111,6 +111,13 @@ public class ServiceManagerVoicePlugin extends Plugin {
         }
     }
 
+    /**
+     * Strictly true ONLY for stagingDebug APKs; always false for production and release builds.
+     */
+    static boolean isLocalFixtureAllowed() {
+        return BuildConfig.DEBUG && "staging".equals(BuildConfig.FLAVOR);
+    }
+
     static String scopeKey(String tenantId, String id) {
         String t = tenantId == null ? "" : tenantId;
         String i = id == null ? "" : id;
@@ -265,6 +272,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
         ret.put("nativeDisplayInterlockSupported", true);
         ret.put("endpointRoutingSupported", coreTelecomAvailable);
         ret.put("offlineLaunchGuardSupported", true);
+        ret.put("localFixtureAllowed", isLocalFixtureAllowed());
         call.resolve(ret);
     }
 

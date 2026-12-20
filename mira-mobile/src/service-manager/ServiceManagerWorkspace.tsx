@@ -48,6 +48,7 @@ export interface ServiceManagerWorkspaceProps {
   readonly localStore?: ServiceManagerLocalStore;
   readonly storageBackend?: StorageBackend;
   readonly integratedClient?: IntegratedServiceManagerClient | null;
+  readonly allowLocalFixture?: boolean;
   readonly initialState?: ServiceManagerState;
   readonly online?: boolean;
   readonly serverFlagEnabled?: boolean;
@@ -74,6 +75,7 @@ export function ServiceManagerWorkspace({
   localStore: providedStore,
   storageBackend: providedBackend,
   integratedClient: providedClient,
+  allowLocalFixture,
   initialState,
   online = true,
   serverFlagEnabled = true,
@@ -91,22 +93,38 @@ export function ServiceManagerWorkspace({
     providedStore ?? new ServiceManagerLocalStore(backendRef.current),
   );
 
+  const [capabilities, setCapabilities] = useState<ServiceManagerCapabilities | null>(null);
+  const localFixtureEnabled = Boolean(
+    allowLocalFixture ?? capabilities?.localFixtureAllowed ?? false,
+  );
   const [fixtureBaseUrl, setFixtureBaseUrl] = useState<string | null>(() =>
-    loadLocalFixtureBaseUrl(backendRef.current),
+    allowLocalFixture ? loadLocalFixtureBaseUrl(backendRef.current) : null,
   );
   const [fixtureUrlDraft, setFixtureUrlDraft] = useState<string>(() =>
-    loadLocalFixtureBaseUrl(backendRef.current) ?? "",
+    allowLocalFixture ? (loadLocalFixtureBaseUrl(backendRef.current) ?? "") : "",
   );
   const [fixtureUrlMessage, setFixtureUrlMessage] = useState<string | null>(null);
 
+  // Load persisted loopback fixture URL ONLY when explicitly enabled in stagingDebug builds
+  useEffect(() => {
+    if (!localFixtureEnabled) {
+      setFixtureBaseUrl(null);
+      setFixtureUrlDraft("");
+      return;
+    }
+    const saved = loadLocalFixtureBaseUrl(backendRef.current);
+    setFixtureBaseUrl(saved);
+    setFixtureUrlDraft(saved ?? "");
+  }, [localFixtureEnabled]);
+
   const activeClient = useMemo<IntegratedServiceManagerClient | null>(() => {
     if (providedClient !== undefined) return providedClient;
-    if (!fixtureBaseUrl) return null;
+    if (!localFixtureEnabled || !fixtureBaseUrl) return null;
     return new HttpIntegratedServiceManagerClient({
       baseUrl: fixtureBaseUrl,
       accountScope,
     });
-  }, [providedClient, fixtureBaseUrl, accountScope]);
+  }, [providedClient, localFixtureEnabled, fixtureBaseUrl, accountScope]);
 
   const [state, rawDispatch] = useReducer(
     serviceManagerReducer,
@@ -129,7 +147,6 @@ export function ServiceManagerWorkspace({
     onStateChange?.(state);
   }, [state, onStateChange]);
 
-  const [capabilities, setCapabilities] = useState<ServiceManagerCapabilities | null>(null);
   const [noteDraft, setNoteDraft] = useState("");
   const [noteValue, setNoteValue] = useState("");
   const [noteUnit, setNoteUnit] = useState("");
@@ -417,12 +434,22 @@ export function ServiceManagerWorkspace({
               factEpoch: cur.factEpoch,
               mediaBoundaryProof: ack.mediaBoundaryProof,
             })
-            .catch(() => {
-              // When Twilio SDK is absent (local fixture sheet mode), no native activeCall exists;
-              // veil still lifts only after verified non-held snapshot + sheet_ack_granted.
-            })
-            .finally(() => {
+            .then(() => {
               dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+            })
+            .catch((err) => {
+              // Only lift WebView veil when no native call leg exists (local fixture no-SDK mode);
+              // NEVER lift veil on native safety/watermark/proof rejections.
+              const code =
+                err instanceof ServiceManagerBridgeError
+                  ? err.code
+                  : String((err as { code?: string; message?: string })?.code ?? (err as { message?: string })?.message ?? "");
+              if (
+                client.isLocalFixture &&
+                (code.includes("STALE_ATTEMPT_ID") || code.includes("UNSUPPORTED_ON_PLATFORM"))
+              ) {
+                dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+              }
             });
         },
         onSheetAckRejected: (code) => {
@@ -1092,6 +1119,7 @@ export function ServiceManagerWorkspace({
   ]);
 
   const handleSaveFixtureUrl = useCallback(() => {
+    if (!localFixtureEnabled) return;
     const trimmed = fixtureUrlDraft.trim();
     if (!trimmed) {
       saveLocalFixtureBaseUrl(backendRef.current, null);
@@ -1110,7 +1138,7 @@ export function ServiceManagerWorkspace({
     setFixtureBaseUrl(normalized);
     setFixtureUrlDraft(normalized);
     setFixtureUrlMessage(`Local fixture backend set to ${normalized} (test-only loopback).`);
-  }, [fixtureUrlDraft]);
+  }, [fixtureUrlDraft, localFixtureEnabled]);
 
   const handlePreviewReport = useCallback(
     async (audience: "shift" | "management") => {
@@ -1436,7 +1464,7 @@ export function ServiceManagerWorkspace({
               Ask immediately without choosing an asset. Connects to the configured Service Manager
               transport or opens verified human escalation.
             </p>
-            {fixtureBaseUrl ? (
+            {localFixtureEnabled && fixtureBaseUrl ? (
               <p className="osm-mono" data-testid="osm-fixture-target-badge">
                 Local Fixture Target: {fixtureBaseUrl}
               </p>
@@ -1587,34 +1615,36 @@ export function ServiceManagerWorkspace({
               </button>
             </div>
 
-            {/* Loopback-only local fixture backend config for $0 Pixel / staging qualification */}
-            <div className="osm-card" data-testid="osm-local-fixture-config">
-              <h3>Local Synthetic Fixture Backend (Loopback Dev/Test Only)</h3>
-              <label className="osm-field">
-                <span>Loopback URL (http://127.0.0.1:&lt;port&gt;)</span>
-                <input
-                  type="url"
-                  value={fixtureUrlDraft}
-                  onChange={(e) => setFixtureUrlDraft(e.target.value)}
-                  placeholder="http://127.0.0.1:18090"
-                />
-              </label>
-              <div className="osm-row">
-                <button
-                  type="button"
-                  className="osm-btn"
-                  data-testid="osm-save-fixture-url-btn"
-                  onClick={handleSaveFixtureUrl}
-                >
-                  Apply Fixture URL
-                </button>
+            {/* Loopback-only local fixture backend config — rendered ONLY in stagingDebug builds */}
+            {localFixtureEnabled ? (
+              <div className="osm-card" data-testid="osm-local-fixture-config">
+                <h3>Local Synthetic Fixture Backend (Staging Debug Only)</h3>
+                <label className="osm-field">
+                  <span>Loopback URL (http://127.0.0.1:&lt;port&gt;)</span>
+                  <input
+                    type="url"
+                    value={fixtureUrlDraft}
+                    onChange={(e) => setFixtureUrlDraft(e.target.value)}
+                    placeholder="http://127.0.0.1:18090"
+                  />
+                </label>
+                <div className="osm-row">
+                  <button
+                    type="button"
+                    className="osm-btn"
+                    data-testid="osm-save-fixture-url-btn"
+                    onClick={handleSaveFixtureUrl}
+                  >
+                    Apply Fixture URL
+                  </button>
+                </div>
+                {fixtureUrlMessage ? (
+                  <p className="osm-mono" role="status">
+                    {fixtureUrlMessage}
+                  </p>
+                ) : null}
               </div>
-              {fixtureUrlMessage ? (
-                <p className="osm-mono" role="status">
-                  {fixtureUrlMessage}
-                </p>
-              ) : null}
-            </div>
+            ) : null}
 
             {state.preflight ? (
               <div className="osm-card" data-testid="osm-preflight-report">
