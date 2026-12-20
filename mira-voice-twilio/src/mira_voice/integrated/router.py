@@ -535,12 +535,12 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 job_id=job_id,
                 message=job_snap,
             )
-            if state.relay_broker is not None:
+            if body.kind == "correct_equipment" and state.relay_broker is not None:
                 await state.relay_broker.notify_job_suppressed(
                     tenant_id=auth.tenant_id,
                     job_id=job_id,
-                    reason="escalate_hold",
-                    speak_message=TERMINAL_EMERGENCY_MESSAGE,
+                    reason="equipment_corrected",
+                    speak_message=None,
                 )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
         except Exception as exc:
@@ -567,13 +567,6 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 job_id=job_id,
                 message=job_snap,
             )
-            if state.relay_broker is not None:
-                await state.relay_broker.notify_job_suppressed(
-                    tenant_id=auth.tenant_id,
-                    job_id=job_id,
-                    reason="escalate_hold",
-                    speak_message=TERMINAL_EMERGENCY_MESSAGE,
-                )
             return JSONResponse(status_code=201, content=att, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error_response(exc)

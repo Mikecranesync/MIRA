@@ -730,3 +730,167 @@ def test_staging_env_flags_mira_integrated_enabled_and_ws_allowed_origins(
         ok_ws.send_text(json.dumps({"type": "auth", "ticket": ticket}))
         snap = ok_ws.receive_json()
         assert snap["type"] == "snapshot"
+
+
+# ----------------------------------------------------------------------
+# F1 Regression Guard: notes & attachments MUST NOT trigger emergency speech on /integrated/relay
+# ----------------------------------------------------------------------
+
+
+def test_f1_notes_and_attachments_do_not_trigger_emergency_speech_on_relay() -> None:
+    twilio_token = "tdd-f1-relay-twilio-token"
+    app = create_app(
+        ":memory:",
+        hmac_secret=TEST_HMAC_SECRET,
+        twilio_auth_token=twilio_token,
+        offline_only=True,
+        integrated_voice_enabled=True,
+    )
+    dev_sec = app.state.integrated.devices.enroll_device(
+        tenant_id="t1", user_id="u1", device_id="dev1"
+    )
+    client = TestClient(app)
+
+    r_sess = _signed_request(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "pf525-01"},
+        extra_headers={"Idempotency-Key": "op-f1-sess-1"},
+    )
+    assert r_sess.status_code == 201
+    sess = r_sess.json()
+    job_id = sess["job_id"]
+    sdk_identity = sess["grant"]["identity"]
+
+    twiml_url = "http://testserver/integrated/twiml"
+    twiml_params = {"CallSid": "CA_F1_001", "From": f"client:{sdk_identity}"}
+    twiml_sig = compute_twilio_signature(twilio_token, twiml_url, twiml_params)
+    assert (
+        client.post(
+            "/integrated/twiml",
+            data=twiml_params,
+            headers={"X-Twilio-Signature": twiml_sig},
+        ).status_code
+        == 200
+    )
+
+    clean_jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+
+    with client.websocket_connect("/integrated/relay") as relay_ws:
+        relay_ws.send_text(
+            json.dumps(
+                {
+                    "type": "setup",
+                    "callSid": "CA_F1_001",
+                    "customParameters": {
+                        "attempt_id": sess["attempt_id"],
+                        "session_id": sess["session_id"],
+                        "job_id": job_id,
+                        "call_sid": "CA_F1_001",
+                    },
+                }
+            )
+        )
+
+        # 1. private_note MUST NOT emit any frame on /integrated/relay
+        r_note = _signed_request(
+            client,
+            "POST",
+            f"/api/voice/jobs/{job_id}/operations",
+            tenant_id="t1",
+            user_id="u1",
+            device_id="dev1",
+            device_secret_hex=dev_sec,
+            json_body={
+                "operation_id": "op-f1-note-1",
+                "kind": "private_note",
+                "expected_revision": 1,
+                "submitted_asset_id": "pf525-01",
+                "submitted_asset_epoch": 1,
+                "submitted_fact_epoch": 1,
+                "payload": {"text": "Normal inspection note"},
+            },
+        )
+        assert r_note.status_code == 200
+
+        # 2. Photo attachment MUST NOT emit any frame on /integrated/relay
+        r_att = _signed_request(
+            client,
+            "POST",
+            f"/api/voice/jobs/{job_id}/attachments",
+            tenant_id="t1",
+            user_id="u1",
+            device_id="dev1",
+            device_secret_hex=dev_sec,
+            json_body={
+                "filename": "panel.jpg",
+                "content_type": "image/jpeg",
+                "data_base64": base64.b64encode(clean_jpeg).decode("ascii"),
+                "caption": "Normal nameplate photo",
+            },
+        )
+        assert r_att.status_code == 201
+
+        # Send a benign DTMF "0" sentinel — if note or attachment emitted anything
+        # (e.g., clear or TERMINAL_EMERGENCY_MESSAGE), we would see it BEFORE the DTMF reply!
+        relay_ws.send_text(json.dumps({"type": "dtmf", "digit": "0"}))
+        dtmf_clear = relay_ws.receive_json()
+        assert dtmf_clear == {"type": "clear"}
+        dtmf_text = relay_ws.receive_json()
+        assert dtmf_text["type"] == "text"
+        assert "SAFETY HOLD" not in dtmf_text["token"].upper()
+        assert "human escalation" in dtmf_text["token"].lower()
+
+        # 3. correct_equipment emits ONLY a silent {"type":"clear"} (NEVER emergency speech!)
+        r_lease = _signed_request(
+            client,
+            "POST",
+            f"/api/voice/jobs/{job_id}/lease/reserve",
+            tenant_id="t1",
+            user_id="u1",
+            device_id="dev1",
+            device_secret_hex=dev_sec,
+            json_body={},
+        )
+        assert r_lease.status_code == 200
+        lease_epoch = r_lease.json()["lease_epoch"]
+
+        r_corr = _signed_request(
+            client,
+            "POST",
+            f"/api/voice/jobs/{job_id}/operations",
+            tenant_id="t1",
+            user_id="u1",
+            device_id="dev1",
+            device_secret_hex=dev_sec,
+            json_body={
+                "operation_id": "op-f1-corr-1",
+                "kind": "correct_equipment",
+                "expected_revision": 1,
+                "submitted_asset_id": "pf525-01",
+                "submitted_asset_epoch": 1,
+                "submitted_fact_epoch": 1,
+                "lease_epoch": lease_epoch,
+                "payload": {
+                    "new_asset_id": "pf525-02",
+                    "manufacturer": "Rockwell Automation",
+                    "model": "PowerFlex 525",
+                },
+            },
+        )
+        assert r_corr.status_code == 200
+        corr_clear = relay_ws.receive_json()
+        assert corr_clear == {"type": "clear"}
+
+        # Confirm NO emergency speech followed the silent clear (next frame is our DTMF sentinel)
+        relay_ws.send_text(json.dumps({"type": "dtmf", "digit": "0"}))
+        after_clear = relay_ws.receive_json()
+        assert after_clear == {"type": "clear"}
+        after_text = relay_ws.receive_json()
+        assert "SAFETY HOLD" not in after_text["token"].upper()
+        assert "human escalation" in after_text["token"].lower()
