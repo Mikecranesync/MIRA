@@ -69,6 +69,23 @@ function createOperationKey(): string {
   return `op_${rand.replace(/[^a-zA-Z0-9_-]/g, "")}`;
 }
 
+function matchesBridgeErrorCode(err: unknown, expectedCode: string): boolean {
+  if (err instanceof ServiceManagerBridgeError) {
+    return err.code === expectedCode;
+  }
+  const code = String((err as { code?: unknown })?.code ?? "");
+  const message = String((err as { message?: unknown })?.message ?? "");
+  return code === expectedCode || code.includes(expectedCode) || message.includes(expectedCode);
+}
+
+function describeBridgeError(err: unknown): string {
+  if (err instanceof ServiceManagerBridgeError) return err.code;
+  const code = String((err as { code?: unknown })?.code ?? "").trim();
+  const message = String((err as { message?: unknown })?.message ?? "").trim();
+  if (code && message && code !== message) return `${code}: ${message}`;
+  return code || message || "CONNECT_FAILED";
+}
+
 export function ServiceManagerWorkspace({
   accountScope,
   voicePlugin: providedPlugin,
@@ -440,13 +457,10 @@ export function ServiceManagerWorkspace({
             .catch((err) => {
               // Only lift WebView veil when no native call leg exists (local fixture no-SDK mode);
               // NEVER lift veil on native safety/watermark/proof rejections.
-              const code =
-                err instanceof ServiceManagerBridgeError
-                  ? err.code
-                  : String((err as { code?: string; message?: string })?.code ?? (err as { message?: string })?.message ?? "");
               if (
                 client.isLocalFixture &&
-                (code.includes("STALE_ATTEMPT_ID") || code.includes("UNSUPPORTED_ON_PLATFORM"))
+                (matchesBridgeErrorCode(err, "STALE_ATTEMPT_ID") ||
+                  matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM"))
               ) {
                 dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
               }
@@ -541,13 +555,14 @@ export function ServiceManagerWorkspace({
     if (!pluginRef.current.requestMicrophonePermission) return;
     try {
       const res = await pluginRef.current.requestMicrophonePermission();
-      dispatch({ type: "SET_MIC_PERMISSION", state: res.state });
       if (res.state === "granted") {
+        dispatch({ type: "SET_MIC_PERMISSION", state: "granted" });
         dispatch({
           type: "SET_BANNER",
           message: "Microphone permission granted. Tap Call to start.",
         });
       } else {
+        dispatch({ type: "SET_MIC_PERMISSION", state: "denied" });
         dispatch({
           type: "SET_BANNER",
           message: "Microphone permission is still denied. Enable Microphone in Android App Settings or use human escalation.",
@@ -608,15 +623,17 @@ export function ServiceManagerWorkspace({
       return;
     }
 
-    // Mode B: Integrated MIRA — check/request microphone permission first
+    // Mode B: Integrated MIRA — check/request microphone permission first.
+    // Block call admission UNLESS permission state === "granted" (covers Android 16
+    // first-denial PROMPT_WITH_RATIONALE / "prompt" / "denied" after explicit request).
     if (pluginRef.current.checkMicrophonePermission) {
       try {
         let perm = await pluginRef.current.checkMicrophonePermission();
         if (perm.state === "prompt" && pluginRef.current.requestMicrophonePermission) {
           perm = await pluginRef.current.requestMicrophonePermission();
         }
-        dispatch({ type: "SET_MIC_PERMISSION", state: perm.state });
-        if (perm.state === "denied") {
+        if (perm.state !== "granted") {
+          dispatch({ type: "SET_MIC_PERMISSION", state: "denied" });
           dispatch({
             type: "CONNECT_FAILED",
             reason:
@@ -624,6 +641,7 @@ export function ServiceManagerWorkspace({
           });
           return;
         }
+        dispatch({ type: "SET_MIC_PERMISSION", state: "granted" });
       } catch {
         // Proceed to capability check if permission API throws
       }
@@ -686,14 +704,9 @@ export function ServiceManagerWorkspace({
             dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
           }
         } catch (err) {
-          const code =
-            err instanceof ServiceManagerBridgeError
-              ? err.code
-              : (err as { code?: string; message?: string })?.code ??
-                (err as { message?: string })?.message ??
-                "CONNECT_FAILED";
+          const detail = describeBridgeError(err);
           if (
-            String(code).includes("UNSUPPORTED_ON_PLATFORM") &&
+            matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") &&
             activeClient.isLocalFixture &&
             sess.wsTicket
           ) {
@@ -708,10 +721,10 @@ export function ServiceManagerWorkspace({
             return;
           }
           closeFieldSocket();
-          void activeClient.cancelAttempt(opKey, String(code)).catch(() => {});
+          void activeClient.cancelAttempt(opKey, detail).catch(() => {});
           dispatch({
             type: "CONNECT_FAILED",
-            reason: `Could not connect voice leg (${code}).`,
+            reason: `Could not connect voice leg (${detail}).`,
           });
         }
         return;

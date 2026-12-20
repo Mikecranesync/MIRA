@@ -223,16 +223,32 @@ public class ServiceManagerVoicePlugin extends Plugin {
         notifyListeners("voiceEvent", payload);
     }
 
-    private String mapPermissionState(PermissionState state) {
+    /**
+     * Capacitor Android's 2-arg PluginCall.reject(String msg, String code) takes the
+     * human message FIRST and the machine error code SECOND. Route every rejection
+     * through this helper so argument order is guaranteed.
+     */
+    static void rejectWithCode(PluginCall call, String code, String message) {
+        call.reject(message, code);
+    }
+
+    /**
+     * Maps Capacitor PermissionState to JS string.
+     * On Android 16+, tapping "Don't allow" once yields PROMPT_WITH_RATIONALE;
+     * both PROMPT_WITH_RATIONALE and any non-GRANTED post-request result MUST map
+     * to "denied" so call admission halts and shows Retry Microphone Permission.
+     */
+    static String mapPermissionState(PermissionState state, boolean afterExplicitRequest) {
         if (state == PermissionState.GRANTED) return "granted";
         if (state == PermissionState.DENIED) return "denied";
-        return "prompt";
+        if (state == PermissionState.PROMPT_WITH_RATIONALE) return "denied";
+        return afterExplicitRequest ? "denied" : "prompt";
     }
 
     @PluginMethod
     public void checkMicrophonePermission(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("state", mapPermissionState(getPermissionState(PERM_MICROPHONE)));
+        ret.put("state", mapPermissionState(getPermissionState(PERM_MICROPHONE), false));
         call.resolve(ret);
     }
 
@@ -251,7 +267,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
     @PermissionCallback
     private void microphonePermissionCallback(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("state", mapPermissionState(getPermissionState(PERM_MICROPHONE)));
+        ret.put("state", mapPermissionState(getPermissionState(PERM_MICROPHONE), true));
         call.resolve(ret);
     }
 
@@ -287,7 +303,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
     public void currentCall(PluginCall call) {
         JSObject expectedScope = call.getObject("expectedAccountScope");
         if (activeAttemptId != null && !matchesAccount(expectedScope)) {
-            call.reject("FOREIGN_ACCOUNT_DENIED");
+            rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
             return;
         }
         long now = SystemClock.elapsedRealtime();
@@ -317,29 +333,33 @@ public class ServiceManagerVoicePlugin extends Plugin {
     @PluginMethod
     public void connect(PluginCall call) {
         if (!isTwilioVoiceSdkAvailable() || !isCoreTelecomAvailable()) {
-            call.reject("UNSUPPORTED_ON_PLATFORM", "Twilio Voice SDK / Core-Telecom not packaged");
+            rejectWithCode(
+                call,
+                "UNSUPPORTED_ON_PLATFORM",
+                "Twilio Voice SDK / Core-Telecom not packaged"
+            );
             return;
         }
         String operationKey = call.getString("operationKey");
         if (operationKey == null || operationKey.isEmpty()) {
-            call.reject("OPERATION_CANCELED");
+            rejectWithCode(call, "OPERATION_CANCELED", "Missing operation key");
             return;
         }
         long expectedGen = call.getLong("expectedAccountGeneration", -1L);
         if (expectedGen != accountGeneration.get()) {
-            call.reject("STALE_ACCOUNT_GENERATION");
+            rejectWithCode(call, "STALE_ACCOUNT_GENERATION", "Stale account generation");
             return;
         }
         if (canceledOperationKeys.contains(operationKey)) {
-            call.reject("OPERATION_CANCELED");
+            rejectWithCode(call, "OPERATION_CANCELED", "Operation was canceled");
             return;
         }
         if (!consumedConnectOperationKeys.add(operationKey)) {
-            call.reject("DUPLICATE_CONNECT_REPLAY");
+            rejectWithCode(call, "DUPLICATE_CONNECT_REPLAY", "Duplicate connect replay");
             return;
         }
         if (activeAttemptId != null) {
-            call.reject("CALL_ALREADY_ACTIVE");
+            rejectWithCode(call, "CALL_ALREADY_ACTIVE", "Call already active");
             return;
         }
 
@@ -429,11 +449,11 @@ public class ServiceManagerVoicePlugin extends Plugin {
         JSObject scope = call.getObject("expectedAccountScope");
         String expectedAttempt = call.getString("expectedAttemptId");
         if (activeAttemptId == null || expectedAttempt == null || !expectedAttempt.equals(activeAttemptId)) {
-            call.reject("STALE_ATTEMPT_ID");
+            rejectWithCode(call, "STALE_ATTEMPT_ID", "Stale or missing attempt ID");
             return;
         }
         if (!matchesAccount(scope)) {
-            call.reject("FOREIGN_ACCOUNT_DENIED");
+            rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
             return;
         }
         muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
@@ -447,11 +467,11 @@ public class ServiceManagerVoicePlugin extends Plugin {
         JSObject scope = call.getObject("expectedAccountScope");
         String expectedAttempt = call.getString("expectedAttemptId");
         if (activeAttemptId == null || expectedAttempt == null || !expectedAttempt.equals(activeAttemptId)) {
-            call.reject("STALE_ATTEMPT_ID");
+            rejectWithCode(call, "STALE_ATTEMPT_ID", "Stale or missing attempt ID");
             return;
         }
         if (!matchesAccount(scope)) {
-            call.reject("FOREIGN_ACCOUNT_DENIED");
+            rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
             return;
         }
         String requested = call.getString("endpoint", "earpiece");
@@ -469,11 +489,11 @@ public class ServiceManagerVoicePlugin extends Plugin {
         JSObject scope = call.getObject("expectedAccountScope");
         String expectedAttempt = call.getString("expectedAttemptId");
         if (activeAttemptId == null || expectedAttempt == null || !expectedAttempt.equals(activeAttemptId)) {
-            call.reject("STALE_ATTEMPT_ID");
+            rejectWithCode(call, "STALE_ATTEMPT_ID", "Stale or missing attempt ID");
             return;
         }
         if (!matchesAccount(scope)) {
-            call.reject("FOREIGN_ACCOUNT_DENIED");
+            rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
             return;
         }
         String endedId = activeAttemptId;
@@ -498,11 +518,11 @@ public class ServiceManagerVoicePlugin extends Plugin {
         String expectedAttempt = call.getString("expectedAttemptId");
         if (activeAttemptId != null) {
             if (!matchesAccount(scope)) {
-                call.reject("FOREIGN_ACCOUNT_DENIED");
+                rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
                 return;
             }
             if (expectedAttempt != null && !expectedAttempt.equals(activeAttemptId)) {
-                call.reject("STALE_ATTEMPT_ID");
+                rejectWithCode(call, "STALE_ATTEMPT_ID", "Stale attempt ID");
                 return;
             }
         }
@@ -534,11 +554,11 @@ public class ServiceManagerVoicePlugin extends Plugin {
         JSObject scope = call.getObject("expectedAccountScope");
         String expectedAttempt = call.getString("expectedAttemptId");
         if (activeAttemptId == null || expectedAttempt == null || !expectedAttempt.equals(activeAttemptId)) {
-            call.reject("STALE_ATTEMPT_ID");
+            rejectWithCode(call, "STALE_ATTEMPT_ID", "Stale or missing attempt ID");
             return;
         }
         if (!matchesAccount(scope)) {
-            call.reject("FOREIGN_ACCOUNT_DENIED");
+            rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
             return;
         }
         String gateState = call.getString("state", "closed");
@@ -555,33 +575,33 @@ public class ServiceManagerVoicePlugin extends Plugin {
 
         long expectedReadiness = call.getLong("expectedReadinessGeneration", -1L);
         if (expectedReadiness != readinessGeneration.get()) {
-            call.reject("STALE_READINESS_GENERATION");
+            rejectWithCode(call, "STALE_READINESS_GENERATION", "Stale readiness generation");
             return;
         }
         long renewalSeq = call.getLong("renewalSeq", 0L);
         if (renewalSeq <= lastRenewalSeq.get()) {
-            call.reject("STALE_RENEWAL_SEQ");
+            rejectWithCode(call, "STALE_RENEWAL_SEQ", "Stale renewal sequence");
             return;
         }
         long now = SystemClock.elapsedRealtime();
         long audioDeadline = call.getLong("audioDeadlineMonoMs", 0L);
         long displayDeadline = call.getLong("displayDeadlineMonoMs", 0L);
         if (now >= audioDeadline || now >= displayDeadline) {
-            call.reject("DEADLINE_EXPIRED");
+            rejectWithCode(call, "DEADLINE_EXPIRED", "Readiness deadline expired");
             return;
         }
         String effectiveHold = call.getString("effectiveHold", "");
         if (!"NONE".equals(effectiveHold)) {
-            call.reject("EFFECTIVE_HOLD_ACTIVE");
+            rejectWithCode(call, "EFFECTIVE_HOLD_ACTIVE", "Safety hold active");
             return;
         }
         if (Boolean.TRUE.equals(call.getBoolean("unresolvedCorrectionFence", true))) {
-            call.reject("CORRECTION_FENCE_ACTIVE");
+            rejectWithCode(call, "CORRECTION_FENCE_ACTIVE", "Unresolved correction fence active");
             return;
         }
         String leaseState = call.getString("leaseState", "");
         if (!"none".equals(leaseState)) {
-            call.reject("LEASE_ACTIVE_OR_RESERVED");
+            rejectWithCode(call, "LEASE_ACTIVE_OR_RESERVED", "Correction lease active or reserved");
             return;
         }
 
@@ -611,12 +631,12 @@ public class ServiceManagerVoicePlugin extends Plugin {
             siteVer < siteHwm ||
             assetVer < assetHwm
         ) {
-            call.reject("STALE_READINESS_WATERMARK");
+            rejectWithCode(call, "STALE_READINESS_WATERMARK", "Stale readiness watermark");
             return;
         }
 
         if (gateRequiresBoundaryProof && !hasValidBoundaryProof(call)) {
-            call.reject("MEDIA_BOUNDARY_PROOF_REQUIRED");
+            rejectWithCode(call, "MEDIA_BOUNDARY_PROOF_REQUIRED", "Media boundary proof required");
             return;
         }
 
@@ -649,28 +669,28 @@ public class ServiceManagerVoicePlugin extends Plugin {
         JSObject scope = call.getObject("expectedAccountScope");
         String expectedAttempt = call.getString("expectedAttemptId");
         if (activeAttemptId == null || expectedAttempt == null || !expectedAttempt.equals(activeAttemptId)) {
-            call.reject("STALE_ATTEMPT_ID");
+            rejectWithCode(call, "STALE_ATTEMPT_ID", "Stale or missing attempt ID");
             return;
         }
         if (!matchesAccount(scope)) {
-            call.reject("FOREIGN_ACCOUNT_DENIED");
+            rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
             return;
         }
         long expectedReadiness = call.getLong("expectedReadinessGeneration", -1L);
         if (expectedReadiness != readinessGeneration.get()) {
-            call.reject("STALE_READINESS_GENERATION");
+            rejectWithCode(call, "STALE_READINESS_GENERATION", "Stale readiness generation");
             return;
         }
         if (!"NONE".equals(call.getString("effectiveHold", ""))) {
-            call.reject("EFFECTIVE_HOLD_ACTIVE");
+            rejectWithCode(call, "EFFECTIVE_HOLD_ACTIVE", "Safety hold active");
             return;
         }
         if (Boolean.TRUE.equals(call.getBoolean("unresolvedCorrectionFence", true))) {
-            call.reject("CORRECTION_FENCE_ACTIVE");
+            rejectWithCode(call, "CORRECTION_FENCE_ACTIVE", "Unresolved correction fence active");
             return;
         }
         if (!"none".equals(call.getString("leaseState", ""))) {
-            call.reject("LEASE_ACTIVE_OR_RESERVED");
+            rejectWithCode(call, "LEASE_ACTIVE_OR_RESERVED", "Correction lease active or reserved");
             return;
         }
         if (!playbackGateOpen || SystemClock.elapsedRealtime() >= displayDeadlineMonoMs) {

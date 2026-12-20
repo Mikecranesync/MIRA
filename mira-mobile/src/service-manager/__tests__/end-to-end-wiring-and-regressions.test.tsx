@@ -477,4 +477,117 @@ describe("One-Touch Service Manager end-to-end wiring & Phase 2 regression guard
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByTestId("osm-local-fixture-config")).toBeTruthy();
   });
+
+  it("D1+D2 Pixel regression guard: blocks call admission on non-granted post-request mic state (Android 16 PROMPT_WITH_RATIONALE) and handles exact Capacitor {message, code} reject shape for local fixture Field Sheet", async () => {
+    let micRequests = 0;
+    let grantOnNextRequest = false;
+    const capacitorRejectPlugin = new FakeServiceManagerVoicePlugin({
+      capabilities: {
+        localFixtureAllowed: true,
+        integratedVoiceSupported: false,
+        twilioSdkAvailable: false,
+      },
+    });
+    vi.spyOn(capacitorRejectPlugin, "checkMicrophonePermission").mockResolvedValue({
+      state: "prompt",
+    });
+    vi.spyOn(capacitorRejectPlugin, "requestMicrophonePermission").mockImplementation(async () => {
+      micRequests += 1;
+      // First denial simulates Android 16 PROMPT_WITH_RATIONALE (even if mapped to "prompt" or "denied")
+      return { state: grantOnNextRequest ? "granted" : "prompt" };
+    });
+    vi.spyOn(capacitorRejectPlugin, "connect").mockRejectedValue({
+      message: "Twilio Voice SDK / Core-Telecom not packaged",
+      code: "UNSUPPORTED_ON_PLATFORM",
+    });
+
+    let wsInstance: {
+      readyState: number;
+      onopen: (() => void) | null;
+      onmessage: ((ev: MessageEvent) => void) | null;
+      onclose: ((ev: CloseEvent) => void) | null;
+      onerror: (() => void) | null;
+      send: (data: string) => void;
+      close: () => void;
+    } | null = null;
+    const createSessionCalls: string[] = [];
+    const client = new HttpIntegratedServiceManagerClient({
+      baseUrl: "http://127.0.0.1:18090",
+      fetchImpl: async (input, init) => {
+        createSessionCalls.push(`${init?.method ?? "GET"} ${String(input)}`);
+        return new Response(
+          JSON.stringify({
+            attempt_id: "att-d1",
+            session_id: "sess-d1",
+            job_id: "job-d1",
+            site_id: "site-default",
+            asset_id: "pf525-01",
+            status: "reserved",
+            ws_ticket: "iwst_d1",
+            reserved_micro_usd: 0,
+            grant: {
+              token: "mira_grant_v1.d1.sig",
+              identity: "tech-local-demo",
+              expires_at: new Date(Date.now() + 120_000).toISOString(),
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      },
+      webSocketFactory: () => {
+        wsInstance = {
+          readyState: 1,
+          onopen: null,
+          onmessage: null,
+          onclose: null,
+          onerror: null,
+          send: () => {},
+          close: () => {},
+        };
+        return wsInstance as unknown as WebSocket;
+      },
+    });
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={capacitorRejectPlugin}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={client}
+        allowLocalFixture={true}
+        onClose={() => {}}
+      />,
+    );
+
+    // D2: First tap prompts mic -> non-granted ("prompt" / PROMPT_WITH_RATIONALE) MUST halt before POST /api/voice/sessions
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-mic-denied-banner")).toBeTruthy();
+    });
+    expect(micRequests).toBe(1);
+    expect(createSessionCalls).toHaveLength(0);
+    expect(screen.getByTestId("osm-retry-mic-btn")).toBeTruthy();
+
+    // Retry mic permission -> now granted -> clears denial banner
+    grantOnNextRequest = true;
+    fireEvent.click(screen.getByTestId("osm-retry-mic-btn"));
+    await waitFor(() => {
+      expect(screen.queryByTestId("osm-mic-denied-banner")).toBeNull();
+    });
+
+    // D1: Start again -> POST /api/voice/sessions succeeds -> exact Capacitor reject {message, code: "UNSUPPORTED_ON_PLATFORM"} keeps WS live!
+    vi.spyOn(capacitorRejectPlugin, "checkMicrophonePermission").mockResolvedValue({
+      state: "granted",
+    });
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => {
+      expect(createSessionCalls).toHaveLength(1);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-workspace").textContent).toContain("Audio: No VoIP SDK");
+    });
+    expect(screen.getByTestId("osm-status-banner").textContent).toContain(
+      "Field Sheet live over /integrated/field WebSocket",
+    );
+  });
 });
