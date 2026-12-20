@@ -42,6 +42,7 @@ import {
   isBlockingSafetyHold,
   isReportDisclosureBlocked,
   serviceManagerReducer,
+  type FieldSnapshotFrame,
   type ServiceManagerAction,
   type ServiceManagerScreen,
   type ServiceManagerState,
@@ -217,8 +218,18 @@ export function ServiceManagerWorkspace({
   const readinessGenRef = useRef(1);
   const startInFlightRef = useRef(false);
   const offlineSyntheticGrantActiveRef = useRef(false);
+  const latestCleanSnapshotRef = useRef<FieldSnapshotFrame | null>(null);
+  const ackHeartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
+
+  const clearAckHeartbeat = useCallback(() => {
+    latestCleanSnapshotRef.current = null;
+    if (ackHeartbeatTimerRef.current !== null) {
+      clearInterval(ackHeartbeatTimerRef.current);
+      ackHeartbeatTimerRef.current = null;
+    }
+  }, []);
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
@@ -228,12 +239,13 @@ export function ServiceManagerWorkspace({
   }, []);
 
   const closeFieldSocket = useCallback(() => {
+    clearAckHeartbeat();
     clearReconnectTimer();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
-  }, [clearReconnectTimer]);
+  }, [clearAckHeartbeat, clearReconnectTimer]);
 
   // Cleanup WebSocket on unmount
   useEffect(() => () => closeFieldSocket(), [closeFieldSocket]);
@@ -406,6 +418,35 @@ export function ServiceManagerWorkspace({
       },
     ) => {
       closeFieldSocket();
+      const sendCleanSheetAck = (targetHandle: FieldSocketHandle, frame: FieldSnapshotFrame) => {
+        renewalSeqRef.current += 1;
+        const renewalSeq = renewalSeqRef.current;
+        targetHandle.sendSheetAck({
+          session_id: sessionInfo.sessionId,
+          attempt_id: sessionInfo.attemptId,
+          job_id: frame.job || sessionInfo.jobId,
+          tenant_id: frame.tenant || accountScope.tenantId,
+          site_id: frame.site || sessionInfo.siteId,
+          asset_id: frame.asset_id || sessionInfo.assetId,
+          readiness_generation: readinessGenRef.current,
+          renewal_seq: renewalSeq,
+          job_revision: frame.job_revision,
+          safety_version: frame.safety_version,
+          site_hold_version: frame.site_hold_version,
+          asset_hold_version: frame.asset_hold_version,
+          external_latch_version: frame.external_latch_version,
+          effective_hold: frame.effective_hold,
+          correction_fence_version: frame.correction_fence_version,
+          unresolved_correction_fence: false,
+          lease_epoch: frame.lease_epoch,
+          lease_state: frame.lease_state,
+          asset_epoch: frame.asset_epoch,
+          fact_epoch: frame.fact_epoch,
+          applied_at_ms: Date.now(),
+          ack_ttl_ms: 5000,
+        });
+      };
+
       const handle = client.openFieldSocket(wsTicket, {
         onOpen: () => {
           reconnectAttemptRef.current = 0;
@@ -418,33 +459,29 @@ export function ServiceManagerWorkspace({
             frame.unresolved_correction_fence === false &&
             (frame.open_correction_candidate_ids?.length ?? 0) === 0
           ) {
-            renewalSeqRef.current += 1;
-            const renewalSeq = renewalSeqRef.current;
-            handle.sendSheetAck({
-              session_id: sessionInfo.sessionId,
-              attempt_id: sessionInfo.attemptId,
-              job_id: frame.job || sessionInfo.jobId,
-              tenant_id: frame.tenant || accountScope.tenantId,
-              site_id: frame.site || sessionInfo.siteId,
-              asset_id: frame.asset_id || sessionInfo.assetId,
-              readiness_generation: readinessGenRef.current,
-              renewal_seq: renewalSeq,
-              job_revision: frame.job_revision,
-              safety_version: frame.safety_version,
-              site_hold_version: frame.site_hold_version,
-              asset_hold_version: frame.asset_hold_version,
-              external_latch_version: frame.external_latch_version,
-              effective_hold: frame.effective_hold,
-              correction_fence_version: frame.correction_fence_version,
-              unresolved_correction_fence: false,
-              lease_epoch: frame.lease_epoch,
-              lease_state: frame.lease_state,
-              asset_epoch: frame.asset_epoch,
-              fact_epoch: frame.fact_epoch,
-              applied_at_ms: Date.now(),
-              ack_ttl_ms: 5000,
-            });
+            latestCleanSnapshotRef.current = frame;
+            sendCleanSheetAck(handle, frame);
+            if (ackHeartbeatTimerRef.current === null) {
+              ackHeartbeatTimerRef.current = setInterval(() => {
+                const cleanFrame = latestCleanSnapshotRef.current;
+                const cur = stateRef.current;
+                if (
+                  wsRef.current !== handle ||
+                  !cleanFrame ||
+                  cur.effectiveHold !== "NONE" ||
+                  cur.leaseState !== "none" ||
+                  cur.unresolvedCorrectionFence ||
+                  cur.openCorrectionCandidateIds.length > 0 ||
+                  cur.reconciliationRequired
+                ) {
+                  clearAckHeartbeat();
+                  return;
+                }
+                sendCleanSheetAck(handle, cleanFrame);
+              }, 2000);
+            }
           } else {
+            clearAckHeartbeat();
             void pluginRef.current
               .suppressReadiness({
                 expectedAccountScope: accountScope,
@@ -514,6 +551,7 @@ export function ServiceManagerWorkspace({
           });
         },
         onExternalScopeHold: (externalLatchVersion) => {
+          clearAckHeartbeat();
           void pluginRef.current
             .suppressReadiness({
               expectedAccountScope: accountScope,
@@ -525,6 +563,7 @@ export function ServiceManagerWorkspace({
           dispatch({ type: "EXTERNAL_SCOPE_HOLD", externalLatchVersion });
         },
         onSpokenCorrectionDetected: (candidateId, correctionFenceVersion) => {
+          clearAckHeartbeat();
           void pluginRef.current
             .suppressReadiness({
               expectedAccountScope: accountScope,
@@ -540,6 +579,7 @@ export function ServiceManagerWorkspace({
           });
         },
         onClose: () => {
+          clearAckHeartbeat();
           wsRef.current = null;
           const cur = stateRef.current;
           if (
@@ -574,7 +614,7 @@ export function ServiceManagerWorkspace({
       });
       wsRef.current = handle;
     },
-    [accountScope, closeFieldSocket, clearReconnectTimer, dispatch, online],
+    [accountScope, clearAckHeartbeat, closeFieldSocket, clearReconnectTimer, dispatch, online],
   );
 
   const handleRunPreflight = useCallback(async () => {

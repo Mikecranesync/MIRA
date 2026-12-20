@@ -1443,4 +1443,146 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
       expect(screen.getByTestId("osm-workspace").textContent).toContain("Audio: SDK Ready ($0)");
     });
   });
+
+  // -------------------------------------------------------------------------
+  // Live Voice Pre-Flight: Periodic 2000ms sheet_ack Renewal Heartbeat
+  // -------------------------------------------------------------------------
+  it("Live voice heartbeat: periodically renews sheet_ack every 2000ms with monotonic renewal_seq while clean, and stops immediately on hold/fence/close", async () => {
+    vi.useFakeTimers();
+    try {
+      const openedSockets: MockWebSocket[] = [];
+      const plugin = new FakeServiceManagerVoicePlugin({
+        capabilities: {
+          integratedVoiceSupported: true,
+          twilioSdkAvailable: true,
+          coreTelecomAvailable: true,
+          voiceSdkPackaged: true,
+        },
+      });
+      const client = new HttpIntegratedServiceManagerClient({
+        baseUrl: "https://app-staging.factorylm.com",
+        accountScope: SCOPE,
+        storageBackend: new InMemoryStorageBackend(),
+        fetchImpl: vi.fn(async (input) => {
+          const url = String(input);
+          if (url.endsWith("/api/voice/devices/enroll/")) {
+            return new Response(JSON.stringify({ enrolled: true }), { status: 200 });
+          }
+          if (url.endsWith("/api/voice/sessions/")) {
+            return new Response(
+              JSON.stringify({
+                attempt_id: "att_hb_1",
+                session_id: "sess_hb_1",
+                job_id: "job_hb_1",
+                site_id: "site-default",
+                asset_id: "asset-vfd-1",
+                status: "reserved",
+                ws_ticket: "tk_hb_1",
+                grant: {
+                  token: "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJTSzEyMyJ9.sig",
+                  identity: "tech-mike",
+                  expires_at: new Date(Date.now() + 120_000).toISOString(),
+                },
+              }),
+              { status: 201 },
+            );
+          }
+          return new Response(JSON.stringify({ detail: "NOT_FOUND" }), { status: 404 });
+        }),
+        webSocketFactory: (url) => {
+          const ws = new MockWebSocket(url);
+          openedSockets.push(ws);
+          return ws as unknown as WebSocket;
+        },
+      });
+
+      const { unmount } = render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={plugin}
+          storageBackend={new InMemoryStorageBackend()}
+          integratedClient={client}
+          onClose={() => {}}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+      // Flush async start call promises
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(openedSockets).toHaveLength(1);
+      const ws = openedSockets[0];
+
+      // Emit a clean snapshot -> immediate sheet_ack (renewal_seq: 1)
+      act(() => {
+        ws.emitJson({
+          v: 1,
+          type: "snapshot",
+          tenant: SCOPE.tenantId,
+          site: "site-default",
+          session: "sess_hb_1",
+          job: "job_hb_1",
+          seq: 1,
+          job_revision: 1,
+          safety_version: 0,
+          site_hold_version: 0,
+          asset_hold_version: 0,
+          external_latch_version: 0,
+          correction_fence_version: 0,
+          open_correction_candidate_ids: [],
+          lease_epoch: 0,
+          lease_state: "none",
+          unresolved_correction_fence: false,
+          job_hold: "NONE",
+          latched_external_hold: "NONE",
+          effective_hold: "NONE",
+          asset_id: "asset-vfd-1",
+          asset_epoch: 1,
+          fact_epoch: 1,
+        });
+      });
+
+      const getSheetAcks = () =>
+        ws.sent
+          .map((s) => JSON.parse(s) as Record<string, unknown>)
+          .filter((m) => m.type === "sheet_ack");
+
+      expect(getSheetAcks()).toHaveLength(1);
+      expect(getSheetAcks()[0].renewal_seq).toBe(1);
+
+      // Advance 2000ms -> renewal_seq: 2; advance another 2000ms -> renewal_seq: 3
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(getSheetAcks()).toHaveLength(2);
+      expect(getSheetAcks()[1].renewal_seq).toBe(2);
+
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(getSheetAcks()).toHaveLength(3);
+      expect(getSheetAcks()[2].renewal_seq).toBe(3);
+
+      // Spoken correction detected -> MUST immediately stop periodic sheet_ack renewals
+      act(() => {
+        ws.emitJson({
+          type: "spoken_correction_detected",
+          candidate_id: "cand_stop_hb",
+          correction_fence_version: 1,
+        });
+        vi.advanceTimersByTime(6000);
+      });
+      expect(getSheetAcks()).toHaveLength(3);
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
