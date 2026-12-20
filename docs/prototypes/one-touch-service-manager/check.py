@@ -1,5 +1,6 @@
 """Exercise the offline prototype with Python Playwright and Chromium."""
 
+import logging
 import os
 from pathlib import Path
 
@@ -77,4 +78,4 @@ with sync_playwright() as pw:
                 assert page.is_disabled("#btn-send-photo")
         assert not errors, errors
         page.close()
-        print(width, "passed")
+        logging.getLogger(__name__).info("Passed at width %s", width)
