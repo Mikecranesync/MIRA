@@ -1197,13 +1197,22 @@ export function ServiceManagerWorkspace({
 
     if (activeClient?.submitEquipmentCorrection && cur.jobId && online) {
       setCorrectionBusy(true);
+      let reservedLeaseEpoch: number | undefined;
+      let succeeded = false;
       try {
+        if (activeClient.reserveCorrectionLease) {
+          const lease = await activeClient.reserveCorrectionLease(cur.jobId);
+          reservedLeaseEpoch = lease.leaseEpoch;
+        }
+
         const opRes = await activeClient.submitEquipmentCorrection(cur.jobId, {
           operationId: createOperationKey(),
           expectedRevision: cur.jobRevision,
           submittedAssetId: cur.assetId ?? "unassigned",
           submittedAssetEpoch: cur.assetEpoch,
           submittedFactEpoch: cur.factEpoch,
+          leaseEpoch: reservedLeaseEpoch,
+          resolvedCandidateIds: [...cur.openCorrectionCandidateIds],
           model: modelText || undefined,
           reading: readingText || undefined,
           expectedCorrectionFenceVersion: cur.unresolvedCorrectionFence
@@ -1222,12 +1231,6 @@ export function ServiceManagerWorkspace({
             reason: "isolated_correction_submitted",
           });
           dispatch({ type: "APPLY_FIELD_FRAME", frame: clearedSnap });
-          if (
-            clearedSnap.effective_hold === "NONE" &&
-            !clearedSnap.unresolved_correction_fence
-          ) {
-            dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
-          }
         } else if (typeof opRes.seq === "number" && typeof opRes.job_revision === "number") {
           dispatch({
             type: "APPLY_FIELD_FRAME",
@@ -1235,19 +1238,43 @@ export function ServiceManagerWorkspace({
           });
         }
 
-        setCorrectionModelInput("");
-        setCorrectionReadingInput("");
-        dispatch({ type: "EXIT_ISOLATED_CORRECTION" });
-        dispatch({
-          type: "SET_BANNER",
-          message: "Equipment / measurement correction submitted and fence cleared.",
-        });
+        succeeded = true;
       } catch (err) {
         dispatch({
           type: "SET_BANNER",
           message: `Correction rejected: ${err instanceof Error ? err.message : "server error"}`,
         });
       } finally {
+        if (reservedLeaseEpoch !== undefined && activeClient.releaseCorrectionLease) {
+          try {
+            const releasedSnap = await activeClient.releaseCorrectionLease(cur.jobId, {
+              reason: succeeded ? "isolated_correction_complete" : "isolated_correction_aborted",
+            });
+            dispatch({ type: "APPLY_FIELD_FRAME", frame: releasedSnap });
+            if (
+              succeeded &&
+              releasedSnap.effective_hold === "NONE" &&
+              !releasedSnap.unresolved_correction_fence &&
+              (releasedSnap.lease_state === "none" || !releasedSnap.lease_state)
+            ) {
+              dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+            }
+          } catch {
+            // Keep veil raised if lease release fails
+          }
+        } else if (succeeded) {
+          dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+        }
+
+        if (succeeded) {
+          setCorrectionModelInput("");
+          setCorrectionReadingInput("");
+          dispatch({ type: "EXIT_ISOLATED_CORRECTION" });
+          dispatch({
+            type: "SET_BANNER",
+            message: "Equipment / measurement correction submitted and fence cleared.",
+          });
+        }
         setCorrectionBusy(false);
       }
       return;

@@ -298,6 +298,12 @@ export interface UploadAttachmentResponse {
   readonly isPrivate: boolean;
 }
 
+export interface ReserveLeaseResponse {
+  readonly leaseState: string;
+  readonly leaseEpoch: number;
+  readonly reservationEpoch: number;
+}
+
 export interface SheetAckGrantedEvent {
   readonly renewalSeq: number;
   readonly readinessGeneration: number;
@@ -380,6 +386,11 @@ export interface IntegratedServiceManagerClient {
       readonly isPrivate?: boolean;
     },
   ): Promise<UploadAttachmentResponse>;
+  reserveCorrectionLease?(jobId: string): Promise<ReserveLeaseResponse>;
+  releaseCorrectionLease?(
+    jobId: string,
+    opts?: { readonly reason?: string; readonly forceRevoke?: boolean },
+  ): Promise<FieldSnapshotFrame>;
   submitEquipmentCorrection?(
     jobId: string,
     opts: {
@@ -388,6 +399,8 @@ export interface IntegratedServiceManagerClient {
       readonly submittedAssetId: string;
       readonly submittedAssetEpoch: number;
       readonly submittedFactEpoch: number;
+      readonly leaseEpoch?: number;
+      readonly resolvedCandidateIds?: readonly string[];
       readonly manufacturer?: string;
       readonly model?: string;
       readonly faultCode?: string;
@@ -1123,6 +1136,36 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
     };
   }
 
+  async reserveCorrectionLease(jobId: string): Promise<ReserveLeaseResponse> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/lease/reserve`,
+      { body: {} },
+    );
+    return {
+      leaseState: String(data.lease_state ?? "lease_active"),
+      leaseEpoch: Number(data.lease_epoch ?? 1),
+      reservationEpoch: Number(data.reservation_epoch ?? 1),
+    };
+  }
+
+  async releaseCorrectionLease(
+    jobId: string,
+    opts?: { readonly reason?: string; readonly forceRevoke?: boolean },
+  ): Promise<FieldSnapshotFrame> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/lease/release`,
+      {
+        body: {
+          reason: opts?.reason ?? "isolated_correction_complete",
+          force_revoke: opts?.forceRevoke ?? false,
+        },
+      },
+    );
+    return normalizeFieldSnapshotFrame(data);
+  }
+
   async submitEquipmentCorrection(
     jobId: string,
     opts: {
@@ -1131,6 +1174,8 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       readonly submittedAssetId: string;
       readonly submittedAssetEpoch: number;
       readonly submittedFactEpoch: number;
+      readonly leaseEpoch?: number;
+      readonly resolvedCandidateIds?: readonly string[];
       readonly manufacturer?: string;
       readonly model?: string;
       readonly faultCode?: string;
@@ -1149,14 +1194,18 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
           submitted_asset_id: opts.submittedAssetId,
           submitted_asset_epoch: opts.submittedAssetEpoch,
           submitted_fact_epoch: opts.submittedFactEpoch,
+          ...(opts.leaseEpoch !== undefined ? { lease_epoch: opts.leaseEpoch } : {}),
+          ...(opts.resolvedCandidateIds && opts.resolvedCandidateIds.length > 0
+            ? { resolved_candidate_ids: [...opts.resolvedCandidateIds] }
+            : {}),
+          ...(opts.expectedCorrectionFenceVersion !== undefined
+            ? { expected_correction_fence_version: opts.expectedCorrectionFenceVersion }
+            : {}),
           payload: {
             ...(opts.manufacturer ? { manufacturer: opts.manufacturer } : {}),
             ...(opts.model ? { model: opts.model } : {}),
             ...(opts.faultCode ? { fault_code: opts.faultCode } : {}),
             ...(opts.reading ? { reading: opts.reading } : {}),
-            ...(opts.expectedCorrectionFenceVersion !== undefined
-              ? { expected_correction_fence_version: opts.expectedCorrectionFenceVersion }
-              : {}),
           },
         },
       },

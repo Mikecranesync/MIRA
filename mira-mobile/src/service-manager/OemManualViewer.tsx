@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
+import { resolveApiBase } from "../plugins/build-config";
 import type { ManualCitation } from "./state-machine";
 
 export interface OemManualViewerProps {
@@ -30,25 +31,47 @@ function parseInitialPage(citation: ManualCitation): number {
   return 1;
 }
 
+async function isSameOriginAsHub(fileUrl: string): Promise<boolean> {
+  let target: URL;
+  try {
+    target = new URL(fileUrl);
+  } catch {
+    return false;
+  }
+  if (target.protocol !== "http:" && target.protocol !== "https:") {
+    return false;
+  }
+  try {
+    const hubBase = await resolveApiBase();
+    return target.origin === new URL(hubBase).origin;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchPdfBytes(fileUrl: string, signal: AbortSignal): Promise<Uint8Array> {
+  const sameOrigin = await isSameOriginAsHub(fileUrl);
+
   if (Capacitor.isNativePlatform() && /^https?:\/\//i.test(fileUrl)) {
     let cookieHeader = "";
-    try {
-      const { value } = await Preferences.get({ key: "flm.cookiejar.v1" });
-      if (value) {
-        const jar = JSON.parse(value) as Record<string, string>;
-        cookieHeader = Object.entries(jar)
-          .filter(([k, v]) => Boolean(k) && typeof v === "string")
-          .map(([k, v]) => `${k}=${v}`)
-          .join("; ");
+    if (sameOrigin) {
+      try {
+        const { value } = await Preferences.get({ key: "flm.cookiejar.v1" });
+        if (value) {
+          const jar = JSON.parse(value) as Record<string, string>;
+          cookieHeader = Object.entries(jar)
+            .filter(([k, v]) => Boolean(k) && typeof v === "string")
+            .map(([k, v]) => `${k}=${v}`)
+            .join("; ");
+        }
+      } catch {
+        cookieHeader = "";
       }
-    } catch {
-      cookieHeader = "";
     }
     const res = await CapacitorHttp.request({
       url: fileUrl,
       method: "GET",
-      headers: cookieHeader ? { Cookie: cookieHeader } : {},
+      headers: sameOrigin && cookieHeader ? { Cookie: cookieHeader } : {},
       responseType: "arraybuffer",
       readTimeout: 30_000,
       connectTimeout: 15_000,
@@ -68,7 +91,7 @@ async function fetchPdfBytes(fileUrl: string, signal: AbortSignal): Promise<Uint
   }
 
   const res = await fetch(fileUrl, {
-    credentials: "include",
+    credentials: sameOrigin ? "include" : "omit",
     signal,
   });
   if (!res.ok) {

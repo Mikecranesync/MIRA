@@ -856,10 +856,12 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
     expect(latestState.managementReport.grantGeneration).toBe(2);
   });
 
-  it("Slice 3.4b: Isolated Correction Submit calls correct_equipment + correction-fence/clear and surfaces real server errors when rejected", async () => {
+  it("Slice 3.4b + F2: Isolated Correction reserves lease -> submits correct_equipment with top-level lease_epoch -> clears fence -> releases lease (even on 409 error)", async () => {
     let shouldFail = true;
+    const callOrder: string[] = [];
     const opsSent: Record<string, unknown>[] = [];
     const clearsSent: Record<string, unknown>[] = [];
+    let activeLeaseEpoch = 0;
 
     const fetchMock: typeof fetch = vi.fn(async (input, init) => {
       const url = String(input);
@@ -867,8 +869,58 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
       if (url.endsWith("/api/voice/devices/enroll/")) {
         return new Response(JSON.stringify({ enrolled: true }), { status: 200 });
       }
+      if (url.endsWith("/api/voice/jobs/job-corr-1/lease/reserve/")) {
+        callOrder.push("reserve");
+        activeLeaseEpoch += 1;
+        return new Response(
+          JSON.stringify({
+            lease_state: "lease_active",
+            lease_epoch: activeLeaseEpoch,
+            reservation_epoch: activeLeaseEpoch,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/voice/jobs/job-corr-1/lease/release/")) {
+        callOrder.push("release");
+        return new Response(
+          JSON.stringify({
+            v: 1,
+            type: "snapshot",
+            tenant: SCOPE.tenantId,
+            site: "site-default",
+            session: "sess-job-corr-1",
+            job: "job-corr-1",
+            seq: 6,
+            job_revision: shouldFail ? 1 : 4,
+            safety_version: 0,
+            site_hold_version: 0,
+            asset_hold_version: 0,
+            external_latch_version: 0,
+            correction_fence_version: 2,
+            open_correction_candidate_ids: shouldFail ? ["cand_eq_7"] : [],
+            lease_epoch: activeLeaseEpoch,
+            lease_state: "none",
+            unresolved_correction_fence: shouldFail,
+            job_hold: "NONE",
+            latched_external_hold: "NONE",
+            effective_hold: "NONE",
+            asset_id: shouldFail ? "asset-vfd-1" : "ABB ACS150",
+            asset_epoch: shouldFail ? 1 : 2,
+            fact_epoch: shouldFail ? 1 : 2,
+          }),
+          { status: 200 },
+        );
+      }
       if (url.endsWith("/api/voice/jobs/job-corr-1/operations/")) {
+        callOrder.push("submit");
         opsSent.push(body);
+        if (body.lease_epoch !== activeLeaseEpoch) {
+          return new Response(
+            JSON.stringify({ detail: "LEASE_REVOKED", message: "No active correction lease" }),
+            { status: 409 },
+          );
+        }
         if (shouldFail) {
           return new Response(
             JSON.stringify({
@@ -890,6 +942,7 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
         );
       }
       if (url.endsWith("/api/voice/jobs/job-corr-1/correction-fence/clear/")) {
+        callOrder.push("clear");
         clearsSent.push(body);
         return new Response(
           JSON.stringify({
@@ -907,8 +960,8 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
             external_latch_version: 0,
             correction_fence_version: 2,
             open_correction_candidate_ids: [],
-            lease_epoch: 0,
-            lease_state: "none",
+            lease_epoch: activeLeaseEpoch,
+            lease_state: "lease_active",
             unresolved_correction_fence: false,
             job_hold: "NONE",
             latched_external_hold: "NONE",
@@ -957,16 +1010,18 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
       target: { value: "480 VAC" },
     });
 
-    // First attempt rejected by server (409) -> MUST stay on isolated correction and surface error
+    // First attempt rejected by server (409) -> MUST reserve -> submit -> release (finally) & stay on isolated correction
     fireEvent.click(screen.getByRole("button", { name: /Submit Correction/i }));
     await waitFor(() => {
       expect(screen.getByTestId("osm-status-banner").textContent).toContain(
         "Correction fence version mismatch",
       );
     });
+    expect(callOrder).toEqual(["reserve", "submit", "release"]);
+    expect(opsSent[0].lease_epoch).toBe(1);
     expect(screen.getByTestId("osm-isolated-correction")).toBeTruthy();
 
-    // Second attempt succeeds -> sends correct_equipment + clears correction fence & exits isolated surface
+    // Second attempt succeeds -> reserve -> submit (lease_epoch: 2) -> clear -> release & exits isolated surface
     shouldFail = false;
     fireEvent.click(screen.getByRole("button", { name: /Submit Correction/i }));
     await waitFor(() => {
@@ -974,7 +1029,9 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
       expect(screen.queryByTestId("osm-isolated-correction")).toBeNull();
     });
 
+    expect(callOrder).toEqual(["reserve", "submit", "release", "reserve", "submit", "clear", "release"]);
     expect(opsSent[1].kind).toBe("correct_equipment");
+    expect(opsSent[1].lease_epoch).toBe(2);
     expect((opsSent[1].payload as Record<string, unknown>).model).toBe("ABB ACS150 F0001");
     expect(clearsSent[0]).toMatchObject({
       resolved_candidate_ids: ["cand_eq_7"],
@@ -1090,5 +1147,162 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
     expect(gateArg.gateDurationMs).toBe(3500);
     expect(typeof gateArg.gateUntilEpochMs).toBe("number");
     expect(gateArg.gateUntilEpochMs).toBeGreaterThan(Date.now() - 1000);
+  });
+
+  // -------------------------------------------------------------------------
+  // F3: Same-Origin PDF Cookie Guard
+  // -------------------------------------------------------------------------
+  it("F3 security guard: omits session cookies on external OEM PDF URLs and includes credentials only for same-origin Hub URLs", async () => {
+    const fetchCalls: Array<{ url: string; credentials?: RequestCredentials; headers?: HeadersInit }> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      fetchCalls.push({
+        url: String(input),
+        credentials: init?.credentials,
+        headers: init?.headers,
+      });
+      return new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]), {
+        status: 200,
+        headers: { "Content-Type": "application/pdf" },
+      });
+    });
+
+    try {
+      // 1. External OEM URL -> MUST use credentials: "omit" and zero Cookie header
+      let extState = makeLiveState("job-pdf-ext", "field_sheet");
+      extState = serviceManagerReducer(extState, {
+        type: "APPLY_FIELD_FRAME",
+        frame: {
+          v: 1,
+          type: "snapshot",
+          tenant: SCOPE.tenantId,
+          site: "site-default",
+          session: "sess-job-pdf-ext",
+          job: "job-pdf-ext",
+          seq: 2,
+          job_revision: 2,
+          safety_version: 0,
+          site_hold_version: 0,
+          asset_hold_version: 0,
+          external_latch_version: 0,
+          correction_fence_version: 0,
+          open_correction_candidate_ids: [],
+          lease_epoch: 0,
+          lease_state: "none",
+          unresolved_correction_fence: false,
+          job_hold: "NONE",
+          latched_external_hold: "NONE",
+          effective_hold: "NONE",
+          asset_id: "asset-vfd-1",
+          asset_epoch: 1,
+          fact_epoch: 1,
+          observations: [],
+          citations: [
+            {
+              id: "cit-ext",
+              model: "Rockwell PF525",
+              edition: "520-UM001",
+              documentHash: "sha256:ext",
+              pageLabel: "p. 1",
+              pageNumber: 1,
+              fileUrl: "https://oem.example.com/manual.pdf",
+              title: "External OEM PDF",
+              available: true,
+              assetEpoch: 1,
+              effectiveFactEpoch: 1,
+            },
+          ],
+        },
+      });
+      extState = serviceManagerReducer(extState, { type: "FRAME_CONFIRMED_LIFT_VEIL" });
+      extState = serviceManagerReducer(extState, { type: "OPEN_MANUAL", citationId: "cit-ext" });
+
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={new FakeServiceManagerVoicePlugin()}
+          storageBackend={new InMemoryStorageBackend()}
+          integratedClient={null}
+          initialState={extState}
+          onClose={() => {}}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("osm-manual-pdf-page-img")).toBeTruthy();
+      });
+      expect(fetchCalls[0].url).toBe("https://oem.example.com/manual.pdf");
+      expect(fetchCalls[0].credentials).toBe("omit");
+      expect(JSON.stringify(fetchCalls[0].headers ?? {})).not.toMatch(/cookie/i);
+
+      cleanup();
+
+      // 2. Same-origin Hub URL (https://app-staging.factorylm.com) -> MUST use credentials: "include"
+      let sameState = makeLiveState("job-pdf-same", "field_sheet");
+      sameState = serviceManagerReducer(sameState, {
+        type: "APPLY_FIELD_FRAME",
+        frame: {
+          v: 1,
+          type: "snapshot",
+          tenant: SCOPE.tenantId,
+          site: "site-default",
+          session: "sess-job-pdf-same",
+          job: "job-pdf-same",
+          seq: 2,
+          job_revision: 2,
+          safety_version: 0,
+          site_hold_version: 0,
+          asset_hold_version: 0,
+          external_latch_version: 0,
+          correction_fence_version: 0,
+          open_correction_candidate_ids: [],
+          lease_epoch: 0,
+          lease_state: "none",
+          unresolved_correction_fence: false,
+          job_hold: "NONE",
+          latched_external_hold: "NONE",
+          effective_hold: "NONE",
+          asset_id: "asset-vfd-1",
+          asset_epoch: 1,
+          fact_epoch: 1,
+          observations: [],
+          citations: [
+            {
+              id: "cit-same",
+              model: "Rockwell PF525",
+              edition: "520-UM001",
+              documentHash: "sha256:same",
+              pageLabel: "p. 1",
+              pageNumber: 1,
+              fileUrl: "https://app-staging.factorylm.com/api/files/pf525.pdf",
+              title: "Hub OEM PDF",
+              available: true,
+              assetEpoch: 1,
+              effectiveFactEpoch: 1,
+            },
+          ],
+        },
+      });
+      sameState = serviceManagerReducer(sameState, { type: "FRAME_CONFIRMED_LIFT_VEIL" });
+      sameState = serviceManagerReducer(sameState, { type: "OPEN_MANUAL", citationId: "cit-same" });
+
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={new FakeServiceManagerVoicePlugin()}
+          storageBackend={new InMemoryStorageBackend()}
+          integratedClient={null}
+          initialState={sameState}
+          onClose={() => {}}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("osm-manual-pdf-page-img")).toBeTruthy();
+      });
+      expect(fetchCalls[1].url).toBe("https://app-staging.factorylm.com/api/files/pf525.pdf");
+      expect(fetchCalls[1].credentials).toBe("include");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
