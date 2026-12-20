@@ -1305,4 +1305,142 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
       fetchSpy.mockRestore();
     }
   });
+
+  // -------------------------------------------------------------------------
+  // C1 + C2 + C3: Real Pixel Unplugged Cloud Fixes
+  // -------------------------------------------------------------------------
+  it("C1+C2+C3 Pixel cloud fixes: listJobs reads row.job/row.session, Save Settings uses fresh remote ETag over stale local managedVersion, and Audio pill renders 'SDK Ready ($0)' when SDK is packaged", async () => {
+    const putIfMatchHeaders: string[] = [];
+    const fetchMock: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (url.endsWith("/api/voice/devices/enroll/")) {
+        return new Response(JSON.stringify({ enrolled: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/voice/jobs/")) {
+        // Real backend snapshot row shape uses `job` & `session` (NOT `job_id`/`session_id`)
+        return new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                job: "ijob_real_backend_1",
+                session: "isess_real_backend_1",
+                asset_id: "ABB-ACS150",
+                created_at: "2026-12-20T18:30:00Z",
+                effective_hold: "NONE",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/voice/settings/") && (init?.method ?? "GET") === "GET") {
+        return new Response(
+          JSON.stringify({
+            integrated_voice_enabled: true,
+            effective: { display_name: "Service Manager", mode: "integrated", etag: '"0"' },
+            managed: { admin_locked: false },
+          }),
+          { status: 200, headers: { etag: '"0"' } },
+        );
+      }
+      if (url.endsWith("/api/voice/settings/") && init?.method === "PUT") {
+        putIfMatchHeaders.push(headers["If-Match"] ?? "");
+        if (headers["If-Match"] !== '"0"') {
+          return new Response(
+            JSON.stringify({ detail: "ETAG_MISMATCH", message: "If-Match version 1 does not match current version 0" }),
+            { status: 412 },
+          );
+        }
+        return new Response(JSON.stringify({ etag: '"1"' }), { status: 200, headers: { etag: '"1"' } });
+      }
+      if (url.endsWith("/api/voice/sessions/")) {
+        return new Response(
+          JSON.stringify({
+            attempt_id: "att_c3",
+            session_id: "sess_c3",
+            job_id: "job_c3",
+            site_id: "site-default",
+            asset_id: "unassigned",
+            status: "reserved",
+            ws_ticket: "tk_c3",
+            grant: {
+              token: "mira_grant_v1.offline",
+              identity: "tech-mike",
+              expires_at: new Date(Date.now() + 120_000).toISOString(),
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(JSON.stringify({ detail: "NOT_FOUND" }), { status: 404 });
+    });
+
+    const backend = new InMemoryStorageBackend();
+    const client = new HttpIntegratedServiceManagerClient({
+      baseUrl: "https://app-staging.factorylm.com",
+      accountScope: SCOPE,
+      storageBackend: backend,
+      fetchImpl: fetchMock,
+      webSocketFactory: (url) => new MockWebSocket(url) as unknown as WebSocket,
+    });
+
+    // C1: listJobs() must hydrate `jobId` and `sessionId` from real backend `{ job, session }` rows
+    const jobs = await client.listJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].jobId).toBe("ijob_real_backend_1");
+    expect(jobs[0].sessionId).toBe("isess_real_backend_1");
+
+    // C2: Save Settings with stale local managedVersion '"1"' must send fresh server etag '"0"'
+    let st = createInitialServiceManagerState({
+      displayName: "Service Manager",
+      mode: "integrated_mira",
+      primaryPhoneE164: "",
+      secondaryContactName: "Plant Control",
+      secondaryContactPhoneE164: "",
+      preferredAudioRoute: "earpiece",
+      scope: "personal",
+      managedLocked: false,
+      managedVersion: '"1"', // stale ETag from prior local fixture backend
+      managedStaleOffline: false,
+    });
+    st = serviceManagerReducer(st, { type: "NAVIGATE", screen: "settings" });
+
+    const plugin = new FakeServiceManagerVoicePlugin({
+      capabilities: {
+        integratedVoiceSupported: true,
+        twilioSdkAvailable: true,
+        coreTelecomAvailable: true,
+        voiceSdkPackaged: true,
+      },
+    });
+    vi.spyOn(plugin, "connect").mockRejectedValue(
+      new ServiceManagerBridgeError("OFFLINE_SYNTHETIC_GRANT", "Offline $0 staging mode"),
+    );
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={plugin}
+        storageBackend={backend}
+        integratedClient={client}
+        initialState={st}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Settings/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-status-banner").textContent).toBe("Settings saved and synced.");
+    });
+    expect(putIfMatchHeaders).toEqual(['"0"']);
+
+    // C3: On OFFLINE_SYNTHETIC_GRANT with packaged Twilio SDK, Audio pill shows "SDK Ready ($0)" (not "No VoIP SDK")
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-status-banner").textContent).toContain("Twilio Voice SDK packaged & ready");
+      expect(screen.getByTestId("osm-workspace").textContent).toContain("Audio: SDK Ready ($0)");
+    });
+  });
 });

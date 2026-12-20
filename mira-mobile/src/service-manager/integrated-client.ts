@@ -1020,9 +1020,11 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
     const rows = Array.isArray(data.jobs) ? data.jobs : [];
     return rows.map((row) => {
       const hold = normalizeHoldTier(row.effective_hold as string | undefined);
+      const resolvedJobId = String(row.job_id ?? row.job ?? "");
+      const resolvedSessionId = String(row.session_id ?? row.session ?? resolvedJobId);
       return {
-        jobId: String(row.job_id ?? ""),
-        sessionId: String(row.session_id ?? row.job_id ?? ""),
+        jobId: resolvedJobId,
+        sessionId: resolvedSessionId,
         assetLabel: String(row.asset_id ?? "Unassigned"),
         startedAtIso: String(row.created_at ?? new Date().toISOString()),
         effectiveHold: hold,
@@ -1032,9 +1034,13 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
   }
 
   async getJob(jobId: string): Promise<FieldSnapshotFrame> {
+    const cleanJobId = jobId.trim();
+    if (!cleanJobId) {
+      throw new IntegratedApiError(400, "INVALID_JOB_ID", "Job ID is required to reopen a job");
+    }
     const { data } = await this.requestJson<Record<string, unknown>>(
       "GET",
-      `/api/voice/jobs/${encodeURIComponent(jobId)}`,
+      `/api/voice/jobs/${encodeURIComponent(cleanJobId)}`,
     );
     return normalizeFieldSnapshotFrame(data);
   }

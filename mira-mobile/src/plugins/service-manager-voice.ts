@@ -69,6 +69,7 @@ export interface ServiceManagerCapabilities {
   readonly minSafeVoiceApkVersion: number;
   readonly currentApkVersion: number;
   readonly integratedVoiceSupported: boolean;
+  readonly voiceSdkPackaged?: boolean;
   readonly twilioSdkAvailable: boolean;
   readonly coreTelecomAvailable: boolean;
   readonly secureQueueSupported: boolean;

@@ -1449,10 +1449,7 @@ export function ServiceManagerWorkspace({
     if (activeClient && online) {
       try {
         const currentRemote = await activeClient.getSettings();
-        const res = await activeClient.putSettings(
-          normalized,
-          normalized.managedVersion ?? currentRemote.etag,
-        );
+        const res = await activeClient.putSettings(normalized, currentRemote.etag);
         const synced: ServiceManagerSettings = {
           ...normalized,
           managedVersion: res.etag,
@@ -1621,7 +1618,12 @@ export function ServiceManagerWorkspace({
           <h1 className="osm-header__title">{state.settings.displayName}</h1>
           <div className="osm-row">
             <span className={`osm-pill ${state.audioStatus === "connected" ? "osm-pill--ok" : "osm-pill--warn"}`}>
-              Audio: {state.audioStatus === "unavailable_no_sdk" ? "No VoIP SDK" : state.audioStatus}
+              Audio:{" "}
+              {state.audioStatus === "unavailable_no_sdk"
+                ? capabilities?.voiceSdkPackaged || capabilities?.twilioSdkAvailable
+                  ? "SDK Ready ($0)"
+                  : "No VoIP SDK"
+                : state.audioStatus}
             </span>
             <span className={`osm-pill ${state.sheetStatus === "live" ? "osm-pill--ok" : "osm-pill--warn"}`}>
               Sheet: {state.sheetStatus}
