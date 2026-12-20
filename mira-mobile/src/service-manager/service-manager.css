@@ -1,0 +1,283 @@
+/* ==========================================================================
+   FactoryLM One-Touch Service Manager — Mobile UI Styles
+   Strict FactoryLM design tokens only (var(--fl-*) / var(--flm-*)).
+   Flat/modern, muted-normal + color-for-state, gloved >=48dp / >=56dp targets.
+   ========================================================================== */
+
+/* Persistent RED Call Service Manager action button (escalation signal) */
+.osm-fab-wrap {
+  position: fixed;
+  inset-block-end: calc(var(--fl-space-4) + env(safe-area-inset-bottom, 0px));
+  inset-inline-end: var(--fl-space-4);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: var(--fl-space-2);
+}
+
+.osm-call-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--fl-space-2);
+  min-inline-size: 56px;
+  min-block-size: 56px;
+  padding: 0 var(--fl-space-4);
+  border: 2px solid var(--fl-fault);
+  border-radius: var(--fl-radius-pill);
+  background: var(--fl-fault);
+  color: var(--flm-on-primary);
+  font: var(--flm-label);
+  font-weight: 700;
+  box-shadow: var(--fl-shadow-pop);
+  cursor: pointer;
+}
+
+.osm-call-btn:focus-visible {
+  outline: 3px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+.osm-call-btn--active {
+  background: var(--fl-ok);
+  border-color: var(--fl-ok);
+}
+
+.osm-call-btn--hold {
+  background: var(--fl-fault);
+  border-color: var(--flm-safety-border);
+}
+
+.osm-call-btn__pulse {
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: var(--fl-radius-pill);
+  background: var(--flm-on-primary);
+}
+
+/* Full-screen Service Manager workspace */
+.osm-workspace {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font-family: var(--flm-font-ui);
+  padding-block-start: env(safe-area-inset-top, 0px);
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+  box-sizing: border-box;
+}
+
+.osm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fl-space-3);
+  padding: var(--fl-space-3) var(--fl-space-4);
+  background: var(--fl-header);
+  color: var(--fl-header-ink);
+  border-block-end: 1px solid var(--fl-line);
+}
+
+.osm-header__title {
+  margin: 0;
+  font-size: var(--fl-fs-title);
+  font-weight: 600;
+}
+
+.osm-nav-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fl-space-2);
+  padding: var(--fl-space-2) var(--fl-space-4);
+  background: var(--fl-surface);
+  border-block-end: 1px solid var(--fl-line);
+}
+
+.osm-body {
+  position: relative;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: var(--fl-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-4);
+}
+
+.osm-card {
+  background: var(--fl-surface);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius-card);
+  padding: var(--fl-space-4);
+  box-shadow: var(--fl-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-3);
+}
+
+.osm-card h2,
+.osm-card h3 {
+  margin: 0;
+  font-size: var(--fl-fs-title);
+}
+
+.osm-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fl-space-3);
+}
+
+.osm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--fl-space-2);
+  min-inline-size: 48px;
+  min-block-size: 48px;
+  padding: 0 var(--fl-space-4);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font: var(--flm-label);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.osm-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.osm-btn:focus-visible {
+  outline: 3px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+.osm-btn--primary {
+  background: var(--fl-accent);
+  border-color: var(--fl-accent);
+  color: var(--flm-on-primary);
+}
+
+.osm-btn--danger {
+  min-inline-size: 56px;
+  min-block-size: 56px;
+  background: var(--fl-fault);
+  border-color: var(--fl-fault);
+  color: var(--flm-on-primary);
+  font-weight: 700;
+}
+
+.osm-btn--ok {
+  background: var(--fl-ok);
+  border-color: var(--fl-ok);
+  color: var(--flm-on-primary);
+}
+
+.osm-btn--warn {
+  background: var(--flm-safety-bg);
+  border-color: var(--flm-safety-border);
+  color: var(--flm-safety-fg);
+}
+
+.osm-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--fl-space-1) var(--fl-space-3);
+  border-radius: var(--fl-radius-pill);
+  border: 1px solid var(--fl-line-strong);
+  font-size: var(--fl-fs-sm);
+  font-weight: 600;
+}
+
+.osm-pill--ok {
+  border-color: var(--fl-ok);
+  color: var(--fl-ok);
+}
+
+.osm-pill--warn {
+  border-color: var(--fl-warn);
+  color: var(--fl-warn);
+}
+
+.osm-pill--fault {
+  border-color: var(--fl-fault);
+  color: var(--fl-fault);
+}
+
+.osm-banner {
+  padding: var(--fl-space-3) var(--fl-space-4);
+  border-radius: var(--fl-radius);
+  border: 1px solid var(--fl-line-strong);
+  border-inline-start-width: 4px;
+  background: var(--fl-surface);
+  font-size: var(--fl-fs);
+}
+
+.osm-banner--safety {
+  background: var(--flm-safety-bg);
+  border-color: var(--flm-safety-border);
+  color: var(--flm-safety-fg);
+}
+
+.osm-banner--fault {
+  background: var(--fl-fault-bg);
+  border-color: var(--fl-fault);
+  color: var(--fl-fault);
+}
+
+.osm-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-1);
+  font-size: var(--fl-fs-sm);
+  font-weight: 600;
+  color: var(--fl-muted);
+}
+
+.osm-field input,
+.osm-field select,
+.osm-field textarea {
+  min-block-size: 48px;
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font: var(--flm-body);
+  box-sizing: border-box;
+}
+
+.osm-mono {
+  font-family: var(--flm-font-mono);
+  font-size: var(--fl-fs-sm);
+}
+
+.osm-controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fl-space-3);
+  padding: var(--fl-space-3) var(--fl-space-4);
+  background: var(--fl-surface);
+  border-block-start: 1px solid var(--fl-line);
+}
+
+/* Opaque procedural veil & isolated recovery/correction surface above it */
+.osm-procedural-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  padding: var(--fl-space-4);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-4);
+}

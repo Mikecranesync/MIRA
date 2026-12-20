@@ -1,0 +1,913 @@
+/**
+ * Client state machine & WebSocket (/integrated/field) protocol reducer for
+ * FactoryLM One-Touch Service Manager (Spec §2.1, §3, §4, §5, ADR-0041).
+ *
+ * Uses WebSocket (wss://) frames or native plugin events — NEVER window.fetch SSE
+ * (CapacitorHttp buffers streaming SSE on Android).
+ */
+
+import type {
+  AudioEndpoint,
+  HoldTier,
+  LeaseState,
+} from "../plugins/service-manager-voice";
+import {
+  DEFAULT_SERVICE_MANAGER_SETTINGS,
+  type PreflightReport,
+  type ServiceManagerSettings,
+} from "./settings";
+
+export type ServiceManagerScreen =
+  | "home"
+  | "settings"
+  | "connecting"
+  | "active"
+  | "field_sheet"
+  | "manual"
+  | "camera"
+  | "safety_hold"
+  | "reconnecting"
+  | "completed"
+  | "review"
+  | "history";
+
+export type IsolatedVeilSurface =
+  | "none"
+  | "recovery_reconciliation"
+  | "isolated_correction";
+
+export type ObservationProvenance =
+  | "technician_report"
+  | "ai_suggestion"
+  | "reviewed_evidence";
+
+export type SaveStatus = "saving" | "pending" | "saved" | "failed" | "conflict_409";
+
+export interface FieldObservation {
+  readonly id: string;
+  readonly assetLabel: string; // exact asset or "Unassigned"
+  readonly reporter: string;
+  readonly observedAtIso: string;
+  readonly receivedAtIso: string | null;
+  readonly text: string;
+  readonly value?: string;
+  readonly unit?: string;
+  readonly provenance: ObservationProvenance;
+  readonly reviewer?: string;
+  readonly source?: string;
+  readonly saveStatus: SaveStatus;
+  readonly submittedAssetEpoch?: number;
+  readonly effectiveFactEpoch?: number;
+}
+
+export interface ManualCitation {
+  readonly id: string;
+  readonly model: string;
+  readonly edition: string;
+  readonly documentHash: string;
+  readonly pageLabel: string;
+  readonly title: string;
+  readonly available: boolean;
+  readonly excerpt?: string;
+  readonly assetEpoch: number;
+  readonly effectiveFactEpoch: number;
+}
+
+export interface StagedPhotoCapture {
+  readonly photoId: string;
+  readonly previewDataUrl: string;
+  readonly exifStripped: boolean;
+  readonly uploadConsent: boolean;
+  readonly modelOptIn: boolean;
+  readonly status: "preview" | "uploading" | "attached" | "canceled";
+}
+
+export interface AudienceReleaseState {
+  readonly audience: "shift" | "management";
+  readonly grantGeneration: number;
+  readonly previewId: string | null;
+  readonly previewDigest: string | null;
+  readonly renderedBytes: string | null;
+  readonly revision: number | null;
+  readonly confirmed: boolean;
+  readonly released: boolean;
+  readonly revokedAtIso: string | null;
+}
+
+export interface SessionHistoryItem {
+  readonly jobId: string;
+  readonly sessionId: string;
+  readonly assetLabel: string;
+  readonly startedAtIso: string;
+  readonly effectiveHold: HoldTier;
+  readonly status: "settled" | "held" | "reconciliation_pending";
+}
+
+/** Authoritative /integrated/field WebSocket snapshot frame (Spec §4). */
+export interface FieldSnapshotFrame {
+  readonly v: number;
+  readonly type: "snapshot" | "delta";
+  readonly tenant: string;
+  readonly site: string;
+  readonly session: string;
+  readonly job: string;
+  readonly seq: number;
+  readonly job_revision: number;
+  readonly safety_version: number;
+  readonly site_hold_version: number;
+  readonly asset_hold_version: number;
+  readonly external_latch_version: number;
+  readonly correction_fence_version: number;
+  readonly open_correction_candidate_ids: readonly string[];
+  readonly lease_epoch: number;
+  readonly lease_state?: LeaseState | string | null;
+  readonly unresolved_correction_fence?: boolean | null;
+  readonly job_hold: HoldTier;
+  readonly latched_external_hold: HoldTier;
+  readonly effective_hold: HoldTier;
+  readonly asset_id: string;
+  readonly asset_epoch: number;
+  readonly fact_epoch: number;
+  readonly observations?: readonly FieldObservation[];
+  readonly citations?: readonly ManualCitation[];
+}
+
+export interface ServiceManagerState {
+  readonly screen: ServiceManagerScreen;
+  readonly settings: ServiceManagerSettings;
+  readonly preflight: PreflightReport | null;
+
+  // Attempt & double-tap fencing
+  readonly activeOperationKey: string | null;
+  readonly attemptId: string | null;
+  readonly sessionId: string | null;
+  readonly jobId: string | null;
+  readonly siteId: string | null;
+  readonly assetId: string | null;
+  readonly callPhase: "idle" | "connecting" | "connected" | "reconnecting" | "ending" | "completed";
+  readonly connectingElapsedSec: number;
+  readonly show15sRecoveryOptions: boolean;
+  readonly mediaConnectedAtMs: number | null;
+  readonly terminationStatus: "unknown" | "ending" | "settled" | "uncertain";
+
+  // Independent audio & sheet transport status
+  readonly audioStatus: "disconnected" | "connecting" | "connected" | "suspended_headset_loss" | "reconnecting";
+  readonly sheetStatus: "disconnected" | "restoring" | "live" | "stale" | "reconnecting";
+  readonly muted: boolean;
+  readonly endpoint: AudioEndpoint;
+  readonly lastAppliedSeq: number;
+
+  // Authoritative watermarks & safety holds
+  readonly jobRevision: number;
+  readonly safetyVersion: number;
+  readonly siteHoldVersion: number;
+  readonly assetHoldVersion: number;
+  readonly externalLatchVersion: number;
+  readonly correctionFenceVersion: number;
+  readonly openCorrectionCandidateIds: readonly string[];
+  readonly leaseEpoch: number;
+  readonly leaseState: LeaseState;
+  readonly unresolvedCorrectionFence: boolean;
+  readonly jobHold: HoldTier;
+  readonly latchedExternalHold: HoldTier;
+  readonly effectiveHold: HoldTier;
+  readonly assetEpoch: number;
+  readonly factEpoch: number;
+
+  // Opaque procedural veil & isolated surfaces
+  readonly proceduralVeilRaised: boolean;
+  readonly veilReason: string | null;
+  readonly isolatedSurface: IsolatedVeilSurface;
+  readonly reconciliationRequired: boolean;
+  readonly unnotifiedPeerWarning: string | null;
+
+  // Evidence, manuals, camera, reports & history
+  readonly observations: readonly FieldObservation[];
+  readonly citations: readonly ManualCitation[];
+  readonly activeCitationId: string | null;
+  readonly manualZoom: number;
+  readonly stagedPhoto: StagedPhotoCapture | null;
+  readonly shiftReport: AudienceReleaseState;
+  readonly managementReport: AudienceReleaseState;
+  readonly history: readonly SessionHistoryItem[];
+  readonly statusBanner: string | null;
+}
+
+const HOLD_RANK: Record<HoldTier, number> = {
+  NONE: 0,
+  CAUTION: 1,
+  HAZARD_TERMINAL: 2,
+};
+
+export function maxHold(a: HoldTier, b: HoldTier): HoldTier {
+  return HOLD_RANK[a] >= HOLD_RANK[b] ? a : b;
+}
+
+function isValidLeaseState(v: unknown): v is LeaseState {
+  return v === "none" || v === "lease_reserved" || v === "lease_active";
+}
+
+function createInitialAudience(audience: "shift" | "management"): AudienceReleaseState {
+  return {
+    audience,
+    grantGeneration: 1,
+    previewId: null,
+    previewDigest: null,
+    renderedBytes: null,
+    revision: null,
+    confirmed: false,
+    released: false,
+    revokedAtIso: null,
+  };
+}
+
+export function createInitialServiceManagerState(
+  settings: ServiceManagerSettings = DEFAULT_SERVICE_MANAGER_SETTINGS,
+): ServiceManagerState {
+  return {
+    screen: "home",
+    settings,
+    preflight: null,
+
+    activeOperationKey: null,
+    attemptId: null,
+    sessionId: null,
+    jobId: null,
+    siteId: null,
+    assetId: null,
+    callPhase: "idle",
+    connectingElapsedSec: 0,
+    show15sRecoveryOptions: false,
+    mediaConnectedAtMs: null,
+    terminationStatus: "unknown",
+
+    audioStatus: "disconnected",
+    sheetStatus: "disconnected",
+    muted: false,
+    endpoint: settings.preferredAudioRoute,
+    lastAppliedSeq: 0,
+
+    jobRevision: 0,
+    safetyVersion: 0,
+    siteHoldVersion: 0,
+    assetHoldVersion: 0,
+    externalLatchVersion: 0,
+    correctionFenceVersion: 0,
+    openCorrectionCandidateIds: [],
+    leaseEpoch: 0,
+    leaseState: "none",
+    unresolvedCorrectionFence: false,
+    jobHold: "NONE",
+    latchedExternalHold: "NONE",
+    effectiveHold: "NONE",
+    assetEpoch: 0,
+    factEpoch: 0,
+
+    proceduralVeilRaised: true,
+    veilReason: "initial_restoring",
+    isolatedSurface: "none",
+    reconciliationRequired: false,
+    unnotifiedPeerWarning: null,
+
+    observations: [],
+    citations: [],
+    activeCitationId: null,
+    manualZoom: 1,
+    stagedPhoto: null,
+    shiftReport: createInitialAudience("shift"),
+    managementReport: createInitialAudience("management"),
+    history: [],
+    statusBanner: null,
+  };
+}
+
+export type ServiceManagerAction =
+  | { readonly type: "NAVIGATE"; readonly screen: ServiceManagerScreen }
+  | { readonly type: "UPDATE_SETTINGS"; readonly settings: ServiceManagerSettings }
+  | { readonly type: "SET_PREFLIGHT"; readonly report: PreflightReport }
+  | { readonly type: "TAP_CALL"; readonly operationKey: string }
+  | { readonly type: "CONNECTING_TICK"; readonly elapsedSec: number }
+  | {
+      readonly type: "RESERVATION_BOUND";
+      readonly attemptId: string;
+      readonly sessionId: string;
+      readonly jobId: string;
+      readonly siteId: string;
+      readonly assetId: string;
+    }
+  | { readonly type: "MEDIA_CONNECTED"; readonly connectedAtMs: number }
+  | { readonly type: "CANCEL_ATTEMPT" }
+  | { readonly type: "SET_MUTED"; readonly muted: boolean }
+  | { readonly type: "SET_ENDPOINT"; readonly endpoint: AudioEndpoint }
+  | { readonly type: "HEADSET_LOST" }
+  | { readonly type: "SHEET_STATUS"; readonly status: ServiceManagerState["sheetStatus"] }
+  | { readonly type: "AUDIO_STATUS"; readonly status: ServiceManagerState["audioStatus"] }
+  | { readonly type: "APPLY_FIELD_FRAME"; readonly frame: FieldSnapshotFrame }
+  | {
+      readonly type: "SPOKEN_CORRECTION_DETECTED";
+      readonly candidateId: string;
+      readonly correctionFenceVersion: number;
+    }
+  | { readonly type: "EXTERNAL_SCOPE_HOLD"; readonly externalLatchVersion: number }
+  | { readonly type: "TRIGGER_LOCAL_SAFETY_HOLD"; readonly offline: boolean }
+  | { readonly type: "ENTER_RECONCILIATION"; readonly reason: string }
+  | { readonly type: "COMPLETE_RECONCILIATION"; readonly cleared: boolean }
+  | { readonly type: "ENTER_ISOLATED_CORRECTION"; readonly leaseEpoch: number }
+  | { readonly type: "EXIT_ISOLATED_CORRECTION" }
+  | { readonly type: "FRAME_CONFIRMED_LIFT_VEIL" }
+  | { readonly type: "END_CALL"; readonly terminationStatus: ServiceManagerState["terminationStatus"] }
+  | { readonly type: "ADD_OBSERVATION"; readonly observation: FieldObservation }
+  | { readonly type: "UPDATE_OBSERVATION_STATUS"; readonly id: string; readonly saveStatus: SaveStatus }
+  | { readonly type: "OPEN_MANUAL"; readonly citationId: string }
+  | { readonly type: "SET_MANUAL_ZOOM"; readonly zoom: number }
+  | { readonly type: "STAGE_PHOTO"; readonly photo: StagedPhotoCapture | null }
+  | {
+      readonly type: "UPDATE_PHOTO_CONSENT";
+      readonly uploadConsent?: boolean;
+      readonly modelOptIn?: boolean;
+      readonly status?: StagedPhotoCapture["status"];
+    }
+  | {
+      readonly type: "SET_REPORT_PREVIEW";
+      readonly audience: "shift" | "management";
+      readonly previewId: string;
+      readonly previewDigest: string;
+      readonly renderedBytes: string;
+      readonly revision: number;
+    }
+  | { readonly type: "CONFIRM_REPORT_CONTENT"; readonly audience: "shift" | "management" }
+  | {
+      readonly type: "RELEASE_REPORT";
+      readonly audience: "shift" | "management";
+      readonly previewId: string;
+      readonly grantGeneration: number;
+    }
+  | { readonly type: "REVOKE_REPORT"; readonly audience: "shift" | "management"; readonly revokedAtIso: string }
+  | { readonly type: "SET_HISTORY"; readonly history: readonly SessionHistoryItem[] }
+  | { readonly type: "REOPEN_HISTORY_JOB"; readonly jobId: string }
+  | { readonly type: "SET_BANNER"; readonly message: string | null };
+
+function invalidatePreviews(state: ServiceManagerState): Pick<
+  ServiceManagerState,
+  "shiftReport" | "managementReport"
+> {
+  return {
+    shiftReport: {
+      ...state.shiftReport,
+      grantGeneration: state.shiftReport.grantGeneration + 1,
+      previewId: null,
+      previewDigest: null,
+      renderedBytes: null,
+      confirmed: false,
+    },
+    managementReport: {
+      ...state.managementReport,
+      grantGeneration: state.managementReport.grantGeneration + 1,
+      previewId: null,
+      previewDigest: null,
+      renderedBytes: null,
+      confirmed: false,
+    },
+  };
+}
+
+export function isReportDisclosureBlocked(state: ServiceManagerState): boolean {
+  return (
+    state.reconciliationRequired ||
+    state.effectiveHold !== "NONE" ||
+    state.leaseState !== "none" ||
+    state.unresolvedCorrectionFence
+  );
+}
+
+export function serviceManagerReducer(
+  state: ServiceManagerState,
+  action: ServiceManagerAction,
+): ServiceManagerState {
+  switch (action.type) {
+    case "NAVIGATE": {
+      // Safety Hold preempts camera and manual viewer
+      if (
+        state.effectiveHold === "HAZARD_TERMINAL" &&
+        (action.screen === "camera" || action.screen === "manual")
+      ) {
+        return {
+          ...state,
+          screen: "safety_hold",
+          stagedPhoto: null,
+          statusBanner: "Safety hold active — camera and procedural manuals are suspended.",
+        };
+      }
+      return { ...state, screen: action.screen };
+    }
+
+    case "UPDATE_SETTINGS":
+      return {
+        ...state,
+        settings: action.settings,
+        endpoint: action.settings.preferredAudioRoute,
+      };
+
+    case "SET_PREFLIGHT":
+      return { ...state, preflight: action.report };
+
+    case "TAP_CALL": {
+      // Double-tap prevention: if an attempt is already connecting or active, return to it.
+      if (
+        state.activeOperationKey !== null &&
+        (state.callPhase === "connecting" ||
+          state.callPhase === "connected" ||
+          state.callPhase === "reconnecting")
+      ) {
+        return {
+          ...state,
+          screen: state.callPhase === "connecting" ? "connecting" : "active",
+        };
+      }
+      return {
+        ...state,
+        activeOperationKey: action.operationKey,
+        callPhase: "connecting",
+        audioStatus: "connecting",
+        sheetStatus: "restoring",
+        connectingElapsedSec: 0,
+        show15sRecoveryOptions: false,
+        mediaConnectedAtMs: null,
+        terminationStatus: "unknown",
+        proceduralVeilRaised: true,
+        veilReason: "connecting_restoring",
+        screen: "connecting",
+        statusBanner: null,
+      };
+    }
+
+    case "CONNECTING_TICK":
+      if (state.callPhase !== "connecting") return state;
+      return {
+        ...state,
+        connectingElapsedSec: action.elapsedSec,
+        show15sRecoveryOptions: action.elapsedSec >= 15,
+      };
+
+    case "RESERVATION_BOUND":
+      return {
+        ...state,
+        attemptId: action.attemptId,
+        sessionId: action.sessionId,
+        jobId: action.jobId,
+        siteId: action.siteId,
+        assetId: action.assetId,
+      };
+
+    case "MEDIA_CONNECTED":
+      return {
+        ...state,
+        callPhase: "connected",
+        audioStatus: "connected",
+        mediaConnectedAtMs: action.connectedAtMs,
+        screen:
+          state.effectiveHold === "HAZARD_TERMINAL"
+            ? "safety_hold"
+            : state.screen === "connecting"
+              ? "active"
+              : state.screen,
+      };
+
+    case "CANCEL_ATTEMPT":
+      return {
+        ...state,
+        activeOperationKey: null,
+        attemptId: null,
+        callPhase: "idle",
+        audioStatus: "disconnected",
+        sheetStatus: "disconnected",
+        connectingElapsedSec: 0,
+        show15sRecoveryOptions: false,
+        mediaConnectedAtMs: null,
+        terminationStatus: "settled",
+        screen: "home",
+        statusBanner: "Call attempt canceled before connection.",
+      };
+
+    case "SET_MUTED":
+      return { ...state, muted: action.muted };
+
+    case "SET_ENDPOINT":
+      return { ...state, endpoint: action.endpoint };
+
+    case "HEADSET_LOST":
+      return {
+        ...state,
+        audioStatus: "suspended_headset_loss",
+        proceduralVeilRaised: true,
+        veilReason: "headset_lost_media_suspended",
+        statusBanner:
+          "Bluetooth headset disconnected — audio suspended to protect privacy. Reconnect headset or tap Speaker.",
+      };
+
+    case "SHEET_STATUS": {
+      const nextVeil = action.status !== "live" ? true : state.proceduralVeilRaised;
+      const nextScreen =
+        action.status === "reconnecting" && state.callPhase === "connected"
+          ? "reconnecting"
+          : state.screen;
+      return {
+        ...state,
+        sheetStatus: action.status,
+        proceduralVeilRaised: nextVeil,
+        veilReason: action.status !== "live" ? `sheet_${action.status}` : state.veilReason,
+        screen: nextScreen,
+      };
+    }
+
+    case "AUDIO_STATUS":
+      return {
+        ...state,
+        audioStatus: action.status,
+        callPhase: action.status === "reconnecting" ? "reconnecting" : state.callPhase,
+        screen:
+          action.status === "reconnecting" && state.effectiveHold !== "HAZARD_TERMINAL"
+            ? "reconnecting"
+            : state.screen,
+      };
+
+    case "APPLY_FIELD_FRAME": {
+      const f = action.frame;
+      // Fail closed on missing/unknown lease_state or unresolved_correction_fence
+      if (
+        !isValidLeaseState(f.lease_state) ||
+        typeof f.unresolved_correction_fence !== "boolean"
+      ) {
+        return {
+          ...state,
+          proceduralVeilRaised: true,
+          veilReason: "malformed_frame_fail_closed",
+          sheetStatus: "stale",
+          unresolvedCorrectionFence: true,
+          ...invalidatePreviews(state),
+        };
+      }
+
+      // Reject duplicate or stale seq (unless same-job escalation)
+      if (f.seq <= state.lastAppliedSeq && f.job_hold !== "HAZARD_TERMINAL") {
+        return state;
+      }
+
+      // Monotonic job_hold; latched_external_hold converges strictly by highest external_latch_version
+      const nextJobHold = maxHold(state.jobHold, f.job_hold);
+      const nextExternalLatchVersion = Math.max(
+        state.externalLatchVersion,
+        f.external_latch_version,
+      );
+      const nextLatchedExternalHold =
+        f.external_latch_version >= state.externalLatchVersion
+          ? f.latched_external_hold
+          : state.latchedExternalHold;
+
+      const nextEffectiveHold = maxHold(
+        maxHold(nextJobHold, nextLatchedExternalHold),
+        f.effective_hold,
+      );
+
+      const candidateIds = f.open_correction_candidate_ids ?? [];
+      const nextUnresolvedCorrection =
+        f.unresolved_correction_fence || candidateIds.length > 0;
+      const nextLeaseState = f.lease_state;
+
+      const assetChanged = f.asset_epoch > state.assetEpoch;
+      const factChanged = f.fact_epoch > state.factEpoch;
+      const fenceChanged = f.correction_fence_version > state.correctionFenceVersion;
+      const leaseChanged = f.lease_epoch > state.leaseEpoch;
+      const holdEscalated =
+        HOLD_RANK[nextEffectiveHold] > HOLD_RANK[state.effectiveHold] ||
+        f.safety_version > state.safetyVersion;
+
+      const mustSuppress =
+        nextEffectiveHold !== "NONE" ||
+        nextLeaseState !== "none" ||
+        nextUnresolvedCorrection ||
+        assetChanged ||
+        factChanged ||
+        fenceChanged ||
+        leaseChanged ||
+        holdEscalated ||
+        state.reconciliationRequired;
+
+      const nextScreen: ServiceManagerScreen =
+        nextEffectiveHold === "HAZARD_TERMINAL" ? "safety_hold" : state.screen;
+
+      const previewReset =
+        mustSuppress || f.job_revision !== state.jobRevision
+          ? invalidatePreviews(state)
+          : { shiftReport: state.shiftReport, managementReport: state.managementReport };
+
+      return {
+        ...state,
+        ...previewReset,
+        jobId: f.job,
+        siteId: f.site,
+        assetId: f.asset_id,
+        lastAppliedSeq: Math.max(state.lastAppliedSeq, f.seq),
+        jobRevision: Math.max(state.jobRevision, f.job_revision),
+        safetyVersion: Math.max(state.safetyVersion, f.safety_version),
+        siteHoldVersion: f.site_hold_version,
+        assetHoldVersion: f.asset_hold_version,
+        externalLatchVersion: nextExternalLatchVersion,
+        correctionFenceVersion: Math.max(
+          state.correctionFenceVersion,
+          f.correction_fence_version,
+        ),
+        openCorrectionCandidateIds: candidateIds,
+        leaseEpoch: Math.max(state.leaseEpoch, f.lease_epoch),
+        leaseState: nextLeaseState,
+        unresolvedCorrectionFence: nextUnresolvedCorrection,
+        jobHold: nextJobHold,
+        latchedExternalHold: nextLatchedExternalHold,
+        effectiveHold: nextEffectiveHold,
+        assetEpoch: Math.max(state.assetEpoch, f.asset_epoch),
+        factEpoch: Math.max(state.factEpoch, f.fact_epoch),
+        sheetStatus: "live",
+        proceduralVeilRaised: mustSuppress ? true : state.proceduralVeilRaised,
+        veilReason:
+          nextEffectiveHold !== "NONE"
+            ? "safety_hold_active"
+            : nextLeaseState !== "none"
+              ? `lease_${nextLeaseState}`
+              : nextUnresolvedCorrection
+                ? "correction_fence_active"
+                : assetChanged
+                  ? "asset_epoch_changed"
+                  : factChanged
+                    ? "fact_epoch_changed"
+                    : state.veilReason,
+        stagedPhoto: nextEffectiveHold === "HAZARD_TERMINAL" ? null : state.stagedPhoto,
+        activeCitationId: assetChanged ? null : state.activeCitationId,
+        observations: f.observations ?? state.observations,
+        citations: f.citations ?? state.citations,
+        screen: nextScreen,
+      };
+    }
+
+    case "SPOKEN_CORRECTION_DETECTED": {
+      const nextCandidates = state.openCorrectionCandidateIds.includes(action.candidateId)
+        ? state.openCorrectionCandidateIds
+        : [...state.openCorrectionCandidateIds, action.candidateId];
+      return {
+        ...state,
+        ...invalidatePreviews(state),
+        openCorrectionCandidateIds: nextCandidates,
+        correctionFenceVersion: Math.max(
+          state.correctionFenceVersion,
+          action.correctionFenceVersion,
+        ),
+        unresolvedCorrectionFence: true,
+        proceduralVeilRaised: true,
+        veilReason: "spoken_correction_detected",
+        statusBanner:
+          "Spoken equipment or measurement correction detected — procedural guidance paused until verified.",
+      };
+    }
+
+    case "EXTERNAL_SCOPE_HOLD":
+      return {
+        ...state,
+        ...invalidatePreviews(state),
+        externalLatchVersion: Math.max(state.externalLatchVersion, action.externalLatchVersion),
+        latchedExternalHold: "HAZARD_TERMINAL",
+        effectiveHold: "HAZARD_TERMINAL",
+        proceduralVeilRaised: true,
+        veilReason: "external_scope_hold",
+        stagedPhoto: null,
+        screen: "safety_hold",
+        statusBanner:
+          "Site/asset safety hold latched — procedural guidance and manuals are frozen.",
+      };
+
+    case "TRIGGER_LOCAL_SAFETY_HOLD":
+      return {
+        ...state,
+        ...invalidatePreviews(state),
+        jobHold: "HAZARD_TERMINAL",
+        effectiveHold: "HAZARD_TERMINAL",
+        proceduralVeilRaised: true,
+        veilReason: "local_safety_escalation",
+        stagedPhoto: null,
+        screen: "safety_hold",
+        unnotifiedPeerWarning: action.offline
+          ? "Offline safety escalation: other devices and other active jobs on this asset or site cannot be notified while offline. Immediately notify site radio or call Plant Control."
+          : null,
+      };
+
+    case "ENTER_RECONCILIATION":
+      return {
+        ...state,
+        ...invalidatePreviews(state),
+        reconciliationRequired: true,
+        proceduralVeilRaised: true,
+        veilReason: action.reason,
+        isolatedSurface: "recovery_reconciliation",
+      };
+
+    case "COMPLETE_RECONCILIATION":
+      if (!action.cleared) {
+        return {
+          ...state,
+          reconciliationRequired: true,
+          proceduralVeilRaised: true,
+          isolatedSurface: "recovery_reconciliation",
+          statusBanner:
+            "A newer local safety event occurred during reconciliation — complete reconciliation again.",
+        };
+      }
+      return {
+        ...state,
+        reconciliationRequired: false,
+        isolatedSurface: "none",
+        statusBanner: "Reconciliation recorded.",
+      };
+
+    case "ENTER_ISOLATED_CORRECTION":
+      return {
+        ...state,
+        ...invalidatePreviews(state),
+        leaseEpoch: Math.max(state.leaseEpoch, action.leaseEpoch),
+        leaseState: "lease_active",
+        proceduralVeilRaised: true,
+        veilReason: "lease_active_correction",
+        isolatedSurface: "isolated_correction",
+      };
+
+    case "EXIT_ISOLATED_CORRECTION":
+      return {
+        ...state,
+        isolatedSurface: "none",
+      };
+
+    case "FRAME_CONFIRMED_LIFT_VEIL": {
+      if (
+        state.effectiveHold !== "NONE" ||
+        state.leaseState !== "none" ||
+        state.unresolvedCorrectionFence ||
+        state.reconciliationRequired ||
+        state.sheetStatus !== "live"
+      ) {
+        return { ...state, proceduralVeilRaised: true };
+      }
+      return {
+        ...state,
+        proceduralVeilRaised: false,
+        veilReason: null,
+      };
+    }
+
+    case "END_CALL":
+      return {
+        ...state,
+        activeOperationKey: null,
+        callPhase: "completed",
+        audioStatus: "disconnected",
+        terminationStatus: action.terminationStatus,
+        screen: "completed",
+        // Keep veil raised for procedural guidance; non-procedural post-call surface remains accessible
+        proceduralVeilRaised: true,
+        veilReason: "call_ended_non_procedural_only",
+      };
+
+    case "ADD_OBSERVATION":
+      return {
+        ...state,
+        observations: [action.observation, ...state.observations],
+      };
+
+    case "UPDATE_OBSERVATION_STATUS":
+      return {
+        ...state,
+        observations: state.observations.map((o) =>
+          o.id === action.id ? { ...o, saveStatus: action.saveStatus } : o,
+        ),
+      };
+
+    case "OPEN_MANUAL":
+      if (state.effectiveHold === "HAZARD_TERMINAL") {
+        return { ...state, screen: "safety_hold" };
+      }
+      return {
+        ...state,
+        activeCitationId: action.citationId,
+        manualZoom: 1,
+        screen: "manual",
+      };
+
+    case "SET_MANUAL_ZOOM":
+      return {
+        ...state,
+        manualZoom: Math.min(3, Math.max(0.75, action.zoom)),
+      };
+
+    case "STAGE_PHOTO":
+      if (state.effectiveHold === "HAZARD_TERMINAL") {
+        return { ...state, stagedPhoto: null, screen: "safety_hold" };
+      }
+      return { ...state, stagedPhoto: action.photo };
+
+    case "UPDATE_PHOTO_CONSENT":
+      if (!state.stagedPhoto) return state;
+      return {
+        ...state,
+        stagedPhoto: {
+          ...state.stagedPhoto,
+          uploadConsent: action.uploadConsent ?? state.stagedPhoto.uploadConsent,
+          modelOptIn: action.modelOptIn ?? state.stagedPhoto.modelOptIn,
+          status: action.status ?? state.stagedPhoto.status,
+        },
+      };
+
+    case "SET_REPORT_PREVIEW": {
+      if (isReportDisclosureBlocked(state)) {
+        return {
+          ...state,
+          statusBanner:
+            "Report preview blocked while a safety hold, correction fence, lease, or recovery reconciliation is active.",
+        };
+      }
+      const key = action.audience === "shift" ? "shiftReport" : "managementReport";
+      return {
+        ...state,
+        [key]: {
+          ...state[key],
+          previewId: action.previewId,
+          previewDigest: action.previewDigest,
+          renderedBytes: action.renderedBytes,
+          revision: action.revision,
+          confirmed: false,
+        },
+      };
+    }
+
+    case "CONFIRM_REPORT_CONTENT": {
+      if (isReportDisclosureBlocked(state)) return state;
+      const key = action.audience === "shift" ? "shiftReport" : "managementReport";
+      if (!state[key].previewId) return state;
+      return {
+        ...state,
+        [key]: { ...state[key], confirmed: true },
+      };
+    }
+
+    case "RELEASE_REPORT": {
+      if (isReportDisclosureBlocked(state)) return state;
+      const key = action.audience === "shift" ? "shiftReport" : "managementReport";
+      const target = state[key];
+      // Strict CAS on previewId + grantGeneration + confirmed
+      if (
+        !target.confirmed ||
+        target.previewId !== action.previewId ||
+        target.grantGeneration !== action.grantGeneration
+      ) {
+        return {
+          ...state,
+          statusBanner: "Stale report preview or revoked grant — generate a fresh preview first.",
+        };
+      }
+      return {
+        ...state,
+        [key]: { ...target, released: true, revokedAtIso: null },
+      };
+    }
+
+    case "REVOKE_REPORT": {
+      const key = action.audience === "shift" ? "shiftReport" : "managementReport";
+      const target = state[key];
+      return {
+        ...state,
+        [key]: {
+          ...target,
+          grantGeneration: target.grantGeneration + 1,
+          previewId: null,
+          previewDigest: null,
+          renderedBytes: null,
+          confirmed: false,
+          released: false,
+          revokedAtIso: action.revokedAtIso,
+        },
+      };
+    }
+
+    case "SET_HISTORY":
+      return { ...state, history: action.history };
+
+    case "REOPEN_HISTORY_JOB":
+      // Explicit reopen of same job with fresh authorization and ZERO automatic call
+      return {
+        ...state,
+        jobId: action.jobId,
+        callPhase: "idle",
+        activeOperationKey: null,
+        screen: "field_sheet",
+        statusBanner: `Opened job ${action.jobId} for review (no call started).`,
+      };
+
+    case "SET_BANNER":
+      return { ...state, statusBanner: action.message };
+  }
+}

@@ -39,6 +39,10 @@ import { UnifiedChat } from "./UnifiedChat";
 import { UnifiedAboutUpdates } from "../unified/UnifiedAboutUpdates";
 import { UnifiedCreateProject } from "../unified/UnifiedCreateProject";
 import { UnifiedProjectRoot } from "../unified/UnifiedProjectRoot";
+import { CallServiceManagerButton } from "../service-manager/CallServiceManagerButton";
+import { ServiceManagerWorkspace } from "../service-manager/ServiceManagerWorkspace";
+import type { HoldTier } from "../plugins/service-manager-voice";
+import type { ServiceManagerState } from "../service-manager/state-machine";
 
 const LAST_NOTEBOOK_KEY = "flm.unified.notebook.v1";
 const LAST_THREAD_KEY = (notebookId: string) => `flm.unified.thread.v1.${notebookId}`;
@@ -102,6 +106,9 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   const [showAbout, setShowAbout] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [showServiceManager, setShowServiceManager] = useState(false);
+  const [serviceManagerPhase, setServiceManagerPhase] = useState<ServiceManagerState["callPhase"]>("idle");
+  const [serviceManagerHold, setServiceManagerHold] = useState<HoldTier>("NONE");
 
   useEffect(() => {
     let live = true;
@@ -577,6 +584,26 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   // (homeSendPlan on an empty list), so the only thing the old
   // "No projects yet" screen guarded was a composer that would have worked.
   // `!selected` implies zero notebooks (a non-empty list always selects).
+  const serviceManagerOverlay = (
+    <>
+      <CallServiceManagerButton
+        callPhase={serviceManagerPhase}
+        effectiveHold={serviceManagerHold}
+        onPress={() => setShowServiceManager(true)}
+      />
+      {showServiceManager ? (
+        <ServiceManagerWorkspace
+          accountScope={{ tenantId: me.tenantId, userId: me.id }}
+          onClose={() => setShowServiceManager(false)}
+          onStateChange={(next) => {
+            setServiceManagerPhase(next.callPhase);
+            setServiceManagerHold(next.effectiveHold);
+          }}
+        />
+      ) : null}
+    </>
+  );
+
   if (homeVisible || !selected) {
     return (
       <div className="unified-root" data-testid="unified-home">
@@ -640,6 +667,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
             identityConfirmed: false,
           }}
         />
+        {serviceManagerOverlay}
       </div>
     );
   }
@@ -658,6 +686,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
           setHomeVisible(true);
         }}
       />
+      {serviceManagerOverlay}
       </>
     );
   }
@@ -687,6 +716,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         onNewThread={startNewThread}
         onCreateProject={onCreateProject}
       />
+      {serviceManagerOverlay}
     </div>
   );
 }
