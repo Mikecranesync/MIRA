@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>MIRA Field Companion</title>
+    <link rel="stylesheet" href="/companion/assets/companion.css" />
+  </head>
+  <body data-join-mode="__JOIN_MODE__">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="topbar-title-row">
+          <h1 class="topbar-title">MIRA Field Companion</h1>
+        </div>
+        <div id="topbar-meta" class="topbar-meta">Enter your 6-digit code to connect</div>
+      </div>
+      <div class="topbar-status">
+        <span id="conn-pill" class="pill conn-pill" data-state="off" aria-live="polite">Ready</span>
+      </div>
+    </header>
+
+    <main class="main-shell">
+      <section id="pair-section" class="card pair-card" aria-label="Open Field Sheet">
+        <div class="card-header">
+          <div>
+            <h2 id="pair-heading" class="card-title">Open Your Field Sheet</h2>
+            <p id="pair-hint" class="muted pair-hint">
+              Enter the 6-digit code MIRA read to you on the phone.
+            </p>
+          </div>
+        </div>
+        <form id="pair-form" class="pair-form" autocomplete="off">
+          <label class="sr-only" for="pair-code-input">6-digit pairing code</label>
+          <input
+            id="pair-code-input"
+            class="input code-input"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            placeholder="000000"
+            maxlength="12"
+            required
+          />
+          <button id="pair-submit-btn" type="submit" class="btn primary">Open Sheet</button>
+        </form>
+        <p id="pair-error" class="alert-text hidden" role="alert"></p>
+      </section>
+
+      <section id="revoked-banner" class="safety-banner hidden" data-state="fault" role="alert">
+        <div class="safety-banner-copy">
+          <strong>Session Revoked</strong>
+          <span class="muted">Access to this field sheet was closed by the technician or has not been approved for your view.</span>
+        </div>
+        <span class="pill" data-state="fault">Access Closed</span>
+      </section>
+
+      <div id="sheet-container" class="sheet-container hidden" aria-live="polite">
+        <!-- Prominent Safety Hold Banner (always first) -->
+        <section id="safety-banner" class="safety-banner sheet-full" data-state="ok" aria-label="Safety Hold Status">
+          <div class="safety-banner-main">
+            <div class="safety-banner-heading">
+              <strong id="safety-tier-label" class="safety-tier">Standard Safety Check</strong>
+              <span id="safety-version-label" class="safety-rev muted">Rev 0</span>
+            </div>
+            <p id="safety-note" class="safety-note">
+              Do not restart or approach until isolated under site LOTO. Safety holds cannot be cleared over the phone.
+            </p>
+          </div>
+          <span id="safety-status-pill" class="pill safety-pill" data-state="warn">No Restart Authority — Follow Site LOTO</span>
+        </section>
+
+        <div class="workspace-grid">
+          <aside class="workspace-secondary">
+            <!-- Equipment Card -->
+            <section class="card equipment-card" aria-label="Confirmed Equipment">
+              <div class="card-header">
+                <h2 class="card-title">Confirmed Equipment</h2>
+                <span class="pill" data-state="accent">Active Fault</span>
+              </div>
+              <div id="equipment-identity" class="equipment-identity">Not identified yet</div>
+              <div id="equipment-unit" class="equipment-unit muted">Location / Unit: Not named yet</div>
+            </section>
+
+            <!-- Official Manual Citation Card -->
+            <section id="d7-citations-section" class="card" aria-label="Verified OEM Manual">
+              <div class="card-header">
+                <h2 class="card-title">Verified OEM Manual</h2>
+                <span class="pill" data-state="ok">Verified</span>
+              </div>
+              <div id="d7-citations-list" class="citations-list"></div>
+            </section>
+          </aside>
+
+          <div class="workspace-primary">
+            <!-- Technician Passdown View (Private / Shift) -->
+            <section id="tech-passdown-view" class="card view-card view-card-shift hidden" aria-label="Technician Passdown">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Field Notes &amp; Passdown</h2>
+                  <p class="muted card-subtitle">What MIRA recorded from the call — private until you share</p>
+                </div>
+                <span class="pill" data-state="ok">Private / Shift</span>
+              </div>
+              <ul id="tech-obs-list" class="obs-list"></ul>
+              <div id="tech-withdrawal-note" class="withdrawal-note hidden"></div>
+            </section>
+
+            <!-- Management Report View (Requires Separate Approval) -->
+            <section id="management-summary-view" class="card view-card view-card-mgmt hidden" aria-label="Management Report">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Management Report</h2>
+                  <p class="muted card-subtitle">Approved verified findings only — private call notes are excluded</p>
+                </div>
+                <span class="pill" data-state="warn">Management Report</span>
+              </div>
+              <ul id="mgmt-findings-list" class="obs-list"></ul>
+            </section>
+
+            <!-- Owner Controls (visible ONLY to OWNER role) -->
+            <section id="owner-controls" class="card hidden" aria-label="Handoff and Sharing">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Handoff &amp; Sharing</h2>
+                  <p class="muted card-subtitle">Add checks, confirm your notes, then choose who can view them</p>
+                </div>
+                <span class="pill role-pill" data-state="accent">Your Sheet</span>
+              </div>
+
+              <!-- Human-readable progress pills -->
+              <div id="human-release-pills" class="status-pills" aria-label="Sharing status">
+                <span id="pill-content-state" class="pill" data-state="warn">1. Draft Notes</span>
+                <span id="pill-shift-state" class="pill" data-state="off">2. Shift: Private</span>
+                <span id="pill-mgmt-state" class="pill" data-state="off">3. Mgmt: Private</span>
+              </div>
+
+              <!-- Machine-readable status string retained for automated verification -->
+              <div id="release-state-meta" class="sr-only">Draft · Not Shared · Not Approved</div>
+
+              <!-- Quick add observation -->
+              <div class="control-block">
+                <label class="control-label" for="edit-obs-input">Add a Field Check or Note</label>
+                <div class="edit-row">
+                  <input
+                    id="edit-obs-input"
+                    class="input"
+                    type="text"
+                    placeholder="e.g., LOTO applied, 0V verified on L1-L2-L3..."
+                  />
+                  <button id="btn-edit-save" type="button" class="btn">Add Note</button>
+                </div>
+              </div>
+
+              <!-- Step 1: Confirm Notes -->
+              <div class="step-card" id="step-confirm-card">
+                <div class="step-header">
+                  <span class="step-badge">1</span>
+                  <div class="step-copy">
+                    <span class="lane-title">Confirm Your Field Notes</span>
+                    <p class="muted lane-note">Review the notes above, then confirm before sharing with anyone.</p>
+                  </div>
+                </div>
+                <div class="action-row">
+                  <button id="btn-confirm-content" type="button" class="btn primary">Confirm Passdown</button>
+                </div>
+              </div>
+
+              <div class="release-lanes">
+                <!-- Step 2: Next Shift -->
+                <div class="release-lane release-lane-shift">
+                  <div class="lane-header">
+                    <div class="step-header">
+                      <span class="step-badge">2</span>
+                      <span class="lane-title">Next Shift Handoff</span>
+                    </div>
+                    <span class="pill" data-state="ok">Private / Shift</span>
+                  </div>
+                  <p class="muted lane-note">Shares your passdown notes &amp; manual link with the next shift. Zero management report access.</p>
+                  <div class="action-row">
+                    <button id="btn-share-shift" type="button" class="btn">Share with Next Shift</button>
+                    <button id="btn-reader-claim-code" type="button" class="btn">Get Shift Code</button>
+                    <button id="btn-revoke-shift" type="button" class="btn danger-outline">Revoke Shift</button>
+                  </div>
+                  <div id="reader-code-panel" class="reader-code-panel hidden" aria-live="polite">
+                    <div class="reader-code-header">
+                      <span class="control-label">One-Time Shift Code</span>
+                      <button id="btn-copy-reader-code" type="button" class="btn btn-sm">Copy Code</button>
+                    </div>
+                    <div id="reader-code-value" class="reader-code-value mono">------</div>
+                    <div id="reader-code-meta" class="muted"></div>
+                    <p class="reader-code-note">
+                      Have the next technician open <span class="mono">/companion/join-reader</span> and enter this code. Zero management report access.
+                    </p>
+                  </div>
+                </div>
+
+                <!-- Step 3: Management Summary -->
+                <div class="release-lane release-lane-mgmt">
+                  <div class="lane-header">
+                    <div class="step-header">
+                      <span class="step-badge">3</span>
+                      <span class="lane-title">Management Summary</span>
+                    </div>
+                    <span class="pill" data-state="warn">Separate Approval</span>
+                  </div>
+                  <p class="muted lane-note">Optional. Shares verified equipment &amp; findings only — your private call notes stay hidden.</p>
+                  <div class="action-row">
+                    <button id="btn-approve-management" type="button" class="btn">Approve Management Summary</button>
+                    <button id="btn-management-reader-code" type="button" class="btn">Get Management Code</button>
+                    <button id="btn-revoke-management" type="button" class="btn danger-outline">Revoke Management</button>
+                  </div>
+                  <div id="management-reader-code-panel" class="reader-code-panel hidden" aria-live="polite">
+                    <div class="reader-code-header">
+                      <span class="control-label">One-Time Management Code</span>
+                      <button id="btn-copy-management-reader-code" type="button" class="btn btn-sm">Copy Code</button>
+                    </div>
+                    <div id="management-reader-code-value" class="reader-code-value mono">------</div>
+                    <div id="management-reader-code-meta" class="muted"></div>
+                    <p class="reader-code-note">
+                      Grants the approved Management Report only at <span class="mono">/companion/join-reader</span>. Private call notes stay blocked.
+                    </p>
+                  </div>
+                  <div id="owner-management-preview" class="mgmt-preview-panel" aria-live="polite">
+                    <div class="mgmt-preview-header">
+                      <span class="control-label">Management Summary Preview</span>
+                      <span id="owner-mgmt-preview-badge" class="pill" data-state="off">Not Approved</span>
+                    </div>
+                    <p id="owner-mgmt-preview-empty" class="muted mgmt-preview-empty">
+                      Not yet approved for management.
+                    </p>
+                    <ul id="owner-mgmt-preview-list" class="obs-list hidden"></ul>
+                  </div>
+                </div>
+              </div>
+
+              <p id="owner-action-status" class="status-feedback hidden" role="status"></p>
+            </section>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <script src="/companion/assets/companion.js" defer></script>
+  </body>
+</html>

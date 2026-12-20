@@ -1,0 +1,614 @@
+"""FastAPI APIRouter for the Integrated One-Touch Service Manager backend."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any, Optional
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Request, Response, WebSocket
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from mira_voice.integrated.auth import (
+    IntegratedAuthContext,
+    IntegratedAuthError,
+    IntegratedDeviceRegistry,
+)
+from mira_voice.integrated.budget import IntegratedBudgetError, IntegratedBudgetGuard
+from mira_voice.integrated.ledger import IntegratedLedger, IntegratedLedgerError
+from mira_voice.integrated.sessions import IntegratedSessionError, IntegratedSessionService
+from mira_voice.integrated.ws_field import IntegratedFieldBroker
+
+
+@dataclass
+class IntegratedAppState:
+    """Shared dependencies for integrated voice routes (isolated from public FieldAppState)."""
+
+    devices: IntegratedDeviceRegistry
+    ledger: IntegratedLedger
+    budget: IntegratedBudgetGuard
+    sessions: IntegratedSessionService
+    field_broker: IntegratedFieldBroker
+    twilio_auth_token: str = ""
+
+
+class UpdateSettingsBody(BaseModel):
+    scope: str = Field(default="user_personal")
+    display_name: str = Field(default="Service Manager")
+    mode: str = Field(default="dialer")
+    primary_number: Optional[str] = None
+    secondary_contact: Optional[str] = None
+    admin_locked: bool = False
+    min_safe_voice_apk_version: int = Field(default=1, ge=1)
+
+
+class CreateSessionBody(BaseModel):
+    job_id: Optional[str] = None
+    site_id: Optional[str] = None
+    asset_id: Optional[str] = None
+    capability_version: int = Field(default=1, ge=1)
+
+
+class CancelAttemptBody(BaseModel):
+    operation_key: str = Field(..., min_length=1)
+    reason: str = Field(default="user_canceled")
+
+
+class EscalateHoldBody(BaseModel):
+    escalation_seq: int = Field(..., ge=1)
+    hold_tier: str = Field(default="HAZARD_TERMINAL")
+    reported_site_id: Optional[str] = None
+    reported_asset_id: Optional[str] = None
+    reported_asset_epoch: Optional[int] = None
+    scope_provenance: str = Field(default="explicit")
+    reason: str = Field(default="hazard_reported")
+
+
+class ClearExternalLatchBody(BaseModel):
+    expected_external_latch_version: int = Field(..., ge=0)
+    reason: str = Field(default="supervisor_verified_reassignment")
+
+
+class ReserveLeaseBody(BaseModel):
+    peer_session_ids: Optional[list[str]] = None
+    max_peer_lease_expiry_ms: Optional[int] = None
+
+
+class ReleaseLeaseBody(BaseModel):
+    reason: str = Field(default="released")
+    force_revoke: bool = False
+
+
+class OperationBody(BaseModel):
+    operation_id: str = Field(..., min_length=1)
+    kind: str = Field(..., min_length=1)
+    expected_revision: int = Field(..., ge=0)
+    submitted_asset_id: str = Field(..., min_length=1)
+    submitted_asset_epoch: int = Field(..., ge=0)
+    submitted_fact_epoch: int = Field(..., ge=0)
+    lease_epoch: Optional[int] = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    resolved_candidate_ids: Optional[list[str]] = None
+    expected_correction_fence_version: Optional[int] = None
+
+
+class SpokenCorrectionBody(BaseModel):
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ClearCorrectionFenceBody(BaseModel):
+    resolved_candidate_ids: list[str] = Field(default_factory=list)
+    expected_correction_fence_version: int = Field(..., ge=0)
+    reason: str = Field(default="verified_resolution")
+
+
+class ReconcileRecoveryBody(BaseModel):
+    prior_boot_epoch: int = Field(..., ge=0)
+    recovery_generation: int = Field(..., ge=1)
+    confirmed_clean: bool = False
+    reported_hazards: list[dict[str, Any]] = Field(default_factory=list)
+    reported_corrections: list[dict[str, Any]] = Field(default_factory=list)
+    pending_escalations_present: bool = False
+
+
+class CreatePreviewBody(BaseModel):
+    audience: str = Field(..., description="shift or management")
+    ttl_seconds: int = Field(default=300, ge=30, le=3600)
+
+
+class PublishDisclosureBody(BaseModel):
+    preview_id: str = Field(..., min_length=1)
+    preview_digest: str = Field(..., min_length=1)
+    grant_generation: int = Field(..., ge=1)
+
+
+class RevokeDisclosureBody(BaseModel):
+    audience: str = Field(..., description="shift or management")
+
+
+def _error_response(exc: Exception) -> JSONResponse:
+    if isinstance(
+        exc,
+        (
+            IntegratedAuthError,
+            IntegratedBudgetError,
+            IntegratedLedgerError,
+            IntegratedSessionError,
+        ),
+    ):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.code, "message": exc.message},
+            headers={"Cache-Control": "no-store"},
+        )
+    raise exc
+
+
+def _build_twiml_candidate_urls(request: Request) -> list[str]:
+    candidates: list[str] = [str(request.url)]
+    path = request.url.path
+    query = f"?{request.url.query}" if request.url.query else ""
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if fwd_proto or fwd_host:
+        eff_proto = fwd_proto or request.url.scheme
+        eff_host = fwd_host or request.headers.get("host") or request.url.netloc
+        if eff_host:
+            fwd_url = f"{eff_proto}://{eff_host}{path}{query}"
+            if fwd_url not in candidates:
+                candidates.append(fwd_url)
+    pub_base = os.environ.get("MIRA_VOICE_PUBLIC_URL", "").strip().rstrip("/")
+    if pub_base:
+        parsed = urlsplit(pub_base)
+        if parsed.scheme and parsed.netloc:
+            pub_url = f"{pub_base}{path}{query}"
+            if pub_url not in candidates:
+                candidates.append(pub_url)
+    return candidates
+
+
+def _resolve_relay_ws_base(request: Request) -> str:
+    fwd_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    fwd_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    if fwd_proto or fwd_host:
+        eff_proto = fwd_proto or request.url.scheme
+        eff_host = fwd_host or request.headers.get("host") or request.url.netloc or "localhost:8000"
+        scheme = "wss" if eff_proto == "https" else "ws"
+        return f"{scheme}://{eff_host}"
+    scheme = "wss" if request.url.scheme == "https" else "ws"
+    host = request.headers.get("host") or request.url.netloc or "localhost:8000"
+    return f"{scheme}://{host}"
+
+
+def create_integrated_router(state: IntegratedAppState) -> APIRouter:
+    """Create the FastAPI router for all Integrated One-Touch Service Manager endpoints."""
+    router = APIRouter()
+
+    async def _auth(request: Request) -> IntegratedAuthContext:
+        body = await request.body()
+        return state.devices.verify_signed_request(
+            headers=request.headers,
+            method=request.method,
+            path=request.url.path,
+            body_bytes=body,
+        )
+
+    # ------------------------------------------------------------------
+    # Settings
+    # ------------------------------------------------------------------
+
+    @router.get("/api/voice/settings")
+    async def get_settings(request: Request) -> Response:
+        try:
+            auth = await _auth(request)
+            data = state.sessions.get_settings(auth=auth)
+            return JSONResponse(
+                status_code=200,
+                content=data,
+                headers={
+                    "Cache-Control": "no-store",
+                    "ETag": str(data["effective"]["etag"]),
+                },
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.put("/api/voice/settings")
+    async def put_settings(request: Request, body: UpdateSettingsBody) -> Response:
+        try:
+            auth = await _auth(request)
+            updated = state.sessions.update_settings(
+                auth=auth,
+                scope=body.scope,
+                if_match=request.headers.get("if-match"),
+                display_name=body.display_name,
+                mode=body.mode,
+                primary_number=body.primary_number,
+                secondary_contact=body.secondary_contact,
+                admin_locked=body.admin_locked,
+                min_safe_voice_apk_version=body.min_safe_voice_apk_version,
+            )
+            return JSONResponse(
+                status_code=200,
+                content=updated,
+                headers={"Cache-Control": "no-store", "ETag": str(updated["etag"])},
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    # ------------------------------------------------------------------
+    # Sessions & Attempts
+    # ------------------------------------------------------------------
+
+    @router.post("/api/voice/sessions")
+    async def create_session(request: Request, body: CreateSessionBody) -> Response:
+        try:
+            auth = await _auth(request)
+            idem_key = request.headers.get("idempotency-key", "")
+            status_code, payload = state.sessions.create_session(
+                auth=auth,
+                idempotency_key=idem_key,
+                job_id=body.job_id,
+                site_id=body.site_id,
+                asset_id=body.asset_id,
+                capability_version=body.capability_version,
+            )
+            return JSONResponse(
+                status_code=status_code,
+                content=payload,
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.get("/api/voice/sessions/{session_id}")
+    async def get_session(request: Request, session_id: str) -> Response:
+        try:
+            auth = await _auth(request)
+            data = state.sessions.get_session(auth=auth, session_id=session_id)
+            return JSONResponse(
+                status_code=200, content=data, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/sessions/{session_id}/end")
+    async def end_session(request: Request, session_id: str) -> Response:
+        try:
+            auth = await _auth(request)
+            data = state.sessions.end_session(auth=auth, session_id=session_id)
+            return JSONResponse(
+                status_code=200, content=data, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/sessions/{session_id}/ticket")
+    async def issue_ticket(request: Request, session_id: str) -> Response:
+        try:
+            auth = await _auth(request)
+            data = state.sessions.issue_ticket(auth=auth, session_id=session_id)
+            return JSONResponse(
+                status_code=200, content=data, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/attempts/cancel")
+    async def cancel_attempt(request: Request, body: CancelAttemptBody) -> Response:
+        try:
+            auth = await _auth(request)
+            data = state.sessions.cancel_attempt(
+                auth=auth, operation_key=body.operation_key, reason=body.reason
+            )
+            return JSONResponse(
+                status_code=200, content=data, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    # ------------------------------------------------------------------
+    # Jobs, Holds, Leases, Operations, Spoken Corrections & Reconciliation
+    # ------------------------------------------------------------------
+
+    @router.get("/api/voice/jobs")
+    async def list_jobs(request: Request) -> Response:
+        try:
+            auth = await _auth(request)
+            jobs = state.ledger.list_jobs(tenant_id=auth.tenant_id, user_id=auth.user_id)
+            return JSONResponse(
+                status_code=200, content={"jobs": jobs}, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.get("/api/voice/jobs/{job_id}")
+    async def get_job(request: Request, job_id: str) -> Response:
+        try:
+            auth = await _auth(request)
+            snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            return JSONResponse(
+                status_code=200, content=snap, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/escalate-hold")
+    async def escalate_hold(request: Request, job_id: str, body: EscalateHoldBody) -> Response:
+        try:
+            auth = await _auth(request)
+            result = state.ledger.escalate_hold(
+                auth=auth,
+                job_id=job_id,
+                escalation_seq=body.escalation_seq,
+                hold_tier=body.hold_tier,
+                reported_site_id=body.reported_site_id,
+                reported_asset_id=body.reported_asset_id,
+                reported_asset_epoch=body.reported_asset_epoch,
+                scope_provenance=body.scope_provenance,
+                reason=body.reason,
+            )
+            for evt in result.get("opaque_external_events", []):
+                await state.field_broker.broadcast_to_job(
+                    tenant_id=auth.tenant_id,
+                    job_id=str(evt["target_job_id"]),
+                    message=dict(evt["payload"]),
+                )
+            return JSONResponse(
+                status_code=200, content=result, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/external-latch/clear")
+    async def clear_external_latch(
+        request: Request, job_id: str, body: ClearExternalLatchBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            snap = state.ledger.clear_external_latch(
+                auth=auth,
+                job_id=job_id,
+                expected_external_latch_version=body.expected_external_latch_version,
+                reason=body.reason,
+            )
+            return JSONResponse(
+                status_code=200, content=snap, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/lease/reserve")
+    async def reserve_lease(request: Request, job_id: str, body: ReserveLeaseBody) -> Response:
+        try:
+            auth = await _auth(request)
+            peers = (
+                body.peer_session_ids
+                if body.peer_session_ids is not None
+                else state.field_broker.active_peer_sessions_for_job(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    exclude_device_id=auth.authenticated_device_id,
+                )
+            )
+            res = state.ledger.reserve_correction_lease(
+                auth=auth,
+                job_id=job_id,
+                active_peer_session_ids=peers,
+                max_peer_lease_expiry_ms=body.max_peer_lease_expiry_ms,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message={
+                    "type": "lease_state_changed",
+                    "job_id": job_id,
+                    "lease_state": res["lease_state"],
+                    "lease_epoch": res["lease_epoch"],
+                    "reservation_epoch": res["reservation_epoch"],
+                },
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/lease/release")
+    async def release_lease(request: Request, job_id: str, body: ReleaseLeaseBody) -> Response:
+        try:
+            auth = await _auth(request)
+            snap = state.ledger.release_or_revoke_lease(
+                auth=auth,
+                job_id=job_id,
+                reason=body.reason,
+                force_revoke=body.force_revoke,
+            )
+            return JSONResponse(
+                status_code=200, content=snap, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/operations")
+    async def apply_operation(request: Request, job_id: str, body: OperationBody) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.apply_operation(
+                auth=auth,
+                job_id=job_id,
+                operation_id=body.operation_id,
+                kind=body.kind,
+                expected_revision=body.expected_revision,
+                submitted_asset_id=body.submitted_asset_id,
+                submitted_asset_epoch=body.submitted_asset_epoch,
+                submitted_fact_epoch=body.submitted_fact_epoch,
+                lease_epoch=body.lease_epoch,
+                payload=body.payload,
+                resolved_candidate_ids=body.resolved_candidate_ids,
+                expected_correction_fence_version=body.expected_correction_fence_version,
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/spoken-correction")
+    async def spoken_correction(
+        request: Request, job_id: str, body: SpokenCorrectionBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.record_spoken_correction(
+                tenant_id=auth.tenant_id, job_id=job_id, details=body.details
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message={
+                    "type": "spoken_correction_detected",
+                    "job_id": job_id,
+                    "candidate_id": res["candidate_id"],
+                    "correction_fence_version": res["correction_fence_version"],
+                },
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/correction-fence/clear")
+    async def clear_correction_fence(
+        request: Request, job_id: str, body: ClearCorrectionFenceBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            snap = state.ledger.clear_correction_fence(
+                auth=auth,
+                job_id=job_id,
+                resolved_candidate_ids=body.resolved_candidate_ids,
+                expected_correction_fence_version=body.expected_correction_fence_version,
+                reason=body.reason,
+            )
+            return JSONResponse(
+                status_code=200, content=snap, headers={"Cache-Control": "no-store"}
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/recovery/reconcile")
+    async def reconcile_recovery(request: Request, body: ReconcileRecoveryBody) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.reconcile_recovery_fence(
+                auth=auth,
+                prior_boot_epoch=body.prior_boot_epoch,
+                recovery_generation=body.recovery_generation,
+                confirmed_clean=body.confirmed_clean,
+                reported_hazards=body.reported_hazards,
+                reported_corrections=body.reported_corrections,
+                pending_escalations_present=body.pending_escalations_present,
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    # ------------------------------------------------------------------
+    # Device-bound previews, orthogonal disclosures & revocation
+    # ------------------------------------------------------------------
+
+    @router.post("/api/voice/jobs/{job_id}/preview")
+    async def create_preview(request: Request, job_id: str, body: CreatePreviewBody) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.create_preview(
+                auth=auth, job_id=job_id, audience=body.audience, ttl_seconds=body.ttl_seconds
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/share-shift")
+    async def share_shift(request: Request, job_id: str, body: PublishDisclosureBody) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.publish_disclosure(
+                auth=auth,
+                job_id=job_id,
+                audience="shift",
+                preview_id=body.preview_id,
+                preview_digest=body.preview_digest,
+                grant_generation=body.grant_generation,
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/approve-management-report")
+    async def approve_management_report(
+        request: Request, job_id: str, body: PublishDisclosureBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.publish_disclosure(
+                auth=auth,
+                job_id=job_id,
+                audience="management",
+                preview_id=body.preview_id,
+                preview_digest=body.preview_digest,
+                grant_generation=body.grant_generation,
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/revoke")
+    async def revoke_disclosure(
+        request: Request, job_id: str, body: RevokeDisclosureBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.revoke_disclosure(auth=auth, job_id=job_id, audience=body.audience)
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message={
+                    "type": "disclosure_revoked",
+                    "job_id": job_id,
+                    "audience": body.audience,
+                    "grant_generation": res["grant_generation"],
+                },
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    # ------------------------------------------------------------------
+    # Dedicated /integrated/twiml & /integrated/field WebSocket
+    # ------------------------------------------------------------------
+
+    @router.post("/integrated/twiml")
+    async def integrated_twiml(request: Request) -> Response:
+        try:
+            form_data = await request.form()
+            params = {str(k): str(v) for k, v in form_data.items()}
+            provided_sig = request.headers.get("X-Twilio-Signature", "")
+            status_code, twiml_xml, extra_headers = state.sessions.handle_integrated_twiml(
+                candidate_urls=_build_twiml_candidate_urls(request),
+                provided_signature=provided_sig,
+                params=params,
+                twilio_auth_token=state.twilio_auth_token,
+                relay_ws_base_url=_resolve_relay_ws_base(request),
+            )
+            return Response(
+                content=twiml_xml,
+                media_type="application/xml",
+                status_code=status_code,
+                headers={"Cache-Control": "no-store", **extra_headers},
+            )
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.websocket("/integrated/field")
+    async def integrated_field_ws(websocket: WebSocket) -> None:
+        await state.field_broker.handle_websocket(websocket)
+
+    return router

@@ -1,0 +1,66 @@
+# MIRA Voice Standalone Competition Edition — Single-Service Compose Definition
+# PLAN ONLY (BD-9): Local offline verification defaults (MIRA_OFFLINE_ONLY=1, $0.00).
+# Production secrets MUST be injected via Doppler (`doppler run --project factorylm --config judge_prod -- docker compose up -d`).
+# NEVER commit real secrets to this file or any .env file.
+
+services:
+  mira-voice:
+    image: mira-voice-twilio:${MIRA_IMAGE_TAG:-g1-offline}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MIRA_GIT_COMMIT_SHA: ${MIRA_GIT_COMMIT_SHA:-unknown}
+    container_name: mira-voice-twilio
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MIRA_VOICE_PORT:-8080}:8080"
+    volumes:
+      # Local POSIX volume required for SQLite WAL locking (never GCS FUSE / ephemeral disk)
+      - mira_voice_data:/data
+    environment:
+      # --- Offline & runtime defaults (G1 $0.00 mode) ---
+      MIRA_OFFLINE_ONLY: ${MIRA_OFFLINE_ONLY:-1}
+      MIRA_VOICE_DB_PATH: /data/state.db
+      MIRA_VOICE_HOST: 0.0.0.0
+      MIRA_VOICE_PORT: "8080"
+      MIRA_PUBLIC_BASE_URL: ${MIRA_PUBLIC_BASE_URL:-http://127.0.0.1:8080}
+
+      # --- Direct OpenAI transport policy (#6594: pinned model, store=false, no fallback) ---
+      MIRA_LLM_PROVIDER: openai_direct
+      MIRA_OPENAI_MODEL: gpt-5.4-mini
+      MIRA_OPENAI_STORE: "false"
+      MIRA_LLM_FALLBACK: none
+
+      # --- Privacy & G6 guardrails ---
+      MIRA_RECORDING_ENABLED: "false"
+      MIRA_UPSTREAM_DID_PAUSE_ENABLED: ${MIRA_UPSTREAM_DID_PAUSE_ENABLED:-0}
+
+      # --- Secret placeholders (EMPTY by default; Doppler-injected in live G2-G6 ONLY) ---
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_PHONE_NUMBER: ${TWILIO_PHONE_NUMBER:-}
+      TWILIO_PHONE_NUMBER_SID: ${TWILIO_PHONE_NUMBER_SID:-}
+      MIRA_VOICE_HMAC_SECRET: ${MIRA_VOICE_HMAC_SECRET:-}
+      SERPER_API_KEY: ${SERPER_API_KEY:-}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import sys, urllib.request; resp = urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4); sys.exit(0 if resp.status == 200 else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  mira_voice_data:
+    driver: local
