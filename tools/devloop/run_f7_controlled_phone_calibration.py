@@ -654,17 +654,23 @@ def main(argv: list[str] | None = None) -> int:
                         "/usr/bin/pkill",
                         "-TERM",
                         "-f",
-                        "feat-mira-voice-hackathon/mira-voice/run_server.py",
+                        f"mira-voice/run_server.py.*--port {args.port}",
                     ],
                     capture_output=True,
                     check=False,
                 )
-                for _ in range(20):
+                port_cleared = False
+                for _ in range(25):
                     try:
                         httpx.get(f"http://127.0.0.1:{args.port}/health", timeout=0.5)
                         time.sleep(0.3)
                     except Exception:
+                        port_cleared = True
                         break
+                if not port_cleared:
+                    raise RuntimeError(
+                        f"Existing process on 127.0.0.1:{args.port} did not exit before calibration boot."
+                    )
             else:
                 cf_bin = shutil.which("cloudflared") or "/opt/homebrew/bin/cloudflared"
                 cf_log_fh = cf_log.open("wb")
@@ -724,7 +730,12 @@ def main(argv: list[str] | None = None) -> int:
             for _ in range(30):
                 try:
                     r_h = httpx.get(f"http://127.0.0.1:{args.port}/health", timeout=2.0)
-                    if r_h.status_code == 200 and r_h.json().get("pack_db_ready"):
+                    h_js = r_h.json() if r_h.status_code == 200 else {}
+                    if (
+                        r_h.status_code == 200
+                        and h_js.get("pack_db_ready")
+                        and h_js.get("llm_enabled") is False
+                    ):
                         local_ready = True
                         break
                 except Exception:
@@ -740,9 +751,14 @@ def main(argv: list[str] | None = None) -> int:
 
             if args.use_existing_ingress:
                 r_ext = httpx.get(f"{tunnel_url}/health", timeout=10.0)
-                if r_ext.status_code != 200 or not r_ext.json().get("pack_db_ready"):
+                ext_js = r_ext.json() if r_ext.status_code == 200 else {}
+                if (
+                    r_ext.status_code != 200
+                    or not ext_js.get("pack_db_ready")
+                    or ext_js.get("llm_enabled") is not False
+                ):
                     raise RuntimeError(
-                        f"Existing external ingress /health failed: HTTP {r_ext.status_code}"
+                        f"Existing external ingress /health failed: HTTP {r_ext.status_code} body={r_ext.text[:200]}"
                     )
             elif not _wait_dns_and_health(tunnel_url, timeout_s=50.0):
                 raise RuntimeError(
