@@ -37,14 +37,16 @@ def _write(tmp_path: Path, m: dict) -> Path:
     migs.mkdir(parents=True, exist_ok=True)
     # The committed manifest's level, not the per-test `m`: tests below
     # deliberately point `m` at a behind or missing file.
-    committed_level = yaml.safe_load((ROOT / MANIFEST_REL).read_text())["components"]["migrations"][
-        "expected"
-    ]["level"]
+    committed_manifest = yaml.safe_load((ROOT / MANIFEST_REL).read_text())
+    committed_level = committed_manifest["components"]["migrations"]["expected"]["level"]
+    committed_vc = committed_manifest["components"]["android"]["expected"]["version_code"]
     for name in ("001_a.sql", committed_level):
         (migs / name).write_text("-- test\n")
     gradle = root / "mira-mobile/android/app"
     gradle.mkdir(parents=True, exist_ok=True)
-    (gradle / "build.gradle").write_text('        versionCode 16\n        versionName "1.2.0"\n')
+    (gradle / "build.gradle").write_text(
+        f'        versionCode {committed_vc}\n        versionName "1.2.0"\n'
+    )
     runner = root / "tools/release-train"
     runner.mkdir(parents=True, exist_ok=True)
     (runner / "parity_acceptance.py").write_text("# test\n")
@@ -98,7 +100,7 @@ def test_released_is_allowed_only_once_blockers_are_cleared(tmp_path, manifest, 
         {
             "serial": "4A111FDEE0012B",
             "device": "Pixel 9a",
-            "app_version_code": 16,
+            "app_version_code": m["components"]["android"]["expected"]["version_code"],
             "backend_sha": m["components"]["backend_hub"]["expected"]["sha"],
             "flows": [fl["id"] for fl in m["acceptance"]["flows"] if fl["device"]],
             "date": "2026-09-24",
@@ -179,7 +181,7 @@ def test_an_emulator_receipt_is_refused(tmp_path, manifest):
         {
             "serial": "emulator-5554",
             "device": "sdk_gphone64_arm64",
-            "app_version_code": 16,
+            "app_version_code": m["components"]["android"]["expected"]["version_code"],
             "backend_sha": "f" * 40,
             "flows": ["sign_in"],
             "date": "2026-09-24",
