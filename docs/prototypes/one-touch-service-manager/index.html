@@ -126,7 +126,7 @@
         box-shadow: var(--fl-shadow-frame);
         display: flex;
         flex-direction: column;
-        min-height: 760px;
+        height: min(844px, 94dvh);
       }
 
       /* Top App Header */
@@ -388,6 +388,10 @@
       }
       .nav-tab[aria-current="page"] { color: var(--fl-accent); }
       .hidden { display: none !important; }
+      #safety-status { background:#890e18; color:white; font-weight:700; padding:12px; }
+      #safety-status:empty { display:none; }
+      .note-item, .card, .call-bar { overflow-wrap:anywhere; }
+      button:disabled { opacity:.55; cursor:default; }
     </style>
   </head>
   <body>
@@ -419,6 +423,7 @@
           </div>
         </div>
 
+        <div id="safety-status" role="alert"></div>
         <main id="phone-body" class="phone-body"></main>
 
         <nav class="bottom-nav" aria-label="App Navigation">
@@ -474,7 +479,11 @@
           muted: false,
           audioRoute: "bluetooth", // bluetooth | speaker | earpiece
           callSeconds: 74,
-          safetyHold: false,
+          safetyHold: readHold(),
+          restoring: true,
+          revision: 1,
+          check: "Ready",
+          preview: null,
           equipmentConfirmed: "ABB · ACS150 · F0001",
           photoSent: false,
           notesConfirmed: false,
@@ -492,11 +501,11 @@
             plantDefault: "Plant A — Line 2 Default",
           },
           notes: [
-            { tag: "Call Note", text: "Line 2 conveyor tripped; drive display went dark before fault.", priv: true },
-            { tag: "Equipment Check", text: "Confirmed ABB ACS150 showing Fault F0001 (Overcurrent).", priv: false },
+            { tag: "Call Note", text: "Private demo note · Line 2 handoff.", priv: true },
+            { tag: "Equipment Check", text: "Sample incident · ABB ACS150 · F0001.", priv: false },
           ],
           history: [
-            { id: "JOB-402", equip: "ABB ACS150 · F0001", when: "Today 05:18 AM", status: "Active", safety: true },
+            { id: "JOB-402", equip: "ABB ACS150 · F0001", when: "Today 05:18 AM", status: "Demo", safety: false },
             { id: "JOB-398", equip: "Siemens G120 · F07801", when: "Yesterday 02:40 PM", status: "Shared with Shift", safety: false },
             { id: "JOB-391", equip: "Allen-Bradley PF525 · F007", when: "Dec 17", status: "Mgmt Approved", safety: false },
           ],
@@ -517,22 +526,41 @@
         }
 
         function validE164(v) {
-          return /^\+\d{8,15}$/.test(String(v || "").replace(/[\s().-]/g, ""));
+          return /^\+[1-9]\d{7,14}$/.test(String(v || "").replace(/[\s().-]/g, ""));
+        }
+
+        function readHold() {
+          try {
+            return localStorage.getItem("demo.hold.402") === "active";
+          } catch {
+            return true;
+          }
+        }
+
+        function escapeText(value) {
+          const node = document.createElement("span");
+          node.textContent = value;
+          return node.innerHTML.replaceAll('"', "&quot;");
+        }
+
+        function changed() {
+          state.revision++;
+          state.notesConfirmed = false;
+          state.shiftShared = false;
+          state.mgmtApproved = false;
+          state.preview = null;
         }
 
         function setToast(msg) {
           state.toast = msg;
           render();
-          setTimeout(() => {
-            if (state.toast === msg) {
-              state.toast = "";
-              render();
-            }
-          }, 3500);
         }
 
         function go(id) {
+          if (state.screen === "report-review" && id !== state.screen) state.preview = null;
           state.screen = id;
+          state.toast = "";
+          if (id === "connecting" || id === "reconnecting") state.restoring = true;
           if (id === "active-call") {
             state.callActive = true;
             state.reconnecting = false;
@@ -543,12 +571,19 @@
             state.callActive = false;
             state.reconnecting = false;
           } else if (id === "safety") {
+            if (!state.safetyHold) changed();
             state.safetyHold = true;
+            try {
+              localStorage.setItem("demo.hold.402", "active");
+            } catch {
+              state.toast = "Storage unavailable. Hold active.";
+            }
           }
           render();
         }
 
         function renderHeaderAndChrome() {
+          state.history[0].safety = state.safetyHold;
           elHeaderSub.textContent = state.config.plantDefault;
           if (state.config.mode === "integrated_mira") {
             elHeaderPill.textContent = "Integrated MIRA";
@@ -562,8 +597,8 @@
             elCallBar.classList.remove("hidden");
             elCallBar.setAttribute("data-state", state.safetyHold ? "fault" : state.reconnecting ? "warn" : "ok");
             elCallBarText.textContent = state.reconnecting
-              ? "Reconnecting audio… (Hold Active)"
-              : `Live · ${state.config.displayName} · ${fmtTime(state.callSeconds)}${state.muted ? " · MUTED" : ""}`;
+              ? "Reconnecting audio…"
+              : `Live · ${escapeText(state.config.displayName)} · ${fmtTime(state.callSeconds)}${state.muted ? " · MUTED" : ""}`;
             document.getElementById("bar-mute-btn").textContent = state.muted ? "Unmute" : "Mute";
           } else {
             elCallBar.classList.add("hidden");
@@ -596,34 +631,26 @@
             `adminLocked: ${state.config.adminLocked}`;
         }
 
-        function safetyBannerHtml() {
-          if (!state.safetyHold) return "";
-          return `
-            <div class="safety-box" role="alert">
-              <strong>EMERGENCY SAFETY HOLD — DO NOT RESTART</strong>
-              <p class="muted" style="color:var(--fl-ink)">
-                Isolate power under site LOTO. Safety holds cannot be cleared verbally or by disconnecting.
-              </p>
-            </div>`;
-        }
-
         function render() {
           renderHeaderAndChrome();
+          const restricted = state.safetyHold || state.restoring;
+          document.getElementById("safety-status").textContent = state.safetyHold
+            ? "EMERGENCY HOLD · Stop work. Follow site emergency procedures."
+            : state.restoring ? "Restoring safety state · Guidance paused" : "";
           let html = state.toast ? `<div class="toast" role="status">${state.toast}</div>` : "";
 
           if (state.screen === "home") {
             html += `
-              ${safetyBannerHtml()}
               <section class="card">
                 <div class="card-head">
                   <div>
                     <h2 class="card-title">Need Hands-Free Help?</h2>
-                    <p class="muted">Talk &amp; view manuals on this same phone. No setup required.</p>
+                    <p class="muted">Talk &amp; view manuals on this same phone. Demo only · Use fictional data.</p>
                   </div>
-                  <span class="pill" data-state="ok">Ready</span>
+                  <span class="pill" data-state="ok">Demo</span>
                 </div>
                 <button type="button" class="btn call-hero" id="btn-one-touch-call">
-                  📞 Call ${state.config.displayName}
+                  📞 Call ${escapeText(state.config.displayName)}
                 </button>
                 <p class="muted" style="margin-top:8px;">
                   Mode: <strong>${state.config.mode === "integrated_mira" ? "Integrated MIRA (Auto Field Sheet)" : "Conventional Phone (" + state.config.phoneNumber + ")"}</strong>
@@ -656,7 +683,7 @@
                 ${locked ? `<div class="warn-box" style="margin-bottom:10px;">Destination is managed by your plant administrator. Contact your supervisor to change it.</div>` : ""}
                 <div class="field-group">
                   <label class="field-label" for="cfg-name">Display Name</label>
-                  <input id="cfg-name" class="input" value="${state.config.displayName}" ${locked ? "disabled" : ""}/>
+                  <input id="cfg-name" class="input" value="${escapeText(state.config.displayName)}" ${locked ? "disabled" : ""}/>
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="cfg-mode">Calling Mode</label>
@@ -671,19 +698,25 @@
                   ${phoneOk ? "" : `<span style="color:var(--fl-fault);font-size:12px;font-weight:700;">Enter a valid international E.164 number (e.g., +15550190010).</span>`}
                 </div>
                 <div class="field-group">
-                  <label class="field-label" for="cfg-sec">Optional Secondary Contact (${state.config.secondaryLabel})</label>
+                  <label class="field-label" for="cfg-sec">Secondary Contact (${state.config.secondaryLabel})</label>
                   <input id="cfg-sec" class="input mono" value="${state.config.secondaryContact}" ${locked ? "disabled" : ""}/>
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="cfg-audio">Audio Routing Preference</label>
                   <select id="cfg-audio" class="select">
-                    <option value="auto_bluetooth" ${state.config.audioPref === "auto_bluetooth" ? "selected" : ""}>Bluetooth Headset → Speaker Fallback</option>
-                    <option value="speaker" ${state.config.audioPref === "speaker" ? "selected" : ""}>Speakerphone Default</option>
+                    <option value="auto_bluetooth" ${state.config.audioPref === "auto_bluetooth" ? "selected" : ""}>Bluetooth · Pause on loss</option>
+                    <option value="speaker" ${state.config.audioPref === "speaker" ? "selected" : ""}>Speaker · Confirm per call</option>
                     <option value="earpiece" ${state.config.audioPref === "earpiece" ? "selected" : ""}>Phone Earpiece</option>
                   </select>
                 </div>
                 <div class="btn-row" style="margin-top:8px;">
-                  <button type="button" class="btn ok" id="btn-conn-check">$0.00 Connection Check</button>
+                  <label style="grid-column:1/-1">Simulate a connection check
+                    <select class="input" id="check-result">
+                      ${["Unsupported APK", "Offline", "Authentication expired", "Microphone denied", "Ready"].map(v =>
+                        `<option ${state.check === v ? "selected" : ""}>${v}</option>`).join("")}
+                    </select>
+                  </label>
+                  <button type="button" class="btn ok" id="btn-conn-check">Run simulation</button>
                   <button type="button" class="btn primary" id="btn-save-cfg">Save Settings</button>
                 </div>
               </section>`;
@@ -691,7 +724,7 @@
             html += `
               <section class="card" style="text-align:center;padding:24px 16px;">
                 <span class="pill" data-state="warn">Connecting — Not Live Yet</span>
-                <h2 class="card-title" style="margin-top:12px;font-size:20px;">${state.config.displayName}</h2>
+                <h2 class="card-title" style="margin-top:12px;font-size:20px;">${escapeText(state.config.displayName)}</h2>
                 <p class="muted" style="margin:6px 0 16px;">Creating authenticated session &amp; binding live Field Sheet…</p>
                 <div class="note-item" style="text-align:left;">
                   <span class="note-tag">Step 1</span> ✓ Authenticated maintenance session created (zero 6-digit code)
@@ -706,10 +739,9 @@
               </section>`;
           } else if (state.screen === "active-call") {
             html += `
-              ${safetyBannerHtml()}
               <section class="card" style="text-align:center;">
                 <span class="pill" data-state="ok">Live Voice · ${fmtTime(state.callSeconds)}</span>
-                <h2 class="card-title" style="margin-top:8px;font-size:19px;">${state.config.displayName}</h2>
+                <h2 class="card-title" style="margin-top:8px;font-size:19px;">${escapeText(state.config.displayName)}</h2>
                 <p class="muted">Audio: <strong>${state.audioRoute.toUpperCase()}</strong> ${state.muted ? "· MUTED" : ""}</p>
                 <div class="wave-box" aria-hidden="true">
                   <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
@@ -717,7 +749,7 @@
                 </div>
                 <div class="note-item" style="text-align:left;">
                   <span class="note-tag">MIRA Just Said</span>
-                  “I pulled up ABB ACS150 Fault F0001 on page 130 for you. Do not restart until power is isolated under site LOTO.”
+                  ${restricted ? "Guidance paused." : "A sample manual page is available."}
                 </div>
                 <div class="btn-row-3" style="margin-top:10px;">
                   <button type="button" class="btn ${state.muted ? "active-toggle" : ""}" id="btn-mute">${state.muted ? "🔇 Muted" : "🎙 Mute"}</button>
@@ -735,54 +767,49 @@
               </section>`;
           } else if (state.screen === "field-sheet") {
             html += `
-              ${safetyBannerHtml()}
               <section class="card">
                 <div class="card-head">
                   <h2 class="card-title">Confirmed Equipment</h2>
-                  <span class="pill" data-state="accent">Synced</span>
+                  <span class="pill" data-state="accent">Demo</span>
                 </div>
                 <div style="font-size:19px;font-weight:700;">${state.equipmentConfirmed}</div>
                 <p class="muted">Line 2 Main Conveyor</p>
               </section>
               <section class="card">
                 <div class="card-head">
-                  <h2 class="card-title">Verified OEM Manual</h2>
-                  <span class="pill" data-state="ok">Verified</span>
+                  <h2 class="card-title">Manual · Demo</h2>
                 </div>
-                <p style="margin:0 0 8px;font-size:14px;"><strong>ABB ACS150</strong> · 3AFE68576032 Rev D · <strong>p. 130</strong><br/>F0001 Overcurrent (&gt;325% nominal): check motor load, ramp times (2202/2205), insulation.</p>
-                <button type="button" class="btn primary" data-nav="manual">Open Manual Page 130 (Keep Talking)</button>
+                <button type="button" class="btn primary" data-nav="manual" ${restricted ? "disabled" : ""}>Open sample page 130</button>
               </section>
               <section class="card">
                 <div class="card-head">
                   <h2 class="card-title">Field Notes &amp; Passdown</h2>
                   <span class="pill" data-state="ok">Private / Shift</span>
                 </div>
-                ${state.notes.map((n) => `<div class="note-item"><span class="note-tag">${n.tag}</span>${n.text}</div>`).join("")}
+                ${state.notes.map((n) => `<div class="note-item"><span class="note-tag">${n.tag}</span>${escapeText(n.text)}</div>`).join("")}
                 <div class="btn-row" style="margin-top:8px;">
-                  <button type="button" class="btn" id="btn-quick-note">+ Add LOTO Check</button>
+                  <label style="grid-column:1/-1">Demo technician · ABB ACS150 · Private
+                    <textarea class="input" style="width:100%" id="observation" maxlength="500" placeholder="What did you observe?"></textarea>
+                  </label>
+                  <button type="button" class="btn" id="btn-quick-note">Add observation</button>
                   <button type="button" class="btn primary" data-nav="report-review">Review &amp; Share</button>
                 </div>
               </section>`;
           } else if (state.screen === "manual") {
             html += `
-              ${safetyBannerHtml()}
               <section class="card">
                 <div class="card-head">
                   <div>
                     <h2 class="card-title">ABB ACS150 User's Manual</h2>
                     <p class="muted mono">3AFE68576032 · Rev D · Page 130</p>
                   </div>
-                  <span class="pill" data-state="ok">Synced Live</span>
+                  <span class="pill" data-state="ok">Sample</span>
                 </div>
                 <div class="pdf-page">
                   <strong>Fault Tracing Table — Overcurrent</strong>
                   <div class="pdf-highlight">
                     <strong>F0001 — OVERCURRENT (FAULT)</strong><br/>
-                    Output current exceeded 325% of drive nominal current.<br/>
-                    • Check mechanical motor load &amp; jammed conveyor.<br/>
-                    • Check acceleration ramp parameters <strong>2202</strong> &amp; <strong>2205</strong>.<br/>
-                    • Isolate power &amp; verify motor/cable insulation.<br/>
-                    • Verify ambient temperature &lt; 40 °C.
+                    Sample layout only. Source page requires validation.
                   </div>
                 </div>
                 <div class="btn-row" style="margin-top:10px;">
@@ -795,15 +822,15 @@
               <section class="card">
                 <div class="card-head">
                   <h2 class="card-title">Mid-Call Photo Capture</h2>
-                  <span class="pill" data-state="ok">Voice Stays Live</span>
+                  <span class="pill" data-state="ok">Simulated camera</span>
                 </div>
                 <div class="camera-finder">
                   <div style="font-size:28px;margin-bottom:6px;">📷</div>
                   <strong>Frame Nameplate or Panel Fault</strong>
-                  <p class="muted" style="color:var(--fl-header-muted);margin-top:4px;">Still-photo capture only — microphone stays with MIRA.</p>
+                  <p class="muted" style="color:var(--fl-header-muted);margin-top:4px;">Demo image only · No upload or AI processing.</p>
                 </div>
-                <button type="button" class="btn primary" style="margin-top:10px;" id="btn-send-photo">
-                  ${state.photoSent ? "✓ Photo Sent to MIRA" : "Capture &amp; Send to MIRA"}
+                <button type="button" class="btn primary" style="margin-top:10px;" id="btn-send-photo" ${restricted ? "disabled" : ""}>
+                  ${state.photoSent ? "✓ Demo photo queued" : "Consent to simulated private upload"}
                 </button>
                 <button type="button" class="btn" style="margin-top:8px;" data-nav="field-sheet">Return to Field Sheet</button>
               </section>`;
@@ -815,10 +842,7 @@
                 <span class="pill" data-state="fault">Zero Verbal Unlock · Persists Across Reconnect</span>
               </div>
               <section class="card">
-                <h2 class="card-title" style="margin-bottom:8px;">Immediate Isolation Checklist</h2>
-                <div class="note-item"><span class="note-tag">1</span> Keep personnel clear of energized enclosure.</div>
-                <div class="note-item"><span class="note-tag">2</span> Apply physical LOTO &amp; verify zero energy with rated meter.</div>
-                <div class="note-item"><span class="note-tag">3</span> Escalate to site supervisor before any reset.</div>
+                <p>Contact authorized site personnel. This incident remains on hold.</p>
                 <button type="button" class="btn danger" style="margin-top:8px;" id="btn-call-secondary">
                   📞 Call ${state.config.secondaryLabel} (${state.config.secondaryContact})
                 </button>
@@ -826,12 +850,11 @@
               </section>`;
           } else if (state.screen === "reconnecting") {
             html += `
-              ${safetyBannerHtml()}
               <section class="card" style="text-align:center;">
                 <span class="pill" data-state="warn">Weak Plant Wi-Fi · Reconnecting</span>
                 <h2 class="card-title" style="margin-top:10px;">Reconnecting Secure Audio…</h2>
                 <p class="muted" style="margin:6px 0 12px;">
-                  Your Field Sheet notes and any Safety Hold are safely preserved. FactoryLM will
+                  Check pending notes after recovery. FactoryLM will
                   <strong>never</strong> silently place a second paid call.
                 </p>
                 <button type="button" class="btn primary" data-nav="active-call">Simulate Audio Recovered</button>
@@ -841,19 +864,17 @@
               </section>`;
           } else if (state.screen === "completed") {
             html += `
-              ${safetyBannerHtml()}
               <section class="card">
                 <div class="card-head">
                   <h2 class="card-title">Call Completed</h2>
                   <span class="pill" data-state="ok">${fmtTime(state.callSeconds)}</span>
                 </div>
-                <p class="muted" style="margin-bottom:10px;">Equipment: <strong>${state.equipmentConfirmed}</strong> · All notes &amp; manual citations saved.</p>
+                <p class="muted" style="margin-bottom:10px;">Equipment: <strong>${state.equipmentConfirmed}</strong> · Demo notes reset on reload.</p>
                 <button type="button" class="btn primary" data-nav="report-review">Review &amp; Confirm Passdown</button>
                 <button type="button" class="btn" style="margin-top:8px;" data-nav="connecting">Resume / Call Back</button>
               </section>`;
           } else if (state.screen === "report-review") {
             html += `
-              ${safetyBannerHtml()}
               <section class="card">
                 <div class="card-head">
                   <h2 class="card-title">Technician Report Review</h2>
@@ -864,23 +885,19 @@
                   <span class="pill" data-state="${state.shiftShared ? "ok" : "off"}">2. Shift: ${state.shiftShared ? "Shared" : "Private"}</span>
                   <span class="pill" data-state="${state.mgmtApproved ? "ok" : "off"}">3. Mgmt: ${state.mgmtApproved ? "Approved" : "Private"}</span>
                 </div>
-                <button type="button" class="btn ${state.notesConfirmed ? "ok" : "primary"}" id="btn-confirm-notes">
-                  ${state.notesConfirmed ? "✓ Passdown Confirmed" : "1. Confirm Passdown"}
-                </button>
-                <div class="btn-row" style="margin-top:8px;">
-                  <button type="button" class="btn ${state.notesConfirmed && !state.shiftShared ? "primary" : ""}" id="btn-share-shift">2. Share Shift</button>
-                  <button type="button" class="btn danger-outline" id="btn-revoke-shift">Revoke Shift</button>
-                </div>
-                <div class="btn-row" style="margin-top:8px;">
-                  <button type="button" class="btn ${state.notesConfirmed && !state.mgmtApproved ? "primary" : ""}" id="btn-approve-mgmt">3. Approve Mgmt</button>
-                  <button type="button" class="btn danger-outline" id="btn-revoke-mgmt">Revoke Mgmt</button>
-                </div>
-                <div class="note-item" style="margin-top:10px;">
-                  <span class="note-tag">Management Summary Preview (Private Notes Excluded)</span>
-                  ${state.mgmtApproved
-                    ? state.notes.filter((n) => !n.priv).map((n) => `• ${n.text}`).join("<br/>")
-                    : "Not yet approved for management."}
-                </div>
+                <h3>Passdown · Revision ${state.revision}</h3>
+                ${state.notes.map(n => `<div class="note-item">${n.priv ? "Private · " : "Shift · "}${n.tag}<br>${escapeText(n.text)}</div>`).join("")}
+                <button class="btn primary" id="btn-confirm-notes" ${restricted ? "disabled" : ""}>Confirm revision ${state.revision}</button>
+                <p>Next shift receives only entries marked Shift.</p>
+                <button class="btn" id="btn-share-shift" ${!state.notesConfirmed || restricted ? "disabled" : ""}>Share with next shift</button>
+                <button class="btn" id="btn-revoke-shift">Revoke shift</button>
+                <button class="btn" id="preview" ${!state.notesConfirmed || restricted ? "disabled" : ""}>Preview management report</button>
+                ${state.preview === state.revision ? `
+                  <div class="note-item" id="report">Management · Revision ${state.revision}<br>
+                    ${state.notes.filter(n => !n.priv).map(n => escapeText(n.text)).join("<br>")}
+                  </div>
+                  <button class="btn primary" id="btn-approve-mgmt" ${restricted ? "disabled" : ""}>Approve this management report</button>` : ""}
+                <button class="btn" id="btn-revoke-mgmt">Revoke management</button>
               </section>`;
           } else if (state.screen === "history") {
             html += `
@@ -901,7 +918,18 @@
               </section>`;
           }
 
+          if (restricted && state.screen === "manual") {
+            html = '<section class="card">Manual paused. <button class="btn" data-nav="field-sheet">Field Sheet</button></section>';
+          }
+          if (state.restoring) {
+            html = '<button class="btn" id="restore">Simulate authenticated snapshot</button>' + html;
+          }
           elBody.innerHTML = html;
+          elBody.scrollTop = 0;
+          document.getElementById("restore")?.addEventListener("click", () => {
+            state.restoring = false;
+            render();
+          });
           wireDynamicHandlers();
         }
 
@@ -913,8 +941,11 @@
           const callBtn = document.getElementById("btn-one-touch-call");
           if (callBtn) {
             callBtn.addEventListener("click", () => {
+              if (state.callActive) return go(state.reconnecting ? "reconnecting" : "active-call");
               if (state.config.mode === "conventional_phone") {
                 setToast(`Opening Android Dialer for ${state.config.phoneNumber} ($0.00 Twilio)`);
+              } else if (state.check !== "Ready") {
+                setToast(`Demo · ${state.check}. Choose a scenario in Settings or use the dialer.`);
               } else {
                 go("connecting");
               }
@@ -925,20 +956,24 @@
           if (saveCfg) {
             saveCfg.addEventListener("click", () => {
               if (!state.config.adminLocked) {
+                if (!["cfg-phone", "cfg-sec"].every(id => validE164(document.getElementById(id).value))) {
+                  return setToast("Use international numbers beginning with + and a country code.");
+                }
                 state.config.displayName = document.getElementById("cfg-name").value.trim() || "MIRA Service Manager";
                 state.config.mode = document.getElementById("cfg-mode").value;
-                state.config.phoneNumber = document.getElementById("cfg-phone").value.trim();
-                state.config.secondaryContact = document.getElementById("cfg-sec").value.trim();
+                state.config.phoneNumber = document.getElementById("cfg-phone").value.replace(/[\s().-]/g, "");
+                state.config.secondaryContact = document.getElementById("cfg-sec").value.replace(/[\s().-]/g, "");
               }
               state.config.audioPref = document.getElementById("cfg-audio").value;
-              setToast("Settings saved locally.");
+              setToast("Demo settings updated until reload.");
             });
           }
 
           const connCheck = document.getElementById("btn-conn-check");
           if (connCheck) {
             connCheck.addEventListener("click", () => {
-              setToast("$0.00 Check Passed: HTTPS OK · Mic Ready · Audio Route Ready");
+              state.check = document.getElementById("check-result").value;
+              setToast(`Simulation · ${state.check}`);
             });
           }
 
@@ -954,8 +989,14 @@
           const quickNote = document.getElementById("btn-quick-note");
           if (quickNote) {
             quickNote.addEventListener("click", () => {
-              state.notes.push({ tag: "Field Check", text: "LOTO lock applied on MCC-2B; 0 V verified L1-L2-L3.", priv: false });
-              setToast("Field check saved and synced to MIRA.");
+              const text = document.getElementById("observation").value.trim();
+              if (!text) return document.getElementById("observation").focus();
+              state.notes.push({
+                tag: `Demo technician · ABB ACS150 · ${new Date().toISOString()} · Reported · Private`,
+                text, priv: true
+              });
+              changed();
+              setToast("Demo only · Observation pending, no verification.");
             });
           }
 
@@ -963,8 +1004,8 @@
           if (sendPhoto) {
             sendPhoto.addEventListener("click", () => {
               state.photoSent = true;
-              state.notes.push({ tag: "Photo", text: "Nameplate photo uploaded: ABB ACS150-03E-04A7-4 confirmed.", priv: false });
-              setToast("Photo received by MIRA — voice stayed uninterrupted.");
+              changed();
+              setToast("Demo photo pending · No equipment confirmation.");
             });
           }
 
@@ -972,22 +1013,26 @@
           if (callSec) callSec.addEventListener("click", () => setToast(`Opening Android Dialer for ${state.config.secondaryLabel}`));
 
           const fbTel = document.getElementById("btn-fallback-tel");
-          if (fbTel) fbTel.addEventListener("click", () => setToast("Opening Android Dialer fallback (no duplicate VoIP call)."));
+          if (fbTel) fbTel.addEventListener("click", () => setToast("Demo dialer · Check whether the original call is still active."));
 
           const cNotes = document.getElementById("btn-confirm-notes");
           if (cNotes) cNotes.addEventListener("click", () => { state.notesConfirmed = true; setToast("Passdown confirmed."); });
 
           const sShift = document.getElementById("btn-share-shift");
-          if (sShift) sShift.addEventListener("click", () => { state.notesConfirmed = true; state.shiftShared = true; setToast("Shared with Next Shift (private from management)."); });
+          if (sShift) sShift.addEventListener("click", () => { state.shiftShared = true; setToast("Shared with Next Shift (private from management)."); });
 
           const rShift = document.getElementById("btn-revoke-shift");
-          if (rShift) rShift.addEventListener("click", () => { state.shiftShared = false; setToast("Shift access revoked (< 1 s)."); });
+          if (rShift) rShift.addEventListener("click", () => { state.shiftShared = false; setToast("Shift access revoked."); });
 
+          document.getElementById("preview")?.addEventListener("click", () => {
+            state.preview = state.revision;
+            render();
+          });
           const aMgmt = document.getElementById("btn-approve-mgmt");
-          if (aMgmt) aMgmt.addEventListener("click", () => { state.notesConfirmed = true; state.mgmtApproved = true; setToast("Management summary approved (private notes excluded)."); });
+          if (aMgmt) aMgmt.addEventListener("click", () => { state.mgmtApproved = true; setToast("Management summary approved (private notes excluded)."); });
 
           const rMgmt = document.getElementById("btn-revoke-mgmt");
-          if (rMgmt) rMgmt.addEventListener("click", () => { state.mgmtApproved = false; setToast("Management access revoked (< 1 s)."); });
+          if (rMgmt) rMgmt.addEventListener("click", () => { state.preview = null; state.mgmtApproved = false; setToast("Management access revoked."); });
         }
 
         // Static chrome handlers
@@ -998,8 +1043,8 @@
         document.getElementById("bar-call-btn").addEventListener("click", () => go("active-call"));
         document.getElementById("bar-end-btn").addEventListener("click", () => go("completed"));
 
-        document.getElementById("scn-start").addEventListener("click", () => { state.safetyHold = false; go("connecting"); });
-        document.getElementById("scn-safety").addEventListener("click", () => { state.callActive = true; state.safetyHold = true; go("safety"); });
+        document.getElementById("scn-start").addEventListener("click", () => { state.check = "Ready"; go("connecting"); });
+        document.getElementById("scn-safety").addEventListener("click", () => { state.callActive = true; go("safety"); });
         document.getElementById("scn-drop").addEventListener("click", () => { state.callActive = true; state.reconnecting = true; go("reconnecting"); });
         document.getElementById("scn-admin").addEventListener("click", () => { state.config.adminLocked = !state.config.adminLocked; go("config"); });
 

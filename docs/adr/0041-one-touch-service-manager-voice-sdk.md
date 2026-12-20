@@ -18,21 +18,17 @@ Additionally, auditing `mira-mobile/capacitor.config.ts` revealed a critical pla
 ## Options Considered
 
 1. **Option A — Native Android Dialer (`tel:`) Only:** Zero native plugin work and `$0` Twilio cost for human calls, but leaves the FactoryLM app, cannot automatically bind an authenticated MIRA session without spoofable Caller ID, and cannot synchronize manuals/camera in-app.
-2. **Option B — Native Twilio Voice Android SDK (`com.twilio:voice-android`) via Custom Capacitor 8 Plugin:** Keeps voice and synchronized visuals on the same screen inside FactoryLM, uses `com.twilio:audioswitch` + `Jetpack Core-Telecom` (`CallStyle` foreground service for Android 16 / `targetSdk 36`), eliminates manual 6-digit pairing via server-minted short-lived `VoiceGrant` JWTs, and lowers per-minute Twilio leg cost (`~$0.004/min` VoIP vs. `$0.0085/min` PSTN). Requires a native APK release for the plugin and permissions.
+2. **Option B — Native Twilio Voice Android SDK (`com.twilio:voice-android`) via Custom Capacitor 8 Plugin:** Keeps voice and synchronized visuals on the same screen inside FactoryLM, evaluates `Jetpack Core-Telecom` (`CallStyle` foreground service for Android 16 / `targetSdk 36`), eliminates manual 6-digit pairing via authenticated server binding, and lowers per-minute Twilio leg cost (`~$0.004/min` VoIP vs. `$0.0085/min` PSTN). Requires a native APK release for the plugin and permissions.
 3. **Option C — Public PSTN + Manual 6-Digit Browser Pairing Only:** Already built and G1-approved for the Twilio competition's zero-install judge flow, but too high-friction for daily FactoryLM mobile app technicians.
 
-## Decision
+## Proposed decision and veto conditions
 
-Adopt **Hybrid Option B + Option A**, while **preserving Option C untouched** for public / zero-install competition callers:
+Prefer B with A as the explicit human fallback. Keep C independently operable. The value is one screen and fewer pairing steps. Confirm distribution terms, egress authority, device behavior and actual cost before adopting B. A sample app license does not establish redistribution rights for the SDK. If a dependency conflicts with AGENTS.md, keep the fake adapter and A/C until an approved substitute or documented owner exception exists.
 
-1. **Integrated MIRA Mode (Option B):** Build a thin Capacitor 8 Android plugin (`CapacitorTwilioVoice`) wrapping `com.twilio:voice-android`, `com.twilio:audioswitch`, and `Jetpack Core-Telecom` (`foregroundServiceType="phoneCall|microphone"` + `NotificationCompat.CallStyle`). Calling `POST /api/voice/sessions` using the existing Hub NextAuth session mints a 120-second single-use `VoiceGrant` JWT and a 30-second single-use `ws_ticket`, binding `CallSid ↔ job_id` server-side with zero manual 6-digit code.
-2. **Conventional Telephone Mode & Offline Fallback (Option A):** Configurable E.164 destination (or secondary human contact) dials directly through Android `ACTION_DIAL` (`tel:`), incurring zero Twilio cost and zero server-side toll-fraud exposure. The Twilio TwiML App webhook **never** executes `<Dial>` to arbitrary numbers.
-3. **Real-Time UI Sync over WebSocket:** The packaged React app renders the Live Field Sheet, `unpdf` OEM manual viewer, and `@capacitor/camera` photo uploader natively inside the local bundle, syncing over authenticated `wss://voice.factorylm.com/ws/companion` (bypassing `CapacitorHttp` SSE buffering).
-4. **ADR-0034 Trust Boundary Preserved:** `server.url` remains **unset** and `allowNavigation` remains **empty**. The native VoIP plugin and Android manifest permissions ship strictly via the **native APK path** (bumping `nativeFingerprint`), while all React UI/UX screens remain eligible for **signed OTA** updates once the native shell is installed.
-5. **Public Competition Path Preserved:** `POST /twilio/voice` continues to serve ordinary PSTN callers on the public DID with 6-digit `/companion/join` pairing untouched.
+- The existing cookie jar authenticates to Hub alone. Hub authorizes membership and budget eligibility, then calls the private voice broker. The broker owns atomic admission, Twilio identity binding and one-use socket tickets. A VoiceGrant is a bearer credential. Expiry cannot enforce single use or bound pre-webhook charges.
+- The incident ledger owns holds, equipment generations and disclosures. REST commands and authenticated WebSocket snapshots share that authority. Audio transport, visual synchronization and safety state advance independently.
+- Core-Telecom owns endpoint requests and call arbitration. Twilio handles media. Omit AudioSwitch in this design. Prove privacy on route loss and process recovery on Pixel before adopting the combination.
+- Keep server.url unset, allowNavigation empty and signed OTA fingerprint checks intact. Ship native permissions, secure storage and bridge through APK. Gate integrated UI on negotiated support. Roll back to human dialer and the existing external companion while retaining outstanding incident restrictions.
+- Isolate provider configuration, routes, storage, quotas and kill switch from the public DID, /twilio/voice and /companion/join. The competition flow has independent regression and rollback tests.
 
-## Consequences
-
-- **Positive:** One-touch, same-device voice + synchronized manual + mid-call camera UX; zero manual pairing in the happy path; zero toll-fraud surface; lower per-minute Twilio leg cost; full Android 16 (`targetSdk 36`) compliance.
-- **Trade-offs:** Requires one native APK release (and iOS CallKit parity in a later phase) plus a Twilio API Key (`SK...`) and TwiML App SID (`AP...`) stored in Doppler before Phase B/C build begins.
-- **No Unilateral Changes:** This ADR is `Proposed` only; zero production code, APK builds, or Twilio config changes occur until Mike explicitly authorizes Phase A/B/C/D implementation.
+The linked specification controls phase gates, tests and failure behavior. This proposal grants no build, spend, publication or deployment authority.
