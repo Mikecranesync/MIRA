@@ -570,6 +570,11 @@ export function ServiceManagerWorkspace({
       }
     } catch {
       dispatch({ type: "SET_MIC_PERMISSION", state: "denied" });
+      dispatch({
+        type: "SET_BANNER",
+        message:
+          "Microphone permission check failed — tap Retry Microphone Permission or use verified human escalation.",
+      });
     }
   }, [dispatch]);
 
@@ -643,7 +648,13 @@ export function ServiceManagerWorkspace({
         }
         dispatch({ type: "SET_MIC_PERMISSION", state: "granted" });
       } catch {
-        // Proceed to capability check if permission API throws
+        dispatch({ type: "SET_MIC_PERMISSION", state: "denied" });
+        dispatch({
+          type: "CONNECT_FAILED",
+          reason:
+            "Microphone permission check failed — tap Retry Microphone Permission or use verified human escalation.",
+        });
+        return;
       }
     }
 

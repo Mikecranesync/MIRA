@@ -590,4 +590,50 @@ describe("One-Touch Service Manager end-to-end wiring & Phase 2 regression guard
       "Field Sheet live over /integrated/field WebSocket",
     );
   });
+
+  it("fails closed with 0 createSession calls and preserves Retry when microphone permission API rejects", async () => {
+    const plugin = new FakeServiceManagerVoicePlugin({
+      capabilities: {
+        localFixtureAllowed: true,
+        integratedVoiceSupported: false,
+        twilioSdkAvailable: false,
+      },
+    });
+    vi.spyOn(plugin, "checkMicrophonePermission").mockRejectedValue(
+      new Error("Android permission bridge error"),
+    );
+    const connectSpy = vi.spyOn(plugin, "connect");
+
+    const createSessionCalls: string[] = [];
+    const client = new HttpIntegratedServiceManagerClient({
+      baseUrl: "http://127.0.0.1:18090",
+      fetchImpl: async (input, init) => {
+        createSessionCalls.push(`${init?.method ?? "GET"} ${String(input)}`);
+        return new Response("{}", { status: 201 });
+      },
+    });
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={plugin}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={client}
+        allowLocalFixture={true}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-mic-denied-banner")).toBeTruthy();
+    });
+    expect(screen.getByTestId("osm-status-banner").textContent).toContain(
+      "Microphone permission check failed",
+    );
+    expect(screen.getByTestId("osm-retry-mic-btn")).toBeTruthy();
+    expect(createSessionCalls).toHaveLength(0);
+    expect(connectSpy).not.toHaveBeenCalled();
+  });
 });
