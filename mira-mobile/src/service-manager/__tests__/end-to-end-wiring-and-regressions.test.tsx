@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ServiceManagerWorkspace } from "../ServiceManagerWorkspace";
@@ -769,5 +771,33 @@ describe("One-Touch Service Manager end-to-end wiring & Phase 2 regression guard
       expect(screen.getByTestId("osm-report-shift").textContent).toContain("Grant Gen: 2");
       expect(screen.getByTestId("osm-report-shift").textContent).toContain("Status: Revoked");
     });
+  });
+
+  it("D6 Pixel layout guard: overrides global button width:100% and keeps nav/controls horizontal so .osm-body is never crushed", () => {
+    const css = readFileSync(
+      resolve(__dirname, "../service-manager.css"),
+      "utf8",
+    );
+    const btnBlock = css.slice(css.indexOf(".osm-workspace .osm-btn"), css.indexOf(".osm-btn:disabled"));
+    expect(btnBlock).toMatch(/width:\s*auto/);
+    expect(btnBlock).toMatch(/inline-size:\s*auto/);
+    expect(btnBlock).toMatch(/flex:\s*0 0 auto/);
+    expect(btnBlock).toMatch(/\.osm-nav-strip \.osm-btn,\s*\.osm-controls-bar \.osm-btn/);
+    expect(btnBlock).toMatch(/white-space:\s*nowrap/);
+
+    const navBlock = css.slice(css.indexOf(".osm-nav-strip"), css.indexOf(".osm-body"));
+    expect(navBlock).toMatch(/flex-wrap:\s*nowrap/);
+    expect(navBlock).toMatch(/overflow-x:\s*auto/);
+
+    const bodyBlock = css.slice(css.indexOf(".osm-body"), css.indexOf(".osm-card"));
+    expect(bodyBlock).toMatch(/flex:\s*1 1 auto/);
+    expect(bodyBlock).toMatch(/min-block-size:\s*0/);
+
+    const controlsBlock = css.slice(
+      css.indexOf(".osm-controls-bar"),
+      css.indexOf(".osm-procedural-veil"),
+    );
+    expect(controlsBlock).toMatch(/flex-wrap:\s*nowrap/);
+    expect(controlsBlock).toMatch(/overflow-x:\s*auto/);
   });
 });
