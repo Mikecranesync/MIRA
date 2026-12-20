@@ -413,6 +413,16 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         const id = notebookIdFromProject(projectId);
         if (id) open(id);
       },
+      headerActions: (
+        <button
+          type="button"
+          className="fl-theme-toggle"
+          onClick={() => setShowVoiceCompanion(true)}
+          aria-label="MIRA Voice Companion"
+        >
+          Voice
+        </button>
+      ),
       navigationFooter: (
         <>
           <p className="fl-card__meta">{me.email}</p>
