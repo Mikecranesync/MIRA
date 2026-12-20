@@ -54,6 +54,30 @@ class IntegratedBudgetConfig:
     attempt_reserve_uusd: int = DEFAULT_ATTEMPT_RESERVE_UUSD
     accounting_healthy: bool = True
 
+    @classmethod
+    def from_env(cls) -> IntegratedBudgetConfig:
+        """Build budget config from environment variables, preserving safe defaults when unset."""
+
+        def _env_int(name: str, default: int) -> int:
+            raw = os.environ.get(name, "").strip()
+            if not raw:
+                return default
+            return int(raw)
+
+        per_attempt = _env_int("MIRA_PER_ATTEMPT_CAP_UUSD", DEFAULT_ATTEMPT_RESERVE_UUSD)
+        default_reserve = min(DEFAULT_ATTEMPT_RESERVE_UUSD, per_attempt)
+        return cls(
+            per_attempt_cap_uusd=per_attempt,
+            user_daily_cap_uusd=_env_int("MIRA_USER_DAILY_CAP_UUSD", 3_000_000),
+            tenant_daily_cap_uusd=_env_int("MIRA_TENANT_DAILY_CAP_UUSD", 10_000_000),
+            global_cap_uusd=_env_int("MIRA_GLOBAL_CAP_UUSD", 20_000_000),
+            max_concurrent_calls=_env_int("MIRA_MAX_CONCURRENT_CALLS", 5),
+            max_duration_seconds=_env_int(
+                "MIRA_MAX_DURATION_SECONDS", DEFAULT_MAX_DURATION_SECONDS
+            ),
+            attempt_reserve_uusd=_env_int("MIRA_ATTEMPT_RESERVE_UUSD", default_reserve),
+        )
+
 
 @dataclass(frozen=True)
 class IntegratedBudgetReservation:

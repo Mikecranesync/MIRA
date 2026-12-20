@@ -36,12 +36,17 @@ from mira_voice.safety_enforcer import (
 from mira_voice.ws_gateway import format_tts_speech
 
 SETUP_TIMEOUT_S = 10.0
+DEFAULT_RELAY_MAX_DURATION_S = 660.0
 SHEET_WAIT_HOLD_MESSAGE = (
     "Syncing your live field sheet now. Please wait before performing procedural steps."
 )
 CORRECTION_FENCE_HOLD_MESSAGE = (
     "Equipment correction is pending verification on your field sheet. "
     "Procedural guidance is paused until confirmed."
+)
+MAX_DURATION_REACHED_MESSAGE = (
+    "Maximum call duration time limit reached to protect your budget cap. "
+    "Ending this call now. Please follow your site safety procedures."
 )
 
 
@@ -120,6 +125,7 @@ class IntegratedRelayBroker:
         llm_provider: LLMProvider,
         oem_store: EvidenceProvider,
         controller: Optional[IncidentController] = None,
+        max_duration_seconds: float = DEFAULT_RELAY_MAX_DURATION_S,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         self._ledger = ledger
@@ -128,6 +134,7 @@ class IntegratedRelayBroker:
         self._llm = llm_provider
         self._oem_store = oem_store
         self._controller = controller
+        self.max_duration_seconds = float(max_duration_seconds)
         self._clock = clock
         self._relays: dict[str, ConnectedRelayCall] = {}
 
@@ -198,6 +205,27 @@ class IntegratedRelayBroker:
         )
         self._relays[relay.attempt_id] = relay
 
+        async def _watchdog() -> None:
+            if self.max_duration_seconds <= 0:
+                return
+            try:
+                await asyncio.sleep(self.max_duration_seconds)
+                await websocket.send_json({"type": "clear"})
+                await websocket.send_json(
+                    {
+                        "type": "text",
+                        "token": MAX_DURATION_REACHED_MESSAGE,
+                        "last": True,
+                        "interruptible": False,
+                    }
+                )
+                await websocket.close(code=1000, reason="max_duration_reached")
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                return
+
+        watchdog_task = asyncio.create_task(_watchdog())
         try:
             while True:
                 raw_msg = await websocket.receive_text()
@@ -231,6 +259,11 @@ class IntegratedRelayBroker:
         except WebSocketDisconnect:
             pass
         finally:
+            watchdog_task.cancel()
+            try:
+                await watchdog_task
+            except asyncio.CancelledError:
+                pass
             self._relays.pop(relay.attempt_id, None)
 
     async def _handle_prompt(self, relay: ConnectedRelayCall, msg: dict[str, Any]) -> None:
@@ -341,13 +374,14 @@ class IntegratedRelayBroker:
                 f"Verified OEM citation [{top.publication_id} {top.revision} p.{top.page_number}] "
                 f"{top.manufacturer} {top.model} {top.fault_code}: {top.original_cited_summary}\n"
             )
-        llm_resp = self._llm.complete_turn(
+        llm_resp = await asyncio.to_thread(
+            self._llm.complete_turn,
             LLMRequest(
                 job_id=relay.job_id,
                 turn_id=f"rturn_{uuid.uuid4().hex[:10]}",
                 prompt_text=f"{context_prefix}Technician: {utterance}",
                 store=False,
-            )
+            ),
         )
         out_screen = screen_outbound_reply(llm_resp.reply_text, SafetyTier.NONE)
         spoken_text = format_tts_speech(out_screen.final_reply)

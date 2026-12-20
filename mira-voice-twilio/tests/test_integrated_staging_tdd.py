@@ -15,7 +15,7 @@ import hashlib
 import hmac
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 import pytest
@@ -894,3 +894,193 @@ def test_f1_notes_and_attachments_do_not_trigger_emergency_speech_on_relay() -> 
         after_text = relay_ws.receive_json()
         assert "SAFETY HOLD" not in after_text["token"].upper()
         assert "human escalation" in after_text["token"].lower()
+
+
+# ----------------------------------------------------------------------
+# Live Staging Pre-Flight: Budget Env Config + Non-Blocking LLM + Watchdog
+# ----------------------------------------------------------------------
+
+
+def test_budget_config_from_env_and_app_default_wiring(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MIRA_INTEGRATED_ENABLED", "1")
+    monkeypatch.setenv("MIRA_MAX_DURATION_SECONDS", "360")
+    monkeypatch.setenv("MIRA_PER_ATTEMPT_CAP_UUSD", "600000")
+    monkeypatch.setenv("MIRA_ATTEMPT_RESERVE_UUSD", "600000")
+    monkeypatch.setenv("MIRA_USER_DAILY_CAP_UUSD", "2000000")
+    monkeypatch.setenv("MIRA_TENANT_DAILY_CAP_UUSD", "5000000")
+    monkeypatch.setenv("MIRA_GLOBAL_CAP_UUSD", "10000000")
+
+    fixed_now = datetime(2026, 12, 20, 19, 0, 0, tzinfo=timezone.utc)
+    app = create_app(
+        ":memory:",
+        hmac_secret=TEST_HMAC_SECRET,
+        offline_only=True,
+        integrated_clock=lambda: fixed_now,
+    )
+    cfg = app.state.integrated.budget.config
+    assert cfg.max_duration_seconds == 360
+    assert cfg.per_attempt_cap_uusd == 600_000
+    assert cfg.attempt_reserve_uusd == 600_000
+    assert cfg.user_daily_cap_uusd == 2_000_000
+    assert cfg.tenant_daily_cap_uusd == 5_000_000
+    assert cfg.global_cap_uusd == 10_000_000
+
+    dev_sec = app.state.integrated.devices.enroll_device(
+        tenant_id="t1", user_id="u1", device_id="dev1"
+    )
+    r_sess = _signed_request(
+        TestClient(app),
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "vfd-1"},
+        extra_headers={"Idempotency-Key": "op-budget-env-1"},
+    )
+    assert r_sess.status_code == 201
+    body = r_sess.json()
+    assert body["reserved_uusd"] == 600_000
+    expected_deadline = (
+        (fixed_now + timedelta(seconds=360))
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
+    assert body["watchdog_deadline_at"] == expected_deadline
+
+
+def test_relay_nonblocking_llm_and_max_duration_watchdog() -> None:
+    import asyncio
+    from unittest.mock import patch
+
+    from mira_voice.interfaces import LLMRequest, LLMResponse
+
+    twilio_token = "tdd-watchdog-twilio-token"
+
+    class StubLLM:
+        def complete_turn(self, request: LLMRequest) -> LLMResponse:
+            return LLMResponse(
+                verdict="ok",
+                reply_text="Per Rockwell 520-UM001 page 142, F004 is DC bus undervoltage.",
+            )
+
+    app = create_app(
+        ":memory:",
+        hmac_secret=TEST_HMAC_SECRET,
+        twilio_auth_token=twilio_token,
+        offline_only=True,
+        llm_provider=StubLLM(),
+        integrated_voice_enabled=True,
+    )
+    # Short watchdog timeout for deterministic fast unit test
+    app.state.integrated.relay_broker.max_duration_seconds = 0.25
+
+    dev_sec = app.state.integrated.devices.enroll_device(
+        tenant_id="t1", user_id="u1", device_id="dev1"
+    )
+    client = TestClient(app)
+
+    r_sess = _signed_request(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "pf525-01"},
+        extra_headers={"Idempotency-Key": "op-wd-1"},
+    )
+    assert r_sess.status_code == 201
+    sess = r_sess.json()
+    sdk_identity = sess["grant"]["identity"]
+
+    twiml_url = "http://testserver/integrated/twiml"
+    twiml_params = {"CallSid": "CA_WD_001", "From": f"client:{sdk_identity}"}
+    twiml_sig = compute_twilio_signature(twilio_token, twiml_url, twiml_params)
+    assert (
+        client.post(
+            "/integrated/twiml",
+            data=twiml_params,
+            headers={"X-Twilio-Signature": twiml_sig},
+        ).status_code
+        == 200
+    )
+
+    with (
+        patch.object(asyncio, "to_thread", wraps=asyncio.to_thread) as to_thread_spy,
+        client.websocket_connect("/integrated/field") as field_ws,
+        client.websocket_connect("/integrated/relay") as relay_ws,
+    ):
+        field_ws.send_text(json.dumps({"type": "auth", "ticket": sess["ws_ticket"]}))
+        init_snap = field_ws.receive_json()
+        field_ws.send_text(
+            json.dumps(
+                {
+                    "type": "sheet_ack",
+                    "session_id": sess["session_id"],
+                    "attempt_id": sess["attempt_id"],
+                    "job_id": sess["job_id"],
+                    "tenant_id": "t1",
+                    "site_id": init_snap["site"],
+                    "asset_id": init_snap["asset_id"],
+                    "readiness_generation": 1,
+                    "renewal_seq": 1,
+                    "job_revision": init_snap["job_revision"],
+                    "safety_version": init_snap["safety_version"],
+                    "site_hold_version": init_snap["site_hold_version"],
+                    "asset_hold_version": init_snap["asset_hold_version"],
+                    "external_latch_version": init_snap["external_latch_version"],
+                    "effective_hold": "NONE",
+                    "correction_fence_version": init_snap["correction_fence_version"],
+                    "unresolved_correction_fence": False,
+                    "lease_epoch": init_snap["lease_epoch"],
+                    "lease_state": "none",
+                    "asset_epoch": init_snap["asset_epoch"],
+                    "fact_epoch": init_snap["fact_epoch"],
+                }
+            )
+        )
+        assert field_ws.receive_json()["type"] == "sheet_ack_granted"
+
+        relay_ws.send_text(
+            json.dumps(
+                {
+                    "type": "setup",
+                    "callSid": "CA_WD_001",
+                    "customParameters": {
+                        "attempt_id": sess["attempt_id"],
+                        "session_id": sess["session_id"],
+                        "job_id": sess["job_id"],
+                        "call_sid": "CA_WD_001",
+                    },
+                }
+            )
+        )
+        relay_ws.send_text(
+            json.dumps(
+                {
+                    "type": "prompt",
+                    "voicePrompt": "PowerFlex 525 fault F004",
+                    "last": True,
+                }
+            )
+        )
+        reply = relay_ws.receive_json()
+        assert reply["type"] == "text"
+        # LLM ran via asyncio.to_thread so OpenAI latency never blocks the event loop
+        assert to_thread_spy.call_count == 1
+
+        # Wait for 0.25s watchdog to fire -> clear + polite time-limit speech + clean close
+        wd_clear = relay_ws.receive_json()
+        assert wd_clear == {"type": "clear"}
+        wd_text = relay_ws.receive_json()
+        assert wd_text["type"] == "text"
+        assert wd_text["interruptible"] is False
+        assert "time limit" in wd_text["token"].lower() or "duration" in wd_text["token"].lower()
+        with pytest.raises(Exception):
+            relay_ws.receive_text()

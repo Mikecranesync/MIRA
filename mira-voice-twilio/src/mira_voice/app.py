@@ -222,7 +222,12 @@ def create_app(
     int_hmac = effective_hmac_secret or os.urandom(32)
     int_devices = IntegratedDeviceRegistry(db_conn)
     int_ledger = IntegratedLedger(db_conn, clock=int_clock)
-    int_budget = IntegratedBudgetGuard(db_conn, config=integrated_budget_config, clock=int_clock)
+    eff_budget_config = (
+        integrated_budget_config
+        if integrated_budget_config is not None
+        else IntegratedBudgetConfig.from_env()
+    )
+    int_budget = IntegratedBudgetGuard(db_conn, config=eff_budget_config, clock=int_clock)
     int_sessions = IntegratedSessionService(
         db_conn,
         ledger=int_ledger,
@@ -251,6 +256,7 @@ def create_app(
         llm_provider=provider,
         oem_store=effective_oem_store,
         controller=controller,
+        max_duration_seconds=int_budget.config.max_duration_seconds,
         clock=int_clock,
     )
     integrated_state = IntegratedAppState(
