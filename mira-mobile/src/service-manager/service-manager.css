@@ -4,45 +4,46 @@
    Flat/modern, muted-normal + color-for-state, gloved >=48dp / >=56dp targets.
    ========================================================================== */
 
-/* Persistent RED Call Service Manager action button (escalation signal) */
-.osm-fab-wrap {
-  position: fixed;
-  inset-block-end: calc(var(--fl-space-4) + env(safe-area-inset-bottom, 0px));
-  inset-inline-end: var(--fl-space-4);
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  gap: var(--fl-space-2);
-}
-
+/* Persistent RED Call Service Manager action button in the top header bar
+   (directly across from the FactoryLM title/logo — zero composer overlap). */
+.fl-shell__header-actions .osm-call-btn,
+.unified-project-root__header-actions .osm-call-btn,
 .osm-call-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--fl-space-2);
-  min-inline-size: 56px;
-  min-block-size: 56px;
-  padding: 0 var(--fl-space-4);
-  border: 2px solid var(--fl-fault);
+  flex: 0 0 auto;
+  inline-size: auto;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  padding: 0 var(--fl-space-3);
+  border: 1px solid var(--fl-fault);
   border-radius: var(--fl-radius-pill);
   background: var(--fl-fault);
   color: var(--flm-on-primary);
   font: var(--flm-label);
   font-weight: 700;
-  box-shadow: var(--fl-shadow-pop);
+  white-space: nowrap;
   cursor: pointer;
 }
 
+.fl-shell__header-actions .osm-call-btn:focus-visible,
+.unified-project-root__header-actions .osm-call-btn:focus-visible,
 .osm-call-btn:focus-visible {
   outline: 3px solid var(--fl-accent);
   outline-offset: 2px;
 }
 
+.fl-shell__header-actions .osm-call-btn--active,
+.unified-project-root__header-actions .osm-call-btn--active,
 .osm-call-btn--active {
   background: var(--fl-ok);
   border-color: var(--fl-ok);
 }
 
+.fl-shell__header-actions .osm-call-btn--hold,
+.unified-project-root__header-actions .osm-call-btn--hold,
 .osm-call-btn--hold {
   background: var(--fl-fault);
   border-color: var(--flm-safety-border);

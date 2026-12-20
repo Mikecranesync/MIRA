@@ -346,6 +346,7 @@ export interface UnifiedShellHost {
   readonly onOpenItem: (item: ProjectItem) => void;
   readonly onSelectProject?: (projectId: string) => void;
   readonly navigationFooter?: ReactNode;
+  readonly headerActions?: ReactNode;
 }
 
 const COMPOSING_TURN: ChatTurn = { answer: "", citations: [], status: "" };
@@ -1283,6 +1284,7 @@ function UnifiedChatForNotebook({
       onOpenItem={host?.onOpenItem}
       onSelectProject={host?.onSelectProject}
       navigationFooter={host?.navigationFooter}
+      headerActions={host?.headerActions}
     />
   </div>;
 }

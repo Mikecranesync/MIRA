@@ -3,7 +3,9 @@
    this file is new, so it does not touch that one. Tokens only
    (.claude/rules/ui-style.md); 44px minimum tap targets throughout. */
 .unified-project-root { overflow-y: auto; background: var(--fl-workspace-bg); color: var(--fl-workspace-ink); }
-.unified-project-root__header { display: flex; align-items: flex-start; gap: var(--fl-workspace-space-3); padding: var(--fl-workspace-space-4); border-block-end: 1px solid var(--fl-workspace-line); background: var(--fl-workspace-surface); }
+.unified-project-root__header { display: flex; align-items: center; gap: var(--fl-workspace-space-3); padding: var(--fl-workspace-space-4); border-block-end: 1px solid var(--fl-workspace-line); background: var(--fl-workspace-surface); }
+.unified-project-root__title { min-inline-size: 0; flex: 1 1 auto; }
+.unified-project-root__header-actions { display: inline-flex; align-items: center; flex: 0 0 auto; margin-inline-start: auto; }
 .unified-project-root__header h1 { margin: 0; font-size: var(--fl-workspace-fs-title); line-height: 1.2; }
 .unified-project-root__back { flex: 0 0 auto; inline-size: auto; width: auto; min-block-size: 2.75rem; border: 1px solid var(--fl-workspace-line-strong); border-radius: var(--fl-workspace-radius-sm); padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3); background: var(--fl-workspace-surface); color: var(--fl-workspace-ink); font: inherit; font-weight: 650; }
 .unified-project-root__back:focus-visible { outline: 3px solid var(--fl-workspace-accent); outline-offset: 2px; }

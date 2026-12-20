@@ -418,6 +418,13 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         const id = notebookIdFromProject(projectId);
         if (id) open(id);
       },
+      headerActions: (
+        <CallServiceManagerButton
+          callPhase={serviceManagerPhase}
+          effectiveHold={serviceManagerHold}
+          onPress={() => setShowServiceManager(true)}
+        />
+      ),
       navigationFooter: (
         <>
           <p className="fl-card__meta">{me.email}</p>
@@ -436,7 +443,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
       ),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [navigationNotebooks, notebooks, me.email, signingOut, open]);
+  }, [navigationNotebooks, notebooks, me.email, signingOut, open, serviceManagerPhase, serviceManagerHold]);
 
   // #4188: the project root's title + recent-threads list — the SAME
   // `Project` the drawer's ProjectTree renders (`host.projects`), so the
@@ -584,25 +591,16 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   // (homeSendPlan on an empty list), so the only thing the old
   // "No projects yet" screen guarded was a composer that would have worked.
   // `!selected` implies zero notebooks (a non-empty list always selects).
-  const serviceManagerOverlay = (
-    <>
-      <CallServiceManagerButton
-        callPhase={serviceManagerPhase}
-        effectiveHold={serviceManagerHold}
-        onPress={() => setShowServiceManager(true)}
-      />
-      {showServiceManager ? (
-        <ServiceManagerWorkspace
-          accountScope={{ tenantId: me.tenantId, userId: me.id }}
-          onClose={() => setShowServiceManager(false)}
-          onStateChange={(next) => {
-            setServiceManagerPhase(next.callPhase);
-            setServiceManagerHold(next.effectiveHold);
-          }}
-        />
-      ) : null}
-    </>
-  );
+  const serviceManagerOverlay = showServiceManager ? (
+    <ServiceManagerWorkspace
+      accountScope={{ tenantId: me.tenantId, userId: me.id }}
+      onClose={() => setShowServiceManager(false)}
+      onStateChange={(next) => {
+        setServiceManagerPhase(next.callPhase);
+        setServiceManagerHold(next.effectiveHold);
+      }}
+    />
+  ) : null;
 
   if (homeVisible || !selected) {
     return (
@@ -679,6 +677,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
       <UnifiedProjectRoot
         title={currentProject?.name ?? "FactoryLM"}
         threads={currentProjectThreads}
+        headerActions={host?.headerActions}
         onOpenThread={(item) => host.onOpenItem(item)}
         onNewChat={() => startNewThread(selected)}
         onBack={() => {

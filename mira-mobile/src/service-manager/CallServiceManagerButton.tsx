@@ -9,10 +9,10 @@ export interface CallServiceManagerButtonProps {
 }
 
 /**
- * Persistent RED Call Service Manager button (Spec §2.1 & Mike's escalation signal).
- * - Visible across Home, Work Orders, Assets, and Chat views — never buried in Settings.
- * - Minimum 56x56dp touch target for gloved one-handed operation.
- * - Active-call pulse indicator + TalkBack accessibility labels.
+ * Persistent RED Call Service Manager button placed in the top header bar
+ * directly across from the FactoryLM title (Spec §2.1 & Mike's escalation signal).
+ * - Visible across Home, Project Root, and Notebook/Chat views — never buried in Settings.
+ * - Gloved >=44dp touch target, high-contrast red (--fl-fault), active-call pulse indicator.
  */
 export function CallServiceManagerButton({
   displayName = "Service Manager",
@@ -24,14 +24,20 @@ export function CallServiceManagerButton({
   const isHold = effectiveHold === "HAZARD_TERMINAL";
 
   const label = isHold
+    ? "Safety Hold"
+    : callPhase === "connected"
+      ? `Active: ${displayName}`
+      : callPhase === "connecting"
+        ? "Connecting…"
+        : callPhase === "reconnecting"
+          ? "Reconnecting…"
+          : `Call ${displayName}`;
+
+  const ariaLabel = isHold
     ? "Safety Hold — Open Escalation"
     : callPhase === "connected"
       ? `Active Call: ${displayName}`
-      : callPhase === "connecting"
-        ? `Connecting ${displayName}…`
-        : callPhase === "reconnecting"
-          ? `Reconnecting ${displayName}…`
-          : `Call ${displayName}`;
+      : `Call ${displayName}`;
 
   const className = [
     "osm-call-btn",
@@ -41,24 +47,22 @@ export function CallServiceManagerButton({
     .join(" ");
 
   return (
-    <div className="osm-fab-wrap">
-      <button
-        type="button"
-        className={className}
-        data-testid="osm-call-service-manager-btn"
-        aria-label={label}
-        onClick={onPress}
-      >
-        <span aria-hidden="true">☎</span>
-        <span>{label}</span>
-        {isActive ? (
-          <span
-            className="osm-call-btn__pulse"
-            role="status"
-            aria-label="Active call indicator"
-          />
-        ) : null}
-      </button>
-    </div>
+    <button
+      type="button"
+      className={className}
+      data-testid="osm-call-service-manager-btn"
+      aria-label={ariaLabel}
+      onClick={onPress}
+    >
+      <span aria-hidden="true">☎</span>
+      <span>{label}</span>
+      {isActive ? (
+        <span
+          className="osm-call-btn__pulse"
+          role="status"
+          aria-label="Active call indicator"
+        />
+      ) : null}
+    </button>
   );
 }
