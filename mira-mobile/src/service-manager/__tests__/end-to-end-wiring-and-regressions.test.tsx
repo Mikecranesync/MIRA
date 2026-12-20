@@ -636,4 +636,138 @@ describe("One-Touch Service Manager end-to-end wiring & Phase 2 regression guard
     expect(createSessionCalls).toHaveLength(0);
     expect(connectSpy).not.toHaveBeenCalled();
   });
+
+  it("D4+D5 Pixel regression guard: Add Note sends kind='private_note' and Preview->Confirm->Share->Revoke honors server grant_generation without local drift", async () => {
+    const sentOps: Record<string, unknown>[] = [];
+    const sentReleases: Record<string, unknown>[] = [];
+
+    const client = new HttpIntegratedServiceManagerClient({
+      baseUrl: "http://127.0.0.1:18090",
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        if (url.endsWith("/operations")) {
+          sentOps.push(body);
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/preview")) {
+          return new Response(
+            JSON.stringify({
+              preview_id: "prev-1",
+              preview_digest: "dig-1",
+              rendered_bytes: "Shift Passdown content",
+              job_revision: 1,
+              grant_generation: 1,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/share-shift")) {
+          sentReleases.push(body);
+          return new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/revoke")) {
+          return new Response(JSON.stringify({ grant_generation: 2 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response("{}", { status: 200 });
+      },
+    });
+
+    // Apply initial snapshot with job_revision=1 & shift_grant_generation=1 -> grantGeneration MUST stay 1 (not drifted to 2!)
+    let initial = createInitialServiceManagerState();
+    initial = serviceManagerReducer(initial, {
+      type: "APPLY_FIELD_FRAME",
+      frame: normalizeFieldSnapshotFrame({
+        v: 1,
+        type: "snapshot",
+        tenant: "tenant-local-demo",
+        site: "site-default",
+        session: "sess-d5",
+        job: "job-d5",
+        seq: 1,
+        job_revision: 1,
+        safety_version: 0,
+        site_hold_version: 0,
+        asset_hold_version: 0,
+        external_latch_version: 0,
+        correction_fence_version: 0,
+        open_correction_candidate_ids: [],
+        lease_epoch: 0,
+        lease_state: "none",
+        unresolved_correction_fence: false,
+        job_hold: "NONE",
+        latched_external_hold: "NONE",
+        effective_hold: "NONE",
+        asset_id: "pf525-01",
+        asset_epoch: 1,
+        fact_epoch: 1,
+        shift_grant_generation: 1,
+        management_grant_generation: 1,
+      }),
+    });
+    initial = serviceManagerReducer(initial, { type: "FRAME_CONFIRMED_LIFT_VEIL" });
+    initial = serviceManagerReducer(initial, { type: "NAVIGATE", screen: "field_sheet" });
+    expect(initial.shiftReport.grantGeneration).toBe(1);
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={new FakeServiceManagerVoicePlugin()}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={client}
+        initialState={initial}
+        allowLocalFixture={true}
+        onClose={() => {}}
+      />,
+    );
+
+    // D4: Add Note sends kind="private_note" and persists cleanly
+    fireEvent.change(screen.getByPlaceholderText("Enter exact observation text"), {
+      target: { value: "Checked DC bus terminals" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Note" }));
+    await waitFor(() => {
+      expect(sentOps).toHaveLength(1);
+    });
+    expect(sentOps[0].kind).toBe("private_note");
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-screen-field-sheet").textContent).toContain("saved");
+    });
+
+    // D5: Review -> Preview -> Confirm Content -> Share Shift sends grant_generation=1 -> Revoke advances to 2
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview Shift Passdown" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-report-shift").textContent).toContain("Shift Passdown content");
+    });
+    const shiftCard = screen.getByTestId("osm-report-shift");
+    fireEvent.click(shiftCard.querySelector("button:nth-of-type(2)")!); // Confirm Content
+    fireEvent.click(shiftCard.querySelector("button:nth-of-type(3)")!); // Share Shift
+    await waitFor(() => {
+      expect(sentReleases).toHaveLength(1);
+    });
+    expect(sentReleases[0]).toEqual({
+      preview_id: "prev-1",
+      preview_digest: "dig-1",
+      grant_generation: 1,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-report-shift").textContent).toContain("Shared / Approved");
+    });
+
+    fireEvent.click(shiftCard.querySelector("button:nth-of-type(4)")!); // Revoke
+    await waitFor(() => {
+      expect(screen.getByTestId("osm-report-shift").textContent).toContain("Grant Gen: 2");
+      expect(screen.getByTestId("osm-report-shift").textContent).toContain("Status: Revoked");
+    });
+  });
 });

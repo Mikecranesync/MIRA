@@ -409,6 +409,12 @@ export function normalizeFieldSnapshotFrame(raw: Record<string, unknown>): Field
     asset_id: String(raw.asset_id ?? "unassigned"),
     asset_epoch: Number(raw.asset_epoch ?? 0),
     fact_epoch: Number(raw.fact_epoch ?? 0),
+    shift_grant_generation:
+      typeof raw.shift_grant_generation === "number" ? raw.shift_grant_generation : undefined,
+    management_grant_generation:
+      typeof raw.management_grant_generation === "number"
+        ? raw.management_grant_generation
+        : undefined,
     observations: obsRaw
       ? obsRaw
           .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
@@ -736,7 +742,7 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       {
         body: {
           operation_id: opts.operationId,
-          kind: "record_observation",
+          kind: "private_note",
           expected_revision: opts.expectedRevision,
           submitted_asset_id: opts.submittedAssetId,
           submitted_asset_epoch: opts.submittedAssetEpoch,

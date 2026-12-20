@@ -1179,6 +1179,7 @@ export function ServiceManagerWorkspace({
             previewDigest: preview.previewDigest,
             renderedBytes: preview.renderedBytes,
             revision: preview.revision,
+            grantGeneration: preview.grantGeneration,
           });
           return;
         } catch (err) {
@@ -1233,9 +1234,11 @@ export function ServiceManagerWorkspace({
   const handleRevokeReport = useCallback(
     async (audience: "shift" | "management") => {
       // Spec §2.1: authenticated disclosure revocation is ALWAYS exempted from hold/recovery blocks!
+      let nextGrantGen: number | undefined;
       if (activeClient && state.jobId && online) {
         try {
-          await activeClient.revokeReport(state.jobId, audience);
+          const rev = await activeClient.revokeReport(state.jobId, audience);
+          nextGrantGen = rev.grantGeneration;
         } catch {
           dispatch({
             type: "SET_BANNER",
@@ -1247,6 +1250,7 @@ export function ServiceManagerWorkspace({
         type: "REVOKE_REPORT",
         audience,
         revokedAtIso: new Date().toISOString(),
+        grantGeneration: nextGrantGen,
       });
     },
     [activeClient, dispatch, online, state.jobId],

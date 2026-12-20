@@ -128,6 +128,8 @@ export interface FieldSnapshotFrame {
   readonly asset_id: string;
   readonly asset_epoch: number;
   readonly fact_epoch: number;
+  readonly shift_grant_generation?: number;
+  readonly management_grant_generation?: number;
   readonly observations?: readonly FieldObservation[];
   readonly citations?: readonly ManualCitation[];
 }
@@ -368,6 +370,7 @@ export type ServiceManagerAction =
       readonly previewDigest: string;
       readonly renderedBytes: string;
       readonly revision: number;
+      readonly grantGeneration?: number;
     }
   | { readonly type: "CONFIRM_REPORT_CONTENT"; readonly audience: "shift" | "management" }
   | {
@@ -376,19 +379,27 @@ export type ServiceManagerAction =
       readonly previewId: string;
       readonly grantGeneration: number;
     }
-  | { readonly type: "REVOKE_REPORT"; readonly audience: "shift" | "management"; readonly revokedAtIso: string }
+  | {
+      readonly type: "REVOKE_REPORT";
+      readonly audience: "shift" | "management";
+      readonly revokedAtIso: string;
+      readonly grantGeneration?: number;
+    }
   | { readonly type: "SET_HISTORY"; readonly history: readonly SessionHistoryItem[] }
   | { readonly type: "REOPEN_HISTORY_JOB"; readonly jobId: string }
   | { readonly type: "SET_BANNER"; readonly message: string | null };
 
-function invalidatePreviews(state: ServiceManagerState): Pick<
-  ServiceManagerState,
-  "shiftReport" | "managementReport"
-> {
+function invalidatePreviews(
+  state: ServiceManagerState,
+  opts?: {
+    readonly shiftGrantGeneration?: number;
+    readonly managementGrantGeneration?: number;
+  },
+): Pick<ServiceManagerState, "shiftReport" | "managementReport"> {
   return {
     shiftReport: {
       ...state.shiftReport,
-      grantGeneration: state.shiftReport.grantGeneration + 1,
+      grantGeneration: opts?.shiftGrantGeneration ?? state.shiftReport.grantGeneration,
       previewId: null,
       previewDigest: null,
       renderedBytes: null,
@@ -396,7 +407,7 @@ function invalidatePreviews(state: ServiceManagerState): Pick<
     },
     managementReport: {
       ...state.managementReport,
-      grantGeneration: state.managementReport.grantGeneration + 1,
+      grantGeneration: opts?.managementGrantGeneration ?? state.managementReport.grantGeneration,
       previewId: null,
       previewDigest: null,
       renderedBytes: null,
@@ -670,9 +681,24 @@ export function serviceManagerReducer(
       const nextScreen: ServiceManagerScreen =
         isBlockingSafetyHold(nextEffectiveHold) ? "safety_hold" : state.screen;
 
+      const serverShiftGen =
+        typeof f.shift_grant_generation === "number"
+          ? f.shift_grant_generation
+          : state.shiftReport.grantGeneration;
+      const serverMgmtGen =
+        typeof f.management_grant_generation === "number"
+          ? f.management_grant_generation
+          : state.managementReport.grantGeneration;
+      const genChanged =
+        serverShiftGen !== state.shiftReport.grantGeneration ||
+        serverMgmtGen !== state.managementReport.grantGeneration;
+
       const previewReset =
-        mustSuppress || f.job_revision !== state.jobRevision
-          ? invalidatePreviews(state)
+        mustSuppress || f.job_revision !== state.jobRevision || genChanged
+          ? invalidatePreviews(state, {
+              shiftGrantGeneration: serverShiftGen,
+              managementGrantGeneration: serverMgmtGen,
+            })
           : { shiftReport: state.shiftReport, managementReport: state.managementReport };
 
       return {
@@ -909,6 +935,7 @@ export function serviceManagerReducer(
         ...state,
         [key]: {
           ...state[key],
+          grantGeneration: action.grantGeneration ?? state[key].grantGeneration,
           previewId: action.previewId,
           previewDigest: action.previewDigest,
           renderedBytes: action.renderedBytes,
@@ -956,7 +983,7 @@ export function serviceManagerReducer(
         ...state,
         [key]: {
           ...target,
-          grantGeneration: target.grantGeneration + 1,
+          grantGeneration: action.grantGeneration ?? target.grantGeneration + 1,
           previewId: null,
           previewDigest: null,
           renderedBytes: null,
