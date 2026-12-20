@@ -356,6 +356,12 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                     job_id=str(evt["target_job_id"]),
                     message=dict(evt["payload"]),
                 )
+            job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=job_snap,
+            )
             return JSONResponse(
                 status_code=200, content=result, headers={"Cache-Control": "no-store"}
             )
@@ -373,6 +379,11 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 job_id=job_id,
                 expected_external_latch_version=body.expected_external_latch_version,
                 reason=body.reason,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=snap,
             )
             return JSONResponse(
                 status_code=200, content=snap, headers={"Cache-Control": "no-store"}
@@ -424,6 +435,11 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 reason=body.reason,
                 force_revoke=body.force_revoke,
             )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=snap,
+            )
             return JSONResponse(
                 status_code=200, content=snap, headers={"Cache-Control": "no-store"}
             )
@@ -447,6 +463,12 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 payload=body.payload,
                 resolved_candidate_ids=body.resolved_candidate_ids,
                 expected_correction_fence_version=body.expected_correction_fence_version,
+            )
+            job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=job_snap,
             )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
         except Exception as exc:
@@ -487,6 +509,11 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 resolved_candidate_ids=body.resolved_candidate_ids,
                 expected_correction_fence_version=body.expected_correction_fence_version,
                 reason=body.reason,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=snap,
             )
             return JSONResponse(
                 status_code=200, content=snap, headers={"Cache-Control": "no-store"}

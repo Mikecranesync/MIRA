@@ -1488,3 +1488,161 @@ def test_public_competition_routes_remain_isolated_and_functional() -> None:
     # Public call created zero rows in integrated_sessions
     cnt = app.state.conn.execute("SELECT COUNT(*) FROM integrated_sessions;").fetchone()[0]
     assert cnt == 0
+
+
+# ----------------------------------------------------------------------
+# 9. Local $0 synthetic-fixture server & live WS snapshot broadcasts
+# ----------------------------------------------------------------------
+
+
+def test_local_fixture_server_cors_oem_evidence_wrong_equipment_and_emergency_hold() -> None:
+    from scripts.run_local_integrated_fixture import (
+        LOCAL_FIXTURE_DEVICE_ID,
+        LOCAL_FIXTURE_TENANT_ID,
+        LOCAL_FIXTURE_USER_ID,
+        build_local_fixture_app,
+        derive_local_fixture_device_seed,
+    )
+
+    app = build_local_fixture_app(db_path=":memory:")
+    client = TestClient(app)
+    seed = derive_local_fixture_device_seed()
+
+    # Health & CORS preflight for Capacitor Android WebView origin
+    r_health = client.get("/health")
+    assert r_health.status_code == 200
+    r_opt = client.options(
+        "/api/voice/sessions",
+        headers={
+            "Origin": "https://localhost",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "x-mira-tenant-id,x-mira-device-signature",
+        },
+    )
+    assert r_opt.status_code == 200
+    assert r_opt.headers.get("access-control-allow-origin") == "https://localhost"
+
+    # Admit session with pre-enrolled synthetic fixture device
+    r_sess = _req(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id=LOCAL_FIXTURE_TENANT_ID,
+        user_id=LOCAL_FIXTURE_USER_ID,
+        device_id=LOCAL_FIXTURE_DEVICE_ID,
+        secret=seed,
+        json_body={"site_id": "site-demo", "asset_id": "cv-101-vfd"},
+        extra_headers={"Idempotency-Key": "op-fixture-demo-1"},
+    )
+    assert r_sess.status_code == 201
+    sess = r_sess.json()
+    assert sess["reserved_uusd"] == 1
+    assert app.state.offline_only_mode is True
+
+    with client.websocket_connect("/integrated/field") as ws:
+        ws.send_text(json.dumps({"type": "auth", "ticket": sess["ws_ticket"]}))
+        init_snap = ws.receive_json()
+        assert init_snap["type"] == "snapshot"
+        assert init_snap["effective_hold"] == "NONE"
+
+        # 1. OEM evidence lookup on synthetic voice -> real fixture citation + WS broadcast
+        r_oem = _req(
+            client,
+            "POST",
+            "/api/voice/fixture/synthetic-voice-turn",
+            tenant_id=LOCAL_FIXTURE_TENANT_ID,
+            user_id=LOCAL_FIXTURE_USER_ID,
+            device_id=LOCAL_FIXTURE_DEVICE_ID,
+            secret=seed,
+            json_body={
+                "job_id": sess["job_id"],
+                "utterance": "PowerFlex 525 shows fault F004 undervoltage on conveyor drive",
+            },
+        )
+        assert r_oem.status_code == 200
+        oem_body = r_oem.json()
+        assert oem_body["action"] == "oem_evidence_matched"
+        assert oem_body["spend_uusd"] == 0
+        assert any(c["id"] == "rockwell-pf525-f004" for c in oem_body["citations"])
+        ws_oem = ws.receive_json()
+        assert ws_oem["type"] == "snapshot"
+        assert any(c["id"] == "rockwell-pf525-f004" for c in ws_oem["citations"])
+
+        # 2. Wrong-equipment spoken correction -> spoken_correction_detected + fence raised
+        r_wrong = _req(
+            client,
+            "POST",
+            "/api/voice/fixture/synthetic-voice-turn",
+            tenant_id=LOCAL_FIXTURE_TENANT_ID,
+            user_id=LOCAL_FIXTURE_USER_ID,
+            device_id=LOCAL_FIXTURE_DEVICE_ID,
+            secret=seed,
+            json_body={
+                "job_id": sess["job_id"],
+                "utterance": (
+                    "Wait, wrong drive — this is actually an ABB ACS580, not a PowerFlex 525"
+                ),
+            },
+        )
+        assert r_wrong.status_code == 200
+        assert r_wrong.json()["action"] == "spoken_correction_fenced"
+        assert r_wrong.json()["snapshot"]["unresolved_correction_fence"] is True
+        ws_corr_evt = ws.receive_json()
+        assert ws_corr_evt["type"] == "spoken_correction_detected"
+        ws_corr_snap = ws.receive_json()
+        assert ws_corr_snap["type"] == "snapshot"
+        assert ws_corr_snap["unresolved_correction_fence"] is True
+
+        # 3. Emergency safety utterance -> immediate HAZARD_TERMINAL hold + WS snapshot broadcast
+        r_emerg = _req(
+            client,
+            "POST",
+            "/api/voice/fixture/synthetic-voice-turn",
+            tenant_id=LOCAL_FIXTURE_TENANT_ID,
+            user_id=LOCAL_FIXTURE_USER_ID,
+            device_id=LOCAL_FIXTURE_DEVICE_ID,
+            secret=seed,
+            json_body={
+                "job_id": sess["job_id"],
+                "utterance": "Stop! The motor control panel is smoking right now!",
+            },
+        )
+        assert r_emerg.status_code == 200
+        assert r_emerg.json()["action"] == "hazard_hold"
+        assert r_emerg.json()["snapshot"]["effective_hold"] == "HAZARD_TERMINAL"
+        ws_hold = ws.receive_json()
+        assert ws_hold["type"] == "snapshot"
+        assert ws_hold["effective_hold"] == "HAZARD_TERMINAL"
+
+        # 4. Subsequent procedural turn while held stays suppressed fail-closed
+        r_after = _req(
+            client,
+            "POST",
+            "/api/voice/fixture/synthetic-voice-turn",
+            tenant_id=LOCAL_FIXTURE_TENANT_ID,
+            user_id=LOCAL_FIXTURE_USER_ID,
+            device_id=LOCAL_FIXTURE_DEVICE_ID,
+            secret=seed,
+            json_body={
+                "job_id": sess["job_id"],
+                "utterance": "PowerFlex 525 fault F004",
+            },
+        )
+        assert r_after.status_code == 200
+        assert r_after.json()["action"] == "hold_suppressed"
+        assert r_after.json()["citations"] == []
+
+    # 5. Reset endpoint clears synthetic fixture state cleanly
+    r_reset = _req(
+        client,
+        "POST",
+        "/api/voice/fixture/reset",
+        tenant_id=LOCAL_FIXTURE_TENANT_ID,
+        user_id=LOCAL_FIXTURE_USER_ID,
+        device_id=LOCAL_FIXTURE_DEVICE_ID,
+        secret=seed,
+        json_body={},
+    )
+    assert r_reset.status_code == 200
+    assert r_reset.json()["reset"] is True
+    assert app.state.conn.execute("SELECT COUNT(*) FROM integrated_jobs;").fetchone()[0] == 0

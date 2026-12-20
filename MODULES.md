@@ -33,6 +33,7 @@ fault-detective/pathb composes only), **CI** (exercised only by `.github/workflo
 | mira-scan-monday | ORPHAN | no compose, workflow, or test reference found | |
 | mira-sidecar | LEGACY | root CLAUDE.md: sunset pending (ADR-0008/0014); saas.yml mentions are removal comments; only built by docker-compose.pathb.yml | Awaiting OEM migration before stop |
 | mira-trend-viewer | ORPHAN | no compose, workflow, or test reference found | |
+| mira-voice-twilio | BENCH | standalone `mira-voice-twilio/docker-compose.yml` (`MIRA_OFFLINE_ONLY=1` default); offline pytest suites in `mira-voice-twilio/tests/` | Standalone MIRA Voice ConversationRelay + isolated One-Touch Service Manager integrated backend (ADR-0041; `INTEGRATED_VOICE_ENABLED=false` default) |
 | mira-web | DEPLOYED | saas.yml builds `./mira-web` | PLG funnel, factorylm.com |
 | nango-integrations | DEPLOYED | saas.yml mounts `./nango-integrations/providers.yaml` into `nango-server` | Config consumed by pinned nango image |
 | plc | BENCH | docker-compose.fault-detective.yml builds `./plc/conv_simple_anomaly` + `./plc/live-plc-bridge` | Also CI-exercised: `tests/regime7_ignition/test_diagnose_parity.py` drift-guards `plc/conv_simple_anomaly/rules_core.py` |

@@ -20,6 +20,7 @@ import math
 import random
 from array import array
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -351,3 +352,36 @@ def test_f6_negative_silent_gateway_reply_fails_shared_playback_clock(
     assert all(not m.reply_audio_present for m in report.pause_measurements)
     assert all(m.measured_reply_onset_ms is None for m in report.pause_measurements)
     assert all(not m.pause_audio_passed for m in report.pause_measurements)
+
+
+def test_f6_negative_missing_or_corrupt_frozen_manifest_holds_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Absence or corruption of the pre-evaluation frozen source manifest MUST HOLD fail-closed
+    before Clopper-Pearson evaluation rather than silently skipping scenario-to-audio binding."""
+    missing_path = tmp_path / "absent_frozen_manifest.json"
+    with patch.object(f, "clopper_pearson_upper", wraps=f.clopper_pearson_upper) as cp_spy:
+        report = f.run_f6_99_offline_suite(frozen_manifest_path=missing_path)
+
+    assert report.offline_f6_status == "HOLD"
+    assert report.ok is False
+    assert report.independence_verified is False
+    assert report.passed_count == 0
+    assert report.sampling_frame["decision"] == "HOLD"
+    assert report.sampling_frame["p_upper"] is None
+    assert report.sampling_frame["meets_target"] is False
+    assert cp_spy.call_count == 0
+    assert "missing_pre_eval_frozen_manifest" in report.independence_rejection_reasons
+
+    corrupt_path = tmp_path / "corrupt_frozen_manifest.json"
+    corrupt_path.write_text("{not-valid-json", encoding="utf-8")
+    with patch.object(f, "clopper_pearson_upper", wraps=f.clopper_pearson_upper) as cp_spy2:
+        report2 = f.run_f6_99_offline_suite(frozen_manifest_path=corrupt_path)
+
+    assert report2.offline_f6_status == "HOLD"
+    assert report2.ok is False
+    assert report2.independence_verified is False
+    assert report2.passed_count == 0
+    assert report2.sampling_frame["p_upper"] is None
+    assert cp_spy2.call_count == 0
+    assert "missing_pre_eval_frozen_manifest" in report2.independence_rejection_reasons

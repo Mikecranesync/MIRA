@@ -16,7 +16,7 @@ from typing import Any, Callable, Optional, Sequence
 
 _TESTS_DIR = Path(__file__).resolve().parent.parent
 _PACKAGE_ROOT = _TESTS_DIR.parent
-DEFAULT_FROZEN_MANIFEST_PATH = _PACKAGE_ROOT / "artifacts" / "f6_frozen_manifest.json"
+DEFAULT_FROZEN_MANIFEST_PATH = _PACKAGE_ROOT / "fixtures" / "f6_frozen_manifest.json"
 if str(_TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(_TESTS_DIR))
 
@@ -783,7 +783,11 @@ def load_pre_eval_frozen_manifest(
     path = manifest_path or DEFAULT_FROZEN_MANIFEST_PATH
     if not path.is_file():
         return None
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
 
 
 def _make_gateway_env(
@@ -2540,9 +2544,13 @@ def run_f6_99_offline_suite(
     missing_audio_count = len(frozen_manifest["missing_audio_trials"])
 
     mismatched_audio_sources: list[str] = []
-    if expected_frozen_manifest is not None and isinstance(
-        expected_frozen_manifest.get("trials"), list
-    ):
+    missing_frozen_manifest = not (
+        expected_frozen_manifest is not None
+        and isinstance(expected_frozen_manifest.get("trials"), list)
+        and len(expected_frozen_manifest["trials"]) > 0
+    )
+    if not missing_frozen_manifest:
+        assert expected_frozen_manifest is not None
         expected_by_scenario = {
             str(row.get("scenario_id") or ""): row for row in expected_frozen_manifest["trials"]
         }
@@ -2561,6 +2569,8 @@ def run_f6_99_offline_suite(
                 mismatched_audio_sources.append(sc.scenario_id)
 
     rejection_reasons: list[str] = []
+    if missing_frozen_manifest:
+        rejection_reasons.append("missing_pre_eval_frozen_manifest")
     if len(trial_scenarios) > sampling_frame.planned_independent_trials:
         rejection_reasons.append(
             f"stopping_rule_exceeded:{len(trial_scenarios)}>{sampling_frame.planned_independent_trials}"

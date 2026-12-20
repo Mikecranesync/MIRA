@@ -13,6 +13,8 @@ services:
         MIRA_GIT_COMMIT_SHA: ${MIRA_GIT_COMMIT_SHA:-unknown}
     container_name: mira-voice-twilio
     restart: unless-stopped
+    mem_limit: 512m
+    memswap_limit: 512m
     ports:
       - "127.0.0.1:${MIRA_VOICE_PORT:-8080}:8080"
     volumes:
