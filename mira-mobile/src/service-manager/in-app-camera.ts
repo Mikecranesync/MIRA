@@ -15,6 +15,7 @@ export const IN_APP_CAMERA_CONSTRAINTS: MediaStreamConstraints = {
 };
 
 export const DEFAULT_MIN_CAPTURE_INTERVAL_MS = 1000;
+export const DEFAULT_FRAME_READY_TIMEOUT_MS = 2000;
 
 export interface MediaStreamTrackLike {
   readonly kind?: string;
@@ -65,6 +66,7 @@ export class InAppCameraError extends Error {
 export interface InAppCameraControllerOptions {
   readonly mediaDevices?: MediaDevicesLike | null;
   readonly minIntervalMs?: number;
+  readonly frameReadyTimeoutMs?: number;
   readonly now?: () => number;
   readonly canvasEncoder?: CanvasEncoderLike;
   readonly fallbackCapture?: () => Promise<string | null>;
@@ -73,6 +75,12 @@ export interface InAppCameraControllerOptions {
 export interface CaptureStillWithFallbackResult {
   readonly frame: CleanCapturedFrame;
   readonly source: "in_app_stream" | "fallback_camera";
+}
+
+interface ImageCaptureCtorLike {
+  new (track: unknown): {
+    grabFrame(): Promise<VideoFrameSourceLike & { close?(): void }>;
+  };
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {
@@ -85,6 +93,49 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return out;
 }
 
+/**
+ * Returns `true` if RGBA pixel data is blank (empty, all-transparent, all-black/all-zero,
+ * or completely uniform single color with zero spatial contrast).
+ */
+export function isImageDataBlank(data: Uint8ClampedArray | ArrayLike<number>): boolean {
+  const len = data.length;
+  if (len < 4) return true;
+
+  const pixelCount = Math.floor(len / 4);
+  const stridePixels = Math.max(1, Math.floor(pixelCount / 2048));
+  let anyNonZeroAlpha = false;
+  let anyNonZeroRgb = false;
+  let firstR = -1;
+  let firstG = -1;
+  let firstB = -1;
+  let hasVariance = false;
+
+  for (let px = 0; px < pixelCount; px += stridePixels) {
+    const i = px * 4;
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const a = data[i + 3];
+
+    if (a > 0) anyNonZeroAlpha = true;
+    if (r > 0 || g > 0 || b > 0) anyNonZeroRgb = true;
+
+    if (firstR < 0) {
+      firstR = r;
+      firstG = g;
+      firstB = b;
+    } else if (r !== firstR || g !== firstG || b !== firstB) {
+      hasVariance = true;
+    }
+
+    if (anyNonZeroAlpha && anyNonZeroRgb && hasVariance) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 function defaultCanvasEncodeVideoFrame(
   videoEl: VideoFrameSourceLike,
   quality: number,
@@ -95,8 +146,14 @@ function defaultCanvasEncodeVideoFrame(
       "Document canvas is unavailable for frame capture.",
     );
   }
-  const width = videoEl.videoWidth || videoEl.width || 640;
-  const height = videoEl.videoHeight || videoEl.height || 480;
+  const width = videoEl.videoWidth || videoEl.width || 0;
+  const height = videoEl.videoHeight || videoEl.height || 0;
+  if (width <= 0 || height <= 0) {
+    throw new InAppCameraError(
+      "CAPTURE_FAILED",
+      "Camera video frame is not ready (zero dimensions).",
+    );
+  }
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
@@ -108,6 +165,17 @@ function defaultCanvasEncodeVideoFrame(
     );
   }
   ctx.drawImage(videoEl as unknown as CanvasImageSource, 0, 0, canvas.width, canvas.height);
+
+  if (typeof ctx.getImageData === "function") {
+    const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (isImageDataBlank(imageData.data)) {
+      throw new InAppCameraError(
+        "CAPTURE_FAILED",
+        "Captured camera frame was blank (all-zero or uniform pixels).",
+      );
+    }
+  }
+
   const dataUrl = canvas.toDataURL("image/jpeg", quality);
   if (!dataUrl || !dataUrl.startsWith("data:image/jpeg;base64,")) {
     throw new InAppCameraError(
@@ -118,10 +186,93 @@ function defaultCanvasEncodeVideoFrame(
   return dataUrl;
 }
 
+async function waitForVideoFrameReady(
+  videoEl: HTMLVideoElement,
+  timeoutMs: number,
+): Promise<void> {
+  if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+    return;
+  }
+
+  if (typeof videoEl.play === "function") {
+    try {
+      void Promise.resolve(videoEl.play()).catch(() => {});
+    } catch {
+      // Ignore autoplay/jsdom play restrictions
+    }
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      videoEl.removeEventListener("loadeddata", onReady);
+      videoEl.removeEventListener("loadedmetadata", onMetadata);
+      videoEl.removeEventListener("canplay", onReady);
+      videoEl.removeEventListener("playing", onReady);
+      videoEl.removeEventListener("error", onError);
+      clearTimeout(timer);
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onReady = () => {
+      if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        finish();
+      }
+    };
+    const onMetadata = () => {
+      if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        finish();
+      }
+    };
+    const onError = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new InAppCameraError("CAPTURE_FAILED", "Offscreen camera video element failed to load."));
+    };
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+        resolve();
+      } else {
+        reject(
+          new InAppCameraError(
+            "CAPTURE_FAILED",
+            "Timed out waiting for a nonblank camera video frame.",
+          ),
+        );
+      }
+    }, Math.max(10, timeoutMs));
+
+    videoEl.addEventListener("loadeddata", onReady);
+    videoEl.addEventListener("loadedmetadata", onMetadata);
+    videoEl.addEventListener("canplay", onReady);
+    videoEl.addEventListener("playing", onReady);
+    videoEl.addEventListener("error", onError);
+  });
+}
+
+function getStreamPrimaryVideoTrack(stream: MediaStreamLike | null): MediaStreamTrackLike | null {
+  if (!stream) return null;
+  if (typeof stream.getVideoTracks === "function") {
+    const videoTracks = stream.getVideoTracks();
+    if (videoTracks.length > 0) return videoTracks[0];
+  }
+  const tracks = stream.getTracks();
+  return tracks.find((t) => t.kind === "video") ?? tracks[0] ?? null;
+}
+
 /**
- * Renders the current video frame onto an offscreen canvas as JPEG and runs it through
- * `reencodeStripExifToJpeg` + `stripJpegExifApp1` (`camera-exif.ts`) to guarantee
- * zero EXIF/GPS metadata on the returned bytes.
+ * Renders the current video frame onto an offscreen canvas as JPEG, verifies the frame is
+ * nonblank, and runs it through `reencodeStripExifToJpeg` + `stripJpegExifApp1` (`camera-exif.ts`)
+ * to guarantee zero EXIF/GPS metadata on the returned bytes.
  */
 export async function captureFrameAsCleanJpeg(
   videoEl: VideoFrameSourceLike,
@@ -151,15 +302,16 @@ function isPermissionDeniedError(err: unknown): boolean {
 }
 
 /**
- * In-app selective camera controller backed by `navigator.mediaDevices.getUserMedia`.
+ * Sole rear-camera owner backed by `navigator.mediaDevices.getUserMedia`.
  * Replaces the external Android Camera Activity (`Camera.getPhoto`) as the primary
  * capture path during active Service Manager sessions to prevent Android WebView
- * compositor stalls, while preserving graceful fallback when `getUserMedia` is
- * unavailable or denied.
+ * compositor stalls and competing camera opens, while preserving graceful fallback
+ * ONLY when `getUserMedia` is unavailable or denied.
  */
 export class InAppCameraController {
   private readonly mediaDevices: MediaDevicesLike | null;
   private readonly minIntervalMs: number;
+  private readonly frameReadyTimeoutMs: number;
   private readonly now: () => number;
   private readonly canvasEncoder?: CanvasEncoderLike;
   private readonly fallbackCapture?: () => Promise<string | null>;
@@ -175,6 +327,10 @@ export class InAppCameraController {
       this.mediaDevices = null;
     }
     this.minIntervalMs = Math.max(0, options?.minIntervalMs ?? DEFAULT_MIN_CAPTURE_INTERVAL_MS);
+    this.frameReadyTimeoutMs = Math.max(
+      50,
+      options?.frameReadyTimeoutMs ?? DEFAULT_FRAME_READY_TIMEOUT_MS,
+    );
     this.now = options?.now ?? (() => Date.now());
     this.canvasEncoder = options?.canvasEncoder;
     this.fallbackCapture = options?.fallbackCapture;
@@ -186,6 +342,10 @@ export class InAppCameraController {
 
   get activeStream(): MediaStreamLike | null {
     return this.stream;
+  }
+
+  getActiveVideoTrack(): MediaStreamTrackLike | null {
+    return getStreamPrimaryVideoTrack(this.stream);
   }
 
   async start(): Promise<MediaStreamLike> {
@@ -265,25 +425,89 @@ export class InAppCameraController {
   }
 
   /**
-   * Captures a single EXIF-free JPEG still using the in-app `getUserMedia` camera as the
-   * primary path, falling back to `fallbackCapture` (e.g. `@capacitor/camera`) ONLY if
-   * `getUserMedia` is unavailable or denied.
+   * Captures a single nonblank EXIF-free JPEG still using the in-app `getUserMedia` camera as
+   * the primary path. When Live Camera is OFF, opens a temporary stream, binds it to an
+   * offscreen `<video>` (or uses `ImageCapture.grabFrame()`), waits for frame readiness,
+   * validates the captured pixels are nonblank, strips EXIF, and unconditionally stops every
+   * temporary `MediaStreamTrack` in `finally`. Falls back to `fallbackCapture` ONLY when
+   * `getUserMedia` is unavailable or permission is denied.
    */
   async captureStillWithFallback(opts?: {
     readonly videoEl?: VideoFrameSourceLike | null;
     readonly quality?: number;
+    readonly frameReadyTimeoutMs?: number;
   }): Promise<CaptureStillWithFallbackResult> {
     const quality = opts?.quality ?? 0.88;
+    const timeoutMs = opts?.frameReadyTimeoutMs ?? this.frameReadyTimeoutMs;
     const hadStream = this.stream !== null;
 
     if (this.isSupported()) {
       let acquiredTemporary = false;
+      let offscreenVideo: HTMLVideoElement | null = null;
       try {
-        if (!hadStream) {
-          await this.start();
-          acquiredTemporary = true;
+        const activeStream = hadStream ? this.stream! : await this.start();
+        acquiredTemporary = !hadStream;
+
+        // 1. Prefer ImageCapture.grabFrame() for temporary off-screen stills when available
+        //    and no custom canvas encoder override is installed.
+        if (acquiredTemporary && !this.canvasEncoder) {
+          const ImageCaptureCtor = (
+            globalThis as unknown as { ImageCapture?: ImageCaptureCtorLike }
+          ).ImageCapture;
+          const videoTrack = getStreamPrimaryVideoTrack(activeStream);
+          if (typeof ImageCaptureCtor === "function" && videoTrack) {
+            let bitmap: (VideoFrameSourceLike & { close?(): void }) | null = null;
+            try {
+              const ic = new ImageCaptureCtor(videoTrack);
+              if (typeof ic.grabFrame === "function") {
+                bitmap = await ic.grabFrame();
+                const frame = await captureFrameAsCleanJpeg(bitmap, { quality });
+                this.lastCaptureAtMs = this.now();
+                return { frame, source: "in_app_stream" };
+              }
+            } catch (icErr) {
+              // If ImageCapture explicitly caught a blank frame, propagate immediately;
+              // otherwise fall through to offscreen <video> binding.
+              if (icErr instanceof InAppCameraError && /blank/i.test(icErr.message)) {
+                throw icErr;
+              }
+            } finally {
+              try {
+                bitmap?.close?.();
+              } catch {
+                // Ignore bitmap close error
+              }
+            }
+          }
         }
-        const sourceVideo = opts?.videoEl ?? { videoWidth: 640, videoHeight: 480 };
+
+        // 2. Bind temporary stream to an offscreen <video> element and wait for frame readiness
+        //    so we never draw an unbound/hidden <video> and upload a blank black JPEG.
+        let sourceVideo: VideoFrameSourceLike;
+        if (acquiredTemporary) {
+          if (typeof document !== "undefined") {
+            offscreenVideo = document.createElement("video");
+            offscreenVideo.muted = true;
+            offscreenVideo.autoplay = true;
+            offscreenVideo.playsInline = true;
+            offscreenVideo.setAttribute("playsinline", "true");
+            offscreenVideo.style.display = "none";
+            try {
+              offscreenVideo.srcObject = activeStream as unknown as MediaProvider;
+            } catch {
+              // Non-native mock streams in jsdom may not satisfy HTMLMediaElement.srcObject setter
+            }
+            if (!this.canvasEncoder) {
+              await waitForVideoFrameReady(offscreenVideo, timeoutMs);
+            }
+            sourceVideo = offscreenVideo;
+          } else {
+            sourceVideo = opts?.videoEl ?? { videoWidth: 640, videoHeight: 480 };
+          }
+        } else {
+          sourceVideo = opts?.videoEl ?? { videoWidth: 640, videoHeight: 480 };
+        }
+
         const frame = await captureFrameAsCleanJpeg(sourceVideo, {
           quality,
           canvasEncoder: this.canvasEncoder,
@@ -291,15 +515,23 @@ export class InAppCameraController {
         this.lastCaptureAtMs = this.now();
         return { frame, source: "in_app_stream" };
       } catch (err) {
-        if (
-          !(err instanceof InAppCameraError) ||
-          (err.code !== "UNAVAILABLE" && err.code !== "PERMISSION_DENIED")
-        ) {
-          // If stream started but canvas/capture failed and fallback is available, still fall back gracefully.
-          if (!this.fallbackCapture) throw err;
+        const shouldFallback =
+          err instanceof InAppCameraError &&
+          (err.code === "UNAVAILABLE" || err.code === "PERMISSION_DENIED");
+        if (!shouldFallback || !this.fallbackCapture) {
+          throw err;
         }
-        if (!this.fallbackCapture) throw err;
       } finally {
+        if (offscreenVideo) {
+          try {
+            offscreenVideo.srcObject = null;
+          } catch {
+            // Ignore jsdom restrictions
+          }
+          if (typeof offscreenVideo.remove === "function") {
+            offscreenVideo.remove();
+          }
+        }
         if (acquiredTemporary) {
           this.stop();
         }

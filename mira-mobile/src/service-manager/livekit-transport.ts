@@ -1,4 +1,4 @@
-import { Room, RoomEvent } from "livekit-client";
+import { Room, RoomEvent, Track } from "livekit-client";
 import type { PlaybackGateState } from "../plugins/service-manager-voice";
 
 export const LIVEKIT_VISION_INSPECT_TOPIC = "mira.vision.inspect" as const;
@@ -26,8 +26,8 @@ export interface LiveKitRemoteAudioTrackLike {
   readonly sid?: string;
   readonly mediaStreamTrack?: { enabled: boolean };
   setVolume?(volume: number): void;
-  attach?(): HTMLMediaElement;
-  detach?(): HTMLMediaElement[];
+  attach?(element?: HTMLMediaElement): HTMLMediaElement;
+  detach?(element?: HTMLMediaElement): HTMLMediaElement[];
 }
 
 export interface LiveKitRemoteParticipantLike {
@@ -35,6 +35,12 @@ export interface LiveKitRemoteParticipantLike {
     string,
     { readonly track?: LiveKitRemoteAudioTrackLike }
   >;
+}
+
+export interface SharedVideoTrackLike {
+  readonly kind?: string;
+  enabled?: boolean;
+  stop?(): void;
 }
 
 export interface LiveKitLocalParticipantLike {
@@ -46,13 +52,21 @@ export interface LiveKitLocalParticipantLike {
       autoGainControl?: boolean;
     },
   ): Promise<unknown>;
-  setCameraEnabled(
+  setCameraEnabled?(
     enabled: boolean,
     options?: {
       facingMode?: "environment" | "user";
       resolution?: { width: number; height: number; frameRate?: number };
       frameRate?: number;
     },
+  ): Promise<unknown>;
+  publishTrack(
+    track: MediaStreamTrack | SharedVideoTrackLike,
+    options?: { source?: string; [key: string]: unknown },
+  ): Promise<unknown>;
+  unpublishTrack(
+    track: MediaStreamTrack | SharedVideoTrackLike,
+    stopOnUnpublish?: boolean,
   ): Promise<unknown>;
   publishData(
     data: Uint8Array,
@@ -74,6 +88,7 @@ export interface LiveKitRoomLike {
   readonly remoteParticipants?: ReadonlyMap<string, LiveKitRemoteParticipantLike>;
   connect(url: string, token: string): Promise<void>;
   disconnect(stopTracks?: boolean): Promise<void>;
+  startAudio?(): Promise<void>;
   on(event: string, listener: (...args: unknown[]) => void): unknown;
   off(event: string, listener: (...args: unknown[]) => void): unknown;
 }
@@ -227,11 +242,13 @@ function parseVisionRequestPayload(payload: Uint8Array): VisionRequestEvent {
 /**
  * Manages one LiveKit WebRTC room session for Integrated One-Touch Service Manager:
  * - Mic audio publishing with AEC/NS/AGC + mute toggle
- * - Selective rear-camera live video publishing (OFF by default on connect)
+ * - Selective rear-camera live video publishing via shared track from InAppCameraController
+ *   (OFF by default on connect; NEVER opens a competing second getUserMedia)
  * - Tap-to-Inspect EXIF-free JPEG publishing on topic `"mira.vision.inspect"` (<= 2 MiB)
  * - Agent `"mira.vision.request"` data listener
- * - Fail-closed `playbackGate` remote audio mute/unmute
- * - Automatic video track pause on Android backgrounding while keeping mic alive
+ * - Fail-closed `playbackGate` remote audio mute/unmute with pre-muted `<audio>` attachment
+ *   (zero pre-gate audio blip) and forced close on Reconnecting / Reconnected
+ * - Automatic video track unpublish on Android backgrounding while keeping mic alive
  */
 export class LiveKitTransport {
   private readonly roomFactory: LiveKitRoomFactory;
@@ -242,9 +259,11 @@ export class LiveKitTransport {
   private desiredLiveVision = false;
   private liveVisionActive = false;
   private videoPausedByBackground = false;
+  private publishedVideoTrack: MediaStreamTrack | SharedVideoTrackLike | null = null;
   private gate: PlaybackGateState;
   private activeUrl: string | null = null;
   private activeRoomName: string | null = null;
+  private audioContainerEl: HTMLDivElement | null = null;
   private readonly remoteAudioTracks = new Set<LiveKitRemoteAudioTrackLike>();
   private readonly attachedAudioElements = new Map<LiveKitRemoteAudioTrackLike, HTMLMediaElement>();
   private readonly boundHandlers: Array<{
@@ -274,6 +293,10 @@ export class LiveKitTransport {
     return this.videoPausedByBackground;
   }
 
+  get publishedCameraTrack(): MediaStreamTrack | SharedVideoTrackLike | null {
+    return this.publishedVideoTrack;
+  }
+
   get playbackGate(): PlaybackGateState {
     return this.gate;
   }
@@ -284,6 +307,10 @@ export class LiveKitTransport {
 
   get roomName(): string | null {
     return this.activeRoomName;
+  }
+
+  getAttachedAudioElement(track: LiveKitRemoteAudioTrackLike): HTMLMediaElement | undefined {
+    return this.attachedAudioElements.get(track);
   }
 
   async connect(params: LiveKitConnectParams): Promise<void> {
@@ -308,6 +335,7 @@ export class LiveKitTransport {
     this.desiredLiveVision = false;
     this.liveVisionActive = false;
     this.videoPausedByBackground = false;
+    this.publishedVideoTrack = null;
 
     this.attachRoomListeners(room);
 
@@ -315,13 +343,19 @@ export class LiveKitTransport {
       await room.connect(cleanUrl, cleanToken);
       this.connected = true;
 
+      // Unlock WebView/browser audio context inside the user gesture so gated playback
+      // starts reliably once setPlaybackGate("open") runs after /integrated/field sheet_ack.
+      if (typeof room.startAudio === "function") {
+        await room.startAudio().catch(() => {});
+      }
+
       // Enable microphone with hardware/browser AEC, noise suppression, and AGC.
       // Camera remains strictly OFF on connect so zero video tokens burn during normal voice.
       await room.localParticipant.setMicrophoneEnabled(true, {
         ...MIC_AUDIO_CAPTURE_OPTIONS,
       });
 
-      // Apply current playbackGate to any already-present remote audio tracks.
+      // Apply current playbackGate (closed by default) to any already-present remote audio tracks.
       this.sweepExistingRemoteAudioTracks(room);
     } catch (err) {
       await this.disconnect().catch(() => {});
@@ -340,60 +374,76 @@ export class LiveKitTransport {
     );
   }
 
-  async setLiveVisionEnabled(enabled: boolean): Promise<void> {
-    this.desiredLiveVision = enabled;
-    if (!enabled) {
-      this.videoPausedByBackground = false;
-    }
-    if (!this.room || !this.connected) {
-      this.liveVisionActive = false;
-      return;
-    }
+  /**
+   * Publishes or unpublishes a single shared rear-camera MediaStreamTrack owned by
+   * `InAppCameraController`. NEVER calls `setCameraEnabled(true)` so a competing second
+   * `getUserMedia` camera stream is never opened on Android.
+   */
+  async setLiveVisionEnabled(
+    enabled: boolean,
+    sharedVideoTrack?: MediaStreamTrack | SharedVideoTrackLike | null,
+  ): Promise<void> {
     if (enabled) {
-      await this.room.localParticipant.setCameraEnabled(true, {
-        facingMode: LIVE_VISION_VIDEO_CONSTRAINTS.facingMode,
-        resolution: { ...LIVE_VISION_VIDEO_CONSTRAINTS.resolution },
-        frameRate: LIVE_VISION_VIDEO_CONSTRAINTS.frameRate,
+      if (!sharedVideoTrack) {
+        this.desiredLiveVision = false;
+        this.liveVisionActive = false;
+        throw new Error(
+          "LIVEKIT_VIDEO_TRACK_REQUIRED: Live vision requires a shared rear-camera track owned by InAppCameraController.",
+        );
+      }
+      this.desiredLiveVision = true;
+      if (!this.room || !this.connected) {
+        this.liveVisionActive = false;
+        return;
+      }
+      if (this.publishedVideoTrack && this.publishedVideoTrack !== sharedVideoTrack) {
+        const previous = this.publishedVideoTrack;
+        this.publishedVideoTrack = null;
+        await this.room.localParticipant.unpublishTrack(previous, false).catch(() => {});
+      }
+      await this.room.localParticipant.publishTrack(sharedVideoTrack, {
+        source: Track.Source.Camera,
       });
+      this.publishedVideoTrack = sharedVideoTrack;
       this.liveVisionActive = true;
       this.videoPausedByBackground = false;
-    } else {
-      await this.room.localParticipant.setCameraEnabled(false);
-      this.liveVisionActive = false;
+      return;
+    }
+
+    this.desiredLiveVision = false;
+    this.videoPausedByBackground = false;
+    const trackToUnpublish = this.publishedVideoTrack;
+    this.publishedVideoTrack = null;
+    this.liveVisionActive = false;
+    if (this.room && trackToUnpublish) {
+      await this.room.localParticipant.unpublishTrack(trackToUnpublish, false);
     }
   }
 
   /**
-   * Android 14-16 WebView safeguard: automatically pauses the camera video track when the
-   * app goes to background while leaving microphone capture untouched (owned by FGS).
-   * Restores live video cleanly on foreground if the technician had enabled it.
+   * Android 14-16 WebView safeguard: immediately unpublishes the camera video track on
+   * backgrounding while leaving microphone capture untouched (owned by FGS).
+   * Never re-opens a second camera via `setCameraEnabled(true)` on foreground; the
+   * single camera owner (`InAppCameraController`) controls re-enabling explicitly.
    */
   async handleAppStateChange(isActive: boolean): Promise<void> {
     if (!this.room || !this.connected) return;
     if (!isActive) {
-      if (this.liveVisionActive) {
-        await this.room.localParticipant.setCameraEnabled(false);
-        this.liveVisionActive = false;
+      if (this.liveVisionActive || this.publishedVideoTrack) {
+        await this.setLiveVisionEnabled(false);
         this.videoPausedByBackground = true;
       }
       return;
     }
-
-    if (this.videoPausedByBackground && this.desiredLiveVision) {
-      await this.room.localParticipant.setCameraEnabled(true, {
-        facingMode: LIVE_VISION_VIDEO_CONSTRAINTS.facingMode,
-        resolution: { ...LIVE_VISION_VIDEO_CONSTRAINTS.resolution },
-        frameRate: LIVE_VISION_VIDEO_CONSTRAINTS.frameRate,
-      });
-      this.liveVisionActive = true;
-      this.videoPausedByBackground = false;
-    }
+    this.videoPausedByBackground = false;
   }
 
   setPlaybackGate(gate: PlaybackGateState): void {
+    const wasClosed = this.gate !== "open";
     this.gate = gate;
+    const shouldRetryPlay = wasClosed && gate === "open";
     for (const track of this.remoteAudioTracks) {
-      this.applyGateToRemoteAudioTrack(track);
+      this.applyGateToRemoteAudioTrack(track, shouldRetryPlay);
     }
   }
 
@@ -455,14 +505,21 @@ export class LiveKitTransport {
 
   async disconnect(): Promise<void> {
     const room = this.room;
+    const publishedTrack = this.publishedVideoTrack;
     this.room = null;
     this.connected = false;
     this.muted = false;
     this.desiredLiveVision = false;
     this.liveVisionActive = false;
     this.videoPausedByBackground = false;
+    this.publishedVideoTrack = null;
     this.activeUrl = null;
     this.activeRoomName = null;
+    this.gate = "closed";
+
+    if (room && publishedTrack) {
+      await room.localParticipant.unpublishTrack(publishedTrack, false).catch(() => {});
+    }
 
     if (room) {
       for (const { event, listener } of this.boundHandlers) {
@@ -471,22 +528,38 @@ export class LiveKitTransport {
       this.boundHandlers.length = 0;
     }
 
-    for (const track of this.remoteAudioTracks) {
-      try {
-        track.detach?.();
-      } catch {
-        // Best-effort element cleanup
-      }
-      const el = this.attachedAudioElements.get(track);
-      if (el && typeof el.remove === "function") {
-        el.remove();
-      }
+    for (const track of Array.from(this.remoteAudioTracks)) {
+      this.untrackRemoteAudio(track);
     }
     this.remoteAudioTracks.clear();
     this.attachedAudioElements.clear();
+    this.cleanupAudioContainerIfEmpty(true);
 
     if (room) {
       await room.disconnect(true);
+    }
+  }
+
+  private ensureHiddenAudioContainer(): HTMLDivElement | null {
+    if (typeof document === "undefined" || !document.body) return null;
+    if (this.audioContainerEl && this.audioContainerEl.isConnected) {
+      return this.audioContainerEl;
+    }
+    const container = document.createElement("div");
+    container.setAttribute("data-osm-livekit-audio-container", "true");
+    container.style.display = "none";
+    document.body.appendChild(container);
+    this.audioContainerEl = container;
+    return container;
+  }
+
+  private cleanupAudioContainerIfEmpty(force = false): void {
+    if (!this.audioContainerEl) return;
+    if (force || this.audioContainerEl.childElementCount === 0) {
+      if (typeof this.audioContainerEl.remove === "function") {
+        this.audioContainerEl.remove();
+      }
+      this.audioContainerEl = null;
     }
   }
 
@@ -506,16 +579,25 @@ export class LiveKitTransport {
     });
 
     this.registerListener(room, RoomEvent.Reconnecting, () => {
+      // Fail closed immediately during transport reconnect — no unapproved audio!
+      this.setPlaybackGate("closed");
       this.callbacks.onReconnecting?.();
     });
 
     this.registerListener(room, RoomEvent.Reconnected, () => {
       this.connected = true;
+      // Keep playback gate CLOSED after reconnect until a fresh /integrated/field
+      // snapshot + sheet_ack explicitly re-opens it.
+      this.setPlaybackGate("closed");
+      this.sweepExistingRemoteAudioTracks(room);
       this.callbacks.onReconnected?.();
     });
 
     this.registerListener(room, RoomEvent.Disconnected, (reason?: unknown) => {
       this.connected = false;
+      this.setPlaybackGate("closed");
+      this.publishedVideoTrack = null;
+      this.desiredLiveVision = false;
       this.liveVisionActive = false;
       this.videoPausedByBackground = false;
       this.callbacks.onDisconnected?.(reason);
@@ -567,44 +649,142 @@ export class LiveKitTransport {
 
   private trackRemoteAudio(track: LiveKitRemoteAudioTrackLike): void {
     this.remoteAudioTracks.add(track);
-    if (typeof track.attach === "function" && !this.attachedAudioElements.has(track)) {
-      try {
-        const el = track.attach();
-        if (el) {
-          this.attachedAudioElements.set(track, el);
-        }
-      } catch {
-        // Non-DOM test environments may omit audio element attachment
+    const isClosed = this.gate !== "open";
+
+    // Zero pre-gate audio blip: disable the underlying MediaStreamTrack and set volume=0
+    // BEFORE attaching to any <audio> element whenever the playback gate is closed.
+    if (isClosed) {
+      if (track.mediaStreamTrack) {
+        track.mediaStreamTrack.enabled = false;
+      }
+      if (typeof track.setVolume === "function") {
+        track.setVolume(0);
       }
     }
-    this.applyGateToRemoteAudioTrack(track);
+
+    if (typeof track.attach === "function" && !this.attachedAudioElements.has(track)) {
+      let preMutedEl: HTMLAudioElement | undefined;
+      if (typeof document !== "undefined") {
+        try {
+          preMutedEl = document.createElement("audio");
+          preMutedEl.muted = true;
+          preMutedEl.volume = 0;
+          preMutedEl.autoplay = true;
+          preMutedEl.setAttribute("playsinline", "true");
+          preMutedEl.setAttribute("data-osm-livekit-audio", track.sid ?? "remote");
+          preMutedEl.style.display = "none";
+          const container = this.ensureHiddenAudioContainer();
+          container?.appendChild(preMutedEl);
+        } catch {
+          preMutedEl = undefined;
+        }
+      }
+
+      try {
+        const attached = preMutedEl ? track.attach(preMutedEl) : track.attach();
+        if (attached) {
+          if (preMutedEl && attached !== preMutedEl) {
+            if (typeof preMutedEl.remove === "function") preMutedEl.remove();
+            this.cleanupAudioContainerIfEmpty();
+          }
+          if (isClosed) {
+            attached.muted = true;
+            attached.volume = 0;
+          }
+          this.attachedAudioElements.set(track, attached);
+        } else if (preMutedEl) {
+          if (typeof preMutedEl.remove === "function") preMutedEl.remove();
+          this.cleanupAudioContainerIfEmpty();
+        }
+      } catch {
+        if (preMutedEl && typeof preMutedEl.remove === "function") {
+          preMutedEl.remove();
+        }
+        this.cleanupAudioContainerIfEmpty();
+      }
+    }
+
+    this.applyGateToRemoteAudioTrack(track, false);
   }
 
   private untrackRemoteAudio(track: LiveKitRemoteAudioTrackLike): void {
     this.remoteAudioTracks.delete(track);
+    const el = this.attachedAudioElements.get(track);
+    if (el) {
+      try {
+        el.muted = true;
+        el.volume = 0;
+      } catch {
+        // Ignore read-only test element properties
+      }
+    }
     try {
-      track.detach?.();
+      if (el) {
+        track.detach?.(el);
+      } else {
+        track.detach?.();
+      }
     } catch {
       // Best-effort cleanup
     }
-    const el = this.attachedAudioElements.get(track);
     if (el) {
+      try {
+        el.srcObject = null;
+      } catch {
+        // Ignore jsdom restrictions
+      }
       if (typeof el.remove === "function") el.remove();
       this.attachedAudioElements.delete(track);
     }
+    this.cleanupAudioContainerIfEmpty();
   }
 
-  private applyGateToRemoteAudioTrack(track: LiveKitRemoteAudioTrackLike): void {
+  private applyGateToRemoteAudioTrack(
+    track: LiveKitRemoteAudioTrackLike,
+    shouldRetryPlay: boolean,
+  ): void {
     const isOpen = this.gate === "open";
-    if (typeof track.setVolume === "function") {
-      track.setVolume(isOpen ? 1 : 0);
-    }
-    if (track.mediaStreamTrack) {
-      track.mediaStreamTrack.enabled = isOpen;
-    }
     const el = this.attachedAudioElements.get(track);
+
+    if (!isOpen) {
+      // Synchronously silence element, MediaStreamTrack, and SDK volume on close.
+      if (el) {
+        el.muted = true;
+        try {
+          el.volume = 0;
+        } catch {
+          // Ignore mock elements with read-only volume
+        }
+      }
+      if (track.mediaStreamTrack) {
+        track.mediaStreamTrack.enabled = false;
+      }
+      if (typeof track.setVolume === "function") {
+        track.setVolume(0);
+      }
+      return;
+    }
+
+    if (track.mediaStreamTrack) {
+      track.mediaStreamTrack.enabled = true;
+    }
+    if (typeof track.setVolume === "function") {
+      track.setVolume(1);
+    }
     if (el) {
-      el.muted = !isOpen;
+      el.muted = false;
+      try {
+        el.volume = 1;
+      } catch {
+        // Ignore mock elements with read-only volume
+      }
+      if (shouldRetryPlay && typeof el.play === "function") {
+        try {
+          void Promise.resolve(el.play()).catch(() => {});
+        } catch {
+          // Ignore autoplay/jsdom play errors
+        }
+      }
     }
   }
 }

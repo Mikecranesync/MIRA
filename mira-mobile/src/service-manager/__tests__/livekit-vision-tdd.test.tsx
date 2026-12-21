@@ -100,8 +100,11 @@ class FakeLiveKitRoom implements LiveKitRoomLike {
   connectedUrl: string | null = null;
   connectedToken: string | null = null;
   disconnected = false;
+  startAudioCalls = 0;
   readonly micCalls: Array<{ enabled: boolean; options?: Record<string, unknown> }> = [];
   readonly camCalls: Array<{ enabled: boolean; options?: Record<string, unknown> }> = [];
+  readonly publishedTracks: Array<{ track: unknown; options?: Record<string, unknown> }> = [];
+  readonly unpublishedTracks: Array<{ track: unknown; stopOnUnpublish?: boolean }> = [];
   readonly sentBytes: Array<{ bytes: Uint8Array; options?: Record<string, unknown> }> = [];
   readonly publishedData: Array<{ data: Uint8Array; options?: Record<string, unknown> }> = [];
   private readonly listeners = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -124,6 +127,14 @@ class FakeLiveKitRoom implements LiveKitRoomLike {
       this.camCalls.push({ enabled, options });
       return undefined;
     },
+    publishTrack: async (track: unknown, options?: Record<string, unknown>) => {
+      this.publishedTracks.push({ track, options });
+      return { track };
+    },
+    unpublishTrack: async (track: unknown, stopOnUnpublish?: boolean) => {
+      this.unpublishedTracks.push({ track, stopOnUnpublish });
+      return undefined;
+    },
     publishData: async (data: Uint8Array, options?: Record<string, unknown>) => {
       this.publishedData.push({ data, options });
     },
@@ -135,6 +146,10 @@ class FakeLiveKitRoom implements LiveKitRoomLike {
       return { id: "stream-1" };
     },
   };
+
+  async startAudio(): Promise<void> {
+    this.startAudioCalls += 1;
+  }
 
   async connect(url: string, token: string): Promise<void> {
     this.connectedUrl = url;
@@ -330,22 +345,26 @@ describe("Phase 3 Vertical TDD — Mobile LiveKit WebRTC Room + Selective In-App
       expect(transport.isMuted).toBe(false);
       expect(fakeRoom.micCalls[2]?.enabled).toBe(true);
 
-      // Toggle selective live vision ON -> rear camera 640x480 maxFramerate 10
-      await transport.setLiveVisionEnabled(true);
+      // Toggle selective live vision ON without shared track -> rejects (never opens a 2nd camera!)
+      await expect(transport.setLiveVisionEnabled(true)).rejects.toThrow(/LIVEKIT_VIDEO_TRACK_REQUIRED/i);
+      expect(fakeRoom.camCalls).toHaveLength(0);
+
+      // Toggle selective live vision ON with single shared rear-camera track -> publishTrack(Camera)
+      const sharedTrack = { kind: "video", enabled: true, stop: vi.fn() };
+      await transport.setLiveVisionEnabled(true, sharedTrack);
       expect(transport.isLiveVisionEnabled).toBe(true);
-      expect(fakeRoom.camCalls[0]).toEqual({
-        enabled: true,
-        options: {
-          facingMode: "environment",
-          resolution: { width: 640, height: 480, frameRate: 10 },
-          frameRate: 10,
-        },
+      expect(fakeRoom.camCalls).toHaveLength(0);
+      expect(fakeRoom.publishedTracks).toHaveLength(1);
+      expect(fakeRoom.publishedTracks[0]).toEqual({
+        track: sharedTrack,
+        options: { source: "camera" },
       });
 
-      // Toggle selective live vision OFF
+      // Toggle selective live vision OFF -> unpublishTrack
       await transport.setLiveVisionEnabled(false);
       expect(transport.isLiveVisionEnabled).toBe(false);
-      expect(fakeRoom.camCalls[1]?.enabled).toBe(false);
+      expect(fakeRoom.unpublishedTracks).toHaveLength(1);
+      expect(fakeRoom.unpublishedTracks[0].track).toBe(sharedTrack);
 
       // Clean disconnect
       await transport.disconnect();
@@ -445,7 +464,7 @@ describe("Phase 3 Vertical TDD — Mobile LiveKit WebRTC Room + Selective In-App
       expect(remoteTrack.attachedEl.muted).toBe(true);
     });
 
-    it("automatically pauses video track on app backgrounding while keeping mic alive, and resumes on foreground", async () => {
+    it("automatically unpublishes video track on app backgrounding while keeping mic alive and never calling setCameraEnabled", async () => {
       const fakeRoom = new FakeLiveKitRoom();
       const transport = new LiveKitTransport({ roomFactory: () => fakeRoom });
       await transport.connect({
@@ -454,22 +473,25 @@ describe("Phase 3 Vertical TDD — Mobile LiveKit WebRTC Room + Selective In-App
         roomName: "osm_att_5",
       });
 
-      await transport.setLiveVisionEnabled(true);
-      expect(fakeRoom.camCalls).toHaveLength(1);
+      const sharedTrack = { kind: "video", enabled: true, stop: vi.fn() };
+      await transport.setLiveVisionEnabled(true, sharedTrack);
+      expect(fakeRoom.publishedTracks).toHaveLength(1);
+      expect(fakeRoom.camCalls).toHaveLength(0);
       const micCountBeforeBg = fakeRoom.micCalls.length;
 
-      // App goes to background -> camera pauses, mic stays untouched!
+      // App goes to background -> camera unpublishes, mic stays untouched!
       await transport.handleAppStateChange(false);
       expect(transport.isVideoPausedByBackground).toBe(true);
       expect(transport.isLiveVisionEnabled).toBe(false);
-      expect(fakeRoom.camCalls[1]?.enabled).toBe(false);
+      expect(fakeRoom.unpublishedTracks).toHaveLength(1);
+      expect(fakeRoom.unpublishedTracks[0].track).toBe(sharedTrack);
       expect(fakeRoom.micCalls).toHaveLength(micCountBeforeBg);
 
-      // App returns to foreground -> camera resumes automatically
+      // App returns to foreground -> never opens a competing second camera via setCameraEnabled
       await transport.handleAppStateChange(true);
       expect(transport.isVideoPausedByBackground).toBe(false);
-      expect(transport.isLiveVisionEnabled).toBe(true);
-      expect(fakeRoom.camCalls[2]?.enabled).toBe(true);
+      expect(transport.isLiveVisionEnabled).toBe(false);
+      expect(fakeRoom.camCalls).toHaveLength(0);
     });
   });
 
@@ -767,11 +789,16 @@ describe("Phase 3 Vertical TDD — Mobile LiveKit WebRTC Room + Selective In-App
         expect(screen.getByTestId("osm-screen-camera")).toBeTruthy();
       });
 
-      // Toggle Live Camera (1 FPS) ON -> publishes rear camera video track
+      // Toggle Live Camera (1 FPS) ON -> publishes single shared rear-camera track (0 setCameraEnabled calls!)
       fireEvent.click(screen.getByTestId("osm-live-vision-toggle"));
       await waitFor(() => {
-        expect(fakeRoom.camCalls.some((c) => c.enabled === true)).toBe(true);
+        expect(fakeRoom.publishedTracks).toHaveLength(1);
       });
+      expect(fakeRoom.publishedTracks[0].options).toEqual({ source: "camera" });
+      expect(fakeRoom.camCalls).toHaveLength(0);
+      expect(fakeMediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
+      expect(plugin.voiceConnectInvocations).toBe(0);
+      expect(plugin.liveKitConnectInvocations).toBe(1);
 
       // Opt into saving Tap-to-Inspect to incident ledger + click Tap-to-Inspect
       fireEvent.click(screen.getByTestId("osm-inspect-save-ledger-checkbox"));

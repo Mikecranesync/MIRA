@@ -54,9 +54,14 @@ public class ServiceManagerVoicePlugin extends Plugin {
     private static final String PREFS_NAME = "flm_osm_native_guard_v1";
     private static final String KEY_ACCOUNT_GENERATION = "account_generation";
     private static final String PERM_MICROPHONE = "microphone";
+    static final String TRANSPORT_TWILIO = "twilio";
+    static final String TRANSPORT_LIVEKIT = "livekit";
     static final String OFFLINE_GRANT_PREFIX = "mira_grant_v1.";
+    static final String OFFLINE_LIVEKIT_GRANT_PREFIX = "mira_lk_grant_v1.";
     static final String OFFLINE_GRANT_ERROR_MESSAGE =
         "Offline $0 staging mode: Twilio VoIP SDK is packaged and ready, awaiting live Twilio grant.";
+    static final String OFFLINE_LIVEKIT_GRANT_ERROR_MESSAGE =
+        "Offline $0 staging mode: synthetic LiveKit grant is not permitted in release builds.";
 
     interface CallServiceController {
         void start(Context context, String attemptId, String jobId);
@@ -142,6 +147,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
     private volatile String activeAttemptId = null;
     private volatile String activeOperationKey = null;
     private volatile String activeJobId = null;
+    private volatile String activeTransport = TRANSPORT_TWILIO;
     private volatile String activeCallState = "idle";
     private volatile TwilioVoiceBridge.CallHandle activeCallHandle = null;
     private volatile boolean playbackGateOpen = false;
@@ -337,6 +343,9 @@ public class ServiceManagerVoicePlugin extends Plugin {
     }
 
     private void applyEffectiveMute() {
+        if (TRANSPORT_LIVEKIT.equals(activeTransport)) {
+            return;
+        }
         TwilioVoiceBridge.CallHandle handle = activeCallHandle;
         if (handle != null) {
             handle.mute(muted || playbackGateMuted);
@@ -400,15 +409,17 @@ public class ServiceManagerVoicePlugin extends Plugin {
     }
 
     private void teardownActiveCallLeg() {
+        boolean isLiveKit = TRANSPORT_LIVEKIT.equals(activeTransport);
         TwilioVoiceBridge.CallHandle handle = activeCallHandle;
         activeCallHandle = null;
         activeAttemptId = null;
         activeOperationKey = null;
         activeJobId = null;
+        activeTransport = TRANSPORT_TWILIO;
         activeCallState = "idle";
         muted = false;
         playbackGateMuted = false;
-        if (handle != null) {
+        if (!isLiveKit && handle != null) {
             try {
                 handle.disconnect();
             } catch (RuntimeException ignored) {
@@ -519,8 +530,9 @@ public class ServiceManagerVoicePlugin extends Plugin {
             JSObject callObj = new JSObject();
             callObj.put("operationKey", activeOperationKey);
             callObj.put("attemptId", activeAttemptId);
+            callObj.put("transport", activeTransport);
             callObj.put("state", activeCallState);
-            callObj.put("muted", muted || playbackGateMuted);
+            callObj.put("muted", TRANSPORT_LIVEKIT.equals(activeTransport) ? muted : (muted || playbackGateMuted));
             callObj.put("endpoint", endpoint);
             callObj.put("readinessGeneration", readinessGeneration.get());
             callObj.put("playbackGate", playbackGateOpen ? "open" : "closed");
@@ -536,12 +548,38 @@ public class ServiceManagerVoicePlugin extends Plugin {
         return token != null && token.startsWith(OFFLINE_GRANT_PREFIX);
     }
 
-    static boolean isRealTwilioJwt(String token) {
+    static boolean isOfflineLiveKitSyntheticGrant(String token) {
+        return token != null && token.startsWith(OFFLINE_LIVEKIT_GRANT_PREFIX);
+    }
+
+    static boolean isValidJwtFormat(String token) {
         if (token == null || !token.startsWith("eyJ")) {
             return false;
         }
         String[] parts = token.split("\\.");
         return parts.length == 3 && !parts[0].isEmpty() && !parts[1].isEmpty() && !parts[2].isEmpty();
+    }
+
+    static boolean isRealTwilioJwt(String token) {
+        return isValidJwtFormat(token);
+    }
+
+    static String extractGrantTransport(PluginCall call) {
+        if (call == null) {
+            return TRANSPORT_TWILIO;
+        }
+        JSObject grant = call.getObject("grant");
+        String transport = grant != null
+            ? grant.getString("transport", TRANSPORT_TWILIO)
+            : call.getString("transport", TRANSPORT_TWILIO);
+        if (transport == null || transport.trim().isEmpty()) {
+            return TRANSPORT_TWILIO;
+        }
+        return transport.trim();
+    }
+
+    boolean allowOfflineLiveKitSyntheticGrant() {
+        return isLocalFixtureAllowed();
     }
 
     private static String extractGrantToken(PluginCall call) {
@@ -557,23 +595,42 @@ public class ServiceManagerVoicePlugin extends Plugin {
 
     @PluginMethod
     public void connect(PluginCall call) {
-        if (!isTwilioVoiceSdkAvailable()) {
-            rejectWithCode(
-                call,
-                "UNSUPPORTED_ON_PLATFORM",
-                "Twilio Voice SDK not packaged"
-            );
-            return;
-        }
+        String transport = extractGrantTransport(call);
+        boolean isLiveKit = TRANSPORT_LIVEKIT.equals(transport);
         String token = extractGrantToken(call);
-        if (isOfflineSyntheticGrant(token)) {
-            rejectWithCode(call, "OFFLINE_SYNTHETIC_GRANT", OFFLINE_GRANT_ERROR_MESSAGE);
-            return;
+
+        if (isLiveKit) {
+            if (isOfflineLiveKitSyntheticGrant(token)) {
+                if (!allowOfflineLiveKitSyntheticGrant()) {
+                    rejectWithCode(call, "OFFLINE_SYNTHETIC_GRANT", OFFLINE_LIVEKIT_GRANT_ERROR_MESSAGE);
+                    return;
+                }
+            } else if (isOfflineSyntheticGrant(token)) {
+                rejectWithCode(call, "OFFLINE_SYNTHETIC_GRANT", OFFLINE_GRANT_ERROR_MESSAGE);
+                return;
+            } else if (!isValidJwtFormat(token)) {
+                rejectWithCode(call, "INVALID_VOICE_GRANT", "Voice grant is not a valid LiveKit JWT");
+                return;
+            }
+        } else {
+            if (!isTwilioVoiceSdkAvailable()) {
+                rejectWithCode(
+                    call,
+                    "UNSUPPORTED_ON_PLATFORM",
+                    "Twilio Voice SDK not packaged"
+                );
+                return;
+            }
+            if (isOfflineSyntheticGrant(token)) {
+                rejectWithCode(call, "OFFLINE_SYNTHETIC_GRANT", OFFLINE_GRANT_ERROR_MESSAGE);
+                return;
+            }
+            if (!isRealTwilioJwt(token)) {
+                rejectWithCode(call, "INVALID_VOICE_GRANT", "Voice grant is not a valid Twilio JWT");
+                return;
+            }
         }
-        if (!isRealTwilioJwt(token)) {
-            rejectWithCode(call, "INVALID_VOICE_GRANT", "Voice grant is not a valid Twilio JWT");
-            return;
-        }
+
         String operationKey = call.getString("operationKey");
         if (operationKey == null || operationKey.isEmpty()) {
             rejectWithCode(call, "OPERATION_CANCELED", "Missing operation key");
@@ -608,6 +665,8 @@ public class ServiceManagerVoicePlugin extends Plugin {
         activeOperationKey = operationKey;
         activeAttemptId = attemptId;
         activeJobId = jobId;
+        activeTransport = isLiveKit ? TRANSPORT_LIVEKIT : TRANSPORT_TWILIO;
+        activeCallHandle = null;
         activeCallState = "connecting";
         muted = false;
         playbackGateMuted = false;
@@ -617,10 +676,31 @@ public class ServiceManagerVoicePlugin extends Plugin {
 
         JSObject connectingDetail = new JSObject();
         connectingDetail.put("operationKey", operationKey);
+        connectingDetail.put("transport", activeTransport);
         if (jobId != null) {
             connectingDetail.put("jobId", jobId);
         }
         emitLifecycleEvent("callConnecting", "call_connecting", attemptId, connectingDetail);
+
+        if (isLiveKit) {
+            // LiveKit WebRTC owns the media leg inside the WebView while native Android retains
+            // microphone FGS, audio routing, operationKey fencing, veil, and playback gate.
+            // Playback gate stays CLOSED and veil RAISED until /integrated/field sheet_ack opens it.
+            activeCallState = "connected";
+            JSObject connectedDetail = new JSObject();
+            connectedDetail.put("transport", TRANSPORT_LIVEKIT);
+            emitLifecycleEvent("callConnected", "call_connected", attemptId, connectedDetail);
+
+            JSObject ret = new JSObject();
+            ret.put("attemptId", activeAttemptId);
+            ret.put("operationKey", operationKey);
+            ret.put("transport", TRANSPORT_LIVEKIT);
+            ret.put("accountGeneration", accountGeneration.get());
+            ret.put("readinessGeneration", nextGen);
+            ret.put("state", "connected");
+            call.resolve(ret);
+            return;
+        }
 
         Map<String, String> connectParams = new HashMap<>();
         if (attemptId != null) {
@@ -851,7 +931,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
         muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
         applyEffectiveMute();
         JSObject ret = new JSObject();
-        ret.put("muted", muted || playbackGateMuted);
+        ret.put("muted", TRANSPORT_LIVEKIT.equals(activeTransport) ? muted : (muted || playbackGateMuted));
         call.resolve(ret);
     }
 
@@ -894,6 +974,11 @@ public class ServiceManagerVoicePlugin extends Plugin {
         ret.put("endpoint", endpoint);
         ret.put("route", endpoint);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void endCall(PluginCall call) {
+        end(call);
     }
 
     @PluginMethod
