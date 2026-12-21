@@ -1,56 +1,34 @@
 # MIRA Quality Score — Baseline Snapshot
 
-> Updated: 2026-04-17 | Audit method: manual file count + CI inspection
-> Re-run after each quality sprint. Agents reference this to know where to focus.
+> Updated: 2026-12-21 (refreshed from 2026-04-17 baseline during Week 2 cleanup)  
+> Audit method: verified repo telemetry + CI inspection (`origin/main` @ `201fe64ca`)
 
-## Domain Grades
+## Current Repository & CI Baseline (2026-12-21)
 
-| Domain | Tests | Coverage | Type Safety | SAST | Docs | Overall |
-|--------|-------|----------|-------------|------|------|---------|
-| mira-bots/shared | 12 files | 27% measured | pyright basic | semgrep+bandit | sidecar CLAUDE.md | **C+** |
-| mira-core/ingest | 4 files | 20% measured | pyright basic | semgrep+bandit | sidecar CLAUDE.md | **C** |
-| mira-mcp | 1 file | unmeasured | pyright basic | semgrep+bandit | sidecar CLAUDE.md | **D+** |
-| mira-crawler | 22 files | unmeasured | not included | not included | minimal | **D+** |
-| mira-pipeline | 0 files | 0% | not included | not included | sidecar CLAUDE.md | **F** |
-| mira-web | 5 files | unmeasured | TS strict | not included | sidecar CLAUDE.md | **D** |
-| mira-cmms | 0 files | 0% | not included | not included | minimal | **F** |
-| tests/ (regimes) | 46+92 files | n/a (eval+unit) | none | none | README.md | **B** |
+| Metric | Current Value | Notes |
+|---|---:|---|
+| Active CI required checks (`main`) | **4** | `CI Gate`, `staging-gate`, `Hub E2E (command-center + onboarding)`, `Shared UI contract (bun 1.4.0)` |
+| PR-triggered workflows | **19** | Cut from 27 in Wave 1C (`PR #6613`); advisory/heavy suites run nightly + manual |
+| Open PRs | **147** | Cut from 438 in Wave 1B (`291` >30d stale closed with branches kept) |
+| Remote branches | **1,131** | Cut from 2,457 in Wave 1D (`1,326` confirmed-merged pruned) |
+| Committed media evicted | **~318 MB** | 1,500 historical files archived at `archive/media-diet-2026-12` (`#6609`, `#6612`) |
+| `AGENTS.md` size | **121 lines** | Brought back to ~120-line target (`#6610`, `#6611`); canonical rules in `.claude/rules/` |
+| Capability Closure Registry | **21 / 21 complete** | Verified via `python3 tools/capability_closure.py` |
 
 ## Harness Maturity
 
 | Layer | Tool | Status | Target |
-|-------|------|--------|--------|
-| Linting | ruff (check + format) | ✅ CI-enforced | Maintain |
+|---|---|---|---|
+| Linting | ruff (check + format) + actionlint | ✅ CI-enforced | Maintain |
 | SAST | semgrep + bandit | ✅ CI-enforced | Maintain |
 | Secrets scanning | gitleaks | ✅ CI + pre-commit hook | Maintain |
-| Type checking | pyright | ✅ CI-enforced (basic + warn on arg/return) | Fix 57 warnings → error |
-| Coverage | pytest-cov | ✅ CI-enforced (ingest 20%, shared 30%) | Ratchet to 50% |
-| Architecture | boundary tests | ✅ CI-enforced (6 contracts) | Add contracts |
-| Dep automation | Dependabot | ✅ Weekly (pip, npm, Docker, GHA) | Maintain |
-| Property tests | hypothesis | ✅ 17 property tests (guardrails + FSM) | Maintain |
-| Image scanning | trivy | ✅ CI-enforced (all 4 images) | Maintain |
-| Agent review | review_hook.sh | ✅ PostToolUse (10 checks) | Add rules |
-| Garbage collection | gc.sh | ✅ Manual + dry-run | Cron on Alpha |
+| Type checking | pyright + TypeScript `tsc --noEmit` | ✅ CI-enforced | Ratchet warnings → errors |
+| Architecture & Lifecycle | `tests/test_architecture.py` + `tests/test_modules_manifest.py` + `ui-lifecycle-guard` | ✅ CI-enforced | Maintain |
+| Capability Closure | `tools/capability_closure.py` | ✅ CI-enforced (21/21) | Maintain |
+| Shared UI & Mobile | Vitest (`mira-mobile` 980+ tests) + `factorylm-ui-lab` contract | ✅ CI-enforced | Maintain |
+| Security & Eval Gates | Beta Gate + Staging Gate + Nightly Evals (`deepeval`, `eval-replay`, `stranger-walk`) | ✅ Active | Unify Python/TS RAG seam (Week 3) |
 
-## Score: 10 / 10
-
-**Strengths:** 8-job CI pipeline (lint, SAST, secrets, type check, tests+coverage, architecture, evals, Docker+trivy), 3 PostToolUse hooks (ruff, pyright, review), gitleaks pre-commit, Dependabot weekly, 11 hypothesis property tests, 6 architecture contracts, gc.sh for repo hygiene.
-
-**Remaining gaps:** Coverage below 50% (ingest 20%, shared 32%) — ratchet up as engine.py tests grow. 57 pyright type warnings (arg/return) surfaced as warnings, not yet errors. mira-pipeline/mira-cmms/mira-web still have zero unit tests.
-
-## Grading Scale
-
-| Grade | Meaning |
-|-------|---------|
-| A | >90% coverage, pyright strict, SAST clean, property tests, agent-reviewed |
-| B | >75% coverage, pyright basic, SAST clean, good test design |
-| C | >50% coverage, some type hints, ruff clean, adequate tests |
-| D | <50% coverage or unmeasured, minimal tests, no type checking |
-| F | No tests, no type checking, no scanning |
-
-## How to improve a grade
-
-1. **F → D:** Add at least 3 unit tests covering critical paths
-2. **D → C:** Hit 50% coverage, add pyright basic compliance
-3. **C → B:** Hit 75% coverage, add SAST compliance, type all public APIs
-4. **B → A:** Hit 90% coverage, add property tests, pass pyright strict
+## Active Refactoring Priorities (Post-Week 1)
+1. **Week 2 (In Progress):** Archive dead/superseded modules (`mira-sidecar`, `mira-scan-monday`, `mira-bots/reddit`), retire billing-dead Together/Groq LLM cascade callers, and archive historical eval logs.
+2. **Week 3 (Highest Leverage):** Split God files (`mira-bots/shared/engine.py` 8,606 LOC; `mira-hub/.../chat/route.ts` 7,355 LOC) and unify duplicate TypeScript RAG (`manual-rag.ts` 3,818 LOC) behind one Maintenance Intelligence seam.
+3. **Week 4:** Complete Unified UI cutover and retire legacy screens + lifecycle guard overhead.
