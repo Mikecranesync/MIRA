@@ -1,16 +1,16 @@
 # MIRA Quality Score — Baseline Snapshot
 
 > Updated: 2026-12-21 (refreshed from 2026-04-17 baseline during Week 2 cleanup)  
-> Audit method: verified repo telemetry + CI inspection (`origin/main` @ `201fe64ca`)
+> Audit method: verified repo telemetry + YAML workflow parse + CI inspection (`origin/main` @ `a06472d56`)
 
 ## Current Repository & CI Baseline (2026-12-21)
 
 | Metric | Current Value | Notes |
 |---|---:|---|
 | Active CI required checks (`main`) | **4** | `CI Gate`, `staging-gate`, `Hub E2E (command-center + onboarding)`, `Shared UI contract (bun 1.4.0)` |
-| PR-triggered workflows | **19** | Cut from 27 in Wave 1C (`PR #6613`); advisory/heavy suites run nightly + manual |
+| PR-triggered workflows | **17** | Cut from 25 in Wave 1C (`PR #6613`, 8 shifted off PRs). Exceptions: `r2-signal-floor.yml` is manual-only (`workflow_dispatch` with `pr_number`), `cheap-review-check.yml` is `issue_comment`-only, `stranger-walk.yml` was already nightly + manual |
 | Open PRs | **147** | Cut from 438 in Wave 1B (`291` >30d stale closed with branches kept) |
-| Remote branches | **1,131** | Cut from 2,457 in Wave 1D (`1,326` confirmed-merged pruned) |
+| Remote branches | **1,131** | Cut from 2,457 at execution in Wave 1D (`1,326 / 1,326` confirmed-merged pruned, `0` failed; prior-day audit was `2,491` before `34` branches cleared via merged PRs) |
 | Committed media evicted | **~318 MB** | 1,500 historical files archived at `archive/media-diet-2026-12` (`#6609`, `#6612`) |
 | `AGENTS.md` size | **121 lines** | Brought back to ~120-line target (`#6610`, `#6611`); canonical rules in `.claude/rules/` |
 | Capability Closure Registry | **21 / 21 complete** | Verified via `python3 tools/capability_closure.py` |
