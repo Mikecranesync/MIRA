@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Literal, Mapping, Optional
 
 ALLOWED_GEMINI_LIVE_MODELS: frozenset[str] = frozenset(
     {"gemini-4-live", "gemini-live-1", "gemini-3.8-live"}
 )
 VERTEX_GA_MODELS: frozenset[str] = frozenset({"gemini-3.8-live"})
+MODELS_SUPPORTING_THINKING_LEVEL: frozenset[str] = frozenset({"gemini-4-live", "gemini-live-1"})
+ALLOWED_PRIVACY_MODES: frozenset[str] = frozenset({"paid_zero_training", "strict_zdr"})
 ALLOWED_THINKING_LEVELS: frozenset[str] = frozenset({"minimal", "low", "medium", "high"})
 ALLOWED_TOOL_BEHAVIORS: frozenset[str] = frozenset({"NON_BLOCKING", "BLOCKING"})
 ALLOWED_TOOL_RESPONSE_SCHEDULING: frozenset[str] = frozenset({"WHEN_IDLE", "SILENT", "INTERRUPT"})
@@ -31,6 +33,7 @@ DEFAULT_GEMINI_LIVE_MODEL = "gemini-4-live"
 DEFAULT_VERTEX_LOCATION = "us-central1"
 DEFAULT_MAX_DURATION_SECONDS = 660.0
 DEFAULT_VOICE = "Puck"
+DEFAULT_PRIVACY_MODE: Literal["paid_zero_training", "strict_zdr"] = "paid_zero_training"
 MAX_SPEAKING_FPS = 1.0
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
@@ -60,6 +63,7 @@ class GeminiLiveConfig:
     allow_preview_vertex: bool = False
     paid_tier_confirmed: bool = False
     offline_only: bool = True
+    privacy_mode: Literal["paid_zero_training", "strict_zdr"] = DEFAULT_PRIVACY_MODE
     disable_session_resumption: bool = True
     store_developer_logs: bool = False
     context_window_compression: bool = True
@@ -73,6 +77,25 @@ class GeminiLiveConfig:
     api_key: Optional[str] = None
 
     def __post_init__(self) -> None:
+        # 0. Honest privacy-mode guard (strict_zdr fails closed until SDK + Vertex ZDR support it).
+        norm_privacy = str(self.privacy_mode or "").strip().lower()
+        if norm_privacy not in ALLOWED_PRIVACY_MODES:
+            raise ValueError(
+                f"Unsupported privacy_mode {self.privacy_mode!r}; "
+                f"expected one of {sorted(ALLOWED_PRIVACY_MODES)}"
+            )
+        if norm_privacy != self.privacy_mode:
+            object.__setattr__(self, "privacy_mode", norm_privacy)
+        if norm_privacy == "strict_zdr":
+            raise ValueError(
+                "STRICT_ZDR_UNAVAILABLE: strict zero-data-retention is unavailable because "
+                "(a) Gemini Developer API Paid Tier retains 55-day abuse logs and 12h evicted "
+                "implicit cache SSD, and (b) livekit-plugins-google==1.9.6 unconditionally "
+                "sends sessionResumption={} on wire. Use privacy_mode='paid_zero_training' "
+                "or wait for an SDK/transport without unconditional session resumption plus "
+                "an approved Vertex AI ZDR exemption."
+            )
+
         # 1. Fail-closed Paid Tier guard in live mode.
         if not self.offline_only and not self.paid_tier_confirmed:
             raise ValueError("FREE_TIER_PROHIBITED")
@@ -101,13 +124,13 @@ class GeminiLiveConfig:
                     "Set MIRA_ALLOW_PREVIEW_VERTEX=1 to explicitly allow preview Vertex models."
                 )
 
-        # 4. Locked zero-retention & 2-minute video ceiling compression invariants.
+        # 4. Locked policy & 2-minute video ceiling compression invariants.
         if self.disable_session_resumption is not True:
             raise ValueError(
                 "disable_session_resumption is locked True to prevent server-side state retention"
             )
         if self.store_developer_logs is not False:
-            raise ValueError("store_developer_logs is locked False (store=False for zero logging)")
+            raise ValueError("store_developer_logs is locked False (paid zero-training posture)")
         if self.context_window_compression is not True:
             raise ValueError(
                 "context_window_compression is locked True to lift the 2-minute audio+video ceiling"
@@ -172,6 +195,8 @@ class GeminiLiveConfig:
         )
         use_vertex = _parse_bool_default_false(source.get("MIRA_GEMINI_USE_VERTEX"))
         allow_preview_vertex = _parse_bool_default_false(source.get("MIRA_ALLOW_PREVIEW_VERTEX"))
+        raw_privacy = (source.get("MIRA_PRIVACY_MODE") or "").strip().lower()
+        privacy_mode: Any = raw_privacy or DEFAULT_PRIVACY_MODE
 
         raw_model = (source.get("MIRA_GEMINI_LIVE_MODEL") or "").strip()
         model = raw_model or DEFAULT_GEMINI_LIVE_MODEL
@@ -216,6 +241,7 @@ class GeminiLiveConfig:
             allow_preview_vertex=allow_preview_vertex,
             paid_tier_confirmed=paid_tier_confirmed,
             offline_only=offline_only,
+            privacy_mode=privacy_mode,
             disable_session_resumption=True,
             store_developer_logs=False,
             context_window_compression=True,
@@ -232,22 +258,65 @@ class GeminiLiveConfig:
     def build_realtime_model_kwargs(
         self, *, instructions: Optional[str] = None
     ) -> dict[str, Any]:
-        """Return exact kwargs for `livekit.plugins.google.realtime.RealtimeModel(...)`.
+        """Return pure-Python dict kwargs matching `RealtimeModel.__init__` without SDK imports.
 
-        Does not require `livekit-agents` or `livekit-plugins-google` to be installed.
+        Emits ONLY real `RealtimeModel` parameters (no silently-dropped `thinking_level`,
+        `enable_session_resumption`, or `store`), omits `tool_response_scheduling` when
+        `use_vertex=True`, and omits `thinking_config` for `gemini-3.8-live`.
         """
         kwargs: dict[str, Any] = {
             "model": self.model,
             "vertexai": self.use_vertex,
             "voice": self.voice,
-            "thinking_level": self.thinking_level,
             "tool_behavior": self.tool_behavior,
-            "context_window_compression": self.context_window_compression,
-            "enable_session_resumption": not self.disable_session_resumption,
-            "store": self.store_developer_logs,
+            "context_window_compression": {"sliding_window": {}},
         }
-        if self.tool_response_scheduling is not None:
+        if not self.use_vertex and self.tool_response_scheduling is not None:
             kwargs["tool_response_scheduling"] = self.tool_response_scheduling
+        if self.model in MODELS_SUPPORTING_THINKING_LEVEL:
+            kwargs["thinking_config"] = {"thinking_level": self.thinking_level.upper()}
+        if self.use_vertex:
+            kwargs["project"] = self.vertex_project
+            kwargs["location"] = self.vertex_location
+        elif self.api_key:
+            kwargs["api_key"] = self.api_key
+        if instructions is not None:
+            kwargs["instructions"] = instructions
+        return kwargs
+
+    def build_sdk_realtime_model_kwargs(
+        self, *, instructions: Optional[str] = None
+    ) -> dict[str, Any]:
+        """Return exact typed `google.genai.types` kwargs for `RealtimeModel(**kwargs)`.
+
+        Every key is an authentic `livekit.plugins.google.realtime.RealtimeModel.__init__`
+        parameter (zero silently-dropped keys):
+        - `context_window_compression`: `types.ContextWindowCompressionConfig(sliding_window=...)`
+        - `tool_behavior`: `types.Behavior(self.tool_behavior)`
+        - `tool_response_scheduling`: `types.FunctionResponseScheduling(...)` ONLY when
+          `not self.use_vertex` (omitted on Vertex AI)
+        - `thinking_config`: `types.ThinkingConfig(thinking_level=...)` ONLY for
+          `gemini-4-live` and `gemini-live-1` (omitted completely for `gemini-3.8-live`)
+        """
+        from google.genai import types
+
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "vertexai": self.use_vertex,
+            "voice": self.voice,
+            "context_window_compression": types.ContextWindowCompressionConfig(
+                sliding_window=types.SlidingWindow()
+            ),
+            "tool_behavior": types.Behavior(self.tool_behavior),
+        }
+        if not self.use_vertex and self.tool_response_scheduling is not None:
+            kwargs["tool_response_scheduling"] = types.FunctionResponseScheduling(
+                self.tool_response_scheduling
+            )
+        if self.model in MODELS_SUPPORTING_THINKING_LEVEL:
+            kwargs["thinking_config"] = types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel(self.thinking_level.upper())
+            )
         if self.use_vertex:
             kwargs["project"] = self.vertex_project
             kwargs["location"] = self.vertex_location

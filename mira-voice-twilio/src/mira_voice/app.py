@@ -20,6 +20,7 @@ from mira_voice.incident_controller import IncidentController, ManualDiscoveryPr
 from mira_voice.integrated.auth import IntegratedDeviceRegistry
 from mira_voice.integrated.budget import IntegratedBudgetConfig, IntegratedBudgetGuard
 from mira_voice.integrated.ledger import IntegratedLedger
+from mira_voice.integrated.livekit_agent import LiveKitSessionBroker
 from mira_voice.integrated.router import IntegratedAppState, create_integrated_router
 from mira_voice.integrated.schema import init_integrated_db
 from mira_voice.integrated.sessions import IntegratedSessionService
@@ -259,6 +260,7 @@ def create_app(
         max_duration_seconds=int_budget.config.max_duration_seconds,
         clock=int_clock,
     )
+    int_livekit_broker = LiveKitSessionBroker()
     integrated_state = IntegratedAppState(
         devices=int_devices,
         ledger=int_ledger,
@@ -266,6 +268,7 @@ def create_app(
         sessions=int_sessions,
         field_broker=int_broker,
         relay_broker=int_relay_broker,
+        livekit_broker=int_livekit_broker,
         twilio_auth_token=effective_twilio_token,
     )
     app.state.integrated = integrated_state

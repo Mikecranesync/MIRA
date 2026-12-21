@@ -20,13 +20,14 @@ from mira_voice.integrated.auth import (
 )
 from mira_voice.integrated.budget import IntegratedBudgetError, IntegratedBudgetGuard
 from mira_voice.integrated.ledger import IntegratedLedger, IntegratedLedgerError
+from mira_voice.integrated.livekit_agent import LiveKitSessionBroker
 from mira_voice.integrated.sessions import IntegratedSessionError, IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.integrated.ws_relay import (
     CORRECTION_FENCE_HOLD_MESSAGE,
     IntegratedRelayBroker,
 )
-from mira_voice.safety_enforcer import TERMINAL_EMERGENCY_MESSAGE
+from mira_voice.safety_enforcer import HOLD_REFUSAL_MESSAGE, TERMINAL_EMERGENCY_MESSAGE
 
 
 @dataclass
@@ -39,6 +40,7 @@ class IntegratedAppState:
     sessions: IntegratedSessionService
     field_broker: IntegratedFieldBroker
     relay_broker: Optional[IntegratedRelayBroker] = None
+    livekit_broker: Optional[LiveKitSessionBroker] = None
     twilio_auth_token: str = ""
 
 
@@ -409,11 +411,19 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 reason=body.reason,
             )
             for evt in result.get("opaque_external_events", []):
+                target_job_id = str(evt["target_job_id"])
                 await state.field_broker.broadcast_to_job(
                     tenant_id=auth.tenant_id,
-                    job_id=str(evt["target_job_id"]),
+                    job_id=target_job_id,
                     message=dict(evt["payload"]),
                 )
+                if state.livekit_broker is not None:
+                    await state.livekit_broker.notify_job_suppressed(
+                        tenant_id=auth.tenant_id,
+                        job_id=target_job_id,
+                        reason="external_scope_hold",
+                        speak_message=TERMINAL_EMERGENCY_MESSAGE,
+                    )
             job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
             await state.field_broker.broadcast_to_job(
                 tenant_id=auth.tenant_id,
@@ -426,6 +436,18 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                     job_id=job_id,
                     reason="escalate_hold",
                     speak_message=TERMINAL_EMERGENCY_MESSAGE,
+                )
+            if state.livekit_broker is not None:
+                lk_speak = (
+                    TERMINAL_EMERGENCY_MESSAGE
+                    if str(job_snap.get("effective_hold") or body.hold_tier) == "HAZARD_TERMINAL"
+                    else HOLD_REFUSAL_MESSAGE
+                )
+                await state.livekit_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="escalate_hold",
+                    speak_message=lk_speak,
                 )
             return JSONResponse(
                 status_code=200, content=result, headers={"Cache-Control": "no-store"}
@@ -486,6 +508,13 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                     "reservation_epoch": res["reservation_epoch"],
                 },
             )
+            if state.livekit_broker is not None:
+                await state.livekit_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="lease_reserved",
+                    speak_message=None,
+                )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error_response(exc)
@@ -535,13 +564,21 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 job_id=job_id,
                 message=job_snap,
             )
-            if body.kind == "correct_equipment" and state.relay_broker is not None:
-                await state.relay_broker.notify_job_suppressed(
-                    tenant_id=auth.tenant_id,
-                    job_id=job_id,
-                    reason="equipment_corrected",
-                    speak_message=None,
-                )
+            if body.kind == "correct_equipment":
+                if state.relay_broker is not None:
+                    await state.relay_broker.notify_job_suppressed(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        reason="equipment_corrected",
+                        speak_message=None,
+                    )
+                if state.livekit_broker is not None:
+                    await state.livekit_broker.notify_job_suppressed(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        reason="equipment_corrected",
+                        speak_message=None,
+                    )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error_response(exc)
@@ -592,6 +629,13 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
             )
             if state.relay_broker is not None:
                 await state.relay_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="spoken_correction_detected",
+                    speak_message=CORRECTION_FENCE_HOLD_MESSAGE,
+                )
+            if state.livekit_broker is not None:
+                await state.livekit_broker.notify_job_suppressed(
                     tenant_id=auth.tenant_id,
                     job_id=job_id,
                     reason="spoken_correction_detected",
