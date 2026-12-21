@@ -364,9 +364,8 @@ Credentials and passwords come from environment variables (Doppler-managed, `fac
 
 ## CLAUDE.md Maintenance
 
-This file targets **~120 lines** (map, not encyclopedia). Agent compliance drops past ~150.
-- If you repeat an instruction in chat >2x, add it here.
-- Delete rules Claude follows naturally. Audit monthly.
+Keep detailed rules in `.claude/rules/` rather than duplicating them across `CLAUDE.md` and `AGENTS.md` (see `.claude/rules/agent-workflow-guardrails.md`; `AGENTS.md` owns the lean ~120-line high-level index).
+- Repeated multi-step workflows belong in reusable scripts or skills, not added inline here.
 - Deep content lives in: `docs/`, `wiki/references/`, `tests/eval/`.
 - Line count as of last audit: see `wc -l CLAUDE.md`
 

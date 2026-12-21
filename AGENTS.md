@@ -1,9 +1,9 @@
 # MIRA — Build State
 
-**Version:** v3.4.0 | **Updated:** 2026-04-17
+**Version:** v3.4.0 | **Updated:** 2026-12-20
 **One-liner:** AI-powered industrial maintenance diagnostic platform
-**Inference:** `INFERENCE_BACKEND=cloud` → Gemini → Groq → Cerebras → Codex (cascade) | `local` → Open WebUI → qwen2.5vl:7b
-**Chat path (VPS):** User phone → Open WebUI → mira-pipeline (:9099) → GSDEngine → Anthropic API
+**Inference:** `INFERENCE_BACKEND=cloud` → OpenAI → OpenRouter (cascade; Groq/Together deprecated, Anthropic removed PR #610 — see `docs/known-issues.md`) | `local` → Open WebUI → qwen2.5vl:7b
+**Chat path (VPS):** User phone → Open WebUI / Hub → mira-pipeline (:9099) → GSDEngine → OpenAI / OpenRouter
 
 ---
 
@@ -48,7 +48,7 @@ MIRA/
 ├── mira-web/        # PLG funnel — Hono/Bun, Stripe, /cmms landing + Mira AI chat
 ├── mira-cmms/       # Atlas CMMS — work orders, PM scheduling, asset registry
 ├── mira-relay/      # Cloud relay endpoint for Ignition factory→cloud tag streaming (SaaS-only, in saas.yml)
-├── mira-sidecar/    # ⚠️ LEGACY — ChromaDB RAG, superseded by mira-pipeline (ADR-0008); sunset pending OEM migration
+├── mira-sidecar/    # ⚠️ LEGACY — ChromaDB RAG, removed from docker-compose.saas.yml 2026-05-20 (ADR-0014); pending folder archive
 ├── mira-connect/    # ⚠️ DEFERRED — Modbus/PLC drivers (post-MVP, "Config 4")
 ├── wiki/            # LLM-maintained ops wiki (Karpathy pattern) — Obsidian vault
 ├── tests/           # 5-regime testing framework (76 offline tests, 39 golden cases)
@@ -102,7 +102,7 @@ See local `AGENTS.md` in each module for deep context.
 |---|---|---|---|
 | `mira-hud` | **Archived 2026-04-19** | AR HMI demo, hardware-gated (Ignition + MCI badge reader), not in any compose, not customer-shippable in MVP window | branch `archive/mira-hud-2026-04` |
 | `mira-prototype` | **Archived 2026-04-19** | Pre-VIM Flask MJPEG prototype, replaced by mira-pipeline + qwen2.5vl | branch `archive/mira-prototype-2026-04` |
-| `mira-sidecar` | **Sunset pending** | ChromaDB RAG; awaiting OEM migration to Open WebUI KB before stop. Tracked in `docs/known-issues.md`. | still in repo |
+| `mira-sidecar` | **Sunset (removed from saas.yml 2026-05-20)** | ChromaDB RAG removed from `docker-compose.saas.yml` per ADR-0014; replaced by mira-pipeline + Open WebUI native KB (`docs/known-issues.md`). | still in repo (pending archive) |
 | `mira-connect` | **Deferred to "Config 4"** (post-MVP) | Modbus TCP / PLC drivers; not in MVP critical path | still in repo, dormant |
 | `mira-relay` | **Active SaaS infrastructure** (NOT deferred) | Cloud endpoint for Ignition factory→cloud tag streaming; powers MIRA Connect activation flow on `factorylm.com`. Lives in `docker-compose.saas.yml` only. | still in repo + saas.yml |
 
