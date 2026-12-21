@@ -100,6 +100,12 @@ jobs:
           EXPECT_GIT_SHA: ${{ steps.deployed.outputs.sha }}
         run: npx playwright test --config playwright.vv-acceptance.config.ts
 
+      - name: Verify shared testing skills and agent competency fault-injection gate
+        id: competency_gate
+        run: |
+          python3 tools/skills_lint.py
+          node tools/qa/agent_competency_suite.mjs --mode fault-injection-proof --out /tmp/agent-competency-proof
+
       - name: Write staging V&V surface receipt
         if: always() && steps.deployed.outputs.sha != ''
         env:
@@ -108,6 +114,7 @@ jobs:
           BUILT_AT: ${{ steps.deployed.outputs.built_at }}
           SURFACE_OUTCOME: ${{ steps.surface.outcome }}
           MOBILE_OUTCOME: ${{ steps.mobile_unit.outcome }}
+          COMPETENCY_OUTCOME: ${{ steps.competency_gate.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'PY'
@@ -120,9 +127,11 @@ jobs:
               "built_at": os.environ["BUILT_AT"],
               "surface_web_mobile_tablet": os.environ["SURFACE_OUTCOME"],
               "mobile_unit_suite": os.environ["MOBILE_OUTCOME"],
+              "agent_competency_fault_injection_gate": os.environ["COMPETENCY_OUTCOME"],
               "overall": "PASS" if (
                   os.environ["SURFACE_OUTCOME"] == "success"
                   and os.environ["MOBILE_OUTCOME"] == "success"
+                  and os.environ["COMPETENCY_OUTCOME"] == "success"
               ) else "FAIL",
               "run_url": os.environ["RUN_URL"],
               "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
