@@ -1323,13 +1323,16 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
     const wsBase = this.baseUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
     // Spec §4: NEVER pass credentials in URL query string — authenticate via first frame!
     const ws = this.webSocketFactory(`${wsBase}/integrated/field`);
+    let closedIntentionally = false;
 
     ws.onopen = () => {
+      if (closedIntentionally) return;
       ws.send(JSON.stringify({ type: "auth", ticket: wsTicket }));
       handlers.onOpen?.();
     };
 
     ws.onmessage = (ev: MessageEvent) => {
+      if (closedIntentionally) return;
       try {
         const msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
         const type = String(msg.type ?? "");
@@ -1355,35 +1358,40 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
           );
         }
       } catch {
-        handlers.onError?.("Malformed WebSocket frame received");
+        if (!closedIntentionally) {
+          handlers.onError?.("Malformed WebSocket frame received");
+        }
       }
     };
 
     ws.onclose = (ev: CloseEvent) => {
+      if (closedIntentionally) return;
       handlers.onClose?.(ev.code, ev.reason || "");
     };
 
     ws.onerror = () => {
+      if (closedIntentionally) return;
       handlers.onError?.("Field Sheet WebSocket error");
     };
 
     return {
       sendSheetAck: (payload: Record<string, unknown>) => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (!closedIntentionally && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "sheet_ack", ...payload }));
         }
       },
       requestSnapshot: () => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (!closedIntentionally && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "request_snapshot" }));
         }
       },
       sendPing: () => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (!closedIntentionally && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "ping" }));
         }
       },
       close: () => {
+        closedIntentionally = true;
         try {
           ws.close();
         } catch {

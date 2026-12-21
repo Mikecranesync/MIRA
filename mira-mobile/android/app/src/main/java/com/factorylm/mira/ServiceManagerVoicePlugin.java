@@ -352,6 +352,23 @@ public class ServiceManagerVoicePlugin extends Plugin {
     static final long EPOCH_THRESHOLD_MS = 1_000_000_000_000L;
 
     /**
+     * Capacitor Android's {@code PluginCall.getLong(name, defaultValue)} only checks
+     * {@code value instanceof Long}, whereas {@code org.json.JSONObject} parses small JS
+     * integers (e.g. {@code 1}, {@code 3500}) as {@code java.lang.Integer}. Read any JSON
+     * {@link Number} safely via {@code opt(key)}.
+     */
+    static long getLongParam(PluginCall call, String key, long defaultValue) {
+        if (call == null || key == null) return defaultValue;
+        JSObject data = call.getData();
+        if (data == null) return defaultValue;
+        Object raw = data.opt(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        return defaultValue;
+    }
+
+    /**
      * Resolves a playback gate deadline strictly onto the monotonic clock
      * ({@code clock.elapsedRealtime()}), immune to NTP / wall-clock jumps:
      * 1. Explicit {@code gateDurationMs} -> {@code nowMonoMs + gateDurationMs}
@@ -363,15 +380,15 @@ public class ServiceManagerVoicePlugin extends Plugin {
     long resolveMonotonicDeadlineMs(PluginCall call, long nowMonoMs, long nowWallMs, String legacyField) {
         JSObject data = call.getData();
         if (data != null && data.has("gateDurationMs")) {
-            long durationMs = call.getLong("gateDurationMs", -1L);
+            long durationMs = getLongParam(call, "gateDurationMs", -1L);
             return durationMs > 0L ? nowMonoMs + durationMs : -1L;
         }
         if (data != null && data.has("gateUntilEpochMs")) {
-            long gateUntilEpochMs = call.getLong("gateUntilEpochMs", 0L);
+            long gateUntilEpochMs = getLongParam(call, "gateUntilEpochMs", 0L);
             long durationMs = gateUntilEpochMs - nowWallMs;
             return durationMs > 0L ? nowMonoMs + durationMs : -1L;
         }
-        long raw = call.getLong(legacyField, 0L);
+        long raw = getLongParam(call, legacyField, 0L);
         if (raw <= 0L) {
             return -1L;
         }
@@ -562,7 +579,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
             rejectWithCode(call, "OPERATION_CANCELED", "Missing operation key");
             return;
         }
-        long expectedGen = call.getLong("expectedAccountGeneration", -1L);
+        long expectedGen = getLongParam(call, "expectedAccountGeneration", -1L);
         if (expectedGen != accountGeneration.get()) {
             rejectWithCode(call, "STALE_ACCOUNT_GENERATION", "Stale account generation");
             return;
@@ -969,12 +986,12 @@ public class ServiceManagerVoicePlugin extends Plugin {
             return;
         }
 
-        long expectedReadiness = call.getLong("expectedReadinessGeneration", -1L);
+        long expectedReadiness = getLongParam(call, "expectedReadinessGeneration", -1L);
         if (expectedReadiness != readinessGeneration.get()) {
             rejectWithCode(call, "STALE_READINESS_GENERATION", "Stale readiness generation");
             return;
         }
-        long renewalSeq = call.getLong("renewalSeq", 0L);
+        long renewalSeq = getLongParam(call, "renewalSeq", 0L);
         if (renewalSeq <= lastRenewalSeq.get()) {
             rejectWithCode(call, "STALE_RENEWAL_SEQ", "Stale renewal sequence");
             return;
@@ -1006,18 +1023,18 @@ public class ServiceManagerVoicePlugin extends Plugin {
             return;
         }
 
-        long jobRev = call.getLong("jobRevision", 0L);
-        long safetyVer = call.getLong("safetyVersion", 0L);
-        long extLatch = call.getLong("externalLatchVersion", 0L);
-        long corrFence = call.getLong("correctionFenceVersion", 0L);
-        long leaseEpoch = call.getLong("leaseEpoch", 0L);
-        long assetEpoch = call.getLong("assetEpoch", 0L);
-        long factEpoch = call.getLong("factEpoch", 0L);
+        long jobRev = getLongParam(call, "jobRevision", 0L);
+        long safetyVer = getLongParam(call, "safetyVersion", 0L);
+        long extLatch = getLongParam(call, "externalLatchVersion", 0L);
+        long corrFence = getLongParam(call, "correctionFenceVersion", 0L);
+        long leaseEpoch = getLongParam(call, "leaseEpoch", 0L);
+        long assetEpoch = getLongParam(call, "assetEpoch", 0L);
+        long factEpoch = getLongParam(call, "factEpoch", 0L);
         String tenantId = call.getString("tenantId", "");
         String siteId = call.getString("siteId", "");
         String assetId = call.getString("assetId", "");
-        long siteVer = call.getLong("siteHoldVersion", 0L);
-        long assetVer = call.getLong("assetHoldVersion", 0L);
+        long siteVer = getLongParam(call, "siteHoldVersion", 0L);
+        long assetVer = getLongParam(call, "assetHoldVersion", 0L);
 
         long siteHwm = siteWatermarks.getOrDefault(scopeKey(tenantId, siteId), 0L);
         long assetHwm = assetWatermarks.getOrDefault(scopeKey(tenantId, assetId), 0L);
@@ -1081,7 +1098,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
             rejectWithCode(call, "FOREIGN_ACCOUNT_DENIED", "Foreign account denied");
             return;
         }
-        long expectedReadiness = call.getLong("expectedReadinessGeneration", -1L);
+        long expectedReadiness = getLongParam(call, "expectedReadinessGeneration", -1L);
         if (expectedReadiness != readinessGeneration.get()) {
             rejectWithCode(call, "STALE_READINESS_GENERATION", "Stale readiness generation");
             return;

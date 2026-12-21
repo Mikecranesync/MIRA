@@ -860,4 +860,97 @@ public class ServiceManagerVoicePluginTest {
         assertEquals("closed", closeRes[0].getString("playbackGate"));
         assertTrue("Active call must be muted when gate is closed", callHandle.isMuted());
     }
+
+    @Test
+    public void connectAndPlaybackGateAcceptBoxedIntegerJsonParams() throws Exception {
+        MutableClock clock = new MutableClock(10_000L, 1_790_000_000_000L);
+        RecordingCallHandle callHandle = new RecordingCallHandle();
+        TwilioVoiceBridge fakeBridge = (ctx, token, params, listener) -> callHandle;
+        ServiceManagerVoicePlugin.CallServiceController noopService =
+            new ServiceManagerVoicePlugin.CallServiceController() {
+                @Override
+                public void start(android.content.Context context, String attemptId, String jobId) {}
+
+                @Override
+                public void stop(android.content.Context context) {}
+            };
+        AudioRouteController noopAudio = new AudioRouteController() {
+            @Override
+            public boolean applyRoute(android.content.Context context, String route) {
+                return true;
+            }
+
+            @Override
+            public void reset(android.content.Context context) {}
+        };
+
+        TestableVoicePlugin plugin = new TestableVoicePlugin(fakeBridge, noopService, noopAudio, clock);
+
+        // Real Android org.json.JSONObject parses small JS integers (e.g. 1, 3500) as java.lang.Integer,
+        // NOT java.lang.Long. Capacitor's PluginCall.getLong() only checks `instanceof Long` and returns default!
+        JSObject connectPayload = buildConnectPayload("op-int-1", "att-int-1", "job-int-1", FAKE_REAL_JWT);
+        connectPayload.put("expectedAccountGeneration", Integer.valueOf(1));
+
+        final JSObject[] connRes = new JSObject[1];
+        final String[] connErr = new String[2];
+        plugin.connect(
+            new PluginCall(null, "ServiceManagerVoice", "cb-int-conn", "connect", connectPayload) {
+                @Override
+                public void resolve(JSObject data) {
+                    connRes[0] = data;
+                }
+
+                @Override
+                public void reject(String msg, String code, Exception ex, JSObject data) {
+                    connErr[0] = msg;
+                    connErr[1] = code;
+                }
+            }
+        );
+
+        org.junit.Assert.assertNull(
+            "connect must NOT reject with STALE_ACCOUNT_GENERATION on boxed Integer 1 (got: " + connErr[1] + ")",
+            connErr[1]
+        );
+        assertNotNull("connect must resolve with boxed Integer expectedAccountGeneration", connRes[0]);
+
+        int readinessGenInt = (int) connRes[0].getLong("readinessGeneration");
+        JSObject gatePayload = buildOpenGatePayload("att-int-1", readinessGenInt, 1L);
+        gatePayload.put("expectedReadinessGeneration", Integer.valueOf(readinessGenInt));
+        gatePayload.put("renewalSeq", Integer.valueOf(1));
+        gatePayload.put("gateDurationMs", Integer.valueOf(3500));
+        gatePayload.put("jobRevision", Integer.valueOf(1));
+        gatePayload.put("safetyVersion", Integer.valueOf(0));
+        gatePayload.put("siteHoldVersion", Integer.valueOf(0));
+        gatePayload.put("assetHoldVersion", Integer.valueOf(0));
+        gatePayload.put("externalLatchVersion", Integer.valueOf(0));
+        gatePayload.put("correctionFenceVersion", Integer.valueOf(0));
+        gatePayload.put("leaseEpoch", Integer.valueOf(0));
+        gatePayload.put("assetEpoch", Integer.valueOf(1));
+        gatePayload.put("factEpoch", Integer.valueOf(1));
+
+        final JSObject[] gateRes = new JSObject[1];
+        final String[] gateErr = new String[2];
+        plugin.setPlaybackGate(
+            new PluginCall(null, "ServiceManagerVoice", "cb-int-gate", "setPlaybackGate", gatePayload) {
+                @Override
+                public void resolve(JSObject data) {
+                    gateRes[0] = data;
+                }
+
+                @Override
+                public void reject(String msg, String code, Exception ex, JSObject data) {
+                    gateErr[0] = msg;
+                    gateErr[1] = code;
+                }
+            }
+        );
+
+        org.junit.Assert.assertNull(
+            "setPlaybackGate must NOT reject on boxed Integer params (got: " + gateErr[1] + ")",
+            gateErr[1]
+        );
+        assertNotNull("setPlaybackGate must resolve on boxed Integer params", gateRes[0]);
+        assertEquals(13_500L, gateRes[0].getLong("audioDeadlineMonoMs"));
+    }
 }

@@ -1585,4 +1585,39 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
       vi.useRealTimers();
     }
   });
+
+  // -------------------------------------------------------------------------
+  // L2: Intentional WebSocket close() must NOT fire onError and clobber bridge errors
+  // -------------------------------------------------------------------------
+  it("L2 WebSocket close guard: suppresses onError and onClose after intentional close() so real native bridge errors stay visible", () => {
+    const errors: string[] = [];
+    const closes: number[] = [];
+    let rawWs: MockWebSocket | null = null;
+
+    const client = new HttpIntegratedServiceManagerClient({
+      baseUrl: "https://app-staging.factorylm.com",
+      accountScope: SCOPE,
+      storageBackend: new InMemoryStorageBackend(),
+      webSocketFactory: (url) => {
+        rawWs = new MockWebSocket(url);
+        // Simulate Android WebView firing onerror when closing a still-connecting WS
+        const origClose = rawWs.close.bind(rawWs);
+        rawWs.close = () => {
+          rawWs!.onerror?.(new Event("error"));
+          origClose();
+        };
+        return rawWs as unknown as WebSocket;
+      },
+    });
+
+    const handle = client.openFieldSocket("tk_l2", {
+      onSnapshot: () => {},
+      onError: (msg) => errors.push(msg),
+      onClose: (code) => closes.push(code),
+    });
+
+    handle.close();
+    expect(errors).toEqual([]);
+    expect(closes).toEqual([]);
+  });
 });
