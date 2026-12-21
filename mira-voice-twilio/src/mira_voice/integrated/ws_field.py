@@ -9,20 +9,30 @@ bound `suppression_ack` handling for two-phase `offline_correction_lease`.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
+import logging
+import os
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
+import httpx
 from fastapi import WebSocket, WebSocketDisconnect
 
+from mira_voice.db import transaction
 from mira_voice.integrated.auth import compute_media_boundary_proof
 from mira_voice.integrated.ledger import IntegratedLedger
+from mira_voice.integrated.livekit_control import CONTROL_SECRET_HEADER, resolve_control_secret
 from mira_voice.integrated.sessions import IntegratedSessionService
+
+logger = logging.getLogger(__name__)
 
 GRANTED_AUDIO_TTL_MS = 3000
 GRANTED_DISPLAY_TTL_MS = 5000
 AUTH_FIRST_FRAME_TIMEOUT_S = 5.0
+INTERNAL_BROADCAST_TIMEOUT_S = 1.5
 
 
 @dataclass
@@ -50,24 +60,114 @@ class IntegratedFieldBroker:
         hmac_secret: bytes,
         allowed_origins: Optional[Sequence[str]] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        conn: Optional[sqlite3.Connection] = None,
+        control_broadcast_url: Optional[str] = None,
+        control_secret: Optional[str] = None,
+        on_sheet_ack_granted: Optional[Callable[[str, str, str], Any]] = None,
     ) -> None:
         self._ledger = ledger
         self._sessions = sessions
         self._hmac_secret = hmac_secret
         self._allowed_origins = set(allowed_origins) if allowed_origins else None
         self._clock = clock
+        self._conn: Optional[sqlite3.Connection] = (
+            conn if conn is not None else getattr(ledger, "_conn", None)
+        )
+        self._explicit_broadcast_url = control_broadcast_url
+        self._explicit_control_secret = control_secret
+        self._on_sheet_ack_granted = on_sheet_ack_granted
         self._clients: dict[str, ConnectedFieldClient] = {}
 
     def _now_ms(self) -> int:
         return int(self._clock().astimezone(timezone.utc).timestamp() * 1000)
 
+    def _utc_iso(self) -> str:
+        return (
+            self._clock()
+            .astimezone(timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+
+    def _resolve_broadcast_url(self) -> str:
+        if self._explicit_broadcast_url is not None:
+            return self._explicit_broadcast_url.strip().rstrip("/")
+        return os.environ.get("MIRA_API_INTERNAL_URL", "").strip().rstrip("/")
+
+    def _resolve_control_secret(self) -> str:
+        return resolve_control_secret(self._explicit_control_secret)
+
+    def _upsert_session_ack(
+        self,
+        *,
+        session_id: str,
+        tenant_id: str,
+        job_id: str,
+        expires_at_ms: int,
+        watermarks: tuple[int, ...],
+    ) -> None:
+        if self._conn is None:
+            return
+        ts = self._utc_iso()
+        with transaction(self._conn, immediate=True):
+            self._conn.execute(
+                """
+                INSERT INTO integrated_field_acks (
+                    session_id, tenant_id, job_id, expires_at_ms, watermarks_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    tenant_id = excluded.tenant_id,
+                    job_id = excluded.job_id,
+                    expires_at_ms = excluded.expires_at_ms,
+                    watermarks_json = excluded.watermarks_json,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    session_id,
+                    tenant_id,
+                    job_id,
+                    int(expires_at_ms),
+                    json.dumps(list(watermarks)),
+                    ts,
+                ),
+            )
+
+    def _delete_session_ack(self, session_id: str) -> None:
+        if self._conn is None:
+            return
+        try:
+            with transaction(self._conn, immediate=True):
+                self._conn.execute(
+                    "DELETE FROM integrated_field_acks WHERE session_id = ?;",
+                    (session_id,),
+                )
+        except Exception:
+            logger.warning("Failed to delete durable field ack for %s", session_id, exc_info=True)
+
+    def invalidate_job_acks(self, tenant_id: str, job_id: str) -> int:
+        """Invalidate both in-memory and durable SQLite WAL `sheet_ack` grants for a job."""
+        cleared_local = 0
+        for client in self._clients.values():
+            if client.tenant_id == tenant_id and client.job_id == job_id:
+                client.server_lease_expires_at_ms = 0
+                client.acked_watermarks = None
+                cleared_local += 1
+        cleared_db = 0
+        if self._conn is not None:
+            with transaction(self._conn, immediate=True):
+                cur = self._conn.execute(
+                    """
+                    DELETE FROM integrated_field_acks
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (tenant_id, job_id),
+                )
+                cleared_db = int(cur.rowcount or 0)
+        return max(cleared_local, cleared_db)
+
     def has_valid_sheet_ack(self, *, session_id: str, snap: dict[str, Any]) -> bool:
         """Return True iff session holds an unexpired sheet_ack matching current watermarks."""
-        client = self._clients.get(session_id)
-        if client is None:
-            return False
-        if self._now_ms() >= client.server_lease_expires_at_ms:
-            return False
         if (
             str(snap.get("effective_hold") or "") != "NONE"
             or str(snap.get("lease_state") or "") != "none"
@@ -84,7 +184,44 @@ class IntegratedFieldBroker:
             int(snap["asset_epoch"]),
             int(snap["fact_epoch"]),
         )
-        return client.acked_watermarks == expected_wm
+        now_ms = self._now_ms()
+
+        client = self._clients.get(session_id)
+        if client is not None:
+            return (
+                now_ms < client.server_lease_expires_at_ms
+                and client.acked_watermarks == expected_wm
+            )
+
+        if self._conn is None:
+            return False
+        with transaction(self._conn, immediate=False):
+            row = self._conn.execute(
+                """
+                SELECT tenant_id, job_id, expires_at_ms, watermarks_json
+                FROM integrated_field_acks
+                WHERE session_id = ?;
+                """,
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return False
+        snap_job = str(snap.get("job") or snap.get("job_id") or "")
+        if snap_job and str(row["job_id"]) != snap_job:
+            return False
+        snap_tenant = str(snap.get("tenant_id") or "")
+        if snap_tenant and str(row["tenant_id"]) != snap_tenant:
+            return False
+        if now_ms >= int(row["expires_at_ms"]):
+            return False
+        try:
+            raw_wm = json.loads(str(row["watermarks_json"]))
+            if not isinstance(raw_wm, list) or len(raw_wm) != 8:
+                return False
+            acked_wm = tuple(int(v) for v in raw_wm)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return False
+        return acked_wm == expected_wm
 
     def active_peer_sessions_for_job(
         self, *, tenant_id: str, job_id: str, exclude_device_id: Optional[str] = None
@@ -98,7 +235,12 @@ class IntegratedFieldBroker:
         return sorted(peers)
 
     async def broadcast_to_job(
-        self, *, tenant_id: str, job_id: str, message: dict[str, Any]
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        message: dict[str, Any],
+        forward_remote: bool = True,
     ) -> int:
         sent = 0
         for sid, client in list(self._clients.items()):
@@ -108,6 +250,39 @@ class IntegratedFieldBroker:
                     sent += 1
                 except Exception:
                     self._clients.pop(sid, None)
+                    self._delete_session_ack(sid)
+
+        if forward_remote:
+            base_url = self._resolve_broadcast_url()
+            if base_url:
+                headers = {"Content-Type": "application/json"}
+                secret = self._resolve_control_secret()
+                if secret:
+                    headers[CONTROL_SECRET_HEADER] = secret
+                try:
+                    async with httpx.AsyncClient(
+                        timeout=httpx.Timeout(INTERNAL_BROADCAST_TIMEOUT_S)
+                    ) as hc:
+                        resp = await hc.post(
+                            f"{base_url}/internal/field/broadcast",
+                            json={
+                                "tenant_id": tenant_id,
+                                "job_id": job_id,
+                                "message": message,
+                            },
+                            headers=headers,
+                        )
+                        if resp.status_code == 200:
+                            data = resp.json()
+                            if isinstance(data, dict):
+                                sent += int(data.get("sent", 0))
+                except Exception:
+                    logger.warning(
+                        "Failed to forward field broadcast for job %s to %s",
+                        job_id,
+                        base_url,
+                        exc_info=True,
+                    )
         return sent
 
     async def handle_websocket(self, websocket: WebSocket) -> None:
@@ -189,6 +364,22 @@ class IntegratedFieldBroker:
                 elif mtype == "sheet_ack":
                     reply = self._process_sheet_ack(client, msg)
                     await websocket.send_json(reply)
+                    if (
+                        reply.get("type") == "sheet_ack_granted"
+                        and self._on_sheet_ack_granted is not None
+                    ):
+                        try:
+                            res = self._on_sheet_ack_granted(
+                                client.tenant_id, client.job_id, client.session_id
+                            )
+                            if inspect.isawaitable(res):
+                                await res
+                        except Exception:
+                            logger.warning(
+                                "on_sheet_ack_granted callback failed for session %s",
+                                client.session_id,
+                                exc_info=True,
+                            )
 
                 elif mtype == "suppression_ack":
                     reply = self._process_suppression_ack(client, msg)
@@ -201,6 +392,7 @@ class IntegratedFieldBroker:
             pass
         finally:
             self._clients.pop(client.session_id, None)
+            self._delete_session_ack(client.session_id)
 
     def _process_sheet_ack(
         self, client: ConnectedFieldClient, msg: dict[str, Any]
@@ -267,6 +459,13 @@ class IntegratedFieldBroker:
             int(snap["lease_epoch"]),
             int(snap["asset_epoch"]),
             int(snap["fact_epoch"]),
+        )
+        self._upsert_session_ack(
+            session_id=client.session_id,
+            tenant_id=client.tenant_id,
+            job_id=client.job_id,
+            expires_at_ms=expires_at_ms,
+            watermarks=client.acked_watermarks,
         )
 
         proof = compute_media_boundary_proof(
