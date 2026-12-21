@@ -17,12 +17,11 @@ Follow its **Product convergence operating loop**: the orchestrator Mike designa
 
 `docs/adr/0040-mira-ai-assistant-universal-technician.md` (owner decision 2026-12-01): MIRA is the AI assistant for industrial maintenance; FactoryLM is the industrial layer underneath. Help never waits on setup; missing evidence changes the label, not whether help is given; labels never replace safety checks or justify unsupported critical specifications. Invariants I1–I7 bind every change; narrowing them needs a new owner decision.
 
-## Reuse task guidance
+## Reuse task guidance & workflow guardrails
 
-Before broad exploration, consult the matching `.agents/skills/<name>/SKILL.md`: retrieval regression checks → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; QA evidence/run planning → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff`. Load only matching guidance and needed references. Existing user authorization remains valid; guidance does not grant new action authority.
-
-## Coding Principles → `wiki/references/coding-principles.md`
-## KANBAN Board → `wiki/references/kanban.md`
+- **Skills:** Before broad exploration, consult `.agents/skills/<name>/SKILL.md`: retrieval regression → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; QA → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff` (`.claude/rules/skill-routing.md`). Guidance adds no action authority.
+- **System-driven guardrails:** `.claude/rules/agent-workflow-guardrails.md` — single source of truth (no split-brain rules; `.agent/rules/` pointer-only if added), explicit verification loop with exact command + result before claiming done, reusable skills/tools over repeated prompts, and non-destructive Draft PRs by default for structural/rule changes.
+- **Coding Principles:** `wiki/references/coding-principles.md` | **KANBAN:** `wiki/references/kanban.md`
 
 ---
 
@@ -58,55 +57,13 @@ MIRA/
 └── plc/             # PLC program files
 ```
 
-See local AGENTS.md in each module for deep context.
+See local `AGENTS.md` in each module for deep context.
 
-## Container Map
+## Runtime, Containers & Nodes (Canonical Sources)
 
-| Container | Port(s) | Network(s) |
-|-----------|---------|------------|
-| mira-core | 3000→8080 | core-net, bot-net |
-| mira-pipeline | 9099 | core-net |
-| mira-ingest | 8002→8001 | core-net |
-| mira-mcp | 8000, 8001 | core-net |
-| mira-docling | 5001 | core-net |
-| mira-bridge | 1880 | core-net |
-| mira-bot-telegram | — | bot-net, core-net |
-| mira-bot-slack | — | bot-net, core-net |
-| atlas-api | 8088→8080 | cmms-net, core-net |
-| atlas-db | 5433 | cmms-net |
-| mira-web | 3200→3000 | core-net, cmms-net |
-
-## Node Map
-
-| Node | Hostname | User | Role | Tailscale IP | LAN IP | Subnet |
-|------|----------|------|------|-------------|--------|--------|
-| Alpha | Michaels-Mac-mini-2 | factorylm | Orchestrator (Celery) | 100.107.140.12 | 192.168.4.28 | 192.168.4.x |
-| Bravo | FactoryLM-Bravo | bravonode | Compute (Ollama) | 100.86.236.11 | 192.168.1.11 | 192.168.1.x |
-| Charlie | CharlieNodes-Mac-mini | charlienode | KB Host (MIRA) | 100.70.49.126 | 192.168.1.12 | 192.168.1.x |
-
-**Connectivity:** Alpha↔Bravo/Charlie via Tailscale only (different subnets). Bravo↔Charlie via LAN (same subnet) with Tailscale fallback.
-**SSH keys:** stored in Doppler `factorylm/prd` as `SSH_{NODE}_{PRIVATE_KEY,PUBLIC_KEY,CONFIG,AUTHORIZED_KEYS}`.
-**Canonical source:** `deployment/network.yml`
-
----
-
-## Start / Stop
-
-```bash
-doppler run --project factorylm --config prd -- docker compose up -d
-docker compose down
-docker compose logs -f <service>
-bash install/smoke_test.sh
-```
-
----
-
-## Key Env Vars → `docs/env-vars.md` (25 vars, all Doppler `factorylm/prd`)
-
----
-
-## Where to Resume → `wiki/hot.md`
-## Offline Testing → `tests/eval/README.md`
+- **Containers & ports:** `docker-compose.yml` + `docker-compose.saas.yml` (start: `doppler run --project factorylm --config prd -- docker compose up -d`; smoke: `bash install/smoke_test.sh`).
+- **Cluster nodes & SSH:** `deployment/network.yml` (Alpha `100.107.140.12`, Bravo `100.86.236.11`, Charlie `100.70.49.126`; SSH keys in Doppler `factorylm/prd`).
+- **Env vars:** `docs/env-vars.md` (Doppler `factorylm/prd`) | **Resume:** `wiki/hot.md` | **Offline evals:** `tests/eval/README.md`
 
 ---
 
@@ -161,8 +118,4 @@ To restore an archived module: `git checkout archive/<branch> -- <module-dir>` t
 
 ## AGENTS.md Maintenance
 
-This file targets **~120 lines** (map, not encyclopedia). Agent compliance drops past ~150.
-- If you repeat an instruction in chat >2x, add it here.
-- Delete rules Codex follows naturally. Audit monthly.
-- Deep content lives in: `docs/`, `wiki/references/`, `tests/eval/`.
-- Line count as of last audit: see `wc -l AGENTS.md`
+This file targets **~120 lines** (map, not encyclopedia; compliance drops past ~150). Deep rules belong in `.claude/rules/` (never duplicated across `AGENTS.md`, `CLAUDE.md`, or `.agent/rules/`). Repeated multi-step workflows become reusable scripts/skills rather than extra lines here. Check `wc -l AGENTS.md`.
