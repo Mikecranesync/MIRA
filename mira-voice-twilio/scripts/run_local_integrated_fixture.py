@@ -380,6 +380,8 @@ def build_local_fixture_app(db_path: str = ":memory:") -> FastAPI:
             conn = app.state.conn
             reset_statements = (
                 "DELETE FROM integrated_twiml_decisions;",
+                "DELETE FROM integrated_job_citations;",
+                "DELETE FROM integrated_attachments;",
                 "DELETE FROM integrated_escalation_acks;",
                 "DELETE FROM integrated_disclosures;",
                 "DELETE FROM integrated_previews;",

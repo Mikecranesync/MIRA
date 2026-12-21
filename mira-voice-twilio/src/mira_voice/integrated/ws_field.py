@@ -12,7 +12,7 @@ import asyncio
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
 from fastapi import WebSocket, WebSocketDisconnect
 
@@ -50,13 +50,21 @@ class IntegratedFieldBroker:
         hmac_secret: bytes,
         allowed_origins: Optional[Sequence[str]] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        on_sheet_ack_granted: Optional[Callable[[str], Awaitable[Any]]] = None,
     ) -> None:
         self._ledger = ledger
         self._sessions = sessions
         self._hmac_secret = hmac_secret
         self._allowed_origins = set(allowed_origins) if allowed_origins else None
         self._clock = clock
+        self._on_sheet_ack_granted = on_sheet_ack_granted
         self._clients: dict[str, ConnectedFieldClient] = {}
+
+    def set_on_sheet_ack_granted(
+        self, callback: Optional[Callable[[str], Awaitable[Any]]]
+    ) -> None:
+        """Register async callback invoked with session_id after sheet_ack_granted is sent."""
+        self._on_sheet_ack_granted = callback
 
     def _now_ms(self) -> int:
         return int(self._clock().astimezone(timezone.utc).timestamp() * 1000)
@@ -189,6 +197,11 @@ class IntegratedFieldBroker:
                 elif mtype == "sheet_ack":
                     reply = self._process_sheet_ack(client, msg)
                     await websocket.send_json(reply)
+                    if (
+                        reply.get("type") == "sheet_ack_granted"
+                        and self._on_sheet_ack_granted is not None
+                    ):
+                        await self._on_sheet_ack_granted(client.session_id)
 
                 elif mtype == "suppression_ack":
                     reply = self._process_suppression_ack(client, msg)

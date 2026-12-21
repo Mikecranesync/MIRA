@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -20,12 +21,19 @@ from mira_voice.integrated.auth import (
 )
 from mira_voice.integrated.budget import IntegratedBudgetError, IntegratedBudgetGuard
 from mira_voice.integrated.ledger import IntegratedLedger, IntegratedLedgerError
+from mira_voice.integrated.nameplate import (
+    NameplateExtractor,
+    OfflineNameplateExtractor,
+    resolve_nameplate_citations,
+)
 from mira_voice.integrated.sessions import IntegratedSessionError, IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.integrated.ws_relay import (
     CORRECTION_FENCE_HOLD_MESSAGE,
     IntegratedRelayBroker,
+    _format_citation_for_field,
 )
+from mira_voice.interfaces import EvidenceProvider
 from mira_voice.safety_enforcer import TERMINAL_EMERGENCY_MESSAGE
 
 
@@ -40,6 +48,8 @@ class IntegratedAppState:
     field_broker: IntegratedFieldBroker
     relay_broker: Optional[IntegratedRelayBroker] = None
     twilio_auth_token: str = ""
+    nameplate_extractor: Optional[NameplateExtractor] = None
+    oem_store: Optional[EvidenceProvider] = None
 
 
 class EnrollDeviceBody(BaseModel):
@@ -561,13 +571,97 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 caption=body.caption,
                 is_private=body.is_private,
             )
-            job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
-            await state.field_broker.broadcast_to_job(
-                tenant_id=auth.tenant_id,
-                job_id=job_id,
-                message=job_snap,
+            clean_b64 = (body.data_base64 or "").strip()
+            if clean_b64.startswith("data:") and "," in clean_b64:
+                clean_b64 = clean_b64.split(",", 1)[1].strip()
+            raw_bytes = base64.b64decode(clean_b64, validate=True)
+
+            extractor = state.nameplate_extractor or OfflineNameplateExtractor()
+            analysis = extractor.extract(
+                raw_bytes=raw_bytes,
+                content_type=att["content_type"],
+                caption=att["caption"],
             )
-            return JSONResponse(status_code=201, content=att, headers={"Cache-Control": "no-store"})
+
+            formatted_citations: list[dict[str, Any]] = []
+            extracted_payload: Optional[dict[str, Any]] = None
+            if analysis is not None and analysis.has_equipment_or_fault:
+                extracted_payload = analysis.to_dict()
+                pre_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                matched_cits = resolve_nameplate_citations(state.oem_store, analysis)
+                formatted_citations = [
+                    _format_citation_for_field(
+                        c,
+                        asset_epoch=int(pre_snap["asset_epoch"]),
+                        fact_epoch=int(pre_snap["fact_epoch"]),
+                    )
+                    for c in matched_cits
+                ]
+                resolved_fault = (
+                    matched_cits[0].fault_code if matched_cits else analysis.fault_code
+                )
+                state.ledger.update_extracted_equipment(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    vendor=analysis.vendor,
+                    model=analysis.model,
+                    fault_code=resolved_fault,
+                )
+                if formatted_citations:
+                    state.ledger.upsert_job_citations(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        citations=formatted_citations,
+                    )
+
+                job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                await state.field_broker.broadcast_to_job(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    message=job_snap,
+                )
+
+                photo_analysis_event: dict[str, Any] = {
+                    "type": "photo_analysis",
+                    "job_id": job_id,
+                    "attachment_id": att["attachment_id"],
+                    "vendor": analysis.vendor,
+                    "model": analysis.model,
+                    "fault_code": resolved_fault,
+                    "citations": formatted_citations,
+                    "spoken": False,
+                    "ts": att["created_at"],
+                }
+                if state.relay_broker is not None:
+                    await state.relay_broker.inject_photo_context(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        analysis=analysis,
+                        citations=formatted_citations,
+                        photo_analysis_event=photo_analysis_event,
+                    )
+                else:
+                    await state.field_broker.broadcast_to_job(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        message=photo_analysis_event,
+                    )
+            else:
+                job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                await state.field_broker.broadcast_to_job(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    message=job_snap,
+                )
+
+            response_body = {
+                **att,
+                "extracted": extracted_payload,
+                "citations": formatted_citations,
+            }
+            return JSONResponse(
+                status_code=201, content=response_body, headers={"Cache-Control": "no-store"}
+            )
         except Exception as exc:
             return _error_response(exc)
 

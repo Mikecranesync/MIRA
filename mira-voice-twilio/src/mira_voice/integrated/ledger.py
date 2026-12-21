@@ -256,6 +256,8 @@ class IntegratedLedger:
         ).fetchall()
         grants = [dict(r) for r in disc_rows]
 
+        citations = self._get_job_citations_locked(tenant_id, job_id)
+
         return {
             "v": 1,
             "type": "snapshot",
@@ -281,7 +283,7 @@ class IntegratedLedger:
             "asset_epoch": int(job["asset_epoch"]),
             "fact_epoch": int(job["fact_epoch"]),
             "observations": observations,
-            "citations": [],
+            "citations": citations,
             "grants": grants,
             "shift_grant_generation": int(job["shift_grant_generation"]),
             "management_grant_generation": int(job["management_grant_generation"]),
@@ -337,6 +339,142 @@ class IntegratedLedger:
             return self._build_snapshot_locked(
                 tenant_id=tenant_id, job_id=job_id, session_id=session_id
             )
+
+    def _get_job_citations_locked(self, tenant_id: str, job_id: str) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT citation_json
+            FROM integrated_job_citations
+            WHERE tenant_id = ? AND job_id = ?
+            ORDER BY created_at ASC, citation_id ASC;
+            """,
+            (tenant_id, job_id),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                parsed = json.loads(str(row["citation_json"]))
+                if isinstance(parsed, dict):
+                    out.append(parsed)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def get_job_citations(self, *, tenant_id: str, job_id: str) -> list[dict[str, Any]]:
+        """Return all persisted verified OEM citations for a job."""
+        with transaction(self._conn, immediate=False):
+            self._get_job_row_locked(tenant_id, job_id)
+            return self._get_job_citations_locked(tenant_id, job_id)
+
+    def upsert_job_citations(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        citations: Sequence[dict[str, Any]],
+        now: Optional[datetime] = None,
+    ) -> list[dict[str, Any]]:
+        """Persist verified OEM citation dicts onto a job (idempotent upsert by citation id)."""
+        ts = self._utc_iso(now)
+        with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(tenant_id, job_id)
+            default_asset_epoch = int(job["asset_epoch"])
+            default_fact_epoch = int(job["fact_epoch"])
+            wrote = False
+            for cit in citations:
+                if not isinstance(cit, dict):
+                    continue
+                cit_id = str(cit.get("id") or "").strip()
+                if not cit_id:
+                    continue
+                asset_ep = int(cit.get("assetEpoch", default_asset_epoch))
+                fact_ep = int(cit.get("effectiveFactEpoch", default_fact_epoch))
+                payload = {
+                    "id": cit_id,
+                    "model": str(cit.get("model") or ""),
+                    "edition": str(cit.get("edition") or ""),
+                    "documentHash": str(cit.get("documentHash") or ""),
+                    "pageLabel": str(cit.get("pageLabel") or ""),
+                    "title": str(cit.get("title") or ""),
+                    "available": bool(cit.get("available", True)),
+                    "excerpt": str(cit.get("excerpt") or ""),
+                    "safetyNotes": str(cit.get("safetyNotes") or ""),
+                    "faultCode": str(cit.get("faultCode") or ""),
+                    "officialPublicUrl": str(cit.get("officialPublicUrl") or ""),
+                    "assetEpoch": asset_ep,
+                    "effectiveFactEpoch": fact_ep,
+                }
+                self._conn.execute(
+                    """
+                    INSERT INTO integrated_job_citations (
+                        tenant_id, job_id, citation_id, citation_json,
+                        asset_epoch, effective_fact_epoch, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(tenant_id, job_id, citation_id) DO UPDATE SET
+                        citation_json = excluded.citation_json,
+                        asset_epoch = excluded.asset_epoch,
+                        effective_fact_epoch = excluded.effective_fact_epoch,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (
+                        tenant_id,
+                        job_id,
+                        cit_id,
+                        json.dumps(payload),
+                        asset_ep,
+                        fact_ep,
+                        ts,
+                        ts,
+                    ),
+                )
+                wrote = True
+            if wrote:
+                self._conn.execute(
+                    """
+                    UPDATE integrated_jobs
+                    SET seq = seq + 1, updated_at = ?
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (ts, tenant_id, job_id),
+                )
+            return self._get_job_citations_locked(tenant_id, job_id)
+
+    def update_extracted_equipment(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        vendor: Optional[str] = None,
+        model: Optional[str] = None,
+        fault_code: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Persist deterministic nameplate-extracted vendor/model/code onto a job."""
+        ts = self._utc_iso(now)
+        with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(tenant_id, job_id)
+            next_vendor = (vendor.strip() if vendor and vendor.strip() else None) or job[
+                "confirmed_vendor"
+            ]
+            next_model = (model.strip() if model and model.strip() else None) or job[
+                "confirmed_model"
+            ]
+            next_code = (fault_code.strip() if fault_code and fault_code.strip() else None) or job[
+                "confirmed_code"
+            ]
+            self._conn.execute(
+                """
+                UPDATE integrated_jobs
+                SET confirmed_vendor = ?,
+                    confirmed_model = ?,
+                    confirmed_code = ?,
+                    seq = seq + 1,
+                    updated_at = ?
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (next_vendor, next_model, next_code, ts, tenant_id, job_id),
+            )
+            return self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
 
     def list_jobs(
         self,

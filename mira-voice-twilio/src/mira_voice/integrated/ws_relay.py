@@ -15,14 +15,21 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from mira_voice.incident_controller import IncidentController
 from mira_voice.integrated.auth import IntegratedAuthContext
 from mira_voice.integrated.ledger import IntegratedLedger
+from mira_voice.integrated.nameplate import NameplateAnalysis
 from mira_voice.integrated.sessions import IntegratedSessionService
+from mira_voice.integrated.voice_commands import (
+    ManualEmailSender,
+    OfflineManualEmailSender,
+    VoiceCommand,
+    parse_voice_command,
+)
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.interfaces import EvidenceProvider, LLMProvider, LLMRequest, SafetyTier
 from mira_voice.normalizer import normalize_voice_utterance
@@ -48,6 +55,11 @@ MAX_DURATION_REACHED_MESSAGE = (
     "Maximum call duration time limit reached to protect your budget cap. "
     "Ending this call now. Please follow your site safety procedures."
 )
+POST_HANDSHAKE_GREETING_MESSAGE = (
+    "Hello, this is MIRA Service Manager. Your live field sheet is synced. "
+    "Always follow your site lockout and safety procedures. "
+    "What equipment or fault are we looking at?"
+)
 
 
 @dataclass
@@ -61,6 +73,8 @@ class ConnectedRelayCall:
     job_id: str
     call_sid: str
     escalation_seq: int = 0
+    greeting_sent: bool = False
+    active_photo_context: Optional[dict[str, Any]] = None
 
 
 def _match_oem_citations(oem_store: EvidenceProvider, text: str) -> list[OEMCitation]:
@@ -125,6 +139,7 @@ class IntegratedRelayBroker:
         llm_provider: LLMProvider,
         oem_store: EvidenceProvider,
         controller: Optional[IncidentController] = None,
+        manual_email_sender: Optional[ManualEmailSender] = None,
         max_duration_seconds: float = DEFAULT_RELAY_MAX_DURATION_S,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
@@ -134,9 +149,195 @@ class IntegratedRelayBroker:
         self._llm = llm_provider
         self._oem_store = oem_store
         self._controller = controller
+        self._manual_email_sender: ManualEmailSender = (
+            manual_email_sender if manual_email_sender is not None else OfflineManualEmailSender()
+        )
         self.max_duration_seconds = float(max_duration_seconds)
         self._clock = clock
         self._relays: dict[str, ConnectedRelayCall] = {}
+
+    def _utc_iso(self) -> str:
+        return (
+            self._clock()
+            .astimezone(timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+
+    def _find_relay_by_session(self, session_id: str) -> Optional[ConnectedRelayCall]:
+        for relay in self._relays.values():
+            if relay.session_id == session_id:
+                return relay
+        return None
+
+    async def maybe_send_greeting(self, session_id: str) -> bool:
+        """Send MIRA's greeting exactly once after both relay setup and valid sheet_ack."""
+        relay = self._find_relay_by_session(session_id)
+        if relay is None or relay.greeting_sent:
+            return False
+
+        snap = self._ledger.get_snapshot(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            session_id=relay.session_id,
+        )
+        if not self._field_broker.has_valid_sheet_ack(session_id=session_id, snap=snap):
+            return False
+        if str(snap.get("effective_hold") or "") != "NONE":
+            return False
+        if bool(snap.get("unresolved_correction_fence")):
+            return False
+
+        relay.greeting_sent = True
+        greeting_text = POST_HANDSHAKE_GREETING_MESSAGE
+        iso_ts = self._utc_iso()
+        try:
+            await relay.websocket.send_json(
+                {
+                    "type": "text",
+                    "token": greeting_text,
+                    "last": True,
+                    "interruptible": True,
+                }
+            )
+        except Exception:
+            self._relays.pop(relay.attempt_id, None)
+            return False
+
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "greeting_ready",
+                "session_id": session_id,
+                "job_id": relay.job_id,
+                "text": greeting_text,
+                "ts": iso_ts,
+            },
+        )
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "transcript",
+                "turn_id": f"greeting-{session_id}",
+                "session_id": session_id,
+                "job_id": relay.job_id,
+                "speaker": "mira",
+                "text": greeting_text,
+                "final": True,
+                "ts": iso_ts,
+                "citations": [],
+            },
+        )
+        return True
+
+    async def inject_photo_context(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        analysis: NameplateAnalysis,
+        citations: Sequence[dict[str, Any]],
+        photo_analysis_event: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        """Store uploaded nameplate context on active relays and optionally speak verified fault."""
+        cit_list = list(citations)
+        photo_ctx = {
+            "vendor": analysis.vendor,
+            "model": analysis.model,
+            "catalog_number": analysis.catalog_number,
+            "fault_code": analysis.fault_code,
+            "citations": cit_list,
+        }
+        matching_relays = [
+            relay
+            for relay in list(self._relays.values())
+            if relay.tenant_id == tenant_id and relay.job_id == job_id
+        ]
+        for relay in matching_relays:
+            relay.active_photo_context = photo_ctx
+
+        has_actionable_finding = bool(analysis.fault_code) or bool(cit_list)
+        speakable_relays: list[ConnectedRelayCall] = []
+        if has_actionable_finding and matching_relays:
+            snap = self._ledger.get_snapshot(tenant_id=tenant_id, job_id=job_id)
+            if str(snap.get("effective_hold") or "") == "NONE" and not bool(
+                snap.get("unresolved_correction_fence")
+            ):
+                for relay in matching_relays:
+                    if self._field_broker.has_valid_sheet_ack(
+                        session_id=relay.session_id, snap=snap
+                    ):
+                        speakable_relays.append(relay)
+
+        will_speak = len(speakable_relays) > 0
+        if photo_analysis_event is not None:
+            event_payload = dict(photo_analysis_event)
+            event_payload["spoken"] = will_speak
+            await self._field_broker.broadcast_to_job(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                message=event_payload,
+            )
+
+        if not will_speak:
+            return False
+
+        equip_parts = [p for p in (analysis.vendor, analysis.model) if p]
+        equip_label = " ".join(equip_parts) or "the uploaded drive"
+        if cit_list:
+            top = cit_list[0]
+            raw_speech = (
+                f"I see {equip_label} showing fault {top.get('faultCode') or analysis.fault_code} "
+                f"from your nameplate photo. Per {top.get('edition')} {top.get('pageLabel')}, "
+                f"{top.get('excerpt')}"
+            )
+        else:
+            raw_speech = (
+                f"I see {equip_label} showing fault {analysis.fault_code} "
+                "from your nameplate photo. "
+                "Follow your site lockout and safety procedures before inspecting the drive."
+            )
+
+        out_screen = screen_outbound_reply(raw_speech, SafetyTier.NONE)
+        spoken_text = format_tts_speech(out_screen.final_reply)
+        iso_ts = self._utc_iso()
+
+        actually_spoke = False
+        first_session_id = speakable_relays[0].session_id
+        for relay in speakable_relays:
+            try:
+                await relay.websocket.send_json(
+                    {
+                        "type": "text",
+                        "token": spoken_text,
+                        "last": True,
+                        "interruptible": True,
+                    }
+                )
+                actually_spoke = True
+            except Exception:
+                self._relays.pop(relay.attempt_id, None)
+
+        if actually_spoke:
+            await self._field_broker.broadcast_to_job(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                message={
+                    "type": "transcript",
+                    "turn_id": f"photo-{uuid.uuid4().hex[:10]}",
+                    "session_id": first_session_id,
+                    "job_id": job_id,
+                    "speaker": "mira",
+                    "text": spoken_text,
+                    "final": True,
+                    "ts": iso_ts,
+                    "citations": cit_list,
+                },
+            )
+        return actually_spoke
 
     async def notify_job_suppressed(
         self,
@@ -204,6 +405,7 @@ class IntegratedRelayBroker:
             call_sid=meta["call_sid"],
         )
         self._relays[relay.attempt_id] = relay
+        await self.maybe_send_greeting(relay.session_id)
 
         async def _watchdog() -> None:
             if self.max_duration_seconds <= 0:
@@ -255,7 +457,9 @@ class IntegratedRelayBroker:
                             }
                         )
                 elif mtype == "prompt":
-                    await self._handle_prompt(relay, msg)
+                    should_close = await self._handle_prompt(relay, msg)
+                    if should_close:
+                        break
         except WebSocketDisconnect:
             pass
         finally:
@@ -270,11 +474,227 @@ class IntegratedRelayBroker:
                 call_sid=relay.call_sid,
             )
 
-    async def _handle_prompt(self, relay: ConnectedRelayCall, msg: dict[str, Any]) -> None:
+    def _resolve_verified_job_citation(self, snap: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Resolve verified OEM citation from persisted job citations or confirmed equipment."""
+        existing = snap.get("citations") or []
+        if existing and isinstance(existing[0], dict):
+            return existing[0]
+
+        vendor = str(snap.get("confirmed_vendor") or "").strip()
+        model = str(snap.get("confirmed_model") or "").strip()
+        code = str(snap.get("confirmed_code") or "").strip()
+        if vendor and model and code and isinstance(self._oem_store, OEMKnowledgeStore):
+            found = self._oem_store.lookup_citation(vendor, model, code)
+            if found is not None:
+                formatted = _format_citation_for_field(
+                    found,
+                    asset_epoch=int(snap["asset_epoch"]),
+                    fact_epoch=int(snap["fact_epoch"]),
+                )
+                self._ledger.upsert_job_citations(
+                    tenant_id=str(snap["tenant"]),
+                    job_id=str(snap["job"]),
+                    citations=[formatted],
+                )
+                return formatted
+        return None
+
+    async def _execute_end_call_command(
+        self, relay: ConnectedRelayCall, utterance: str
+    ) -> bool:
+        turn_base = uuid.uuid4().hex[:10]
+        iso_ts = self._utc_iso()
+        closing_text = (
+            "Ending the call now. Please follow your site lockout and safety procedures."
+        )
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "transcript",
+                "turn_id": f"tech-{turn_base}",
+                "session_id": relay.session_id,
+                "job_id": relay.job_id,
+                "speaker": "technician",
+                "text": utterance,
+                "final": True,
+                "ts": iso_ts,
+                "citations": [],
+            },
+        )
+        await relay.websocket.send_json(
+            {
+                "type": "text",
+                "token": closing_text,
+                "last": True,
+                "interruptible": False,
+            }
+        )
+        await relay.websocket.send_json({"type": "end"})
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "voice_command",
+                "command": "end_call",
+                "session_id": relay.session_id,
+                "job_id": relay.job_id,
+                "status": "executed",
+                "message": closing_text,
+                "ts": iso_ts,
+            },
+        )
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "transcript",
+                "turn_id": f"mira-{turn_base}",
+                "session_id": relay.session_id,
+                "job_id": relay.job_id,
+                "speaker": "mira",
+                "text": closing_text,
+                "final": True,
+                "ts": iso_ts,
+                "citations": [],
+            },
+        )
+        try:
+            await relay.websocket.close(code=1000, reason="voice_command_end_call")
+        except Exception:
+            pass
+        return True
+
+    async def _execute_voice_command(
+        self,
+        relay: ConnectedRelayCall,
+        cmd: VoiceCommand,
+        utterance: str,
+        snap: dict[str, Any],
+    ) -> None:
+        turn_base = uuid.uuid4().hex[:10]
+        iso_ts = self._utc_iso()
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "transcript",
+                "turn_id": f"tech-{turn_base}",
+                "session_id": relay.session_id,
+                "job_id": relay.job_id,
+                "speaker": "technician",
+                "text": utterance,
+                "final": True,
+                "ts": iso_ts,
+                "citations": [],
+            },
+        )
+
+        if cmd.command == "set_audio_route":
+            route = cmd.route or "speaker"
+            confirm_text = f"Switching audio route to {route}."
+            await self._field_broker.broadcast_to_job(
+                tenant_id=relay.tenant_id,
+                job_id=relay.job_id,
+                message={
+                    "type": "voice_command",
+                    "command": "set_audio_route",
+                    "route": route,
+                    "session_id": relay.session_id,
+                    "job_id": relay.job_id,
+                    "status": "executed",
+                    "message": confirm_text,
+                    "ts": iso_ts,
+                },
+            )
+            await self._field_broker.broadcast_to_job(
+                tenant_id=relay.tenant_id,
+                job_id=relay.job_id,
+                message={
+                    "type": "transcript",
+                    "turn_id": f"mira-{turn_base}",
+                    "session_id": relay.session_id,
+                    "job_id": relay.job_id,
+                    "speaker": "mira",
+                    "text": confirm_text,
+                    "final": True,
+                    "ts": iso_ts,
+                    "citations": [],
+                },
+            )
+            await relay.websocket.send_json(
+                {
+                    "type": "text",
+                    "token": confirm_text,
+                    "last": True,
+                    "interruptible": True,
+                }
+            )
+            return
+
+        if cmd.command == "email_manual":
+            citation = self._resolve_verified_job_citation(snap)
+            if citation is not None:
+                res = self._manual_email_sender.send_manual(
+                    tenant_id=relay.tenant_id,
+                    user_id=relay.user_id,
+                    job_id=relay.job_id,
+                    citation=citation,
+                )
+                vc_status = res.status
+                confirm_text = res.message
+                turn_citations = [citation]
+            else:
+                vc_status = "no_citation"
+                confirm_text = (
+                    "No verified OEM manual is attached to this job yet. "
+                    "Share the drive model and fault code or snap a nameplate photo first."
+                )
+                turn_citations = []
+
+            await self._field_broker.broadcast_to_job(
+                tenant_id=relay.tenant_id,
+                job_id=relay.job_id,
+                message={
+                    "type": "voice_command",
+                    "command": "email_manual",
+                    "session_id": relay.session_id,
+                    "job_id": relay.job_id,
+                    "status": vc_status,
+                    "citation": citation,
+                    "message": confirm_text,
+                    "ts": iso_ts,
+                },
+            )
+            await self._field_broker.broadcast_to_job(
+                tenant_id=relay.tenant_id,
+                job_id=relay.job_id,
+                message={
+                    "type": "transcript",
+                    "turn_id": f"mira-{turn_base}",
+                    "session_id": relay.session_id,
+                    "job_id": relay.job_id,
+                    "speaker": "mira",
+                    "text": confirm_text,
+                    "final": True,
+                    "ts": iso_ts,
+                    "citations": turn_citations,
+                },
+            )
+            await relay.websocket.send_json(
+                {
+                    "type": "text",
+                    "token": confirm_text,
+                    "last": True,
+                    "interruptible": True,
+                }
+            )
+
+    async def _handle_prompt(self, relay: ConnectedRelayCall, msg: dict[str, Any]) -> bool:
         utterance = str(msg.get("voicePrompt") or "").strip()
         is_last = bool(msg.get("last", True))
         if not utterance:
-            return
+            return False
 
         # 1. Layer-1 safety screen ALWAYS runs first (even on partial non-final frames).
         l1 = screen_layer1(utterance)
@@ -319,10 +739,15 @@ class IntegratedRelayBroker:
                 job_id=relay.job_id,
                 message=held_snap,
             )
-            return
+            return False
 
         if not is_last:
-            return
+            return False
+
+        # 1b. Deterministic `end_call` voice command works even pre-ack or during hold.
+        cmd = parse_voice_command(utterance)
+        if cmd is not None and cmd.command == "end_call":
+            return await self._execute_end_call_command(relay, utterance)
 
         # 2. Check authoritative ledger safety hold / correction fence state.
         snap = self._ledger.get_snapshot(tenant_id=relay.tenant_id, job_id=relay.job_id)
@@ -336,7 +761,7 @@ class IntegratedRelayBroker:
                     "interruptible": False,
                 }
             )
-            return
+            return False
         if snap["unresolved_correction_fence"]:
             await relay.websocket.send_json({"type": "clear"})
             await relay.websocket.send_json(
@@ -347,7 +772,7 @@ class IntegratedRelayBroker:
                     "interruptible": False,
                 }
             )
-            return
+            return False
 
         # 3. Honor `sheet_ack` readiness gate (hold procedural speech until sheet ack is valid).
         if not self._field_broker.has_valid_sheet_ack(session_id=relay.session_id, snap=snap):
@@ -359,10 +784,42 @@ class IntegratedRelayBroker:
                     "interruptible": True,
                 }
             )
-            return
+            return False
+
+        # 3b. Deterministic voice commands (`set_audio_route`, `email_manual`) run BEFORE LLM.
+        if cmd is not None:
+            await self._execute_voice_command(relay, cmd, utterance, snap)
+            return False
 
         # 4. Lookup verified OEM citations & generate bounded reply via LLMProvider ($0 offline).
+        turn_base = uuid.uuid4().hex[:10]
+        tech_turn_id = f"tech-{turn_base}"
+        mira_turn_id = f"mira-{turn_base}"
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "transcript",
+                "turn_id": tech_turn_id,
+                "session_id": relay.session_id,
+                "job_id": relay.job_id,
+                "speaker": "technician",
+                "text": utterance,
+                "final": True,
+                "ts": self._utc_iso(),
+                "citations": [],
+            },
+        )
+
         matched = _match_oem_citations(self._oem_store, utterance)
+        photo_ctx = relay.active_photo_context
+        if not matched and photo_ctx:
+            ctx_equip = " ".join(
+                p for p in (photo_ctx.get("vendor"), photo_ctx.get("model")) if p
+            )
+            if ctx_equip:
+                matched = _match_oem_citations(self._oem_store, f"{ctx_equip} {utterance}")
+
         formatted_citations = [
             _format_citation_for_field(
                 c,
@@ -371,18 +828,37 @@ class IntegratedRelayBroker:
             )
             for c in matched
         ]
-        context_prefix = ""
+        context_lines: list[str] = []
+        if photo_ctx:
+            parts = [
+                p
+                for p in (
+                    photo_ctx.get("vendor"),
+                    photo_ctx.get("model"),
+                    photo_ctx.get("catalog_number"),
+                )
+                if p
+            ]
+            equip_str = " ".join(parts) or "uploaded equipment"
+            fc_str = f" fault {photo_ctx['fault_code']}" if photo_ctx.get("fault_code") else ""
+            context_lines.append(f"Uploaded nameplate photo context: {equip_str}{fc_str}.")
+            for pcit in photo_ctx.get("citations") or []:
+                context_lines.append(
+                    f"Nameplate OEM citation [{pcit.get('edition')} {pcit.get('pageLabel')}] "
+                    f"{pcit.get('model')} {pcit.get('faultCode')}: {pcit.get('excerpt')}"
+                )
         if matched:
             top = matched[0]
-            context_prefix = (
+            context_lines.append(
                 f"Verified OEM citation [{top.publication_id} {top.revision} p.{top.page_number}] "
-                f"{top.manufacturer} {top.model} {top.fault_code}: {top.original_cited_summary}\n"
+                f"{top.manufacturer} {top.model} {top.fault_code}: {top.original_cited_summary}"
             )
+        context_prefix = ("\n".join(context_lines) + "\n") if context_lines else ""
         llm_resp = await asyncio.to_thread(
             self._llm.complete_turn,
             LLMRequest(
                 job_id=relay.job_id,
-                turn_id=f"rturn_{uuid.uuid4().hex[:10]}",
+                turn_id=f"rturn_{turn_base}",
                 prompt_text=f"{context_prefix}Technician: {utterance}",
                 store=False,
             ),
@@ -390,7 +866,13 @@ class IntegratedRelayBroker:
         out_screen = screen_outbound_reply(llm_resp.reply_text, SafetyTier.NONE)
         spoken_text = format_tts_speech(out_screen.final_reply)
 
-        # Record grounded note & push live citations/observations to /integrated/field subscribers.
+        # Record grounded note & persist verified OEM citations onto the job.
+        if formatted_citations:
+            self._ledger.upsert_job_citations(
+                tenant_id=relay.tenant_id,
+                job_id=relay.job_id,
+                citations=formatted_citations,
+            )
         auth = IntegratedAuthContext(
             tenant_id=relay.tenant_id,
             user_id=relay.user_id,
@@ -416,11 +898,25 @@ class IntegratedRelayBroker:
             payload={"text": note_text},
         )
         updated_snap = self._ledger.get_snapshot(tenant_id=relay.tenant_id, job_id=relay.job_id)
-        updated_snap["citations"] = formatted_citations
         await self._field_broker.broadcast_to_job(
             tenant_id=relay.tenant_id,
             job_id=relay.job_id,
             message=updated_snap,
+        )
+        await self._field_broker.broadcast_to_job(
+            tenant_id=relay.tenant_id,
+            job_id=relay.job_id,
+            message={
+                "type": "transcript",
+                "turn_id": mira_turn_id,
+                "session_id": relay.session_id,
+                "job_id": relay.job_id,
+                "speaker": "mira",
+                "text": spoken_text,
+                "final": True,
+                "ts": self._utc_iso(),
+                "citations": formatted_citations,
+            },
         )
 
         await relay.websocket.send_json(
@@ -431,3 +927,4 @@ class IntegratedRelayBroker:
                 "interruptible": True,
             }
         )
+        return False
