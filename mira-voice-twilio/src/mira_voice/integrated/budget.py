@@ -19,6 +19,72 @@ DEFAULT_MAX_DURATION_SECONDS = 660  # 11-minute hard watchdog
 DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN = 97_000  # ~$0.097/min worst-case (VoIP + Relay + LLM)
 DEFAULT_ATTEMPT_RESERVE_UUSD = 11 * DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN  # 1_067_000 uUSD
 
+LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN = 20_000  # $0.020/min gemini-4-live audio + 1 FPS video
+LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN = (
+    15_400  # $0.0154/min gemini-live-1 cached audio + 30% video
+)
+LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN = 20_000  # $0.020/min Vertex gemini-3.8-live
+
+VALID_VOICE_TRANSPORTS = frozenset({"twilio", "livekit"})
+
+_LIVEKIT_MODEL_RATES_UUSD_PER_MIN: dict[str, int] = {
+    "gemini-4-live": LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN,
+    "gemini-live-1": LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN,
+    "gemini-3.8-live": LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN,
+}
+
+
+def resolve_voice_transport(explicit: Optional[str] = None) -> str:
+    """Resolve and validate voice transport ('twilio' default or 'livekit'), failing closed."""
+    if explicit is not None:
+        norm = explicit.strip().lower()
+        if norm not in VALID_VOICE_TRANSPORTS:
+            raise ValueError(
+                f"Unsupported voice transport {explicit!r}; "
+                f"expected one of {sorted(VALID_VOICE_TRANSPORTS)}"
+            )
+        return norm
+    raw = os.environ.get("MIRA_VOICE_TRANSPORT", "").strip().lower()
+    if not raw:
+        return "twilio"
+    if raw not in VALID_VOICE_TRANSPORTS:
+        raise ValueError(
+            f"Unsupported MIRA_VOICE_TRANSPORT {raw!r}; "
+            f"expected one of {sorted(VALID_VOICE_TRANSPORTS)}"
+        )
+    return raw
+
+
+def rate_uusd_per_min_for_transport(transport: str, model: str = "gemini-4-live") -> int:
+    """Return conservative all-in micro-USD/min ceiling for the given transport and model."""
+    norm_transport = resolve_voice_transport(transport)
+    if norm_transport == "twilio":
+        return DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN
+    norm_model = (model or "gemini-4-live").strip().lower()
+    return _LIVEKIT_MODEL_RATES_UUSD_PER_MIN.get(norm_model, LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN)
+
+
+def estimate_livekit_cost_uusd(
+    duration_seconds: float,
+    video_seconds: float = 0.0,
+    model: str = "gemini-4-live",
+) -> int:
+    """Estimate integer micro-USD spend for a completed LiveKit + Gemini Live session.
+
+    Allocates 70% of the all-in rate to audio + WebRTC transport and 30% to active
+    1 FPS video so voice-only sessions settle strictly lower while full audio+video
+    matches `rate_uusd_per_min_for_transport("livekit", model)`.
+    """
+    eff_duration = max(0.0, float(duration_seconds))
+    if eff_duration <= 0.0:
+        return 0
+    eff_video = min(eff_duration, max(0.0, float(video_seconds)))
+    all_in_rate = rate_uusd_per_min_for_transport("livekit", model)
+    audio_rtc_rate = int(round(all_in_rate * 0.70))
+    video_rate = all_in_rate - audio_rtc_rate
+    raw_uusd = (eff_duration / 60.0) * audio_rtc_rate + (eff_video / 60.0) * video_rate
+    return max(1, int(round(raw_uusd)))
+
 
 def is_integrated_voice_enabled(explicit: Optional[bool] = None) -> bool:
     """Return True only when INTEGRATED_VOICE_ENABLED or MIRA_INTEGRATED_ENABLED is enabled."""
@@ -64,8 +130,11 @@ class IntegratedBudgetConfig:
                 return default
             return int(raw)
 
-        per_attempt = _env_int("MIRA_PER_ATTEMPT_CAP_UUSD", DEFAULT_ATTEMPT_RESERVE_UUSD)
-        default_reserve = min(DEFAULT_ATTEMPT_RESERVE_UUSD, per_attempt)
+        transport = resolve_voice_transport(None)
+        model = os.environ.get("MIRA_GEMINI_LIVE_MODEL", "gemini-4-live").strip() or "gemini-4-live"
+        default_attempt_uusd = 11 * rate_uusd_per_min_for_transport(transport, model)
+        per_attempt = _env_int("MIRA_PER_ATTEMPT_CAP_UUSD", default_attempt_uusd)
+        default_reserve = min(default_attempt_uusd, per_attempt)
         return cls(
             per_attempt_cap_uusd=per_attempt,
             user_daily_cap_uusd=_env_int("MIRA_USER_DAILY_CAP_UUSD", 3_000_000),
