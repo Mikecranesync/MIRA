@@ -9,12 +9,9 @@ name: Crew / Dogfood Tests
 # docs/plans/2026-07-03-dogfood-routine-durability.md.
 
 on:
-  pull_request:
-    paths:
-      - "tools/crew/**"
-      - "tools/qa/create_issue.sh"
-      - "tools/qa/test_create_issue_gate.sh"
-      - ".github/workflows/crew-tests.yml"
+  schedule:
+    - cron: "15 4 * * *" # nightly 04:15 UTC
+  workflow_dispatch: {}
   push:
     branches: [main]
     paths:

@@ -249,14 +249,33 @@ export function asksToFindManual(message: string): boolean {
 // Spaced or segmented standards on equipment labels can resemble a model.
 // Keep the following text visible to the competing-model check.
 const NAMEPLATE_STANDARD = /\b(?:IEC|EN|ISO|UL|CSA|NEMA|ANSI|BS|VDE|JIS|DIN)[ \t-]*[A-Z]?\d+(?:[.-]\d+)*[A-Z]?(?:[ \t]+No\.?[ \t]+\d+)?\b/gi;
-const NUMBER_LED_MARKING = /\b\d(?=[A-Z0-9-]*[A-Z])[A-Z0-9]*(?:-[A-Z0-9]+)*\b/gi;
+// Whole-token boundaries only (never match inside a hyphenated catalog number
+// such as "DNC-125-100-PPV-A" where \b would fire right after "DNC-").
+const NUMBER_LED_MARKING = /(?<![A-Z0-9-])\d(?=[A-Z0-9-]*[A-Z])[A-Z0-9]*(?:-[A-Z0-9]+)*(?![A-Z0-9-])/gi;
+// Short unhyphenated alternating letter/digit factory/date/lot stamps printed on
+// industrial nameplates (e.g. Festo "D98K1"). Never matches single-digit-run OEM
+// models ("PF525", "FX3U", "G120C", "ACS580") or hyphenated catalog numbers.
+const INTERLEAVED_LABEL_STAMP = /(?<![A-Z0-9-])[A-Z]{1,2}\d{1,3}[A-Z]{1,2}\d{1,2}(?![A-Z0-9-])/gi;
 
-function photoTextForModelComparison(photo: string): string {
+function photoTextForModelComparison(photo: string, chosenPart?: string): string {
+  const chosenUpper = chosenPart?.trim().toUpperCase() ?? "";
   // Keep a placeholder when a serial itself looks like a rating so the
   // comparison reader does not take the next line as the serial.
   return catalogIdentifierView(photo).text
     .replace(NAMEPLATE_STANDARD, "_")
-    .replace(NUMBER_LED_MARKING, (marking) => modelNumbersIn(marking).length ? marking : "_");
+    .replace(NUMBER_LED_MARKING, (marking) =>
+      (chosenUpper && marking.toUpperCase() === chosenUpper) ||
+      modelNumbersIn(marking).length ||
+      modelIdentitiesInText(marking).size
+        ? marking
+        : "_",
+    )
+    .replace(INTERLEAVED_LABEL_STAMP, (stamp) =>
+      (chosenUpper && stamp.toUpperCase() === chosenUpper) ||
+      modelIdentitiesInText(stamp).size
+        ? stamp
+        : "_",
+    );
 }
 
 /**
@@ -335,7 +354,7 @@ export function exactManualIdentity(photo: string, typed: string): IdentityPropo
     for (const identity of modelIdentitiesInText(photo)) {
       if (!exactIdentities.has(identity) && !reviewed.families.includes(identity)) return null;
     }
-  } else if (!namesOnlyThisMachine(photoTextForModelComparison(photo), part)) {
+  } else if (!namesOnlyThisMachine(photoTextForModelComparison(photo, part), part)) {
     return null;
   }
 
@@ -409,5 +428,9 @@ export function isSafeCandidateSearchIdentity(photoText: string, typed: string, 
     ...(typed ? [...makerGroups(typed, undefined, true).keys()] : []),
   ];
   if (named.some((g) => !proposed.has(g))) return false;
-  return namesOnlyThisMachine(texts.join("\n"), part);
+  const comparisonTexts = [
+    photoText ? photoTextForModelComparison(photoText, part) : "",
+    typed,
+  ].filter(Boolean);
+  return namesOnlyThisMachine(comparisonTexts.join("\n"), part);
 }

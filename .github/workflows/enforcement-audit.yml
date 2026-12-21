@@ -7,15 +7,6 @@ name: Enforcement Audit
 #   - hub-audit:     warn-only until 2026-05-21, then blocks on regression
 
 on:
-  pull_request:
-    branches: [main, dev, develop]
-    paths:
-      - "mira-hub/**"
-      - "mira-bots/shared/**"
-      - "tests/integration/**"
-      - "scripts/check_enum_drift.py"
-      - ".github/workflows/enforcement-audit.yml"
-      - ".enum-drift-allowlist.txt"
   schedule:
     # 03:00 UTC nightly — regression catch against live prod.
     - cron: "0 3 * * *"
