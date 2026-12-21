@@ -265,6 +265,10 @@ class IntegratedRelayBroker:
             except asyncio.CancelledError:
                 pass
             self._relays.pop(relay.attempt_id, None)
+            self._sessions.settle_relay_disconnect(
+                attempt_id=relay.attempt_id,
+                call_sid=relay.call_sid,
+            )
 
     async def _handle_prompt(self, relay: ConnectedRelayCall, msg: dict[str, Any]) -> None:
         utterance = str(msg.get("voicePrompt") or "").strip()

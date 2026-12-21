@@ -1084,3 +1084,184 @@ def test_relay_nonblocking_llm_and_max_duration_watchdog() -> None:
         assert "time limit" in wd_text["token"].lower() or "duration" in wd_text["token"].lower()
         with pytest.raises(Exception):
             relay_ws.receive_text()
+
+
+# ----------------------------------------------------------------------
+# Live-Call 409 Fixes: Expired Unbound Sweep & Relay Disconnect Settle
+# ----------------------------------------------------------------------
+
+
+def test_expired_unbound_reservation_swept_on_new_session_no_409() -> None:
+    clock_state = {"now": datetime(2026, 12, 20, 19, 10, 0, tzinfo=timezone.utc)}
+    app = create_app(
+        ":memory:",
+        hmac_secret=TEST_HMAC_SECRET,
+        offline_only=True,
+        integrated_voice_enabled=True,
+        integrated_clock=lambda: clock_state["now"],
+    )
+    dev_sec = app.state.integrated.devices.enroll_device(
+        tenant_id="t1", user_id="u1", device_id="dev1"
+    )
+    client = TestClient(app)
+
+    # 1. Create an unbound reservation at t0 (expires at t0 + 120s)
+    r1 = _signed_request(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "vfd-1"},
+        extra_headers={"Idempotency-Key": "op-exp-1"},
+    )
+    assert r1.status_code == 201
+    s1 = r1.json()
+
+    # Still active before expiry -> 409 CALL_ALREADY_ACTIVE
+    clock_state["now"] = clock_state["now"] + timedelta(seconds=60)
+    r_mid = _signed_request(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "vfd-1"},
+        extra_headers={"Idempotency-Key": "op-exp-mid"},
+    )
+    assert r_mid.status_code == 409
+    assert r_mid.json()["detail"] == "CALL_ALREADY_ACTIVE"
+
+    # 2. Advance past expires_at (t0 + 125s) -> expired unbound row swept & budget released -> 201!
+    clock_state["now"] = clock_state["now"] + timedelta(seconds=65)
+    r2 = _signed_request(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "vfd-1"},
+        extra_headers={"Idempotency-Key": "op-exp-2"},
+    )
+    assert r2.status_code == 201
+    assert r2.json()["attempt_id"] != s1["attempt_id"]
+
+    # Verify old expired session was settled/released and budget row RELEASED (settled_uusd=0)
+    r_old = _signed_request(
+        client,
+        "GET",
+        f"/api/voice/sessions/{s1['session_id']}",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+    )
+    assert r_old.status_code == 200
+    old_data = r_old.json()
+    assert old_data["state"] == "settled"
+    assert old_data["media_status"] == "expired"
+    assert old_data["settlement_status"] == "released"
+
+    bud_row = app.state.conn.execute(
+        "SELECT settlement_status, settled_uusd FROM integrated_budget_ledger "
+        "WHERE attempt_id = ?;",
+        (s1["attempt_id"],),
+    ).fetchone()
+    assert bud_row["settlement_status"] == "RELEASED"
+    assert bud_row["settled_uusd"] == 0
+
+
+def test_relay_disconnect_settles_bound_session_allowing_subsequent_call() -> None:
+    twilio_token = "tdd-disconnect-twilio-token"
+    app = create_app(
+        ":memory:",
+        hmac_secret=TEST_HMAC_SECRET,
+        twilio_auth_token=twilio_token,
+        offline_only=True,
+        integrated_voice_enabled=True,
+    )
+    dev_sec = app.state.integrated.devices.enroll_device(
+        tenant_id="t1", user_id="u1", device_id="dev1"
+    )
+    client = TestClient(app)
+
+    r1 = _signed_request(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "pf525-01"},
+        extra_headers={"Idempotency-Key": "op-disc-1"},
+    )
+    assert r1.status_code == 201
+    s1 = r1.json()
+    sdk_identity = s1["grant"]["identity"]
+
+    twiml_url = "http://testserver/integrated/twiml"
+    twiml_params = {"CallSid": "CA_DISC_001", "From": f"client:{sdk_identity}"}
+    twiml_sig = compute_twilio_signature(twilio_token, twiml_url, twiml_params)
+    assert (
+        client.post(
+            "/integrated/twiml",
+            data=twiml_params,
+            headers={"X-Twilio-Signature": twiml_sig},
+        ).status_code
+        == 200
+    )
+
+    # Connect relay WS, then disconnect cleanly (simulating normal Twilio hang-up)
+    with client.websocket_connect("/integrated/relay") as relay_ws:
+        relay_ws.send_text(
+            json.dumps(
+                {
+                    "type": "setup",
+                    "callSid": "CA_DISC_001",
+                    "customParameters": {
+                        "attempt_id": s1["attempt_id"],
+                        "session_id": s1["session_id"],
+                        "job_id": s1["job_id"],
+                        "call_sid": "CA_DISC_001",
+                    },
+                }
+            )
+        )
+        relay_ws.send_text(json.dumps({"type": "interrupt"}))
+        assert relay_ws.receive_json() == {"type": "clear"}
+
+    # After relay disconnect, session MUST be settled and a fresh call MUST succeed (201)
+    r_chk = _signed_request(
+        client,
+        "GET",
+        f"/api/voice/sessions/{s1['session_id']}",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+    )
+    assert r_chk.status_code == 200
+    assert r_chk.json()["state"] == "settled"
+    assert r_chk.json()["media_status"] == "ended"
+    assert r_chk.json()["settlement_status"] == "settled"
+
+    r2 = _signed_request(
+        client,
+        "POST",
+        "/api/voice/sessions",
+        tenant_id="t1",
+        user_id="u1",
+        device_id="dev1",
+        device_secret_hex=dev_sec,
+        json_body={"site_id": "site-1", "asset_id": "pf525-01"},
+        extra_headers={"Idempotency-Key": "op-disc-2"},
+    )
+    assert r2.status_code == 201
+    assert r2.json()["attempt_id"] != s1["attempt_id"]

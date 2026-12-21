@@ -487,6 +487,45 @@ class IntegratedSessionService:
                     },
                 )
 
+            # 2b. Sweep expired unbound reservations for this tenant so stale pre-bind
+            #     attempts never permanently block new calls (never touches bound/quarantined).
+            expired_rows = self._conn.execute(
+                """
+                SELECT attempt_id FROM integrated_sessions
+                WHERE tenant_id = ?
+                  AND state = 'reserved'
+                  AND binding_status = 'unbound'
+                  AND call_sid IS NULL
+                  AND expires_at <= ?;
+                """,
+                (auth.tenant_id, ts),
+            ).fetchall()
+            for exp_row in expired_rows:
+                exp_aid = str(exp_row["attempt_id"])
+                self._conn.execute(
+                    """
+                    UPDATE integrated_sessions
+                    SET state = 'settled',
+                        media_status = 'expired',
+                        settlement_status = 'released',
+                        updated_at = ?
+                    WHERE attempt_id = ?
+                      AND state = 'reserved'
+                      AND binding_status = 'unbound'
+                      AND call_sid IS NULL;
+                    """,
+                    (ts, exp_aid),
+                )
+                self._conn.execute(
+                    """
+                    UPDATE integrated_budget_ledger
+                    SET settlement_status = 'RELEASED', settled_uusd = 0, updated_at = ?
+                    WHERE attempt_id = ? AND entry_type = 'reservation'
+                      AND settlement_status = 'PENDING_SETTLEMENT';
+                    """,
+                    (ts, exp_aid),
+                )
+
             # 3. Single active attempt per (tenant_id, user_id).
             user_active = self._conn.execute(
                 """
@@ -774,6 +813,44 @@ class IntegratedSessionService:
                 "ws_ticket": ws_ticket,
                 "expires_at": expires_at,
             }
+
+    def settle_relay_disconnect(
+        self,
+        *,
+        attempt_id: str,
+        call_sid: str,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """Settle a bound/ending session cleanly when its ConversationRelay WS disconnects."""
+        if not attempt_id:
+            return False
+        ts = self._utc_iso(now)
+        with transaction(self._conn, immediate=True):
+            cur = self._conn.execute(
+                """
+                UPDATE integrated_sessions
+                SET state = 'settled',
+                    media_status = 'ended',
+                    settlement_status = 'settled',
+                    updated_at = ?
+                WHERE attempt_id = ? AND state IN ('bound', 'ending');
+                """,
+                (ts, attempt_id),
+            )
+            if cur.rowcount > 0:
+                self._conn.execute(
+                    """
+                    UPDATE integrated_budget_ledger
+                    SET call_sid = COALESCE(?, call_sid),
+                        settlement_status = 'SETTLED',
+                        settled_uusd = COALESCE(settled_uusd, 0),
+                        updated_at = ?
+                    WHERE attempt_id = ? AND entry_type = 'reservation'
+                      AND settlement_status = 'PENDING_SETTLEMENT';
+                    """,
+                    (call_sid or None, ts, attempt_id),
+                )
+            return cur.rowcount > 0
 
     def lookup_bound_attempt_for_relay(
         self, *, attempt_id: str, call_sid: str
