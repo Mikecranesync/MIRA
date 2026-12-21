@@ -61,7 +61,7 @@ See local `AGENTS.md` in each module for deep context.
 ## Runtime, Containers & Nodes (Canonical Sources)
 
 - **Containers & ports:** `docker-compose.yml` + `docker-compose.saas.yml` (start: `doppler run --project factorylm --config prd -- docker compose up -d`; smoke: `bash install/smoke_test.sh`).
-- **Cluster nodes & SSH:** `deployment/network.yml` (Alpha `100.107.140.12`, Bravo `100.86.236.11`, Charlie `100.70.49.126`; SSH keys in Doppler `factorylm/prd`).
+- **Cluster nodes & SSH:** `deployment/network.yml` (public template; canonical hostnames/IPs in private `Mikecranesync/factorylm` `CLUSTER.md` & Doppler `SSH_NETWORK_TOPOLOGY`; SSH keys in Doppler `factorylm/prd`).
 - **Env vars:** `docs/env-vars.md` (Doppler `factorylm/prd`) | **Resume:** `wiki/hot.md` | **Offline evals:** `tests/eval/README.md`
 
 ---
