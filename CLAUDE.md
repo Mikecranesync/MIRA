@@ -160,9 +160,9 @@ Profile-gated rows start only with `docker compose --profile <name> up`. Staging
 
 | Node | Hostname | User | Role | Tailscale IP | LAN IP | Subnet |
 |------|----------|------|------|-------------|--------|--------|
-| Alpha | Michaels-Mac-mini-2 | factorylm | Orchestrator (Celery) | 100.107.140.12 | 192.168.4.28 | 192.168.4.x |
-| Bravo | FactoryLM-Bravo | bravonode | Compute (Ollama) | 100.86.236.11 | 192.168.1.11 | 192.168.1.x |
-| Charlie | CharlieNodes-Mac-mini | charlienode | KB Host (MIRA) | 100.70.49.126 | 192.168.1.12 | 192.168.1.x |
+| Alpha | `<private: factorylm/CLUSTER.md>` | `<private>` | Orchestrator (Celery) | `<private>` | `<private>` | `<private>` |
+| Bravo | `<private: factorylm/CLUSTER.md>` | `<private>` | Compute (Ollama) | `<private>` | `<private>` | `<private>` |
+| Charlie | `<private: factorylm/CLUSTER.md>` | `<private>` | KB Host (MIRA) | `<private>` | `<private>` | `<private>` |
 
 **Connectivity:** Alpha↔Bravo/Charlie via Tailscale only (different subnets). Bravo↔Charlie via LAN (same subnet) with Tailscale fallback.
 **SSH keys:** stored in Doppler `factorylm/prd` as `SSH_{NODE}_{PRIVATE_KEY,PUBLIC_KEY,CONFIG,AUTHORIZED_KEYS}`.
@@ -364,9 +364,8 @@ Credentials and passwords come from environment variables (Doppler-managed, `fac
 
 ## CLAUDE.md Maintenance
 
-This file targets **~120 lines** (map, not encyclopedia). Agent compliance drops past ~150.
-- If you repeat an instruction in chat >2x, add it here.
-- Delete rules Claude follows naturally. Audit monthly.
+Keep detailed rules in `.claude/rules/` rather than duplicating them across `CLAUDE.md` and `AGENTS.md` (see `.claude/rules/agent-workflow-guardrails.md`; `AGENTS.md` owns the lean ~120-line high-level index).
+- Repeated multi-step workflows belong in reusable scripts or skills, not added inline here.
 - Deep content lives in: `docs/`, `wiki/references/`, `tests/eval/`.
 - Line count as of last audit: see `wc -l CLAUDE.md`
 
