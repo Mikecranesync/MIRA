@@ -4,6 +4,8 @@ import android.Manifest;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
@@ -57,6 +59,13 @@ public class ServiceManagerVoicePlugin extends Plugin {
     static final String OFFLINE_GRANT_PREFIX = "mira_grant_v1.";
     static final String OFFLINE_GRANT_ERROR_MESSAGE =
         "Offline $0 staging mode: Twilio VoIP SDK is packaged and ready, awaiting live Twilio grant.";
+    static final long DEFAULT_AUDIO_GATE_DURATION_MS = 3_000L;
+    static final long DEFAULT_DISPLAY_GATE_DURATION_MS = 5_000L;
+    static final long DEFAULT_CAMERA_CAPTURE_GRACE_MS = 30_000L;
+    static final long MIN_CAMERA_CAPTURE_GRACE_MS = 5_000L;
+    static final long MAX_CAMERA_CAPTURE_GRACE_MS = 60_000L;
+
+    private static volatile boolean sNativeVeilVisible = false;
 
     interface CallServiceController {
         void start(Context context, String attemptId, String jobId);
@@ -92,22 +101,73 @@ public class ServiceManagerVoicePlugin extends Plugin {
         }
     };
 
+    interface RingbackToneController {
+        void start();
+        void stop();
+    }
+
+    static final class AndroidRingbackToneController implements RingbackToneController {
+        private static final int RINGBACK_VOLUME = 35;
+        private ToneGenerator toneGenerator = null;
+
+        @Override
+        public synchronized void start() {
+            if (toneGenerator != null) {
+                return;
+            }
+            try {
+                ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, RINGBACK_VOLUME);
+                tg.startTone(ToneGenerator.TONE_SUP_RINGTONE);
+                toneGenerator = tg;
+            } catch (Throwable ignored) {
+                // Safe no-op on headless JVM or device audio edge cases
+                toneGenerator = null;
+            }
+        }
+
+        @Override
+        public synchronized void stop() {
+            ToneGenerator tg = toneGenerator;
+            toneGenerator = null;
+            if (tg != null) {
+                try {
+                    tg.stopTone();
+                } catch (Throwable ignored) {
+                    // Best-effort tone stop
+                }
+                try {
+                    tg.release();
+                } catch (Throwable ignored) {
+                    // Best-effort release
+                }
+            }
+        }
+    }
+
     private final TwilioVoiceBridge voiceBridge;
     private final CallServiceController callServiceController;
     private final AudioRouteController audioRouteController;
     private final Clock clock;
+    private final RingbackToneController ringbackToneController;
 
     public ServiceManagerVoicePlugin() {
         this(
             new RealTwilioVoiceBridge(),
             DEFAULT_CALL_SERVICE_CONTROLLER,
             new AndroidAudioRouteController(),
-            SYSTEM_CLOCK
+            SYSTEM_CLOCK,
+            new AndroidRingbackToneController()
         );
     }
 
     ServiceManagerVoicePlugin(TwilioVoiceBridge voiceBridge, CallServiceController callServiceController) {
-        this(voiceBridge, callServiceController, new AndroidAudioRouteController(), SYSTEM_CLOCK);
+        this(
+            voiceBridge,
+            callServiceController,
+            new AndroidAudioRouteController(),
+            SYSTEM_CLOCK,
+            new AndroidRingbackToneController()
+        );
     }
 
     ServiceManagerVoicePlugin(
@@ -115,6 +175,22 @@ public class ServiceManagerVoicePlugin extends Plugin {
         CallServiceController callServiceController,
         AudioRouteController audioRouteController,
         Clock clock
+    ) {
+        this(
+            voiceBridge,
+            callServiceController,
+            audioRouteController,
+            clock,
+            new AndroidRingbackToneController()
+        );
+    }
+
+    ServiceManagerVoicePlugin(
+        TwilioVoiceBridge voiceBridge,
+        CallServiceController callServiceController,
+        AudioRouteController audioRouteController,
+        Clock clock,
+        RingbackToneController ringbackToneController
     ) {
         this.voiceBridge = voiceBridge != null ? voiceBridge : new RealTwilioVoiceBridge();
         this.callServiceController = callServiceController != null
@@ -124,6 +200,9 @@ public class ServiceManagerVoicePlugin extends Plugin {
             ? audioRouteController
             : new AndroidAudioRouteController();
         this.clock = clock != null ? clock : SYSTEM_CLOCK;
+        this.ringbackToneController = ringbackToneController != null
+            ? ringbackToneController
+            : new AndroidRingbackToneController();
     }
 
     private final AtomicLong accountGeneration = new AtomicLong(1L);
@@ -152,7 +231,10 @@ public class ServiceManagerVoicePlugin extends Plugin {
     private volatile long audioDeadlineMonoMs = 0L;
     private volatile long displayDeadlineMonoMs = 0L;
     private volatile boolean muted = false;
-    private volatile String endpoint = "earpiece";
+    private volatile String endpoint = AudioRouteController.ROUTE_SPEAKER;
+    private volatile boolean nativeVeilVisible = false;
+    private volatile boolean cameraCaptureActive = false;
+    private volatile long cameraCaptureGraceUntilMonoMs = 0L;
 
     // Monotonic incident watermarks
     private volatile long hwmJobRevision = 0L;
@@ -165,6 +247,26 @@ public class ServiceManagerVoicePlugin extends Plugin {
 
     // Native opaque procedural veil view outside WebView renderer
     private View nativeVeilOverlay = null;
+
+    public static boolean isNativeVeilVisible() {
+        return sNativeVeilVisible;
+    }
+
+    static void setNativeVeilVisibleForTest(boolean visible) {
+        sNativeVeilVisible = visible;
+    }
+
+    boolean isVeilOverlayVisible() {
+        return nativeVeilVisible;
+    }
+
+    protected void onNativeVeilOverlayVisibilityChanged(boolean visible) {
+        // Overridable hook for deterministic JUnit 4 verification without an Android DecorView.
+    }
+
+    private boolean isCameraCaptureGraceActive(long nowMonoMs) {
+        return cameraCaptureActive && nowMonoMs < cameraCaptureGraceUntilMonoMs;
+    }
 
     private Context safeContext() {
         return getBridge() != null ? getContext() : null;
@@ -224,6 +326,10 @@ public class ServiceManagerVoicePlugin extends Plugin {
     }
 
     private void showNativeVeilOverlay(boolean visible) {
+        boolean effectiveVisible = visible && activeAttemptId != null;
+        nativeVeilVisible = effectiveVisible;
+        sNativeVeilVisible = effectiveVisible;
+        onNativeVeilOverlayVisibilityChanged(effectiveVisible);
         android.app.Activity activity = safeActivity();
         if (activity == null) return;
         activity.runOnUiThread(() -> {
@@ -377,6 +483,43 @@ public class ServiceManagerVoicePlugin extends Plugin {
      *
      * Returns {@code -1L} when missing or already expired.
      */
+    long resolveAudioDeadlineMs(PluginCall call, long nowMonoMs, long nowWallMs) {
+        JSObject data = call.getData();
+        if (data != null && data.has("audioGateDurationMs")) {
+            long durationMs = getLongParam(call, "audioGateDurationMs", -1L);
+            return durationMs > 0L ? nowMonoMs + durationMs : -1L;
+        }
+        return resolveMonotonicDeadlineMs(call, nowMonoMs, nowWallMs, "audioDeadlineMonoMs");
+    }
+
+    long resolveDisplayDeadlineMs(PluginCall call, long nowMonoMs, long nowWallMs) {
+        JSObject data = call.getData();
+        if (data != null && data.has("displayGateDurationMs")) {
+            long durationMs = getLongParam(call, "displayGateDurationMs", -1L);
+            return durationMs > 0L ? nowMonoMs + durationMs : -1L;
+        }
+        if (data != null && data.has("displayDeadlineMonoMs")) {
+            long raw = getLongParam(call, "displayDeadlineMonoMs", 0L);
+            if (raw > EPOCH_THRESHOLD_MS) {
+                long durationMs = raw - nowWallMs;
+                return durationMs > 0L ? nowMonoMs + durationMs : -1L;
+            }
+            if (raw > nowMonoMs) {
+                return raw;
+            }
+            return -1L;
+        }
+        if (data != null && data.has("gateDurationMs")) {
+            long durationMs = getLongParam(call, "gateDurationMs", -1L);
+            return durationMs > 0L ? nowMonoMs + Math.max(durationMs, DEFAULT_DISPLAY_GATE_DURATION_MS) : -1L;
+        }
+        if (data != null && data.has("audioGateDurationMs")) {
+            long durationMs = getLongParam(call, "audioGateDurationMs", -1L);
+            return durationMs > 0L ? nowMonoMs + Math.max(durationMs, DEFAULT_DISPLAY_GATE_DURATION_MS) : -1L;
+        }
+        return resolveMonotonicDeadlineMs(call, nowMonoMs, nowWallMs, "displayDeadlineMonoMs");
+    }
+
     long resolveMonotonicDeadlineMs(PluginCall call, long nowMonoMs, long nowWallMs, String legacyField) {
         JSObject data = call.getData();
         if (data != null && data.has("gateDurationMs")) {
@@ -408,6 +551,10 @@ public class ServiceManagerVoicePlugin extends Plugin {
         activeCallState = "idle";
         muted = false;
         playbackGateMuted = false;
+        endpoint = AudioRouteController.ROUTE_SPEAKER;
+        cameraCaptureActive = false;
+        cameraCaptureGraceUntilMonoMs = 0L;
+        ringbackToneController.stop();
         if (handle != null) {
             try {
                 handle.disconnect();
@@ -603,6 +750,11 @@ public class ServiceManagerVoicePlugin extends Plugin {
         String jobId = attempt != null ? attempt.getString("jobId") : null;
         String sessionId = attempt != null ? attempt.getString("sessionId") : null;
 
+        String preferredEndpoint = call.getString("preferredEndpoint");
+        String initialEndpoint = AudioRouteController.isSupportedRoute(preferredEndpoint)
+            ? preferredEndpoint
+            : AudioRouteController.ROUTE_SPEAKER;
+
         activeTenantId = scope != null ? scope.getString("tenantId") : null;
         activeUserId = scope != null ? scope.getString("userId") : null;
         activeOperationKey = operationKey;
@@ -611,12 +763,15 @@ public class ServiceManagerVoicePlugin extends Plugin {
         activeCallState = "connecting";
         muted = false;
         playbackGateMuted = false;
+        endpoint = initialEndpoint;
 
         long nextGen = engageVeilAndSuppress("connecting_restoring", null);
         callServiceController.start(safeContext(), attemptId, jobId);
+        audioRouteController.applyRoute(safeContext(), endpoint);
 
         JSObject connectingDetail = new JSObject();
         connectingDetail.put("operationKey", operationKey);
+        connectingDetail.put("endpoint", endpoint);
         if (jobId != null) {
             connectingDetail.put("jobId", jobId);
         }
@@ -638,16 +793,18 @@ public class ServiceManagerVoicePlugin extends Plugin {
             @Override
             public void onRinging(TwilioVoiceBridge.CallHandle callHandle) {
                 if (!isBoundAttempt(boundAttemptId)) return;
+                ringbackToneController.start();
                 JSObject detail = new JSObject();
                 if (callHandle != null && callHandle.getSid() != null) {
                     detail.put("callSid", callHandle.getSid());
                 }
-                notifyListeners("callRinging", detail);
+                emitLifecycleEvent("callRinging", "call_ringing", boundAttemptId, detail);
             }
 
             @Override
             public void onConnected(TwilioVoiceBridge.CallHandle callHandle) {
                 if (!isBoundAttempt(boundAttemptId)) return;
+                ringbackToneController.stop();
                 if (callHandle != null) {
                     activeCallHandle = callHandle;
                 }
@@ -698,6 +855,10 @@ public class ServiceManagerVoicePlugin extends Plugin {
                 activeCallState = "idle";
                 muted = false;
                 playbackGateMuted = false;
+                endpoint = AudioRouteController.ROUTE_SPEAKER;
+                cameraCaptureActive = false;
+                cameraCaptureGraceUntilMonoMs = 0L;
+                ringbackToneController.stop();
                 callServiceController.stop(safeContext());
                 audioRouteController.reset(safeContext());
                 engageVeilAndSuppress("call_disconnected", null);
@@ -722,6 +883,10 @@ public class ServiceManagerVoicePlugin extends Plugin {
                 activeCallState = "idle";
                 muted = false;
                 playbackGateMuted = false;
+                endpoint = AudioRouteController.ROUTE_SPEAKER;
+                cameraCaptureActive = false;
+                cameraCaptureGraceUntilMonoMs = 0L;
+                ringbackToneController.stop();
                 callServiceController.stop(safeContext());
                 audioRouteController.reset(safeContext());
                 engageVeilAndSuppress("call_connect_failure", null);
@@ -737,6 +902,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
             }
         };
 
+        ringbackToneController.start();
         try {
             activeCallHandle = voiceBridge.connect(safeContext(), token, connectParams, listener);
         } catch (RuntimeException e) {
@@ -756,6 +922,7 @@ public class ServiceManagerVoicePlugin extends Plugin {
         ret.put("accountGeneration", accountGeneration.get());
         ret.put("readinessGeneration", nextGen);
         ret.put("state", "connecting");
+        ret.put("endpoint", endpoint);
         call.resolve(ret);
     }
 
@@ -998,8 +1165,8 @@ public class ServiceManagerVoicePlugin extends Plugin {
         }
         long nowMono = clock.elapsedRealtime();
         long nowWall = clock.currentTimeMillis();
-        long audioDeadline = resolveMonotonicDeadlineMs(call, nowMono, nowWall, "audioDeadlineMonoMs");
-        long displayDeadline = resolveMonotonicDeadlineMs(call, nowMono, nowWall, "displayDeadlineMonoMs");
+        long audioDeadline = resolveAudioDeadlineMs(call, nowMono, nowWall);
+        long displayDeadline = resolveDisplayDeadlineMs(call, nowMono, nowWall);
         if (audioDeadline < 0L || displayDeadline < 0L || nowMono >= audioDeadline || nowMono >= displayDeadline) {
             engageGateMute();
             rejectWithCode(call, "DEADLINE_EXPIRED", "Readiness deadline expired");
@@ -1166,10 +1333,47 @@ public class ServiceManagerVoicePlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void beginCameraCapture(PluginCall call) {
+        long requestedGraceMs = getLongParam(call, "graceMs", DEFAULT_CAMERA_CAPTURE_GRACE_MS);
+        long clampedGraceMs = Math.max(
+            MIN_CAMERA_CAPTURE_GRACE_MS,
+            Math.min(MAX_CAMERA_CAPTURE_GRACE_MS, requestedGraceMs)
+        );
+        long now = clock.elapsedRealtime();
+        cameraCaptureActive = true;
+        cameraCaptureGraceUntilMonoMs = now + clampedGraceMs;
+        JSObject ret = new JSObject();
+        ret.put("active", true);
+        ret.put("graceMs", clampedGraceMs);
+        ret.put("graceUntilMonoMs", cameraCaptureGraceUntilMonoMs);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void endCameraCapture(PluginCall call) {
+        cameraCaptureActive = false;
+        cameraCaptureGraceUntilMonoMs = 0L;
+        JSObject ret = new JSObject();
+        ret.put("active", false);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopRingback(PluginCall call) {
+        ringbackToneController.stop();
+        JSObject ret = new JSObject();
+        ret.put("stopped", true);
+        call.resolve(ret);
+    }
+
     @Override
     protected void handleOnPause() {
         super.handleOnPause();
         if (activeAttemptId != null) {
+            if (isCameraCaptureGraceActive(clock.elapsedRealtime())) {
+                return;
+            }
             showNativeVeilOverlay(true);
         }
     }
@@ -1179,9 +1383,25 @@ public class ServiceManagerVoicePlugin extends Plugin {
         super.handleOnResume();
         if (activeAttemptId != null) {
             long now = clock.elapsedRealtime();
+            if (isCameraCaptureGraceActive(now)) {
+                if (!veilRaised) {
+                    showNativeVeilOverlay(false);
+                    if (playbackGateOpen) {
+                        if (audioDeadlineMonoMs < now + DEFAULT_AUDIO_GATE_DURATION_MS) {
+                            audioDeadlineMonoMs = now + DEFAULT_AUDIO_GATE_DURATION_MS;
+                        }
+                        if (displayDeadlineMonoMs < now + DEFAULT_DISPLAY_GATE_DURATION_MS) {
+                            displayDeadlineMonoMs = now + DEFAULT_DISPLAY_GATE_DURATION_MS;
+                        }
+                    }
+                }
+                return;
+            }
             if (now >= displayDeadlineMonoMs || veilRaised) {
                 engageGateMute();
                 engageVeilAndSuppress("resume_deadline_check", null);
+            } else {
+                showNativeVeilOverlay(false);
             }
         }
     }
@@ -1189,6 +1409,9 @@ public class ServiceManagerVoicePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         webViewInstanceCounter.incrementAndGet();
+        cameraCaptureActive = false;
+        cameraCaptureGraceUntilMonoMs = 0L;
+        ringbackToneController.stop();
         if (activeAttemptId != null) {
             teardownActiveCallLeg();
             engageVeilAndSuppress("webview_destroyed", null);

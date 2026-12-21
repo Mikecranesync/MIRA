@@ -14,7 +14,7 @@
 
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
 import { Preferences } from "@capacitor/preferences";
-import type { AccountScope, HoldTier, VoiceGrant } from "../plugins/service-manager-voice";
+import type { AccountScope, AudioEndpoint, HoldTier, VoiceGrant } from "../plugins/service-manager-voice";
 import {
   hmacSha256BytesHex,
   sha256Bytes,
@@ -27,7 +27,10 @@ import {
   type FieldObservation,
   type FieldSnapshotFrame,
   type ManualCitation,
+  type PhotoAnalysisResult,
   type SessionHistoryItem,
+  type TranscriptTurn,
+  type VoiceCommandNotice,
 } from "./state-machine";
 
 export const KEY_LOCAL_FIXTURE_BASE_URL = "osm.local_fixture_base_url.v1";
@@ -288,6 +291,12 @@ export interface ReportPreviewResponse {
   readonly grantGeneration: number;
 }
 
+export interface ExtractedPhotoMetadata {
+  readonly vendor?: string;
+  readonly model?: string;
+  readonly faultCode?: string;
+}
+
 export interface UploadAttachmentResponse {
   readonly attachmentId: string;
   readonly jobId: string;
@@ -296,6 +305,8 @@ export interface UploadAttachmentResponse {
   readonly sizeBytes: number;
   readonly sha256: string;
   readonly isPrivate: boolean;
+  readonly extracted?: ExtractedPhotoMetadata | null;
+  readonly citations?: readonly ManualCitation[];
 }
 
 export interface ReserveLeaseResponse {
@@ -313,6 +324,13 @@ export interface SheetAckGrantedEvent {
   readonly mediaBoundaryProof: string;
 }
 
+export interface GreetingReadyEvent {
+  readonly sessionId: string;
+  readonly jobId: string;
+  readonly text: string;
+  readonly ts: string;
+}
+
 export interface FieldSocketHandlers {
   readonly onOpen?: () => void;
   readonly onSnapshot: (frame: FieldSnapshotFrame) => void;
@@ -320,6 +338,10 @@ export interface FieldSocketHandlers {
   readonly onSheetAckRejected?: (code: string) => void;
   readonly onExternalScopeHold?: (externalLatchVersion: number) => void;
   readonly onSpokenCorrectionDetected?: (candidateId: string, correctionFenceVersion: number) => void;
+  readonly onGreetingReady?: (event: GreetingReadyEvent) => void;
+  readonly onTranscript?: (turn: TranscriptTurn) => void;
+  readonly onVoiceCommand?: (notice: VoiceCommandNotice) => void;
+  readonly onPhotoAnalysis?: (analysis: PhotoAnalysisResult) => void;
   readonly onClose?: (code: number, reason: string) => void;
   readonly onError?: (reason: string) => void;
 }
@@ -384,6 +406,7 @@ export interface IntegratedServiceManagerClient {
       readonly dataBase64: string;
       readonly caption?: string;
       readonly isPrivate?: boolean;
+      readonly modelOptIn?: boolean;
     },
   ): Promise<UploadAttachmentResponse>;
   reserveCorrectionLease?(jobId: string): Promise<ReserveLeaseResponse>;
@@ -910,7 +933,7 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       primaryPhoneE164: "",
       secondaryContactName: "Plant Control",
       secondaryContactPhoneE164: "",
-      preferredAudioRoute: "earpiece",
+      preferredAudioRoute: "speaker",
       scope: "personal",
       managedLocked: false,
       managedVersion: null,
@@ -1116,6 +1139,7 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       readonly dataBase64: string;
       readonly caption?: string;
       readonly isPrivate?: boolean;
+      readonly modelOptIn?: boolean;
     },
   ): Promise<UploadAttachmentResponse> {
     const { data } = await this.requestJson<Record<string, unknown>>(
@@ -1128,9 +1152,33 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
           data_base64: opts.dataBase64,
           caption: opts.caption ?? "",
           is_private: opts.isPrivate ?? true,
+          model_opt_in: Boolean(opts.modelOptIn),
         },
       },
     );
+    const extractedRaw =
+      data.extracted && typeof data.extracted === "object" && !Array.isArray(data.extracted)
+        ? (data.extracted as Record<string, unknown>)
+        : null;
+    const extracted: ExtractedPhotoMetadata | null = extractedRaw
+      ? {
+          vendor: typeof extractedRaw.vendor === "string" ? extractedRaw.vendor : undefined,
+          model: typeof extractedRaw.model === "string" ? extractedRaw.model : undefined,
+          faultCode:
+            typeof extractedRaw.faultCode === "string"
+              ? extractedRaw.faultCode
+              : typeof extractedRaw.fault_code === "string"
+                ? extractedRaw.fault_code
+                : undefined,
+        }
+      : null;
+    const citationsRaw = Array.isArray(data.citations) ? data.citations : undefined;
+    const citations = citationsRaw
+      ? citationsRaw
+          .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
+          .map(normalizeCitation)
+      : undefined;
+
     return {
       attachmentId: String(data.attachment_id ?? data.id ?? ""),
       jobId: String(data.job_id ?? jobId),
@@ -1139,6 +1187,8 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       sizeBytes: Number(data.size_bytes ?? 0),
       sha256: String(data.sha256 ?? data.digest ?? ""),
       isPrivate: data.is_private !== false,
+      extracted,
+      citations,
     };
   }
 
@@ -1356,6 +1406,89 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
             String(msg.candidate_id ?? "cand_spoken"),
             Number(msg.correction_fence_version ?? 1),
           );
+        } else if (type === "greeting_ready") {
+          handlers.onGreetingReady?.({
+            sessionId: String(msg.session_id ?? ""),
+            jobId: String(msg.job_id ?? ""),
+            text: String(msg.text ?? ""),
+            ts: String(msg.ts ?? new Date().toISOString()),
+          });
+        } else if (type === "transcript") {
+          const speakerRaw = String(msg.speaker ?? "mira");
+          const speaker: "technician" | "mira" =
+            speakerRaw === "technician" ? "technician" : "mira";
+          const citationsRaw = Array.isArray(msg.citations) ? msg.citations : [];
+          handlers.onTranscript?.({
+            turnId: String(msg.turn_id ?? `turn_${Date.now()}`),
+            sessionId: typeof msg.session_id === "string" ? msg.session_id : undefined,
+            jobId: typeof msg.job_id === "string" ? msg.job_id : undefined,
+            speaker,
+            text: String(msg.text ?? ""),
+            final: msg.final !== false,
+            ts: String(msg.ts ?? new Date().toISOString()),
+            citations: citationsRaw
+              .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
+              .map(normalizeCitation),
+          });
+        } else if (type === "voice_command") {
+          const cmdRaw = String(msg.command ?? "");
+          if (
+            cmdRaw === "end_call" ||
+            cmdRaw === "set_audio_route" ||
+            cmdRaw === "email_manual"
+          ) {
+            const routeRaw = typeof msg.route === "string" ? msg.route : undefined;
+            const route: AudioEndpoint | undefined =
+              routeRaw === "speaker" || routeRaw === "earpiece" || routeRaw === "bluetooth"
+                ? routeRaw
+                : undefined;
+            const statusRaw = String(msg.status ?? "executed");
+            const status: VoiceCommandNotice["status"] =
+              statusRaw === "queued_offline" ||
+              statusRaw === "sent" ||
+              statusRaw === "no_citation"
+                ? statusRaw
+                : "executed";
+            const citRaw =
+              msg.citation && typeof msg.citation === "object" && !Array.isArray(msg.citation)
+                ? normalizeCitation(msg.citation as Record<string, unknown>)
+                : null;
+            const defaultMessage =
+              cmdRaw === "end_call"
+                ? "Ending call by voice command."
+                : cmdRaw === "set_audio_route"
+                  ? `Audio route set to ${route ?? "speaker"}.`
+                  : status === "sent"
+                    ? "OEM manual emailed."
+                    : status === "queued_offline"
+                      ? "Manual email queued for delivery."
+                      : "No verified OEM citation available to email.";
+            handlers.onVoiceCommand?.({
+              command: cmdRaw,
+              route,
+              status,
+              citation: citRaw,
+              message: typeof msg.message === "string" && msg.message.trim()
+                ? msg.message
+                : defaultMessage,
+              ts: String(msg.ts ?? new Date().toISOString()),
+            });
+          }
+        } else if (type === "photo_analysis") {
+          const citationsRaw = Array.isArray(msg.citations) ? msg.citations : [];
+          handlers.onPhotoAnalysis?.({
+            jobId: String(msg.job_id ?? ""),
+            attachmentId: String(msg.attachment_id ?? ""),
+            vendor: typeof msg.vendor === "string" && msg.vendor ? msg.vendor : undefined,
+            model: typeof msg.model === "string" && msg.model ? msg.model : undefined,
+            faultCode:
+              typeof msg.fault_code === "string" && msg.fault_code ? msg.fault_code : undefined,
+            citations: citationsRaw
+              .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
+              .map(normalizeCitation),
+            spoken: Boolean(msg.spoken),
+            ts: String(msg.ts ?? new Date().toISOString()),
+          });
         }
       } catch {
         if (!closedIntentionally) {

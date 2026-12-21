@@ -295,9 +295,17 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     this.emit("headset_lost_media_suspended", { previousEndpoint: this.activeCall.endpoint });
   }
 
-  /** Simulates actual provider media connection (starts connected timer). */
+  /** Simulates native Twilio onRinging callback (starts ringback + emits call_ringing). */
+  simulateRinging(): void {
+    if (!this.activeCall) return;
+    this.ringbackPlaying = true;
+    this.emit("call_ringing", { attemptId: this.activeCall.attempt.attemptId });
+  }
+
+  /** Simulates actual provider media connection (starts connected timer and stops ringback). */
   simulateMediaConnected(): void {
     if (!this.activeCall) return;
+    this.ringbackPlaying = false;
     this.activeCall = {
       ...this.activeCall,
       state: "connected",
@@ -371,6 +379,8 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     this.gateRequiresBoundaryProof = true;
     this.lastOpenedGateOpts = null;
     this.lastRenewalSeq = 0;
+    this.ringbackPlaying = true;
+    const initialEndpoint: AudioEndpoint = options.preferredEndpoint ?? "speaker";
 
     this.activeCall = {
       operationKey,
@@ -379,7 +389,7 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       attempt: { ...attempt },
       state: "connecting",
       muted: false,
-      endpoint: "earpiece",
+      endpoint: initialEndpoint,
       connectedAtMonoMs: null,
       readinessGeneration: this.readinessGeneration,
       playbackGate: "closed",
@@ -390,13 +400,14 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       displayDeadlineMonoMs: 0,
     };
 
-    this.emit("call_connecting", { operationKey });
+    this.emit("call_connecting", { operationKey, endpoint: initialEndpoint });
     return {
       attemptId: attempt.attemptId,
       operationKey,
       accountGeneration: this.accountGeneration,
       readinessGeneration: this.readinessGeneration,
       state: "connecting",
+      endpoint: initialEndpoint,
     };
   }
 
@@ -707,6 +718,45 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       this.micPermissionState = "granted";
     }
     return { state: this.micPermissionState };
+  }
+
+  private cameraCaptureActive = false;
+  private cameraCaptureGraceUntilMonoMs = 0;
+  private ringbackPlaying = false;
+
+  async stopRingback(): Promise<{ readonly stopped: boolean }> {
+    this.ringbackPlaying = false;
+    return { stopped: true };
+  }
+
+  isRingbackPlaying(): boolean {
+    return this.ringbackPlaying;
+  }
+
+  async beginCameraCapture(options?: { readonly graceMs?: number }): Promise<{
+    readonly active: boolean;
+    readonly graceMs: number;
+    readonly graceUntilMonoMs: number;
+  }> {
+    const requested = options?.graceMs ?? 30_000;
+    const graceMs = Math.max(5_000, Math.min(60_000, requested));
+    this.cameraCaptureActive = true;
+    this.cameraCaptureGraceUntilMonoMs = this.nowMonoMs() + graceMs;
+    return {
+      active: true,
+      graceMs,
+      graceUntilMonoMs: this.cameraCaptureGraceUntilMonoMs,
+    };
+  }
+
+  async endCameraCapture(): Promise<{ readonly active: boolean }> {
+    this.cameraCaptureActive = false;
+    this.cameraCaptureGraceUntilMonoMs = 0;
+    return { active: false };
+  }
+
+  isCameraCaptureGraceActive(): boolean {
+    return this.cameraCaptureActive && this.nowMonoMs() < this.cameraCaptureGraceUntilMonoMs;
   }
 
   async addListener(

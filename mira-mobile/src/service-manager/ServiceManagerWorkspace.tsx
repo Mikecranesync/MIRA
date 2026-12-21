@@ -216,11 +216,14 @@ export function ServiceManagerWorkspace({
   const wsRef = useRef<FieldSocketHandle | null>(null);
   const renewalSeqRef = useRef(0);
   const readinessGenRef = useRef(1);
+  const staleGenRetryCountRef = useRef(0);
   const startInFlightRef = useRef(false);
   const offlineSyntheticGrantActiveRef = useRef(false);
   const latestCleanSnapshotRef = useRef<FieldSnapshotFrame | null>(null);
   const ackHeartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const triggerImmediateAckRef = useRef<(() => void) | null>(null);
+  const handleEndCallRef = useRef<() => Promise<void>>(async () => {});
+  const handleSelectEndpointRef = useRef<(endpoint: AudioEndpoint) => Promise<void>>(async () => {});
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
 
@@ -279,6 +282,9 @@ export function ServiceManagerWorkspace({
         if (!active) return;
         readinessGenRef.current = evt.readinessGeneration;
         switch (evt.type) {
+          case "call_ringing":
+            dispatch({ type: "CALL_RINGING" });
+            break;
           case "call_connected":
             dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
             break;
@@ -293,6 +299,8 @@ export function ServiceManagerWorkspace({
             break;
           case "readiness_suppressed":
             dispatch({ type: "SHEET_STATUS", status: "stale" });
+            staleGenRetryCountRef.current = 0;
+            triggerImmediateAckRef.current?.();
             break;
           case "endpoint_changed": {
             const ep = evt.detail?.endpoint;
@@ -511,6 +519,13 @@ export function ServiceManagerWorkspace({
             return;
           }
           const nowMono = Date.now();
+          const liftVeilAndRestoreLive = () => {
+            staleGenRetryCountRef.current = 0;
+            if (stateRef.current.sheetStatus === "stale") {
+              dispatch({ type: "SHEET_STATUS", status: "live" });
+            }
+            dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+          };
           void pluginRef.current
             .setPlaybackGate({
               expectedAccountScope: accountScope,
@@ -520,6 +535,8 @@ export function ServiceManagerWorkspace({
               renewalSeq: ack.renewalSeq,
               audioDeadlineMonoMs: nowMono + ack.grantedAudioTtlMs,
               displayDeadlineMonoMs: nowMono + ack.grantedDisplayTtlMs,
+              audioGateDurationMs: ack.grantedAudioTtlMs,
+              displayGateDurationMs: ack.grantedDisplayTtlMs,
               gateDurationMs: ack.grantedAudioTtlMs,
               gateUntilEpochMs: nowMono + ack.grantedAudioTtlMs,
               tenantId: accountScope.tenantId,
@@ -588,14 +605,33 @@ export function ServiceManagerWorkspace({
                   factEpoch: latest.factEpoch,
                 });
                 if (confirmed.confirmed) {
-                  dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+                  liftVeilAndRestoreLive();
                 }
                 return;
               }
 
-              dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+              liftVeilAndRestoreLive();
             })
             .catch((err) => {
+              // If native bumped readinessGeneration while a sheet_ack was in flight, sync
+              // readinessGenRef from native currentCall() and immediately retry sheet_ack
+              // instead of silently swallowing the rejection and leaving the veil deadlocked.
+              if (
+                matchesBridgeErrorCode(err, "STALE_READINESS_GENERATION") &&
+                staleGenRetryCountRef.current < 3
+              ) {
+                staleGenRetryCountRef.current += 1;
+                void pluginRef.current
+                  .currentCall({ expectedAccountScope: accountScope })
+                  .then((curCall) => {
+                    readinessGenRef.current = curCall.readinessGeneration;
+                    triggerImmediateAckRef.current?.();
+                  })
+                  .catch(() => {
+                    triggerImmediateAckRef.current?.();
+                  });
+                return;
+              }
               // Only lift WebView veil when no native call leg exists (local fixture no-SDK mode or
               // $0 staging offline synthetic grant mode); NEVER lift veil on safety/watermark/proof rejections.
               if (
@@ -604,7 +640,7 @@ export function ServiceManagerWorkspace({
                   matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") ||
                   matchesBridgeErrorCode(err, "OFFLINE_SYNTHETIC_GRANT"))
               ) {
-                dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+                liftVeilAndRestoreLive();
               }
             });
         },
@@ -641,6 +677,34 @@ export function ServiceManagerWorkspace({
             candidateId,
             correctionFenceVersion,
           });
+        },
+        onGreetingReady: (evt) => {
+          if (typeof pluginRef.current.stopRingback === "function") {
+            void pluginRef.current.stopRingback().catch(() => {});
+          }
+          dispatch({
+            type: "RECEIVE_GREETING_READY",
+            text: evt.text,
+            sessionId: evt.sessionId,
+            jobId: evt.jobId,
+            ts: evt.ts,
+          });
+        },
+        onTranscript: (turn) => {
+          dispatch({ type: "APPEND_TRANSCRIPT_TURN", turn });
+        },
+        onPhotoAnalysis: (analysis) => {
+          dispatch({ type: "RECEIVE_PHOTO_ANALYSIS", analysis });
+        },
+        onVoiceCommand: (notice) => {
+          dispatch({ type: "RECEIVE_VOICE_COMMAND", notice });
+          if (notice.command === "end_call") {
+            void handleEndCallRef.current();
+          } else if (notice.command === "set_audio_route" && notice.route) {
+            void handleSelectEndpointRef.current(notice.route);
+          } else if (notice.command === "email_manual") {
+            dispatch({ type: "SET_BANNER", message: notice.message });
+          }
         },
         onClose: () => {
           clearAckHeartbeat();
@@ -873,6 +937,7 @@ export function ServiceManagerWorkspace({
           expiresAtMonoMs: Date.now() + 120_000,
         };
 
+        const preferredEndpoint: AudioEndpoint = cur.endpoint || cur.settings.preferredAudioRoute || "speaker";
         try {
           const conn = await pluginRef.current.connect({
             operationKey: opKey,
@@ -880,8 +945,12 @@ export function ServiceManagerWorkspace({
             expectedAccountGeneration: accountGeneration,
             attempt: sessionInfo,
             grant,
+            preferredEndpoint,
           });
           readinessGenRef.current = conn.readinessGeneration;
+          if (conn.endpoint) {
+            dispatch({ type: "SET_ENDPOINT", endpoint: conn.endpoint });
+          }
           // L3b: Immediately re-ack with connect()'s bumped readinessGeneration if a clean
           // snapshot already arrived so setPlaybackGate + confirmRenderedFrame lift the veil immediately.
           triggerImmediateAckRef.current?.();
@@ -947,6 +1016,7 @@ export function ServiceManagerWorkspace({
         assetId: cur.assetId ?? "unassigned",
       };
       dispatch({ type: "RESERVATION_BOUND", ...attempt });
+      const preferredEndpoint: AudioEndpoint = cur.endpoint || cur.settings.preferredAudioRoute || "speaker";
       const conn = await pluginRef.current.connect({
         operationKey: opKey,
         accountScope,
@@ -957,8 +1027,12 @@ export function ServiceManagerWorkspace({
           identity: accountScope.userId,
           expiresAtMonoMs: Date.now() + 120_000,
         },
+        preferredEndpoint,
       });
       readinessGenRef.current = conn.readinessGeneration;
+      if (conn.endpoint) {
+        dispatch({ type: "SET_ENDPOINT", endpoint: conn.endpoint });
+      }
       if (conn.state === "connected") {
         dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
       }
@@ -1056,6 +1130,7 @@ export function ServiceManagerWorkspace({
     },
     [state.attemptId, accountScope, dispatch],
   );
+  handleSelectEndpointRef.current = handleSelectEndpoint;
 
   const handleEndCall = useCallback(async () => {
     let status: ServiceManagerState["terminationStatus"] = "settled";
@@ -1083,6 +1158,7 @@ export function ServiceManagerWorkspace({
     }
     dispatch({ type: "END_CALL", terminationStatus: status });
   }, [activeClient, accountScope, closeFieldSocket, dispatch, state.attemptId, state.audioStatus, state.callPhase, state.sessionId]);
+  handleEndCallRef.current = handleEndCall;
 
   const handleReportSafetyHazard = useCallback(async () => {
     try {
@@ -1410,7 +1486,12 @@ export function ServiceManagerWorkspace({
   const handleCaptureStillPhoto = useCallback(async () => {
     if (cameraBusy) return;
     setCameraBusy(true);
+    let cameraGraceStarted = false;
     try {
+      if (typeof pluginRef.current.beginCameraCapture === "function") {
+        await pluginRef.current.beginCameraCapture({ graceMs: 30_000 }).catch(() => {});
+        cameraGraceStarted = true;
+      }
       const shot = await Camera.getPhoto({
         source: CameraSource.Camera,
         resultType: CameraResultType.DataUrl,
@@ -1468,6 +1549,9 @@ export function ServiceManagerWorkspace({
         });
       }
     } finally {
+      if (cameraGraceStarted && typeof pluginRef.current.endCameraCapture === "function") {
+        await pluginRef.current.endCameraCapture().catch(() => {});
+      }
       setCameraBusy(false);
     }
   }, [cameraBusy, dispatch]);
@@ -1523,6 +1607,7 @@ export function ServiceManagerWorkspace({
           dataBase64: staged.dataBase64,
           caption: staged.caption ?? "",
           isPrivate: true,
+          modelOptIn: staged.modelOptIn,
         });
         dispatch({
           type: "UPDATE_PHOTO_CONSENT",
@@ -1531,6 +1616,21 @@ export function ServiceManagerWorkspace({
           sha256: uploaded.sha256 || staged.sha256,
           isPrivate: uploaded.isPrivate,
         });
+        if (uploaded.extracted || (uploaded.citations && uploaded.citations.length > 0)) {
+          dispatch({
+            type: "RECEIVE_PHOTO_ANALYSIS",
+            analysis: {
+              jobId: uploaded.jobId || jobId,
+              attachmentId: uploaded.attachmentId,
+              vendor: uploaded.extracted?.vendor,
+              model: uploaded.extracted?.model,
+              faultCode: uploaded.extracted?.faultCode,
+              citations: uploaded.citations ?? [],
+              spoken: false,
+              ts: new Date().toISOString(),
+            },
+          });
+        }
         dispatch({
           type: "SET_BANNER",
           message: `Attached sanitized photo (${(uploaded.sha256 || staged.sha256 || "").slice(0, 12)}…) — private by default.`,
@@ -1719,7 +1819,11 @@ export function ServiceManagerWorkspace({
     (state.proceduralVeilRaised && PROCEDURAL_SCREENS.has(state.screen));
 
   const activeCitation =
-    state.citations.find((c) => c.id === state.activeCitationId) ?? state.citations[0] ?? null;
+    state.activeCitations.find((c) => c.id === state.activeCitationId) ??
+    state.citations.find((c) => c.id === state.activeCitationId) ??
+    state.activeCitations[0] ??
+    state.citations[0] ??
+    null;
 
   const isCallInProgress =
     state.callPhase === "connecting" ||
@@ -2158,9 +2262,17 @@ export function ServiceManagerWorkspace({
         {/* Screen 3: Connecting */}
         {state.screen === "connecting" ? (
           <section className="osm-card" data-testid="osm-screen-connecting">
-            <h2>Connecting to {state.settings.displayName}…</h2>
+            <h2>
+              {state.isRinging
+                ? `Ringing ${state.settings.displayName}…`
+                : `Connecting to ${state.settings.displayName}…`}
+            </h2>
             <p className="osm-mono">Operation Key: {state.activeOperationKey ?? "—"}</p>
-            <p>Waiting for authenticated media binding ({state.connectingElapsedSec}s).</p>
+            <p>
+              {state.isRinging
+                ? `Ringing MIRA voice bridge (${state.connectingElapsedSec}s).`
+                : `Waiting for authenticated media binding (${state.connectingElapsedSec}s).`}
+            </p>
             <div className="osm-row">
               <button
                 type="button"
@@ -2196,13 +2308,190 @@ export function ServiceManagerWorkspace({
         {/* Screen 4: Active Call (only visible when veil is lowered) */}
         {state.screen === "active" && !showVeilOverlay ? (
           <section className="osm-card" data-testid="osm-screen-active">
-            <h2>Active Call</h2>
-            <p data-testid="osm-connected-timer">
-              {state.mediaConnectedAtMs !== null
-                ? `Connected: ${elapsedActiveSec}s`
-                : "Awaiting media connection…"}
+            <div className="osm-row osm-active-header">
+              <h2>Active Call</h2>
+              <span
+                className={`osm-pill ${state.greetingReady ? "osm-pill--ok" : "osm-pill--warn"}`}
+                data-testid="osm-active-phase-badge"
+              >
+                {state.isRinging
+                  ? "Ringing…"
+                  : state.greetingReady
+                    ? "MIRA greeting · listening"
+                    : state.mediaConnectedAtMs !== null
+                      ? "Connected · awaiting MIRA greeting…"
+                      : "Connecting…"}
+              </span>
+              <span className="osm-mono" data-testid="osm-connected-timer">
+                {state.mediaConnectedAtMs !== null
+                  ? `Connected: ${elapsedActiveSec}s`
+                  : "Awaiting media connection…"}
+              </span>
+            </div>
+
+            {state.greetingText ? (
+              <div className="osm-banner" data-testid="osm-active-greeting-banner">
+                <strong>MIRA:</strong> {state.greetingText}
+              </div>
+            ) : null}
+
+            {state.voiceCommandNotice ? (
+              <div
+                className="osm-banner osm-banner--safety"
+                role="status"
+                data-testid="osm-voice-command-notice"
+              >
+                <strong>Voice command ({state.voiceCommandNotice.status}):</strong>{" "}
+                {state.voiceCommandNotice.message}
+              </div>
+            ) : null}
+
+            {state.lastPhotoAnalysis ? (
+              <div
+                className="osm-card osm-nameplate-card"
+                data-testid="osm-photo-analysis-card"
+              >
+                <div className="osm-row">
+                  <strong>Detected Nameplate / Fault</strong>
+                  {state.lastPhotoAnalysis.spoken ? (
+                    <span className="osm-pill osm-pill--ok">Spoken by MIRA</span>
+                  ) : null}
+                </div>
+                <div className="osm-row">
+                  {state.lastPhotoAnalysis.vendor ? (
+                    <span className="osm-pill">Vendor: {state.lastPhotoAnalysis.vendor}</span>
+                  ) : null}
+                  {state.lastPhotoAnalysis.model ? (
+                    <span className="osm-pill">Model: {state.lastPhotoAnalysis.model}</span>
+                  ) : null}
+                  {state.lastPhotoAnalysis.faultCode ? (
+                    <span className="osm-pill osm-pill--fault osm-mono">
+                      Fault: {state.lastPhotoAnalysis.faultCode}
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Quick In-Call Actions: Snap Nameplate + Audio Route + Mute */}
+            <div className="osm-row" data-testid="osm-active-quick-controls">
+              <button
+                type="button"
+                className="osm-btn osm-btn--primary"
+                data-testid="osm-active-snap-nameplate-btn"
+                disabled={isBlockingSafetyHold(state.effectiveHold)}
+                onClick={() => dispatch({ type: "NAVIGATE", screen: "camera" })}
+              >
+                Snap Nameplate
+              </button>
+              <button
+                type="button"
+                className={`osm-btn ${state.endpoint === "speaker" ? "osm-btn--primary" : ""}`}
+                data-testid="osm-active-route-speaker"
+                onClick={() => void handleSelectEndpoint("speaker")}
+              >
+                Speaker
+              </button>
+              <button
+                type="button"
+                className={`osm-btn ${state.endpoint === "earpiece" ? "osm-btn--primary" : ""}`}
+                data-testid="osm-active-route-earpiece"
+                onClick={() => void handleSelectEndpoint("earpiece")}
+              >
+                Earpiece
+              </button>
+              <button
+                type="button"
+                className={`osm-btn ${state.endpoint === "bluetooth" ? "osm-btn--primary" : ""}`}
+                data-testid="osm-active-route-bluetooth"
+                onClick={() => void handleSelectEndpoint("bluetooth")}
+              >
+                Bluetooth
+              </button>
+              <button
+                type="button"
+                className={`osm-btn ${state.muted ? "osm-btn--warn" : ""}`}
+                data-testid="osm-active-mute-btn"
+                onClick={() => void handleToggleMute()}
+              >
+                {state.muted ? "Unmute" : "Mute"}
+              </button>
+            </div>
+
+            <p className="osm-mono">
+              Audio route: {state.endpoint} | Muted: {state.muted ? "Yes" : "No"}
             </p>
-            <p>Audio route: {state.endpoint} | Muted: {state.muted ? "Yes" : "No"}</p>
+
+            {/* Live Scrolling Transcript Feed */}
+            <div className="osm-transcript-section">
+              <h3>Live Transcript</h3>
+              <div
+                className="osm-transcript-feed"
+                data-testid="osm-transcript-feed"
+                role="log"
+                aria-live="polite"
+              >
+                {state.transcriptTurns.length === 0 ? (
+                  <p className="osm-transcript-empty">
+                    {state.greetingReady
+                      ? "MIRA is listening — speak the equipment model, symptom, or fault code."
+                      : "Waiting for live voice transcript…"}
+                  </p>
+                ) : (
+                  state.transcriptTurns.map((turn) => (
+                    <article
+                      key={turn.turnId}
+                      className={`osm-transcript-turn ${
+                        turn.speaker === "mira"
+                          ? "osm-transcript-turn--mira"
+                          : "osm-transcript-turn--tech"
+                      }`}
+                    >
+                      <div className="osm-row">
+                        <span
+                          className={`osm-pill ${
+                            turn.speaker === "mira" ? "osm-pill--ok" : ""
+                          }`}
+                        >
+                          {turn.speaker === "mira" ? "MIRA" : "Technician"}
+                        </span>
+                        {!turn.final ? <span className="osm-mono">…</span> : null}
+                      </div>
+                      <p className="osm-transcript-text">{turn.text}</p>
+                    </article>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Verified OEM Citation Cards (tapping opens OemManualViewer) */}
+            {state.activeCitations.length > 0 ? (
+              <div className="osm-citations-section" data-testid="osm-active-citations">
+                <h3>Verified OEM Citations</h3>
+                <div className="osm-citation-grid">
+                  {state.activeCitations.map((cit) => (
+                    <button
+                      key={cit.id}
+                      type="button"
+                      className="osm-citation-card"
+                      data-testid={`osm-active-citation-${cit.id}`}
+                      onClick={() => dispatch({ type: "OPEN_MANUAL", citationId: cit.id })}
+                    >
+                      <div className="osm-row">
+                        <strong>{cit.title}</strong>
+                        <span className="osm-pill osm-pill--ok osm-mono">{cit.pageLabel}</span>
+                      </div>
+                      <span className="osm-mono">
+                        {cit.model} · {cit.edition}
+                      </span>
+                      {cit.excerpt ? (
+                        <span className="osm-citation-excerpt">{cit.excerpt}</span>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </section>
         ) : null}
 

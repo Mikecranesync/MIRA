@@ -43,7 +43,7 @@ export const DEFAULT_SERVICE_MANAGER_SETTINGS: ServiceManagerSettings = {
   primaryPhoneE164: "",
   secondaryContactName: "Plant Control",
   secondaryContactPhoneE164: "",
-  preferredAudioRoute: "earpiece",
+  preferredAudioRoute: "speaker",
   scope: "personal",
   managedLocked: false,
   managedVersion: null,
