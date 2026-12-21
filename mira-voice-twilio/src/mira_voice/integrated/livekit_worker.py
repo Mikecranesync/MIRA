@@ -27,6 +27,7 @@ from mira_voice.integrated.livekit_agent import (
     build_livekit_entrypoint,
 )
 from mira_voice.integrated.livekit_config import GeminiLiveConfig
+from mira_voice.integrated.livekit_control import LiveKitControlServer, resolve_control_secret
 from mira_voice.integrated.schema import init_integrated_db
 from mira_voice.integrated.sessions import IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
@@ -56,6 +57,9 @@ def build_worker_components(
     hmac_secret = raw_hmac.encode("utf-8") if raw_hmac else os.urandom(32)
     clock = lambda: datetime.now(timezone.utc)  # noqa: E731
 
+    control_secret = resolve_control_secret(env=source)
+    api_internal_url = (source.get("MIRA_API_INTERNAL_URL") or "").strip()
+
     ledger = IntegratedLedger(conn, clock=clock)
     budget = IntegratedBudgetGuard(conn, config=IntegratedBudgetConfig.from_env(), clock=clock)
     sessions = IntegratedSessionService(
@@ -72,8 +76,18 @@ def build_worker_components(
         sessions=sessions,
         hmac_secret=hmac_secret,
         clock=clock,
+        control_broadcast_url=api_internal_url,
+        control_secret=control_secret or None,
     )
-    livekit_broker = LiveKitSessionBroker()
+    # Worker owns local sessions; disable outbound push so it never loops back onto itself.
+    livekit_broker = LiveKitSessionBroker(
+        control_url="",
+        control_secret=control_secret or None,
+    )
+    control_server = LiveKitControlServer.from_env(
+        livekit_broker=livekit_broker,
+        env=source,
+    )
     oem_store = OEMKnowledgeStore()
 
     entrypoint = build_livekit_entrypoint(
@@ -95,6 +109,7 @@ def build_worker_components(
         "sessions": sessions,
         "field_broker": field_broker,
         "livekit_broker": livekit_broker,
+        "control_server": control_server,
         "oem_store": oem_store,
         "entrypoint": entrypoint,
     }
@@ -123,11 +138,16 @@ def run_livekit_worker(
 
     from livekit.agents import WorkerOptions, cli
 
-    worker_opts = WorkerOptions(entrypoint_fnc=components["entrypoint"])
-    if runner is not None:
-        runner(worker_opts)
-    else:
-        cli.run_app(worker_opts)
+    control_server: LiveKitControlServer = components["control_server"]
+    control_server.start_in_background_thread()
+    try:
+        worker_opts = WorkerOptions(entrypoint_fnc=components["entrypoint"])
+        if runner is not None:
+            runner(worker_opts)
+        else:
+            cli.run_app(worker_opts)
+    finally:
+        control_server.stop_background_thread()
     return components
 
 

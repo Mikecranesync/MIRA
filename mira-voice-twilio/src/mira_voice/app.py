@@ -247,12 +247,15 @@ def create_app(
         raw_origins = os.environ.get("MIRA_WS_ALLOWED_ORIGINS", "").strip()
         if raw_origins:
             eff_allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    int_livekit_broker = LiveKitSessionBroker()
     int_broker = IntegratedFieldBroker(
         ledger=int_ledger,
         sessions=int_sessions,
         hmac_secret=int_hmac,
         allowed_origins=eff_allowed_origins,
         clock=int_clock,
+        control_broadcast_url="",
+        on_sheet_ack_granted=int_livekit_broker.notify_sheet_ack_granted,
     )
     effective_email_sender: ManualEmailSender = (
         manual_email_sender if manual_email_sender is not None else OfflineManualEmailSender()
@@ -274,7 +277,6 @@ def create_app(
         if nameplate_extractor is not None
         else OfflineNameplateExtractor()
     )
-    int_livekit_broker = LiveKitSessionBroker()
     integrated_state = IntegratedAppState(
         devices=int_devices,
         ledger=int_ledger,

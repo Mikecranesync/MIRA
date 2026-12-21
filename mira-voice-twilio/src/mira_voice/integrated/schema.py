@@ -30,6 +30,7 @@ INTEGRATED_TABLES: tuple[str, ...] = (
     "integrated_twiml_decisions",
     "integrated_attachments",
     "integrated_job_citations",
+    "integrated_field_acks",
 )
 
 INTEGRATED_SCHEMA_SQL = """
@@ -394,6 +395,18 @@ CREATE TABLE IF NOT EXISTS integrated_job_citations (
 
 CREATE INDEX IF NOT EXISTS idx_integrated_job_citations_job
     ON integrated_job_citations(tenant_id, job_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS integrated_field_acks (
+    session_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    expires_at_ms INTEGER NOT NULL,
+    watermarks_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_integrated_field_acks_job
+    ON integrated_field_acks(tenant_id, job_id);
 """
 
 

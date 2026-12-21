@@ -27,14 +27,18 @@ import inspect
 import io
 import json
 import logging
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
+import httpx
+
 from mira_voice.integrated.auth import IntegratedAuthContext
 from mira_voice.integrated.ledger import IntegratedLedger, _jpeg_has_exif_app1
 from mira_voice.integrated.livekit_config import MAX_SPEAKING_FPS, GeminiLiveConfig
+from mira_voice.integrated.livekit_control import CONTROL_SECRET_HEADER, resolve_control_secret
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.integrated.ws_relay import (
     CORRECTION_FENCE_HOLD_MESSAGE,
@@ -561,6 +565,9 @@ def _hold_str_to_safety_tier(hold: str) -> SafetyTier:
     return SafetyTier.HAZARD_TERMINAL
 
 
+LIVEKIT_CONTROL_PUSH_TIMEOUT_S = 1.5
+
+
 @dataclass
 class _SessionState:
     started_at: float
@@ -571,6 +578,8 @@ class _SessionState:
     audio_input_enabled: bool = True
     closed: bool = False
     watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
+    ledger_watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
+    loop: Optional[asyncio.AbstractEventLoop] = field(default=None, repr=False)
 
 
 class LiveKitSessionBroker:
@@ -579,13 +588,64 @@ class LiveKitSessionBroker:
     Registered on `IntegratedAppState` alongside `relay_broker` (isolated from Twilio
     `FieldAppState`) so REST / supervisor holds (`escalate-hold`, `spoken-correction`,
     `lease/reserve`, `correct_equipment`, external scope latches) immediately interrupt
-    already-playing Gemini audio and close audio/video gates.
+    already-playing Gemini audio and close audio/video gates — both in-process AND
+    across separate OVH staging OS processes via authenticated HTTP control push.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        control_url: Optional[str] = None,
+        control_secret: Optional[str] = None,
+    ) -> None:
         self._sessions: dict[str, MiraLiveKitAgentSession] = {}
+        self._explicit_control_url = control_url
+        self._explicit_control_secret = control_secret
+
+    def _resolve_control_url(self) -> str:
+        if self._explicit_control_url is not None:
+            return self._explicit_control_url.strip().rstrip("/")
+        return os.environ.get("MIRA_LIVEKIT_CONTROL_URL", "").strip().rstrip("/")
+
+    def _resolve_control_secret(self) -> str:
+        return resolve_control_secret(self._explicit_control_secret)
+
+    async def _post_control(self, path: str, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
+        base_url = self._resolve_control_url()
+        if not base_url:
+            return None
+        headers = {"Content-Type": "application/json"}
+        secret = self._resolve_control_secret()
+        if secret:
+            headers[CONTROL_SECRET_HEADER] = secret
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(LIVEKIT_CONTROL_PUSH_TIMEOUT_S)
+            ) as hc:
+                resp = await hc.post(f"{base_url}{path}", json=payload, headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data if isinstance(data, dict) else None
+                logger.warning(
+                    "LiveKit control push %s returned HTTP %s",
+                    path,
+                    resp.status_code,
+                )
+        except Exception:
+            # Never raise: durable SQLite WAL ledger watchdog is the fallback.
+            logger.warning(
+                "LiveKit control push %s to %s failed (SQLite WAL watchdog fallback active)",
+                path,
+                base_url,
+                exc_info=True,
+            )
+        return None
 
     def register_session(self, session: MiraLiveKitAgentSession) -> None:
+        try:
+            session._state.loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         self._sessions[session.call.attempt_id] = session
 
     def unregister_session(self, attempt_id: str) -> Optional[MiraLiveKitAgentSession]:
@@ -597,6 +657,24 @@ class LiveKitSessionBroker:
     def active_attempt_ids(self) -> list[str]:
         return list(self._sessions.keys())
 
+    async def _dispatch_session_coro(
+        self, session: MiraLiveKitAgentSession, coro: Any
+    ) -> Any:
+        target_loop = session._state.loop
+        try:
+            current_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            current_loop = None
+        if (
+            target_loop is not None
+            and current_loop is not None
+            and target_loop is not current_loop
+            and not target_loop.is_closed()
+        ):
+            fut = asyncio.run_coroutine_threadsafe(coro, target_loop)
+            return await asyncio.wrap_future(fut)
+        return await coro
+
     async def notify_job_suppressed(
         self,
         *,
@@ -604,15 +682,19 @@ class LiveKitSessionBroker:
         job_id: str,
         reason: str,
         speak_message: Optional[str] = None,
+        forward_remote: bool = True,
     ) -> int:
         """Interrupt and silence every registered LiveKit session bound to `(tenant_id, job_id)`."""
         notified = 0
         for aid, session in list(self._sessions.items()):
             if session.call.tenant_id == tenant_id and session.call.job_id == job_id:
                 try:
-                    await session.suppress_for_hold(
-                        reason=reason,
-                        speak_message=speak_message,
+                    await self._dispatch_session_coro(
+                        session,
+                        session.suppress_for_hold(
+                            reason=reason,
+                            speak_message=speak_message,
+                        ),
                     )
                     notified += 1
                 except Exception:
@@ -622,6 +704,61 @@ class LiveKitSessionBroker:
                         job_id,
                         exc_info=True,
                     )
+
+        if forward_remote:
+            remote = await self._post_control(
+                "/internal/livekit/suppress",
+                {
+                    "tenant_id": tenant_id,
+                    "job_id": job_id,
+                    "reason": reason,
+                    "speak_message": speak_message,
+                },
+            )
+            if remote is not None:
+                notified += int(remote.get("notified", 0))
+        return notified
+
+    async def notify_sheet_ack_granted(
+        self,
+        tenant_id: str,
+        job_id: str,
+        session_id: str,
+        *,
+        forward_remote: bool = True,
+    ) -> int:
+        """Notify worker session(s) that a fresh `sheet_ack` was granted on `/integrated/field`."""
+        notified = 0
+        for aid, session in list(self._sessions.items()):
+            if (
+                session.call.tenant_id == tenant_id
+                and session.call.job_id == job_id
+                and session.call.session_id == session_id
+            ):
+                try:
+                    async def _check_reopen(s: MiraLiveKitAgentSession = session) -> bool:
+                        return s.on_hold_cleared_and_acknowledged()
+
+                    await self._dispatch_session_coro(session, _check_reopen())
+                    notified += 1
+                except Exception:
+                    logger.warning(
+                        "Failed to notify sheet_ack_granted for LiveKit session %s",
+                        aid,
+                        exc_info=True,
+                    )
+
+        if forward_remote:
+            remote = await self._post_control(
+                "/internal/livekit/sheet-ack-granted",
+                {
+                    "tenant_id": tenant_id,
+                    "job_id": job_id,
+                    "session_id": session_id,
+                },
+            )
+            if remote is not None:
+                notified += int(remote.get("notified", 0))
         return notified
 
 
@@ -818,18 +955,24 @@ class MiraLiveKitAgentSession:
             await self._safe_say(speak_message, allow_interruptions=False)
 
     def on_hold_cleared_and_acknowledged(self) -> bool:
-        """Re-open audio/video ONLY when hold is NONE, fence is clear, and sheet_ack is valid."""
+        """Re-open audio/video ONLY when hold is NONE, lease/fence clear, and sheet_ack valid."""
         snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
             session_id=self._call.session_id,
         )
         effective_hold = str(snap.get("effective_hold") or "NONE")
+        lease_state = str(snap.get("lease_state") or "none")
         unresolved_fence = bool(snap.get("unresolved_correction_fence"))
         has_ack = self._field_broker.has_valid_sheet_ack(
             session_id=self._call.session_id, snap=snap
         )
-        if effective_hold == "NONE" and not unresolved_fence and has_ack:
+        if (
+            effective_hold == "NONE"
+            and lease_state == "none"
+            and not unresolved_fence
+            and has_ack
+        ):
             self._state.hold_suppressed = False
             self._state.max_observed_tier = SafetyTier.NONE
             self._video_gate.set_hold_suppressed(False)
@@ -837,10 +980,11 @@ class MiraLiveKitAgentSession:
             self._set_audio_input_enabled(True)
             return True
 
-        # Stay fail-closed until ALL three conditions are met.
+        # Stay fail-closed until ALL conditions are met.
         if (
             self._state.hold_suppressed
             or effective_hold != "NONE"
+            or lease_state != "none"
             or unresolved_fence
         ):
             self._state.hold_suppressed = True
@@ -848,6 +992,41 @@ class MiraLiveKitAgentSession:
             self._set_audio_output_enabled(False)
             self._set_audio_input_enabled(False)
         return False
+
+    async def on_reconnected(self) -> bool:
+        """Fail-closed LiveKit reconnect handler: silence first, reopen ONLY if clean & acked."""
+        await self._interrupt_and_silence()
+        try:
+            snap = self._ledger.get_snapshot(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                session_id=self._call.session_id,
+            )
+        except Exception:
+            logger.warning(
+                "Failed to load durable snapshot on reconnect for job %s (staying silent)",
+                self._call.job_id,
+                exc_info=True,
+            )
+            return False
+
+        effective_hold = str(snap.get("effective_hold") or "NONE")
+        lease_state = str(snap.get("lease_state") or "none")
+        unresolved_fence = bool(snap.get("unresolved_correction_fence"))
+        if effective_hold != "NONE":
+            self._state.max_observed_tier = self._effective_safety_tier(snap)
+
+        if (
+            effective_hold != "NONE"
+            or lease_state != "none"
+            or unresolved_fence
+            or not self._field_broker.has_valid_sheet_ack(
+                session_id=self._call.session_id, snap=snap
+            )
+        ):
+            return False
+
+        return self.on_hold_cleared_and_acknowledged()
 
     async def _persist_and_broadcast_hold(
         self,
@@ -873,6 +1052,7 @@ class MiraLiveKitAgentSession:
         )
         for evt in hold_res.get("opaque_external_events", []):
             target_job_id = str(evt["target_job_id"])
+            self._field_broker.invalidate_job_acks(self._call.tenant_id, target_job_id)
             await self._field_broker.broadcast_to_job(
                 tenant_id=self._call.tenant_id,
                 job_id=target_job_id,
@@ -886,6 +1066,7 @@ class MiraLiveKitAgentSession:
                     speak_message=TERMINAL_EMERGENCY_MESSAGE,
                 )
 
+        self._field_broker.invalidate_job_acks(self._call.tenant_id, self._call.job_id)
         held_snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
@@ -1396,8 +1577,72 @@ class MiraLiveKitAgentSession:
     def start(self) -> None:
         """Start the session clock and 11-minute budget watchdog timer."""
         self._state.started_at = self._clock()
+        try:
+            self._state.loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         if self._state.watchdog_task is None and self._config.max_duration_seconds > 0:
             self._state.watchdog_task = asyncio.create_task(self._run_watchdog())
+
+    def start_ledger_watchdog(self, poll_interval_s: float = 0.05) -> asyncio.Task[None]:
+        """Start durable SQLite WAL hold/fence/lease watchdog (belt-and-suspenders fallback)."""
+        try:
+            self._state.loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        if (
+            self._state.ledger_watchdog_task is None
+            or self._state.ledger_watchdog_task.done()
+        ):
+            self._state.ledger_watchdog_task = asyncio.create_task(
+                self._run_ledger_watchdog(max(0.01, float(poll_interval_s)))
+            )
+        return self._state.ledger_watchdog_task
+
+    async def _run_ledger_watchdog(self, poll_interval_s: float) -> None:
+        try:
+            while not self._state.closed:
+                await asyncio.sleep(poll_interval_s)
+                if self._state.closed:
+                    break
+                try:
+                    snap = self._ledger.get_snapshot(
+                        tenant_id=self._call.tenant_id,
+                        job_id=self._call.job_id,
+                        session_id=self._call.session_id,
+                    )
+                    effective_hold = str(snap.get("effective_hold") or "NONE")
+                    lease_state = str(snap.get("lease_state") or "none")
+                    unresolved_fence = bool(snap.get("unresolved_correction_fence"))
+                    must_suppress = (
+                        effective_hold != "NONE"
+                        or lease_state != "none"
+                        or unresolved_fence
+                    )
+                    if must_suppress:
+                        if effective_hold != "NONE":
+                            self._state.max_observed_tier = self._effective_safety_tier(snap)
+                        if (
+                            not self._state.hold_suppressed
+                            or self._state.audio_output_enabled
+                            or self._state.audio_input_enabled
+                        ):
+                            await self._interrupt_and_silence()
+                    elif self._state.hold_suppressed:
+                        if self._field_broker.has_valid_sheet_ack(
+                            session_id=self._call.session_id, snap=snap
+                        ):
+                            self.on_hold_cleared_and_acknowledged()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning(
+                        "Ledger watchdog tick failed for job %s (continuing)",
+                        self._call.job_id,
+                        exc_info=True,
+                    )
+        except asyncio.CancelledError:
+            return
 
     async def _run_watchdog(self) -> None:
         try:
@@ -1424,14 +1669,15 @@ class MiraLiveKitAgentSession:
         if self._livekit_broker is not None:
             self._livekit_broker.unregister_session(self._call.attempt_id)
 
-        task = self._state.watchdog_task
-        self._state.watchdog_task = None
-        if task is not None and not task.done() and task is not asyncio.current_task():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        for task_attr in ("watchdog_task", "ledger_watchdog_task"):
+            task = getattr(self._state, task_attr)
+            setattr(self._state, task_attr, None)
+            if task is not None and not task.done() and task is not asyncio.current_task():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
         await self._room.disconnect(reason=end_reason)
 
@@ -1967,8 +2213,12 @@ def build_livekit_entrypoint(
             def _on_disconnected(*_args: Any) -> None:
                 asyncio.create_task(orchestrator.close(end_reason="room_disconnected"))
 
+            def _on_reconnected(*_args: Any) -> None:
+                asyncio.create_task(orchestrator.on_reconnected())
+
             room_on("data_received", _on_data_received)
             room_on("disconnected", _on_disconnected)
+            room_on("reconnected", _on_reconnected)
 
         # Wire byte-stream handler for mobile `localParticipant.sendBytes()` on inspect topic
         register_byte_stream = getattr(sdk_room, "register_byte_stream_handler", None)
@@ -2016,6 +2266,7 @@ def build_livekit_entrypoint(
             session_on("conversation_item_added", _on_agent_item)
 
         orchestrator.start()
+        orchestrator.start_ledger_watchdog()
         await sdk_session.start(agent=agent, room=sdk_room, room_options=room_options)
         return orchestrator
 
