@@ -90,9 +90,10 @@ describe("UnifiedRoot Service Manager header, Back navigation & #6602 Voice Comp
     const homeCallBtn = screen.getByTestId("osm-call-service-manager-btn");
     expect(homeCallBtn.className).toContain("osm-call-btn");
 
-    // 2. #6602 MIRA Voice Companion button is still present and opens independently
-    const companionBtn = screen.getByRole("button", { name: "MIRA Voice Companion" });
-    fireEvent.click(companionBtn);
+    // 2. #6602/#6603 MIRA Voice Companion button is still present and opens independently
+    const companionBtns = screen.getAllByRole("button", { name: "MIRA Voice Companion" });
+    expect(companionBtns.length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(companionBtns[0]);
     await waitFor(() => {
       expect(screen.getByTestId("unified-voice-companion")).toBeTruthy();
     });

@@ -14,21 +14,8 @@ name: Hub fidelity (advisory)
 # mira-hub/tests/fidelity/fixtures/oracle.json ($0 inference, no DB).
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'mira-hub/src/factorylm-ui/**'
-      - 'mira-hub/src/components/equipment/**'
-      - 'mira-hub/src/app/(hub)/equipment/**'
-      - 'mira-hub/src/app/v3/**'
-      - 'mira-hub/src/app/api/equipment-notebooks/**'
-      - 'mira-hub/src/lib/notebook-chat-types.ts'
-      - 'mira-hub/src/middleware.ts'
-      - 'packages/factorylm-ui/**'
-      - 'packages/factorylm-interaction/**'
-      - 'packages/factorylm-theme/**'
-      - 'mira-hub/tests/fidelity/**'
-      - '.github/workflows/hub-fidelity.yml'
+  schedule:
+    - cron: "0 4 * * *" # nightly 04:00 UTC
   workflow_dispatch: {}
 
 permissions:

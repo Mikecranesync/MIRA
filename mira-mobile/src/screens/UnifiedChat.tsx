@@ -598,7 +598,10 @@ function UnifiedChatForNotebook({
   // changes this component's `notebookId` prop IN PLACE, with no
   // `key`-forced remount (only the `UnifiedChat` wrapper below remounts on
   // a notebook change).
-  const notebookId = meta.notebookId || null;
+  // "home" is UnifiedRoot's synthetic placeholder before any notebook exists;
+  // never treat it as a backend notebook UUID (calling /equipment-notebooks/home/
+  // throws PostgreSQL 22P02 HTTP 500).
+  const notebookId = meta.notebookId && meta.notebookId !== "home" ? meta.notebookId : null;
   const notebookIdRef = useRef(notebookId);
   notebookIdRef.current = notebookId;
   const [follow, setFollow] = useState<ManualSearchFollowState | null>(null);
