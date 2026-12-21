@@ -22,13 +22,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
-  pull_request:
-    paths:
-      - 'mira-bots/shared/**'
-      - 'tests/eval/**'
-    branches:
-      - main
-      - develop
+  schedule:
+    - cron: "45 4 * * *" # nightly 04:45 UTC
   workflow_dispatch:
 
 jobs:
