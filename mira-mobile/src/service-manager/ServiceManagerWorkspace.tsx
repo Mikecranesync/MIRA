@@ -220,6 +220,7 @@ export function ServiceManagerWorkspace({
   const offlineSyntheticGrantActiveRef = useRef(false);
   const latestCleanSnapshotRef = useRef<FieldSnapshotFrame | null>(null);
   const ackHeartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const triggerImmediateAckRef = useRef<(() => void) | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
 
@@ -239,6 +240,7 @@ export function ServiceManagerWorkspace({
   }, []);
 
   const closeFieldSocket = useCallback(() => {
+    triggerImmediateAckRef.current = null;
     clearAckHeartbeat();
     clearReconnectTimer();
     if (wsRef.current) {
@@ -499,6 +501,15 @@ export function ServiceManagerWorkspace({
         },
         onSheetAckGranted: (ack) => {
           const cur = stateRef.current;
+          if (
+            cur.effectiveHold !== "NONE" ||
+            cur.leaseState !== "none" ||
+            cur.unresolvedCorrectionFence ||
+            cur.openCorrectionCandidateIds.length > 0 ||
+            cur.reconciliationRequired
+          ) {
+            return;
+          }
           const nowMono = Date.now();
           void pluginRef.current
             .setPlaybackGate({
@@ -528,7 +539,60 @@ export function ServiceManagerWorkspace({
               factEpoch: cur.factEpoch,
               mediaBoundaryProof: ack.mediaBoundaryProof,
             })
-            .then(() => {
+            .then(async (gateRes) => {
+              // Wait one animation frame (if available) so the clean WebView frame is committed
+              // before asking native Android to lift the opaque #FF101317 veil & FLAG_SECURE.
+              await new Promise<void>((resolve) => {
+                if (typeof globalThis.requestAnimationFrame === "function") {
+                  globalThis.requestAnimationFrame(() => resolve());
+                } else {
+                  queueMicrotask(resolve);
+                }
+              });
+
+              const latest = stateRef.current;
+              if (
+                latest.effectiveHold !== "NONE" ||
+                latest.leaseState !== "none" ||
+                latest.unresolvedCorrectionFence ||
+                latest.openCorrectionCandidateIds.length > 0 ||
+                latest.reconciliationRequired
+              ) {
+                return;
+              }
+
+              // L3: Call native confirmRenderedFrame() whenever the native or React veil is still raised
+              // so Android executes showNativeVeilOverlay(false) and reveals the live Active Call UI.
+              if (
+                (gateRes.veilRaised || latest.proceduralVeilRaised) &&
+                typeof pluginRef.current.confirmRenderedFrame === "function"
+              ) {
+                const confirmed = await pluginRef.current.confirmRenderedFrame({
+                  expectedAccountScope: accountScope,
+                  expectedAttemptId: sessionInfo.attemptId,
+                  expectedReadinessGeneration: ack.readinessGeneration,
+                  webViewInstanceId: "wv-1",
+                  jobId: latest.jobId ?? sessionInfo.jobId,
+                  assetId: latest.assetId ?? sessionInfo.assetId,
+                  jobRevision: latest.jobRevision,
+                  safetyVersion: latest.safetyVersion,
+                  siteHoldVersion: latest.siteHoldVersion,
+                  assetHoldVersion: latest.assetHoldVersion,
+                  externalLatchVersion: latest.externalLatchVersion,
+                  effectiveHold: latest.effectiveHold,
+                  correctionFenceVersion: latest.correctionFenceVersion,
+                  unresolvedCorrectionFence: latest.unresolvedCorrectionFence,
+                  leaseEpoch: latest.leaseEpoch,
+                  leaseState: latest.leaseState,
+                  assetEpoch: latest.assetEpoch,
+                  factEpoch: latest.factEpoch,
+                });
+                if (confirmed.confirmed) {
+                  dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+                }
+                return;
+              }
+
               dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
             })
             .catch((err) => {
@@ -613,6 +677,21 @@ export function ServiceManagerWorkspace({
         },
       });
       wsRef.current = handle;
+      triggerImmediateAckRef.current = () => {
+        const cleanFrame = latestCleanSnapshotRef.current;
+        const cur = stateRef.current;
+        if (
+          wsRef.current === handle &&
+          cleanFrame &&
+          cur.effectiveHold === "NONE" &&
+          cur.leaseState === "none" &&
+          !cur.unresolvedCorrectionFence &&
+          cur.openCorrectionCandidateIds.length === 0 &&
+          !cur.reconciliationRequired
+        ) {
+          sendCleanSheetAck(handle, cleanFrame);
+        }
+      };
     },
     [accountScope, clearAckHeartbeat, closeFieldSocket, clearReconnectTimer, dispatch, online],
   );
@@ -803,6 +882,9 @@ export function ServiceManagerWorkspace({
             grant,
           });
           readinessGenRef.current = conn.readinessGeneration;
+          // L3b: Immediately re-ack with connect()'s bumped readinessGeneration if a clean
+          // snapshot already arrived so setPlaybackGate + confirmRenderedFrame lift the veil immediately.
+          triggerImmediateAckRef.current?.();
           if (conn.state === "connected") {
             dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
           }

@@ -1620,4 +1620,185 @@ describe("Option 2 Vertical TDD — Lane 3 Mobile Web (Unplugged Cloud, Camera, 
     expect(errors).toEqual([]);
     expect(closes).toEqual([]);
   });
+
+  // -------------------------------------------------------------------------
+  // L3 + L3b: confirmRenderedFrame native veil lift + immediate post-connect sheet_ack
+  // -------------------------------------------------------------------------
+  it("L3+L3b live veil lift: calls confirmRenderedFrame after setPlaybackGate to lift native black veil and immediately re-sends sheet_ack with connect() readinessGeneration", async () => {
+    const openedSockets: MockWebSocket[] = [];
+    let resolveConnect!: (res: {
+      attemptId: string;
+      operationKey: string;
+      accountGeneration: number;
+      readinessGeneration: number;
+      state: "connecting" | "connected";
+    }) => void;
+
+    const plugin = new FakeServiceManagerVoicePlugin({
+      capabilities: {
+        integratedVoiceSupported: true,
+        twilioSdkAvailable: true,
+        coreTelecomAvailable: true,
+        voiceSdkPackaged: true,
+      },
+    });
+    vi.spyOn(plugin, "connect").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveConnect = resolve;
+        }),
+    );
+    const gateSpy = vi.spyOn(plugin, "setPlaybackGate").mockResolvedValue({
+      playbackGate: "open",
+      readinessGeneration: 2,
+      lastRenewalSeq: 2,
+      veilRaised: true,
+    });
+    const confirmSpy = vi.spyOn(plugin, "confirmRenderedFrame").mockResolvedValue({
+      confirmed: true,
+      veilRaised: false,
+      readinessGeneration: 2,
+    });
+
+    const client = new HttpIntegratedServiceManagerClient({
+      baseUrl: "https://app-staging.factorylm.com",
+      accountScope: SCOPE,
+      storageBackend: new InMemoryStorageBackend(),
+      fetchImpl: vi.fn(async (input) => {
+        const url = String(input);
+        if (url.endsWith("/api/voice/devices/enroll/")) {
+          return new Response(JSON.stringify({ enrolled: true }), { status: 200 });
+        }
+        if (url.endsWith("/api/voice/sessions/")) {
+          return new Response(
+            JSON.stringify({
+              attempt_id: "att_l3_1",
+              session_id: "sess_l3_1",
+              job_id: "job_l3_1",
+              site_id: "site-default",
+              asset_id: "asset-vfd-1",
+              status: "reserved",
+              ws_ticket: "tk_l3_1",
+              grant: {
+                token: "eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJTSzEyMyJ9.sig",
+                identity: "tech-mike",
+                expires_at: new Date(Date.now() + 120_000).toISOString(),
+              },
+            }),
+            { status: 201 },
+          );
+        }
+        return new Response(JSON.stringify({ detail: "NOT_FOUND" }), { status: 404 });
+      }),
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        openedSockets.push(ws);
+        return ws as unknown as WebSocket;
+      },
+    });
+
+    let latestVeilRaised = true;
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={plugin}
+        storageBackend={new InMemoryStorageBackend()}
+        integratedClient={client}
+        onClose={() => {}}
+        onStateChange={(s) => {
+          latestVeilRaised = s.proceduralVeilRaised;
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+
+    await waitFor(() => {
+      expect(openedSockets).toHaveLength(1);
+      expect(typeof resolveConnect).toBe("function");
+    });
+
+    const ws = openedSockets[0];
+    const getSheetAcks = () =>
+      ws.sent
+        .map((s) => JSON.parse(s) as Record<string, unknown>)
+        .filter((m) => m.type === "sheet_ack");
+
+    // Clean snapshot arrives BEFORE connect() finishes (uses readiness_generation: 1)
+    act(() => {
+      ws.emitJson({
+        v: 1,
+        type: "snapshot",
+        tenant: SCOPE.tenantId,
+        site: "site-default",
+        session: "sess_l3_1",
+        job: "job_l3_1",
+        seq: 1,
+        job_revision: 1,
+        safety_version: 0,
+        site_hold_version: 0,
+        asset_hold_version: 0,
+        external_latch_version: 0,
+        correction_fence_version: 0,
+        open_correction_candidate_ids: [],
+        lease_epoch: 0,
+        lease_state: "none",
+        unresolved_correction_fence: false,
+        job_hold: "NONE",
+        latched_external_hold: "NONE",
+        effective_hold: "NONE",
+        asset_id: "asset-vfd-1",
+        asset_epoch: 1,
+        fact_epoch: 1,
+      });
+    });
+    expect(getSheetAcks()).toHaveLength(1);
+    expect(getSheetAcks()[0].readiness_generation).toBe(1);
+
+    // L3b: connect() resolves with bumped readinessGeneration: 2 -> MUST immediately send fresh sheet_ack with gen 2!
+    await act(async () => {
+      resolveConnect({
+        attemptId: "att_l3_1",
+        operationKey: "op_l3",
+        accountGeneration: 1,
+        readinessGeneration: 2,
+        state: "connecting",
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const acks = getSheetAcks();
+      expect(acks).toHaveLength(2);
+      expect(acks[1].readiness_generation).toBe(2);
+    });
+
+    // L3: sheet_ack_granted -> setPlaybackGate -> confirmRenderedFrame -> native + React veil lifted!
+    act(() => {
+      ws.emitJson({
+        type: "sheet_ack_granted",
+        renewal_seq: 2,
+        readiness_generation: 2,
+        granted_audio_ttl_ms: 3500,
+        granted_display_ttl_ms: 5000,
+        server_lease_expires_at_ms: Date.now() + 5000,
+        mediaBoundaryProof: "b".repeat(64),
+      });
+    });
+
+    await waitFor(() => {
+      expect(gateSpy).toHaveBeenCalledTimes(1);
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(latestVeilRaised).toBe(false);
+    });
+
+    expect(confirmSpy.mock.calls[0][0]).toMatchObject({
+      expectedAttemptId: "att_l3_1",
+      expectedReadinessGeneration: 2,
+      effectiveHold: "NONE",
+      unresolvedCorrectionFence: false,
+      leaseState: "none",
+      jobId: "job_l3_1",
+    });
+  });
 });
