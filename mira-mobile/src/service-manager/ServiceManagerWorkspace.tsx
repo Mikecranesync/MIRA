@@ -248,6 +248,7 @@ export function ServiceManagerWorkspace({
   const offlineSyntheticGrantActiveRef = useRef(false);
   const latestCleanSnapshotRef = useRef<FieldSnapshotFrame | null>(null);
   const ackHeartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const gateTtlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerImmediateAckRef = useRef<(() => void) | null>(null);
   const handleEndCallRef = useRef<() => Promise<void>>(async () => {});
   const handleSelectEndpointRef = useRef<(endpoint: AudioEndpoint) => Promise<void>>(async () => {});
@@ -281,6 +282,18 @@ export function ServiceManagerWorkspace({
     return inAppCameraRef.current;
   }, [providedMediaDevices, inAppCameraEncoder, fallbackCapturePhotoDataUrl]);
 
+  const clearGateTtlTimer = useCallback(() => {
+    if (gateTtlTimerRef.current !== null) {
+      clearTimeout(gateTtlTimerRef.current);
+      gateTtlTimerRef.current = null;
+    }
+  }, []);
+
+  const closeLiveKitPlaybackGate = useCallback(() => {
+    clearGateTtlTimer();
+    liveKitRef.current?.setPlaybackGate("closed");
+  }, [clearGateTtlTimer]);
+
   const stopInAppCamera = useCallback(() => {
     inAppCameraRef.current?.stop();
     if (inAppVideoRef.current) {
@@ -293,8 +306,14 @@ export function ServiceManagerWorkspace({
     setLiveVisionEnabled(false);
   }, []);
 
-  const disconnectLiveKit = useCallback(async () => {
+  const releaseAllCameraResources = useCallback(() => {
+    void liveKitRef.current?.setLiveVisionEnabled(false).catch(() => {});
     stopInAppCamera();
+  }, [stopInAppCamera]);
+
+  const disconnectLiveKit = useCallback(async () => {
+    closeLiveKitPlaybackGate();
+    releaseAllCameraResources();
     setVisionRequest(null);
     setLiveKitActive(false);
     const current = liveKitRef.current;
@@ -302,7 +321,7 @@ export function ServiceManagerWorkspace({
     if (current) {
       await current.disconnect().catch(() => {});
     }
-  }, [stopInAppCamera]);
+  }, [closeLiveKitPlaybackGate, releaseAllCameraResources]);
 
   const clearAckHeartbeat = useCallback(() => {
     latestCleanSnapshotRef.current = null;
@@ -323,13 +342,14 @@ export function ServiceManagerWorkspace({
     triggerImmediateAckRef.current = null;
     clearAckHeartbeat();
     clearReconnectTimer();
+    closeLiveKitPlaybackGate();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
-  }, [clearAckHeartbeat, clearReconnectTimer]);
+  }, [clearAckHeartbeat, clearReconnectTimer, closeLiveKitPlaybackGate]);
 
-  // Cleanup WebSocket, LiveKit room, and in-app camera on unmount
+  // Cleanup WebSocket, LiveKit room, gate watchdog, and in-app camera on unmount
   useEffect(() => {
     return () => {
       closeFieldSocket();
@@ -337,14 +357,24 @@ export function ServiceManagerWorkspace({
     };
   }, [closeFieldSocket, disconnectLiveKit]);
 
-  // Android 14-16 WebView safeguard: automatically pause LiveKit video track on app
-  // backgrounding while keeping microphone alive via ServiceManagerCallService FGS.
+  // Release all rear-camera resources whenever navigating off Screen 7 (Camera) or veil raises
+  useEffect(() => {
+    if (state.screen !== "camera" || state.proceduralVeilRaised || state.isolatedSurface !== "none") {
+      releaseAllCameraResources();
+    }
+  }, [state.screen, state.proceduralVeilRaised, state.isolatedSurface, releaseAllCameraResources]);
+
+  // Android 14-16 WebView safeguard: immediately release rear-camera hardware & unpublish
+  // LiveKit video on app backgrounding while keeping microphone alive via ServiceManagerCallService FGS.
   useEffect(() => {
     let active = true;
     let appListener: { remove: () => Promise<void> } | null = null;
 
     const handleState = (isActive: boolean) => {
       if (!active) return;
+      if (!isActive) {
+        releaseAllCameraResources();
+      }
       void liveKitRef.current?.handleAppStateChange(isActive).then(() => {
         if (active && liveKitRef.current) {
           setLiveVisionEnabled(liveKitRef.current.isLiveVisionEnabled);
@@ -388,7 +418,7 @@ export function ServiceManagerWorkspace({
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, []);
+  }, [releaseAllCameraResources]);
 
   // Query capabilities + subscribe to real native voiceEvent stream
   useEffect(() => {
@@ -424,15 +454,20 @@ export function ServiceManagerWorkspace({
             dispatch({ type: "MEDIA_CONNECTED", connectedAtMs: Date.now() });
             break;
           case "call_reconnecting":
+            closeLiveKitPlaybackGate();
             dispatch({ type: "AUDIO_STATUS", status: "reconnecting" });
             break;
           case "call_ended":
+            closeLiveKitPlaybackGate();
+            releaseAllCameraResources();
             dispatch({ type: "END_CALL", terminationStatus: "settled" });
             break;
           case "headset_lost_media_suspended":
+            closeLiveKitPlaybackGate();
             dispatch({ type: "HEADSET_LOST" });
             break;
           case "readiness_suppressed":
+            closeLiveKitPlaybackGate();
             dispatch({ type: "SHEET_STATUS", status: "stale" });
             staleGenRetryCountRef.current = 0;
             triggerImmediateAckRef.current?.();
@@ -468,7 +503,7 @@ export function ServiceManagerWorkspace({
         void listenerHandle.remove();
       }
     };
-  }, [dispatch]);
+  }, [dispatch, closeLiveKitPlaybackGate, releaseAllCameraResources]);
 
   // Connecting elapsed timer: ticks every second while connecting so 15s recovery triggers automatically
   useEffect(() => {
@@ -627,9 +662,8 @@ export function ServiceManagerWorkspace({
             }
           } else {
             clearAckHeartbeat();
-            liveKitRef.current?.setPlaybackGate("closed");
-            void liveKitRef.current?.setLiveVisionEnabled(false);
-            setLiveVisionEnabled(false);
+            closeLiveKitPlaybackGate();
+            releaseAllCameraResources();
             void pluginRef.current
               .suppressReadiness({
                 expectedAccountScope: accountScope,
@@ -648,13 +682,15 @@ export function ServiceManagerWorkspace({
         onSheetAckGranted: (ack) => {
           const cur = stateRef.current;
           if (
+            wsRef.current !== handle ||
+            ack.grantedAudioTtlMs <= 0 ||
             cur.effectiveHold !== "NONE" ||
             cur.leaseState !== "none" ||
             cur.unresolvedCorrectionFence ||
             cur.openCorrectionCandidateIds.length > 0 ||
             cur.reconciliationRequired
           ) {
-            liveKitRef.current?.setPlaybackGate("closed");
+            closeLiveKitPlaybackGate();
             return;
           }
           const nowMono = Date.now();
@@ -708,18 +744,28 @@ export function ServiceManagerWorkspace({
 
               const latest = stateRef.current;
               if (
+                gateRes.playbackGate !== "open" ||
+                wsRef.current !== handle ||
+                ack.readinessGeneration !== readinessGenRef.current ||
+                latest.sheetStatus !== "live" ||
                 latest.effectiveHold !== "NONE" ||
                 latest.leaseState !== "none" ||
                 latest.unresolvedCorrectionFence ||
                 latest.openCorrectionCandidateIds.length > 0 ||
                 latest.reconciliationRequired
               ) {
-                liveKitRef.current?.setPlaybackGate("closed");
+                closeLiveKitPlaybackGate();
                 return;
               }
 
-              // Open LiveKit remote audio playback gate now that native & Field Sheet readiness passed.
+              // Open LiveKit remote audio playback gate ONLY after native gate opened, WS is live,
+              // and snapshot is clean; arm client-side grantedAudioTtlMs watchdog timer.
               liveKitRef.current?.setPlaybackGate("open");
+              clearGateTtlTimer();
+              gateTtlTimerRef.current = setTimeout(() => {
+                gateTtlTimerRef.current = null;
+                liveKitRef.current?.setPlaybackGate("closed");
+              }, ack.grantedAudioTtlMs);
 
               // L3: Call native confirmRenderedFrame() whenever the native or React veil is still raised
               // so Android executes showNativeVeilOverlay(false) and reveals the live Active Call UI.
@@ -756,6 +802,7 @@ export function ServiceManagerWorkspace({
               liftVeilAndRestoreLive();
             })
             .catch((err) => {
+              closeLiveKitPlaybackGate();
               // If native bumped readinessGeneration while a sheet_ack was in flight, sync
               // readinessGenRef from native currentCall() and immediately retry sheet_ack
               // instead of silently swallowing the rejection and leaving the veil deadlocked.
@@ -788,7 +835,7 @@ export function ServiceManagerWorkspace({
             });
         },
         onSheetAckRejected: (code) => {
-          liveKitRef.current?.setPlaybackGate("closed");
+          closeLiveKitPlaybackGate();
           dispatch({
             type: "SET_BANNER",
             message: `Field Sheet readiness gate held (${code}).`,
@@ -796,9 +843,8 @@ export function ServiceManagerWorkspace({
         },
         onExternalScopeHold: (externalLatchVersion) => {
           clearAckHeartbeat();
-          liveKitRef.current?.setPlaybackGate("closed");
-          void liveKitRef.current?.setLiveVisionEnabled(false);
-          setLiveVisionEnabled(false);
+          closeLiveKitPlaybackGate();
+          releaseAllCameraResources();
           void pluginRef.current
             .suppressReadiness({
               expectedAccountScope: accountScope,
@@ -806,20 +852,25 @@ export function ServiceManagerWorkspace({
               reason: "external_scope_hold",
               watermarks: { externalLatchVersion },
             })
+            .then((res) => {
+              readinessGenRef.current = res.readinessGeneration;
+            })
             .catch(() => {});
           dispatch({ type: "EXTERNAL_SCOPE_HOLD", externalLatchVersion });
         },
         onSpokenCorrectionDetected: (candidateId, correctionFenceVersion) => {
           clearAckHeartbeat();
-          liveKitRef.current?.setPlaybackGate("closed");
-          void liveKitRef.current?.setLiveVisionEnabled(false);
-          setLiveVisionEnabled(false);
+          closeLiveKitPlaybackGate();
+          releaseAllCameraResources();
           void pluginRef.current
             .suppressReadiness({
               expectedAccountScope: accountScope,
               expectedAttemptId: sessionInfo.attemptId,
               reason: "spoken_correction_detected",
               watermarks: { correctionFenceVersion },
+            })
+            .then((res) => {
+              readinessGenRef.current = res.readinessGeneration;
             })
             .catch(() => {});
           dispatch({
@@ -858,6 +909,7 @@ export function ServiceManagerWorkspace({
         },
         onClose: () => {
           clearAckHeartbeat();
+          closeLiveKitPlaybackGate();
           wsRef.current = null;
           const cur = stateRef.current;
           if (
@@ -865,6 +917,16 @@ export function ServiceManagerWorkspace({
             (cur.callPhase === "connected" || cur.sheetStatus === "live") &&
             cur.terminationStatus !== "settled"
           ) {
+            void pluginRef.current
+              .suppressReadiness({
+                expectedAccountScope: accountScope,
+                expectedAttemptId: sessionInfo.attemptId,
+                reason: "field_socket_closed",
+              })
+              .then((res) => {
+                readinessGenRef.current = res.readinessGeneration;
+              })
+              .catch(() => {});
             dispatch({ type: "SHEET_STATUS", status: "reconnecting" });
             const attempt = reconnectAttemptRef.current;
             if (attempt < 4 && online) {
@@ -880,6 +942,7 @@ export function ServiceManagerWorkspace({
                     }
                   })
                   .catch(() => {
+                    closeLiveKitPlaybackGate();
                     dispatch({ type: "SHEET_STATUS", status: "stale" });
                   });
               }, backoffMs);
@@ -887,6 +950,8 @@ export function ServiceManagerWorkspace({
           }
         },
         onError: (reason) => {
+          closeLiveKitPlaybackGate();
+          dispatch({ type: "SHEET_STATUS", status: "stale" });
           dispatch({ type: "SET_BANNER", message: reason });
         },
       });
@@ -907,7 +972,17 @@ export function ServiceManagerWorkspace({
         }
       };
     },
-    [accountScope, clearAckHeartbeat, closeFieldSocket, clearReconnectTimer, dispatch, online],
+    [
+      accountScope,
+      clearAckHeartbeat,
+      clearGateTtlTimer,
+      closeFieldSocket,
+      closeLiveKitPlaybackGate,
+      clearReconnectTimer,
+      dispatch,
+      online,
+      releaseAllCameraResources,
+    ],
   );
 
   const handleRunPreflight = useCallback(async () => {
@@ -1089,7 +1164,26 @@ export function ServiceManagerWorkspace({
 
         const preferredEndpoint: AudioEndpoint = cur.endpoint || cur.settings.preferredAudioRoute || "speaker";
         const isLiveKitGrant = grant.transport === "livekit" && Boolean(grant.url);
+        let nativeConnected = false;
+
         try {
+          // Call native ServiceManagerVoice.connect() FIRST so Android enforces operationKey /
+          // accountGeneration / OFFLINE_SYNTHETIC_GRANT fences and starts ServiceManagerCallService
+          // microphone FGS BEFORE LiveKit WebRTC media initializes (never invoking Twilio Voice.connect).
+          const conn = await pluginRef.current.connect({
+            operationKey: opKey,
+            accountScope,
+            expectedAccountGeneration: accountGeneration,
+            attempt: sessionInfo,
+            grant,
+            preferredEndpoint,
+          });
+          nativeConnected = true;
+          readinessGenRef.current = conn.readinessGeneration;
+          if (conn.endpoint) {
+            dispatch({ type: "SET_ENDPOINT", endpoint: conn.endpoint });
+          }
+
           if (isLiveKitGrant && grant.url) {
             await disconnectLiveKit();
             const lk = new LiveKitTransport({
@@ -1097,13 +1191,29 @@ export function ServiceManagerWorkspace({
               initialPlaybackGate: "closed",
               callbacks: {
                 onReconnecting: () => {
+                  closeLiveKitPlaybackGate();
+                  void pluginRef.current
+                    .suppressReadiness({
+                      expectedAccountScope: accountScope,
+                      expectedAttemptId: sessionInfo.attemptId,
+                      reason: "livekit_reconnecting",
+                    })
+                    .then((res) => {
+                      readinessGenRef.current = res.readinessGeneration;
+                    })
+                    .catch(() => {});
                   dispatch({ type: "AUDIO_STATUS", status: "reconnecting" });
                 },
                 onReconnected: () => {
+                  // Keep playback gate CLOSED after LiveKit reconnect until a fresh
+                  // /integrated/field snapshot + sheet_ack explicitly re-opens it.
+                  closeLiveKitPlaybackGate();
                   dispatch({ type: "AUDIO_STATUS", status: "connected" });
+                  wsRef.current?.requestSnapshot();
                 },
                 onDisconnected: () => {
-                  setLiveVisionEnabled(false);
+                  closeLiveKitPlaybackGate();
+                  releaseAllCameraResources();
                   setLiveKitActive(false);
                 },
                 onVisionRequest: (req) => {
@@ -1121,26 +1231,13 @@ export function ServiceManagerWorkspace({
                 },
               },
             });
+            liveKitRef.current = lk;
             await lk.connect({
               url: grant.url,
               token: grant.token,
               roomName: grant.roomName,
             });
-            liveKitRef.current = lk;
             setLiveKitActive(true);
-          }
-
-          const conn = await pluginRef.current.connect({
-            operationKey: opKey,
-            accountScope,
-            expectedAccountGeneration: accountGeneration,
-            attempt: sessionInfo,
-            grant,
-            preferredEndpoint,
-          });
-          readinessGenRef.current = conn.readinessGeneration;
-          if (conn.endpoint) {
-            dispatch({ type: "SET_ENDPOINT", endpoint: conn.endpoint });
           }
           // L3b: Immediately re-ack with connect()'s bumped readinessGeneration if a clean
           // snapshot already arrived so setPlaybackGate + confirmRenderedFrame lift the veil immediately.
@@ -1150,6 +1247,9 @@ export function ServiceManagerWorkspace({
           }
         } catch (err) {
           const detail = describeBridgeError(err);
+          if (nativeConnected) {
+            await pluginRef.current.cancelAttempt({ operationKey: opKey }).catch(() => {});
+          }
           if (matchesBridgeErrorCode(err, "OFFLINE_SYNTHETIC_GRANT") && sess.wsTicket) {
             await disconnectLiveKit();
             offlineSyntheticGrantActiveRef.current = true;
@@ -1241,11 +1341,13 @@ export function ServiceManagerWorkspace({
     activeClient,
     capabilities,
     closeFieldSocket,
+    closeLiveKitPlaybackGate,
     disconnectLiveKit,
     dispatch,
     hasHoldOrFence,
     liveKitRoomFactory,
     openLiveFieldSocket,
+    releaseAllCameraResources,
     safePrimaryTelHref,
     staleManagedBlocked,
   ]);
@@ -1366,9 +1468,8 @@ export function ServiceManagerWorkspace({
   handleEndCallRef.current = handleEndCall;
 
   const handleReportSafetyHazard = useCallback(async () => {
-    liveKitRef.current?.setPlaybackGate("closed");
-    void liveKitRef.current?.setLiveVisionEnabled(false);
-    stopInAppCamera();
+    closeLiveKitPlaybackGate();
+    releaseAllCameraResources();
     try {
       const sup = await pluginRef.current.suppressReadiness({
         expectedAccountScope: accountScope,
@@ -1408,7 +1509,19 @@ export function ServiceManagerWorkspace({
         // Local pending_safety_escalation stays persisted until reconciled
       }
     }
-  }, [accountScope, activeClient, state.attemptId, state.jobId, state.siteId, state.assetId, state.assetEpoch, online, dispatch, stopInAppCamera]);
+  }, [
+    accountScope,
+    activeClient,
+    closeLiveKitPlaybackGate,
+    state.attemptId,
+    state.jobId,
+    state.siteId,
+    state.assetId,
+    state.assetEpoch,
+    online,
+    dispatch,
+    releaseAllCameraResources,
+  ]);
 
   const handleSubmitReconciliation = useCallback(async () => {
     const submittedSeq = storeRef.current.getLocalSafetyEventSeq();
@@ -1702,7 +1815,7 @@ export function ServiceManagerWorkspace({
       }
       const ctrl = getInAppCameraController();
       const captured = await ctrl.captureStillWithFallback({
-        videoEl: inAppVideoRef.current,
+        videoEl: liveVisionEnabled ? inAppVideoRef.current : null,
       });
       const sanitized = captured.frame;
       const photoId = createOperationKey();
@@ -1750,7 +1863,7 @@ export function ServiceManagerWorkspace({
       }
       setCameraBusy(false);
     }
-  }, [cameraBusy, dispatch, getInAppCameraController]);
+  }, [cameraBusy, liveVisionEnabled, dispatch, getInAppCameraController]);
 
   const handleToggleLiveVision = useCallback(async () => {
     if (liveVisionBusy) return;
@@ -1759,18 +1872,20 @@ export function ServiceManagerWorkspace({
     try {
       if (nextEnabled) {
         const ctrl = getInAppCameraController();
-        if (ctrl.isSupported()) {
-          const stream = await ctrl.start();
-          if (inAppVideoRef.current) {
-            try {
-              inAppVideoRef.current.srcObject = stream as unknown as MediaProvider;
-            } catch {
-              // Ignore jsdom media element assignment restrictions
-            }
+        const stream = await ctrl.start();
+        if (inAppVideoRef.current) {
+          try {
+            inAppVideoRef.current.srcObject = stream as unknown as MediaProvider;
+          } catch {
+            // Ignore jsdom media element assignment restrictions
           }
         }
+        const sharedVideoTrack = ctrl.getActiveVideoTrack();
+        if (!sharedVideoTrack) {
+          throw new Error("Rear camera stream has no active video track.");
+        }
         if (liveKitRef.current?.isConnected) {
-          await liveKitRef.current.setLiveVisionEnabled(true);
+          await liveKitRef.current.setLiveVisionEnabled(true, sharedVideoTrack);
         }
         setLiveVisionEnabled(true);
         dispatch({
@@ -1778,17 +1893,14 @@ export function ServiceManagerWorkspace({
           message: "Live Camera (1 FPS) enabled — rear camera streaming selectively.",
         });
       } else {
-        if (liveKitRef.current?.isConnected) {
-          await liveKitRef.current.setLiveVisionEnabled(false);
-        }
-        stopInAppCamera();
+        releaseAllCameraResources();
         dispatch({
           type: "SET_BANNER",
           message: "Live Camera paused — voice remains active.",
         });
       }
     } catch (err) {
-      stopInAppCamera();
+      releaseAllCameraResources();
       const msg = err instanceof Error ? err.message : String(err ?? "");
       dispatch({
         type: "SET_BANNER",
@@ -1799,15 +1911,19 @@ export function ServiceManagerWorkspace({
     } finally {
       setLiveVisionBusy(false);
     }
-  }, [liveVisionBusy, liveVisionEnabled, getInAppCameraController, stopInAppCamera, dispatch]);
+  }, [liveVisionBusy, liveVisionEnabled, getInAppCameraController, releaseAllCameraResources, dispatch]);
 
   const handleTapToInspect = useCallback(async () => {
     if (inspectBusy) return;
     setInspectBusy(true);
     try {
       const ctrl = getInAppCameraController();
+      // When Live Camera is OFF, pass videoEl: null so InAppCameraController binds a
+      // temporary stream to an offscreen <video> / ImageCapture, verifies nonblank pixels,
+      // strips EXIF, and stops the temporary hardware track immediately in finally —
+      // NEVER enabling LiveKit continuous video!
       const captured = await ctrl.captureStillWithFallback({
-        videoEl: inAppVideoRef.current,
+        videoEl: liveVisionEnabled ? inAppVideoRef.current : null,
       });
       const frame = captured.frame;
       const photoId = createOperationKey();
@@ -1884,7 +2000,7 @@ export function ServiceManagerWorkspace({
     } finally {
       setInspectBusy(false);
     }
-  }, [inspectBusy, getInAppCameraController, saveInspectToLedger, activeClient, online, dispatch]);
+  }, [inspectBusy, liveVisionEnabled, getInAppCameraController, saveInspectToLedger, activeClient, online, dispatch]);
 
   const handleFallbackPhotoFile = useCallback(
     async (file: File | null) => {

@@ -812,8 +812,12 @@ export function serviceManagerReducer(
         };
       }
 
-      // Reject duplicate or stale seq (unless same-job escalation)
-      if (f.seq <= state.lastAppliedSeq && !isBlockingSafetyHold(f.job_hold)) {
+      // Reject duplicate or stale seq (unless blocking safety hold on effective_hold or job_hold)
+      if (
+        f.seq <= state.lastAppliedSeq &&
+        !isBlockingSafetyHold(f.effective_hold) &&
+        !isBlockingSafetyHold(f.job_hold)
+      ) {
         return state;
       }
 

@@ -1388,4 +1388,250 @@ public class ServiceManagerVoicePluginTest {
         assertEquals("bluetooth", conn2[0].getString("endpoint"));
         assertEquals("bluetooth", appliedRoutes.get(appliedRoutes.size() - 1));
     }
+
+    @Test
+    public void connectWithLiveKitTransportNeverInvokesTwilioAndRetainsCallServiceAudioRouteGateAndEndCall() throws Exception {
+        MutableClock clock = new MutableClock(20_000L, 1_790_000_000_000L);
+        final int[] twilioConnectCalls = { 0 };
+        final int[] serviceStarts = { 0 };
+        final int[] serviceStops = { 0 };
+        final String[] startedAttemptJob = new String[2];
+        final List<String> appliedRoutes = new ArrayList<>();
+        final int[] audioResets = { 0 };
+
+        TwilioVoiceBridge failIfCalledBridge = (ctx, token, params, listener) -> {
+            twilioConnectCalls[0]++;
+            throw new AssertionError("TwilioVoiceBridge.connect() MUST NEVER be called for LiveKit transport");
+        };
+        ServiceManagerVoicePlugin.CallServiceController fakeService =
+            new ServiceManagerVoicePlugin.CallServiceController() {
+                @Override
+                public void start(android.content.Context context, String attemptId, String jobId) {
+                    serviceStarts[0]++;
+                    startedAttemptJob[0] = attemptId;
+                    startedAttemptJob[1] = jobId;
+                }
+
+                @Override
+                public void stop(android.content.Context context) {
+                    serviceStops[0]++;
+                }
+            };
+        AudioRouteController fakeAudio = new AudioRouteController() {
+            @Override
+            public boolean applyRoute(android.content.Context context, String route) {
+                appliedRoutes.add(route);
+                return true;
+            }
+
+            @Override
+            public void reset(android.content.Context context) {
+                audioResets[0]++;
+            }
+        };
+
+        TestableVoicePlugin plugin = new TestableVoicePlugin(failIfCalledBridge, fakeService, fakeAudio, clock);
+
+        JSObject payload = buildConnectPayload("op-lk-1", "att-lk-1", "job-lk-1", FAKE_REAL_JWT);
+        JSObject lkGrant = payload.getJSObject("grant");
+        lkGrant.put("transport", "livekit");
+        lkGrant.put("url", "wss://lk-staging.factorylm.com");
+        lkGrant.put("roomName", "osm_att-lk-1");
+        payload.put("grant", lkGrant);
+
+        final JSObject[] connRes = new JSObject[1];
+        final String[] connErr = new String[2];
+        plugin.connect(
+            new PluginCall(null, "ServiceManagerVoice", "cb-lk-conn", "connect", payload) {
+                @Override
+                public void resolve(JSObject data) {
+                    connRes[0] = data;
+                }
+
+                @Override
+                public void reject(String msg, String code, Exception ex, JSObject data) {
+                    connErr[0] = msg;
+                    connErr[1] = code;
+                }
+            }
+        );
+
+        org.junit.Assert.assertNull("LiveKit connect must not reject (got: " + connErr[1] + ")", connErr[1]);
+        assertNotNull("LiveKit connect must resolve", connRes[0]);
+        assertEquals("connected", connRes[0].getString("state"));
+        assertEquals("livekit", connRes[0].getString("transport"));
+        assertEquals("TwilioVoiceBridge.connect() must have 0 invocations", 0, twilioConnectCalls[0]);
+        assertEquals("ServiceManagerCallService FGS must start once", 1, serviceStarts[0]);
+        assertEquals("att-lk-1", startedAttemptJob[0]);
+        assertEquals("job-lk-1", startedAttemptJob[1]);
+        assertTrue(plugin.hasVoiceEventType("call_connecting"));
+        assertTrue(plugin.hasVoiceEventType("call_connected"));
+
+        // Verify playback gate stays CLOSED and veil RAISED until sheet_ack opens it
+        JSObject scope = new JSObject();
+        scope.put("tenantId", "tenant-1");
+        scope.put("userId", "user-1");
+        JSObject curPayload = new JSObject();
+        curPayload.put("expectedAccountScope", scope);
+        final JSObject[] curRes = new JSObject[1];
+        plugin.currentCall(new PluginCall(null, "ServiceManagerVoice", "cb-lk-cur", "currentCall", curPayload) {
+            @Override
+            public void resolve(JSObject data) {
+                curRes[0] = data;
+            }
+        });
+        assertEquals("closed", curRes[0].getJSObject("call").getString("playbackGate"));
+        assertTrue("Veil must remain raised until sheet_ack + confirmRenderedFrame", curRes[0].getBool("veilRaised"));
+        assertEquals("livekit", curRes[0].getJSObject("call").getString("transport"));
+
+        // requestEndpoint routes hardware audio (speaker + bluetooth)
+        JSObject epPayload = new JSObject();
+        epPayload.put("expectedAccountScope", scope);
+        epPayload.put("expectedAttemptId", "att-lk-1");
+        epPayload.put("endpoint", "speaker");
+        final JSObject[] epRes = new JSObject[1];
+        plugin.requestEndpoint(new PluginCall(null, "ServiceManagerVoice", "cb-lk-ep", "requestEndpoint", epPayload) {
+            @Override
+            public void resolve(JSObject data) {
+                epRes[0] = data;
+            }
+        });
+        assertEquals("speaker", epRes[0].getString("endpoint"));
+        assertEquals(2, appliedRoutes.size());
+        assertEquals("speaker", appliedRoutes.get(0));
+        assertEquals("speaker", appliedRoutes.get(1));
+
+        // setMuted works cleanly without touching Twilio
+        JSObject mutePayload = new JSObject();
+        mutePayload.put("expectedAccountScope", scope);
+        mutePayload.put("expectedAttemptId", "att-lk-1");
+        mutePayload.put("muted", true);
+        final JSObject[] muteRes = new JSObject[1];
+        plugin.setMuted(new PluginCall(null, "ServiceManagerVoice", "cb-lk-mute", "setMuted", mutePayload) {
+            @Override
+            public void resolve(JSObject data) {
+                muteRes[0] = data;
+            }
+        });
+        assertTrue("LiveKit mute must resolve true", muteRes[0].getBool("muted"));
+
+        // setPlaybackGate opens gate cleanly on monotonic clock
+        long readinessGen = connRes[0].getLong("readinessGeneration");
+        JSObject openGate = buildOpenGatePayload("att-lk-1", readinessGen, 1L);
+        openGate.put("gateDurationMs", 3000L);
+        final JSObject[] gateRes = new JSObject[1];
+        plugin.setPlaybackGate(new PluginCall(null, "ServiceManagerVoice", "cb-lk-gate", "setPlaybackGate", openGate) {
+            @Override
+            public void resolve(JSObject data) {
+                gateRes[0] = data;
+            }
+        });
+        assertEquals("open", gateRes[0].getString("playbackGate"));
+
+        // endCall() stops FGS, resets audio route, clears active call, still 0 Twilio invocations
+        JSObject endPayload = new JSObject();
+        endPayload.put("expectedAccountScope", scope);
+        endPayload.put("expectedAttemptId", "att-lk-1");
+        final JSObject[] endRes = new JSObject[1];
+        plugin.endCall(new PluginCall(null, "ServiceManagerVoice", "cb-lk-end", "endCall", endPayload) {
+            @Override
+            public void resolve(JSObject data) {
+                endRes[0] = data;
+            }
+        });
+        assertNotNull("endCall must resolve", endRes[0]);
+        assertTrue(endRes[0].getBool("ended"));
+        assertEquals(1, serviceStops[0]);
+        assertEquals(1, audioResets[0]);
+        assertEquals("TwilioVoiceBridge.connect() must remain 0 after endCall", 0, twilioConnectCalls[0]);
+    }
+
+    @Test
+    public void connectWithOfflineSyntheticLiveKitGrantRespectsStagingDebugVsRelease() {
+        final int[] twilioConnectCalls = { 0 };
+        final int[] serviceStarts = { 0 };
+        final int[] serviceStops = { 0 };
+        TwilioVoiceBridge failBridge = (ctx, token, params, listener) -> {
+            twilioConnectCalls[0]++;
+            throw new AssertionError("Twilio must never be called for LiveKit grant");
+        };
+        ServiceManagerVoicePlugin.CallServiceController fakeService =
+            new ServiceManagerVoicePlugin.CallServiceController() {
+                @Override
+                public void start(android.content.Context context, String attemptId, String jobId) {
+                    serviceStarts[0]++;
+                }
+
+                @Override
+                public void stop(android.content.Context context) {
+                    serviceStops[0]++;
+                }
+            };
+
+        // 1. Release build (allowOfflineLiveKitSyntheticGrant == false) rejects mira_lk_grant_v1.*
+        ServiceManagerVoicePlugin releasePlugin = new ServiceManagerVoicePlugin(failBridge, fakeService) {
+            @Override
+            boolean allowOfflineLiveKitSyntheticGrant() {
+                return false;
+            }
+
+            @Override
+            protected void notifyListeners(String eventName, JSObject data) {}
+        };
+        JSObject releasePayload = buildConnectPayload("op-lk-rel", "att-lk-rel", "job-lk-rel", "mira_lk_grant_v1.offline_stub");
+        JSObject relGrant = releasePayload.getJSObject("grant");
+        relGrant.put("transport", "livekit");
+        releasePayload.put("grant", relGrant);
+        final String[] relErr = new String[2];
+        releasePlugin.connect(
+            new PluginCall(null, "ServiceManagerVoice", "cb-lk-rel", "connect", releasePayload) {
+                @Override
+                public void reject(String msg, String code, Exception ex, JSObject data) {
+                    relErr[0] = msg;
+                    relErr[1] = code;
+                }
+            }
+        );
+        assertEquals("OFFLINE_SYNTHETIC_GRANT", relErr[1]);
+        assertEquals(0, serviceStarts[0]);
+        assertEquals(0, twilioConnectCalls[0]);
+
+        // 2. StagingDebug build (allowOfflineLiveKitSyntheticGrant == true) accepts mira_lk_grant_v1.*
+        ServiceManagerVoicePlugin stagingPlugin = new ServiceManagerVoicePlugin(failBridge, fakeService) {
+            @Override
+            boolean allowOfflineLiveKitSyntheticGrant() {
+                return true;
+            }
+
+            @Override
+            protected void notifyListeners(String eventName, JSObject data) {}
+        };
+        JSObject stagingPayload = buildConnectPayload("op-lk-stg", "att-lk-stg", "job-lk-stg", "mira_lk_grant_v1.offline_stub");
+        JSObject stgGrant = stagingPayload.getJSObject("grant");
+        stgGrant.put("transport", "livekit");
+        stagingPayload.put("grant", stgGrant);
+        final JSObject[] stgRes = new JSObject[1];
+        stagingPlugin.connect(
+            new PluginCall(null, "ServiceManagerVoice", "cb-lk-stg", "connect", stagingPayload) {
+                @Override
+                public void resolve(JSObject data) {
+                    stgRes[0] = data;
+                }
+            }
+        );
+        assertNotNull("stagingDebug must accept mira_lk_grant_v1.* LiveKit grant", stgRes[0]);
+        assertEquals("connected", stgRes[0].getString("state"));
+        assertEquals(1, serviceStarts[0]);
+        assertEquals(0, twilioConnectCalls[0]);
+
+        // cancelAttempt cleanly stops FGS without touching Twilio
+        JSObject cancelPayload = new JSObject();
+        cancelPayload.put("operationKey", "op-lk-stg");
+        stagingPlugin.cancelAttempt(new PluginCall(null, "ServiceManagerVoice", "cb-lk-cancel", "cancelAttempt", cancelPayload) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertEquals(1, serviceStops[0]);
+        assertEquals(0, twilioConnectCalls[0]);
+    }
 }
