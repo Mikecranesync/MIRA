@@ -5,9 +5,17 @@ Architecture:
   deterministic safety enforcement, selective 1 FPS / 0 FPS video gating, NON_BLOCKING
   tool handlers, Layer-3 egress screening, and 11-minute budget watchdog settlement
   run at $0.00 offline with zero external network calls in unit tests.
-- Concrete `build_livekit_entrypoint(...)` lazily wires `livekit-agents[google]`
-  (`AgentSession`, `RoomOptions(video_input=True)`, `VoiceActivityVideoSampler`,
-  `livekit.plugins.google.realtime.RealtimeModel`) when installed in staging/production.
+- Concrete `build_livekit_entrypoint(...)` lazily wires `livekit-agents[google]~=1.9.6`
+  (`AgentSession`, `room_io.RoomOptions(video_input=True)`, `VoiceActivityVideoSampler`
+  wrapped by `GatedVideoSampler`, `livekit.plugins.google.realtime.RealtimeModel`) when
+  installed in staging/production or real-SDK offline tests.
+- Durable hold-before-speech invariant: EVERY hold escalation persists
+  `ledger.escalate_hold(...)` FIRST and broadcasts via `field_broker.broadcast_to_job(...)`
+  SECOND before any audio/speech call; speech/TTS calls are always wrapped in `try/except`
+  and never crash on `supports_say=False`.
+- `LiveKitSessionBroker` propagates external REST / supervisor holds (`escalate-hold`,
+  `spoken-correction`, `lease/reserve`, `correct_equipment`, external scope latches)
+  directly into active LiveKit worker sessions to cut off audio immediately.
 - Reuses PR #6607 modules read-only: `safety_enforcer`, `oem_knowledge`,
   `integrated.ledger`, `integrated.ws_field`, `integrated.ws_relay`, `integrated.auth`.
 """
@@ -16,7 +24,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import io
 import json
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -43,9 +53,12 @@ from mira_voice.safety_enforcer import (
     screen_outbound_reply,
 )
 
+logger = logging.getLogger(__name__)
+
 VISION_INSPECT_TOPIC = "mira.vision.inspect"
 VISION_REQUEST_TOPIC = "mira.vision.request"
 MAX_INSPECT_JPEG_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap
+MIN_NONBLANK_STDDEV = 1.0
 
 TOOL_BEHAVIOR_NON_BLOCKING = "NON_BLOCKING"
 TOOL_SCHEDULING_WHEN_IDLE = "WHEN_IDLE"
@@ -62,6 +75,7 @@ DEFAULT_AGENT_INSTRUCTIONS = (
 )
 
 SettleCallback = Callable[[str, float, float, str, str], Any]
+HoldAudioGenerator = Callable[[str], Any]
 
 
 # ---------------------------------------------------------------------------
@@ -144,22 +158,109 @@ class TurnGateResult:
 
 
 # ---------------------------------------------------------------------------
-# Selective 1 FPS / 0 FPS Video Frame Gate + EXIF/Size Privacy Hygiene
+# JPEG Non-Blank Pixel Validation & VideoFrame Decoding (Pillow + livekit.rtc)
+# ---------------------------------------------------------------------------
+
+
+def validate_jpeg_pixels_nonblank(
+    jpeg_bytes: bytes,
+    *,
+    require_decode: bool = False,
+    min_stddev: float = MIN_NONBLANK_STDDEV,
+) -> Optional[str]:
+    """Fail-closed check rejecting solid-black or uniform-color JPEG frames via Pillow.
+
+    Returns an error reason code if rejected, or `None` if valid.
+    When `require_decode=True`, corrupt/undecodable JPEGs are also rejected fail-closed.
+    """
+    try:
+        from PIL import Image, ImageStat, UnidentifiedImageError
+    except ImportError:
+        if require_decode:
+            return "PILLOW_NOT_INSTALLED"
+        return None
+
+    try:
+        with Image.open(io.BytesIO(jpeg_bytes)) as img:
+            rgb = img.convert("RGB")
+            width, height = rgb.size
+            if width <= 0 or height <= 0:
+                return "INVALID_JPEG_IMAGE"
+            stat = ImageStat.Stat(rgb)
+            max_std = max(stat.stddev) if stat.stddev else 0.0
+            max_range = max((hi - lo) for lo, hi in stat.extrema) if stat.extrema else 0
+            if max_std < min_stddev or max_range <= 1:
+                return "BLANK_OR_UNIFORM_IMAGE"
+    except (UnidentifiedImageError, OSError, ValueError):
+        if require_decode:
+            return "INVALID_JPEG_IMAGE"
+        return None
+    return None
+
+
+def decode_jpeg_to_video_frame(
+    jpeg_bytes: bytes,
+    *,
+    max_payload_bytes: int = MAX_INSPECT_JPEG_BYTES,
+    min_stddev: float = MIN_NONBLANK_STDDEV,
+    rtc_module: Optional[Any] = None,
+) -> Any:
+    """Decode an EXIF-stripped nonblank JPEG into an RGBA `livekit.rtc.VideoFrame`.
+
+    Raises `ValueError` fail-closed on empty/oversize payloads, missing SOI, EXIF APP1,
+    corrupt JPEG bitstreams, or blank/uniform frames (e.g. solid black 640x480).
+    """
+    if not isinstance(jpeg_bytes, (bytes, bytearray)) or len(jpeg_bytes) == 0:
+        raise ValueError("EMPTY_IMAGE_PAYLOAD")
+    raw = bytes(jpeg_bytes)
+    if len(raw) > max_payload_bytes:
+        raise ValueError("PAYLOAD_TOO_LARGE")
+    if not raw.startswith(b"\xff\xd8"):
+        raise ValueError("INVALID_JPEG_HEADER")
+    if _jpeg_has_exif_app1(raw):
+        raise ValueError("EXIF_METADATA_PROHIBITED")
+
+    from PIL import Image, ImageStat, UnidentifiedImageError
+
+    try:
+        with Image.open(io.BytesIO(raw)) as img:
+            rgb = img.convert("RGB")
+            width, height = rgb.size
+            if width <= 0 or height <= 0:
+                raise ValueError("INVALID_JPEG_IMAGE")
+            stat = ImageStat.Stat(rgb)
+            max_std = max(stat.stddev) if stat.stddev else 0.0
+            max_range = max((hi - lo) for lo, hi in stat.extrema) if stat.extrema else 0
+            if max_std < min_stddev or max_range <= 1:
+                raise ValueError("BLANK_OR_UNIFORM_IMAGE")
+            rgba_bytes = img.convert("RGBA").tobytes()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("INVALID_JPEG_IMAGE") from exc
+
+    rtc = rtc_module
+    if rtc is None:
+        from livekit import rtc as livekit_rtc
+
+        rtc = livekit_rtc
+    return rtc.VideoFrame(width, height, rtc.VideoBufferType.RGBA, rgba_bytes)
+
+
+# ---------------------------------------------------------------------------
+# Selective 1 FPS / 0 FPS Video Frame Gate + EXIF/Size/NonBlank Hygiene
 # ---------------------------------------------------------------------------
 
 
 class SelectiveVideoFrameGate:
     """Enforces <= 1.0 FPS speaking / 0.0 FPS silent video sampling and EXIF-free JPEGs.
 
+    - While `hold_suppressed` is True, ALL video frames (live and inspect) fail closed.
+    - While `camera_enabled` is False, ALL continuous live frames are dropped (`CAMERA_OFF`),
+      while Tap-to-Inspect frames on `mira.vision.inspect` remain allowed (when unheld).
     - Live frames while silent (`is_speaking == False`) are dropped (`0.0 FPS`) so zero
       video tokens burn during silence.
     - Live frames while speaking are rate-limited to `<= speaking_fps` (hard capped 1.0 FPS).
-    - Tap-to-Inspect JPEG frames arriving on topic `"mira.vision.inspect"` bypass the
-      silence gate so the technician can share a nameplate/fault display on demand.
-    - ALL frames (live and Tap-to-Inspect) fail closed if:
-      - payload is empty or exceeds `max_payload_bytes` (default 2 MiB),
-      - JPEG SOI header (`0xFF 0xD8`) is missing,
-      - EXIF APP1 header (`0xFF 0xE1` + `Exif\\x00\\x00`) is present.
+    - ALL frames fail closed if empty, > 2 MiB, missing JPEG SOI, containing EXIF APP1,
+      or decoded as blank/uniform (solid black/single color).
     - Accurately tracks `video_active_seconds` for billing settlement.
     """
 
@@ -169,6 +270,8 @@ class SelectiveVideoFrameGate:
         speaking_fps: float = 1.0,
         silent_fps: float = 0.0,
         max_payload_bytes: int = MAX_INSPECT_JPEG_BYTES,
+        camera_enabled: bool = True,
+        require_nonblank_decode: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         if not (0.0 < float(speaking_fps) <= MAX_SPEAKING_FPS):
@@ -185,6 +288,9 @@ class SelectiveVideoFrameGate:
         self._clock = clock
 
         self._is_speaking = False
+        self._camera_enabled = bool(camera_enabled)
+        self._hold_suppressed = False
+        self._require_nonblank_decode = bool(require_nonblank_decode)
         self._last_live_accepted_at: Optional[float] = None
         self._video_active_seconds = 0.0
         self.accepted_live_frames = 0
@@ -197,12 +303,26 @@ class SelectiveVideoFrameGate:
         return self._is_speaking
 
     @property
+    def camera_enabled(self) -> bool:
+        return self._camera_enabled
+
+    @property
+    def hold_suppressed(self) -> bool:
+        return self._hold_suppressed
+
+    @property
     def video_active_seconds(self) -> float:
         return self._video_active_seconds
 
     def set_speaking(self, speaking: bool, *, now: Optional[float] = None) -> None:
         del now
         self._is_speaking = bool(speaking)
+
+    def set_camera_enabled(self, enabled: bool) -> None:
+        self._camera_enabled = bool(enabled)
+
+    def set_hold_suppressed(self, suppressed: bool) -> None:
+        self._hold_suppressed = bool(suppressed)
 
     def _validate_jpeg(self, jpeg_bytes: bytes, *, source: str) -> Optional[VideoFrameDecision]:
         if not isinstance(jpeg_bytes, (bytes, bytearray)) or len(jpeg_bytes) == 0:
@@ -243,12 +363,60 @@ class SelectiveVideoFrameGate:
                 rejected=True,
                 size_bytes=size,
             )
+        pixel_err = validate_jpeg_pixels_nonblank(
+            raw, require_decode=self._require_nonblank_decode
+        )
+        if pixel_err is not None:
+            self.rejected_frames += 1
+            return VideoFrameDecision(
+                accepted=False,
+                source=source,
+                reason=pixel_err,
+                rejected=True,
+                size_bytes=size,
+            )
         return None
+
+    def record_sampled_live_frame(self, *, now: Optional[float] = None) -> bool:
+        """Gate and meter a continuous SDK `rtc.VideoFrame` sampled by `GatedVideoSampler`."""
+        if self._hold_suppressed or not self._camera_enabled or not self._is_speaking:
+            self.dropped_frames += 1
+            return False
+        ts = self._clock() if now is None else float(now)
+        if (
+            self._last_live_accepted_at is not None
+            and (ts - self._last_live_accepted_at) < self._min_interval_s - 1e-9
+        ):
+            self.dropped_frames += 1
+            return False
+        self._last_live_accepted_at = ts
+        self.accepted_live_frames += 1
+        self._video_active_seconds += 1.0
+        return True
 
     def evaluate_live_frame(
         self, jpeg_bytes: bytes, *, now: Optional[float] = None
     ) -> VideoFrameDecision:
-        """Gate a continuous live-camera frame against silence, 1 FPS cap, and EXIF/size rules."""
+        """Gate a continuous live-camera frame against hold, camera, silence, 1 FPS, and EXIF."""
+        size = len(jpeg_bytes) if isinstance(jpeg_bytes, (bytes, bytearray)) else 0
+        if self._hold_suppressed:
+            self.dropped_frames += 1
+            return VideoFrameDecision(
+                accepted=False,
+                source="live",
+                reason="HOLD_SUPPRESSED",
+                rejected=False,
+                size_bytes=size,
+            )
+        if not self._camera_enabled:
+            self.dropped_frames += 1
+            return VideoFrameDecision(
+                accepted=False,
+                source="live",
+                reason="CAMERA_OFF",
+                rejected=False,
+                size_bytes=size,
+            )
         if not self._is_speaking:
             self.dropped_frames += 1
             return VideoFrameDecision(
@@ -256,7 +424,7 @@ class SelectiveVideoFrameGate:
                 source="live",
                 reason="SILENT_FPS_ZERO",
                 rejected=False,
-                size_bytes=len(jpeg_bytes) if isinstance(jpeg_bytes, (bytes, bytearray)) else 0,
+                size_bytes=size,
             )
 
         err = self._validate_jpeg(jpeg_bytes, source="live")
@@ -297,6 +465,16 @@ class SelectiveVideoFrameGate:
     ) -> VideoFrameDecision:
         """Gate an explicit Tap-to-Inspect JPEG frame on topic `mira.vision.inspect`."""
         del now
+        size = len(jpeg_bytes) if isinstance(jpeg_bytes, (bytes, bytearray)) else 0
+        if self._hold_suppressed:
+            self.rejected_frames += 1
+            return VideoFrameDecision(
+                accepted=False,
+                source="tap_to_inspect",
+                reason="HOLD_SUPPRESSED",
+                rejected=True,
+                size_bytes=size,
+            )
         if topic != VISION_INSPECT_TOPIC:
             self.rejected_frames += 1
             return VideoFrameDecision(
@@ -304,7 +482,7 @@ class SelectiveVideoFrameGate:
                 source="tap_to_inspect",
                 reason="UNEXPECTED_INSPECT_TOPIC",
                 rejected=True,
-                size_bytes=len(jpeg_bytes) if isinstance(jpeg_bytes, (bytes, bytearray)) else 0,
+                size_bytes=size,
             )
 
         err = self._validate_jpeg(jpeg_bytes, source="tap_to_inspect")
@@ -322,8 +500,53 @@ class SelectiveVideoFrameGate:
         )
 
 
+class GatedVideoSampler:
+    """Wraps LiveKit's `VoiceActivityVideoSampler` with `SelectiveVideoFrameGate`.
+
+    Guarantees:
+    - 0 continuous frames pass while `hold_suppressed` is True OR `camera_enabled` is False.
+    - 0 continuous frames pass while silent (`silent_fps == 0.0`).
+    - Active continuous frames are capped at `<= 1.0 FPS` and metered in `video_active_seconds`.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_sampler: Any,
+        video_gate: SelectiveVideoFrameGate,
+    ) -> None:
+        self._base_sampler = base_sampler
+        self._video_gate = video_gate
+
+    @property
+    def base_sampler(self) -> Any:
+        return self._base_sampler
+
+    @property
+    def video_gate(self) -> SelectiveVideoFrameGate:
+        return self._video_gate
+
+    def __call__(self, frame: Any, session: Any) -> bool:
+        if self._video_gate.hold_suppressed or not self._video_gate.camera_enabled:
+            self._video_gate.dropped_frames += 1
+            return False
+
+        user_state = str(getattr(session, "user_state", "") or "")
+        is_speaking = user_state == "speaking"
+        self._video_gate.set_speaking(is_speaking)
+        if not is_speaking:
+            self._video_gate.dropped_frames += 1
+            return False
+
+        if callable(self._base_sampler) and not bool(self._base_sampler(frame, session)):
+            self._video_gate.dropped_frames += 1
+            return False
+
+        return self._video_gate.record_sampled_live_frame()
+
+
 # ---------------------------------------------------------------------------
-# Multimodal Agent Session Orchestrator (`osm_<attempt_id>`)
+# Multimodal Agent Session Orchestrator (`osm_<attempt_id>`) & Broker
 # ---------------------------------------------------------------------------
 
 
@@ -343,18 +566,73 @@ class _SessionState:
     started_at: float
     escalation_seq: int = 0
     max_observed_tier: SafetyTier = SafetyTier.NONE
+    hold_suppressed: bool = False
+    audio_output_enabled: bool = True
+    audio_input_enabled: bool = True
     closed: bool = False
     watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
+
+
+class LiveKitSessionBroker:
+    """Tracks live `MiraLiveKitAgentSession` workers for out-of-band hold suppression.
+
+    Registered on `IntegratedAppState` alongside `relay_broker` (isolated from Twilio
+    `FieldAppState`) so REST / supervisor holds (`escalate-hold`, `spoken-correction`,
+    `lease/reserve`, `correct_equipment`, external scope latches) immediately interrupt
+    already-playing Gemini audio and close audio/video gates.
+    """
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, MiraLiveKitAgentSession] = {}
+
+    def register_session(self, session: MiraLiveKitAgentSession) -> None:
+        self._sessions[session.call.attempt_id] = session
+
+    def unregister_session(self, attempt_id: str) -> Optional[MiraLiveKitAgentSession]:
+        return self._sessions.pop(attempt_id, None)
+
+    def get_session(self, attempt_id: str) -> Optional[MiraLiveKitAgentSession]:
+        return self._sessions.get(attempt_id)
+
+    def active_attempt_ids(self) -> list[str]:
+        return list(self._sessions.keys())
+
+    async def notify_job_suppressed(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        reason: str,
+        speak_message: Optional[str] = None,
+    ) -> int:
+        """Interrupt and silence every registered LiveKit session bound to `(tenant_id, job_id)`."""
+        notified = 0
+        for aid, session in list(self._sessions.items()):
+            if session.call.tenant_id == tenant_id and session.call.job_id == job_id:
+                try:
+                    await session.suppress_for_hold(
+                        reason=reason,
+                        speak_message=speak_message,
+                    )
+                    notified += 1
+                except Exception:
+                    logger.warning(
+                        "Failed to suppress LiveKit session %s for job %s",
+                        aid,
+                        job_id,
+                        exc_info=True,
+                    )
+        return notified
 
 
 class MiraLiveKitAgentSession:
     """Orchestrates one LiveKit + Gemini Live field-service call (`osm_<attempt_id>`).
 
-    Enforces independent deterministic Layer-1 ingress safety, ledger hold escalation,
-    `/integrated/field` snapshot broadcasts, `sheet_ack` & correction-fence readiness
-    gating, `NON_BLOCKING` async tool execution, Layer-3 outbound egress screening,
-    selective video frame gating, and the 11-minute budget watchdog with idempotent
-    disconnect settlement.
+    Enforces independent deterministic Layer-1 ingress safety, durable hold-before-speech
+    ledger escalation, `/integrated/field` snapshot broadcasts, immediate audio/video
+    cutoff on hold, `sheet_ack` & correction-fence readiness gating, `NON_BLOCKING` async
+    tool execution, Layer-3 outbound egress screening, selective video frame gating, and
+    the 11-minute budget watchdog with idempotent disconnect settlement.
     """
 
     def __init__(
@@ -369,6 +647,7 @@ class MiraLiveKitAgentSession:
         room: LiveKitRoomAdapter,
         on_settle: Optional[SettleCallback] = None,
         video_gate: Optional[SelectiveVideoFrameGate] = None,
+        livekit_broker: Optional[LiveKitSessionBroker] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
@@ -379,6 +658,7 @@ class MiraLiveKitAgentSession:
         self._realtime = realtime
         self._room = room
         self._on_settle = on_settle
+        self._livekit_broker = livekit_broker
         self._clock = clock
         self._video_gate = video_gate or SelectiveVideoFrameGate(
             speaking_fps=config.speaking_fps,
@@ -386,6 +666,7 @@ class MiraLiveKitAgentSession:
             clock=clock,
         )
         self._state = _SessionState(started_at=clock())
+        self.video_sampler: Optional[GatedVideoSampler] = None
 
     @property
     def call(self) -> LiveKitCallContext:
@@ -398,6 +679,18 @@ class MiraLiveKitAgentSession:
     @property
     def video_gate(self) -> SelectiveVideoFrameGate:
         return self._video_gate
+
+    @property
+    def is_hold_suppressed(self) -> bool:
+        return self._state.hold_suppressed
+
+    @property
+    def audio_output_enabled(self) -> bool:
+        return self._state.audio_output_enabled
+
+    @property
+    def audio_input_enabled(self) -> bool:
+        return self._state.audio_input_enabled
 
     def _build_auth(self, snap: dict[str, Any]) -> IntegratedAuthContext:
         return IntegratedAuthContext(
@@ -426,20 +719,199 @@ class MiraLiveKitAgentSession:
         return HOLD_REFUSAL_MESSAGE
 
     # ------------------------------------------------------------------
-    # Independent Deterministic Layer-1 Safety & Readiness Gate
+    # Audio Gate, Interrupt & Safe Speech Controls
     # ------------------------------------------------------------------
 
+    def _set_audio_output_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self._state.audio_output_enabled = flag
+        fn = getattr(self._realtime, "set_audio_output_enabled", None)
+        if callable(fn):
+            try:
+                fn(flag)
+            except Exception:
+                logger.warning("set_audio_output_enabled(%s) failed", flag, exc_info=True)
+
+    def _set_audio_input_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self._state.audio_input_enabled = flag
+        fn = getattr(self._realtime, "set_audio_input_enabled", None)
+        if callable(fn):
+            try:
+                fn(flag)
+            except Exception:
+                logger.warning("set_audio_input_enabled(%s) failed", flag, exc_info=True)
+
+    async def _call_interrupt(self, *, force: bool = True) -> None:
+        fn = getattr(self._realtime, "interrupt", None)
+        if not callable(fn):
+            return
+        try:
+            sig = inspect.signature(fn)
+            accepts_force = "force" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_force = False
+        try:
+            res = fn(force=force) if accepts_force else fn()
+            if inspect.isawaitable(res):
+                await res
+        except Exception:
+            logger.warning("Realtime interrupt failed (continuing fail-closed)", exc_info=True)
+
+    async def _call_clear_audio(self) -> None:
+        fn = getattr(self._realtime, "clear_audio", None)
+        if not callable(fn):
+            return
+        try:
+            res = fn()
+            if inspect.isawaitable(res):
+                await res
+        except Exception:
+            logger.warning("Realtime clear_audio failed (continuing fail-closed)", exc_info=True)
+
+    async def _safe_say(self, message: str, *, allow_interruptions: bool) -> None:
+        try:
+            res = self._realtime.say(message, allow_interruptions=allow_interruptions)
+            if inspect.isawaitable(res):
+                await res
+        except Exception:
+            logger.warning(
+                "Deterministic hold speech failed (hold & broadcast preserved)",
+                exc_info=True,
+            )
+
+    async def _interrupt_and_silence(self) -> None:
+        """Immediately stop already-playing audio and block new unapproved audio/video."""
+        self._state.hold_suppressed = True
+        self._video_gate.set_hold_suppressed(True)
+        await self._call_interrupt(force=True)
+        await self._call_clear_audio()
+        self._set_audio_output_enabled(False)
+        self._set_audio_input_enabled(False)
+
     async def _interrupt_and_speak(self, message: str, *, allow_interruptions: bool) -> None:
-        await self._realtime.interrupt()
-        await self._realtime.clear_audio()
-        await self._realtime.say(message, allow_interruptions=allow_interruptions)
+        await self._call_interrupt(force=True)
+        await self._call_clear_audio()
+        await self._safe_say(message, allow_interruptions=allow_interruptions)
+
+    async def suppress_for_hold(
+        self,
+        *,
+        reason: str,
+        speak_message: Optional[str] = None,
+    ) -> None:
+        """External hold/suppression hook invoked by `LiveKitSessionBroker`."""
+        del reason
+        try:
+            snap = self._ledger.get_snapshot(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                session_id=self._call.session_id,
+            )
+            self._state.max_observed_tier = self._effective_safety_tier(snap)
+        except Exception:
+            pass
+        await self._interrupt_and_silence()
+        if speak_message:
+            await self._safe_say(speak_message, allow_interruptions=False)
+
+    def on_hold_cleared_and_acknowledged(self) -> bool:
+        """Re-open audio/video ONLY when hold is NONE, fence is clear, and sheet_ack is valid."""
+        snap = self._ledger.get_snapshot(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            session_id=self._call.session_id,
+        )
+        effective_hold = str(snap.get("effective_hold") or "NONE")
+        unresolved_fence = bool(snap.get("unresolved_correction_fence"))
+        has_ack = self._field_broker.has_valid_sheet_ack(
+            session_id=self._call.session_id, snap=snap
+        )
+        if effective_hold == "NONE" and not unresolved_fence and has_ack:
+            self._state.hold_suppressed = False
+            self._state.max_observed_tier = SafetyTier.NONE
+            self._video_gate.set_hold_suppressed(False)
+            self._set_audio_output_enabled(True)
+            self._set_audio_input_enabled(True)
+            return True
+
+        # Stay fail-closed until ALL three conditions are met.
+        if (
+            self._state.hold_suppressed
+            or effective_hold != "NONE"
+            or unresolved_fence
+        ):
+            self._state.hold_suppressed = True
+            self._video_gate.set_hold_suppressed(True)
+            self._set_audio_output_enabled(False)
+            self._set_audio_input_enabled(False)
+        return False
+
+    async def _persist_and_broadcast_hold(
+        self,
+        *,
+        snap: dict[str, Any],
+        ledger_hold_tier: str,
+        reason: str,
+        spoken_message: str,
+    ) -> dict[str, Any]:
+        """Persist durable hold in SQLite FIRST and broadcast to `/integrated/field` SECOND."""
+        self._state.escalation_seq += 1
+        auth = self._build_auth(snap)
+        hold_res = self._ledger.escalate_hold(
+            auth=auth,
+            job_id=self._call.job_id,
+            escalation_seq=self._state.escalation_seq,
+            hold_tier=ledger_hold_tier,
+            reported_site_id=str(snap["site"]),
+            reported_asset_id=str(snap["asset_id"]),
+            reported_asset_epoch=int(snap["asset_epoch"]),
+            scope_provenance="explicit",
+            reason=reason,
+        )
+        for evt in hold_res.get("opaque_external_events", []):
+            target_job_id = str(evt["target_job_id"])
+            await self._field_broker.broadcast_to_job(
+                tenant_id=self._call.tenant_id,
+                job_id=target_job_id,
+                message=dict(evt["payload"]),
+            )
+            if self._livekit_broker is not None:
+                await self._livekit_broker.notify_job_suppressed(
+                    tenant_id=self._call.tenant_id,
+                    job_id=target_job_id,
+                    reason="external_scope_hold",
+                    speak_message=TERMINAL_EMERGENCY_MESSAGE,
+                )
+
+        held_snap = self._ledger.get_snapshot(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            session_id=self._call.session_id,
+        )
+        held_snap["hold_message"] = spoken_message
+        await self._field_broker.broadcast_to_job(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            message=held_snap,
+        )
+        return held_snap
+
+    # ------------------------------------------------------------------
+    # Independent Deterministic Layer-1 Safety & Readiness Gate
+    # ------------------------------------------------------------------
 
     async def on_user_transcript(self, text: str, *, is_final: bool = True) -> TurnGateResult:
         """Screen every user transcript deterministically BEFORE trusting the LLM.
 
-        Runs `screen_layer1` immediately on both partial and final transcripts, escalates
-        authoritative ledger holds, broadcasts updated snapshots to `/integrated/field`,
-        interrupts Gemini audio, and enforces `sheet_ack` and correction-fence gates.
+        Invariant order on hazard/hold:
+          1. Persist `ledger.escalate_hold(...)` FIRST (durable SQLite).
+          2. Broadcast updated snapshot via `field_broker.broadcast_to_job(...)` SECOND.
+          3. Interrupt already-playing audio (`interrupt(force=True)`), close audio output
+             & input gates, stop video gate, and attempt deterministic speech in `try/except`
+             THIRD so a speech/TTS error NEVER aborts or rolls back the durable hold.
         """
         utterance = text.strip() if isinstance(text, str) else ""
         if not utterance:
@@ -477,37 +949,18 @@ class MiraLiveKitAgentSession:
                 else "SAFETY_CHECK_UNRESOLVED"
             )
             spoken = self._hold_message_for_tier(effective_tier)
-            await self._interrupt_and_speak(spoken, allow_interruptions=False)
 
-            self._state.escalation_seq += 1
-            auth = self._build_auth(snap)
-            hold_res = self._ledger.escalate_hold(
-                auth=auth,
-                job_id=self._call.job_id,
-                escalation_seq=self._state.escalation_seq,
-                hold_tier=ledger_hold_tier,
-                reported_site_id=str(snap["site"]),
-                reported_asset_id=str(snap["asset_id"]),
-                reported_asset_epoch=int(snap["asset_epoch"]),
-                scope_provenance="explicit",
+            # FIRST: durable ledger hold; SECOND: Field Sheet broadcast
+            await self._persist_and_broadcast_hold(
+                snap=snap,
+                ledger_hold_tier=ledger_hold_tier,
                 reason=f"livekit_hazard:{','.join(l1.matched_rules) or 'layer1_block'}",
+                spoken_message=spoken,
             )
-            for evt in hold_res.get("opaque_external_events", []):
-                await self._field_broker.broadcast_to_job(
-                    tenant_id=self._call.tenant_id,
-                    job_id=str(evt["target_job_id"]),
-                    message=dict(evt["payload"]),
-                )
-            held_snap = self._ledger.get_snapshot(
-                tenant_id=self._call.tenant_id,
-                job_id=self._call.job_id,
-                session_id=self._call.session_id,
-            )
-            await self._field_broker.broadcast_to_job(
-                tenant_id=self._call.tenant_id,
-                job_id=self._call.job_id,
-                message=held_snap,
-            )
+            # THIRD: cut off audio/video and attempt deterministic speech in try/except
+            await self._interrupt_and_silence()
+            await self._safe_say(spoken, allow_interruptions=False)
+
             return TurnGateResult(
                 allowed=False,
                 action="safety_hold_escalated",
@@ -525,7 +978,8 @@ class MiraLiveKitAgentSession:
             or prior_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED
         ):
             spoken = self._hold_message_for_tier(prior_tier)
-            await self._interrupt_and_speak(spoken, allow_interruptions=False)
+            await self._interrupt_and_silence()
+            await self._safe_say(spoken, allow_interruptions=False)
             return TurnGateResult(
                 allowed=False,
                 action="active_hold_refusal",
@@ -535,6 +989,36 @@ class MiraLiveKitAgentSession:
                 spoken_message=spoken,
                 layer1=l1,
             )
+
+        # Re-check cleared hold / correction fence / sheet_ack before reopening suppressed audio.
+        if self._state.hold_suppressed:
+            if not self.on_hold_cleared_and_acknowledged():
+                if bool(snap.get("unresolved_correction_fence")):
+                    await self._interrupt_and_silence()
+                    await self._safe_say(
+                        CORRECTION_FENCE_HOLD_MESSAGE, allow_interruptions=False
+                    )
+                    return TurnGateResult(
+                        allowed=False,
+                        action="correction_fence_hold",
+                        safety_tier=prior_tier,
+                        hold_active=False,
+                        spoken_message=CORRECTION_FENCE_HOLD_MESSAGE,
+                        layer1=l1,
+                    )
+                if not self._field_broker.has_valid_sheet_ack(
+                    session_id=self._call.session_id, snap=snap
+                ):
+                    await self._interrupt_and_silence()
+                    await self._safe_say(SHEET_WAIT_HOLD_MESSAGE, allow_interruptions=True)
+                    return TurnGateResult(
+                        allowed=False,
+                        action="sheet_ack_wait_hold",
+                        safety_tier=prior_tier,
+                        hold_active=False,
+                        spoken_message=SHEET_WAIT_HOLD_MESSAGE,
+                        layer1=l1,
+                    )
 
         if not is_final:
             return TurnGateResult(
@@ -547,9 +1031,8 @@ class MiraLiveKitAgentSession:
 
         # 3. Unresolved equipment correction fence blocks procedural guidance.
         if bool(snap.get("unresolved_correction_fence")):
-            await self._interrupt_and_speak(
-                CORRECTION_FENCE_HOLD_MESSAGE, allow_interruptions=False
-            )
+            await self._interrupt_and_silence()
+            await self._safe_say(CORRECTION_FENCE_HOLD_MESSAGE, allow_interruptions=False)
             return TurnGateResult(
                 allowed=False,
                 action="correction_fence_hold",
@@ -563,7 +1046,8 @@ class MiraLiveKitAgentSession:
         if not self._field_broker.has_valid_sheet_ack(
             session_id=self._call.session_id, snap=snap
         ):
-            await self._interrupt_and_speak(SHEET_WAIT_HOLD_MESSAGE, allow_interruptions=True)
+            await self._interrupt_and_silence()
+            await self._safe_say(SHEET_WAIT_HOLD_MESSAGE, allow_interruptions=True)
             return TurnGateResult(
                 allowed=False,
                 action="sheet_ack_wait_hold",
@@ -572,6 +1056,9 @@ class MiraLiveKitAgentSession:
                 spoken_message=SHEET_WAIT_HOLD_MESSAGE,
                 layer1=l1,
             )
+
+        # All readiness & safety gates clear -> ensure audio gates are open.
+        self.on_hold_cleared_and_acknowledged()
 
         return TurnGateResult(
             allowed=True,
@@ -586,7 +1073,11 @@ class MiraLiveKitAgentSession:
     # ------------------------------------------------------------------
 
     async def on_agent_output_text(self, text: str) -> OutboundScreenResult:
-        """Screen every outbound Gemini utterance through Layer-3 fail-closed egress."""
+        """Screen every outbound Gemini utterance through Layer-3 fail-closed egress.
+
+        On block: persists durable hold FIRST (if not already held), broadcasts snapshot
+        SECOND, then interrupts + silences audio and attempts safe speech in `try/except`.
+        """
         snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
@@ -595,7 +1086,30 @@ class MiraLiveKitAgentSession:
         active_tier = self._effective_safety_tier(snap)
         result = screen_outbound_reply(text, active_tier)
         if result.blocked_by_layer3 or not result.allowed:
-            await self._interrupt_and_speak(result.final_reply, allow_interruptions=False)
+            ledger_hold_tier = (
+                "HAZARD_TERMINAL"
+                if active_tier >= SafetyTier.HAZARD_TERMINAL
+                else "SAFETY_CHECK_UNRESOLVED"
+            )
+            if str(snap.get("effective_hold") or "NONE") == "NONE":
+                if self._state.max_observed_tier < SafetyTier.SAFETY_CHECK_UNRESOLVED:
+                    self._state.max_observed_tier = SafetyTier.SAFETY_CHECK_UNRESOLVED
+                await self._persist_and_broadcast_hold(
+                    snap=snap,
+                    ledger_hold_tier=ledger_hold_tier,
+                    reason="livekit_layer3_egress_block",
+                    spoken_message=result.final_reply,
+                )
+            else:
+                held_snap = dict(snap)
+                held_snap["hold_message"] = result.final_reply
+                await self._field_broker.broadcast_to_job(
+                    tenant_id=self._call.tenant_id,
+                    job_id=self._call.job_id,
+                    message=held_snap,
+                )
+            await self._interrupt_and_silence()
+            await self._safe_say(result.final_reply, allow_interruptions=False)
         return result
 
     # ------------------------------------------------------------------
@@ -849,6 +1363,10 @@ class MiraLiveKitAgentSession:
         """Update voice-activity state driving 1.0 FPS speaking vs 0.0 FPS silent gating."""
         self._video_gate.set_speaking(speaking, now=now)
 
+    def set_camera_enabled(self, enabled: bool) -> None:
+        """Toggle continuous live-camera streaming (Tap-to-Inspect works independently)."""
+        self._video_gate.set_camera_enabled(enabled)
+
     async def on_live_video_frame(
         self, jpeg_bytes: bytes, *, now: Optional[float] = None
     ) -> VideoFrameDecision:
@@ -894,7 +1412,7 @@ class MiraLiveKitAgentSession:
             return
 
     async def close(self, *, end_reason: str = "room_disconnected") -> dict[str, Any]:
-        """Disconnect room cleanly and settle actual audio + video usage exactly once."""
+        """Disconnect room cleanly, unregister from broker, and settle usage exactly once."""
         if self._state.closed:
             return {
                 "attempt_id": self._call.attempt_id,
@@ -902,6 +1420,9 @@ class MiraLiveKitAgentSession:
                 "end_reason": end_reason,
             }
         self._state.closed = True
+
+        if self._livekit_broker is not None:
+            self._livekit_broker.unregister_session(self._call.attempt_id)
 
         task = self._state.watchdog_task
         self._state.watchdog_task = None
@@ -946,14 +1467,17 @@ class MiraLiveKitAgentSession:
 
 
 def _default_livekit_importer() -> dict[str, Any]:
-    from livekit.agents import Agent, AgentSession, RoomOptions, function_tool
-    from livekit.agents.voice import VoiceActivityVideoSampler
+    from livekit import rtc
+    from livekit.agents import Agent, AgentSession, function_tool
+    from livekit.agents.voice import VoiceActivityVideoSampler, room_io
     from livekit.plugins.google.realtime import RealtimeModel
 
     return {
         "Agent": Agent,
         "AgentSession": AgentSession,
-        "RoomOptions": RoomOptions,
+        "RoomOptions": room_io.RoomOptions,
+        "room_io": room_io,
+        "rtc": rtc,
         "VoiceActivityVideoSampler": VoiceActivityVideoSampler,
         "RealtimeModel": RealtimeModel,
         "function_tool": function_tool,
@@ -973,31 +1497,139 @@ def _filter_kwargs_for_callable(fn: Any, kwargs: dict[str, Any]) -> dict[str, An
 
 
 class _SDKRealtimeAudioAdapter:
-    """Adapts a live `livekit.agents.AgentSession` to `RealtimeAudioSession`."""
+    """Adapts a live `livekit.agents.AgentSession` to `RealtimeAudioSession`.
 
-    def __init__(self, sdk_session: Any) -> None:
+    - Wires `interrupt(force=True)` (awaiting `Future`/coroutine safely).
+    - Wires `set_audio_output_enabled(bool)` / `set_audio_input_enabled(bool)` directly
+      to `sdk_session.output.set_audio_enabled(...)` and `sdk_session.input.set_audio_enabled(...)`.
+    - Handles `say()` safely when `RealtimeModel.capabilities.supports_say` is `False`
+      (uses optional `hold_audio_generator` if provided, otherwise skips `say()` cleanly
+      without raising `RuntimeError`).
+    - Decodes incoming EXIF-stripped nonblank JPEG bytes via Pillow into an RGBA
+      `livekit.rtc.VideoFrame` and pushes directly to `RealtimeSession.push_video(frame)`.
+    """
+
+    def __init__(
+        self,
+        sdk_session: Any,
+        *,
+        rt_session: Optional[Any] = None,
+        hold_audio_generator: Optional[HoldAudioGenerator] = None,
+        rtc_module: Optional[Any] = None,
+    ) -> None:
         self._sdk = sdk_session
+        self._explicit_rt_session = rt_session
+        self._hold_audio_generator = hold_audio_generator
+        self._rtc_module = rtc_module
+        self._audio_output_enabled = True
+        self._audio_input_enabled = True
+        self.logged_hold_messages: list[str] = []
 
-    async def interrupt(self) -> None:
+    @property
+    def audio_output_enabled(self) -> bool:
+        return self._audio_output_enabled
+
+    @property
+    def audio_input_enabled(self) -> bool:
+        return self._audio_input_enabled
+
+    def bind_realtime_session(self, rt_session: Any) -> None:
+        """Bind an active `RealtimeSession` explicitly (useful for offline media tests)."""
+        self._explicit_rt_session = rt_session
+
+    def _resolve_rt_session(self) -> Optional[Any]:
+        if self._explicit_rt_session is not None:
+            return self._explicit_rt_session
+        activity = getattr(self._sdk, "_activity", None)
+        if activity is not None:
+            rt_sess = getattr(activity, "realtime_llm_session", None) or getattr(
+                activity, "_rt_session", None
+            )
+            if rt_sess is not None:
+                return rt_sess
+        return getattr(self._sdk, "realtime_llm_session", None)
+
+    def set_audio_output_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self._audio_output_enabled = flag
+        output = getattr(self._sdk, "output", None)
+        setter = getattr(output, "set_audio_enabled", None)
+        if callable(setter):
+            setter(flag)
+
+    def set_audio_input_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self._audio_input_enabled = flag
+        inp = getattr(self._sdk, "input", None)
+        setter = getattr(inp, "set_audio_enabled", None)
+        if callable(setter):
+            setter(flag)
+
+    async def interrupt(self, *, force: bool = True) -> None:
         fn = getattr(self._sdk, "interrupt", None)
-        if callable(fn):
-            res = fn()
+        if not callable(fn):
+            return
+        try:
+            sig = inspect.signature(fn)
+            accepts_force = "force" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            accepts_force = False
+        try:
+            res = fn(force=force) if accepts_force else fn()
             if inspect.isawaitable(res):
                 await res
+        except RuntimeError:
+            # Session may not have an active activity yet; fail-closed silence still applies.
+            logger.debug("sdk_session.interrupt() skipped (no active speech)", exc_info=True)
 
     async def clear_audio(self) -> None:
-        fn = getattr(self._sdk, "clear_user_turn", None) or getattr(self._sdk, "interrupt", None)
+        fn = getattr(self._sdk, "clear_user_turn", None)
         if callable(fn):
-            res = fn()
-            if inspect.isawaitable(res):
-                await res
+            try:
+                res = fn()
+                if inspect.isawaitable(res):
+                    await res
+            except RuntimeError:
+                logger.debug("sdk_session.clear_user_turn() skipped", exc_info=True)
+
+    def _sdk_supports_say(self) -> bool:
+        sdk_tts = getattr(self._sdk, "tts", None)
+        if sdk_tts is not None:
+            return True
+        sdk_llm = getattr(self._sdk, "llm", None)
+        if sdk_llm is None:
+            # Test double without llm/tts metadata; delegate directly to say().
+            return True
+        caps = getattr(sdk_llm, "capabilities", None)
+        if caps is not None and hasattr(caps, "supports_say"):
+            return bool(caps.supports_say)
+        return False
 
     async def say(self, text: str, *, allow_interruptions: bool = True) -> None:
+        self.logged_hold_messages.append(text)
         fn = getattr(self._sdk, "say", None)
-        if callable(fn):
-            res = fn(text, allow_interruptions=allow_interruptions)
+        if not callable(fn):
+            return
+
+        if self._hold_audio_generator is not None:
+            audio_iter = self._hold_audio_generator(text)
+            res = fn(text, audio=audio_iter, allow_interruptions=allow_interruptions)
             if inspect.isawaitable(res):
                 await res
+            return
+
+        if not self._sdk_supports_say():
+            logger.info(
+                "Skipping sdk_session.say() because RealtimeModel.capabilities.supports_say "
+                "is False and no TTS/hold audio generator is configured; output stays silenced."
+            )
+            return
+
+        res = fn(text, allow_interruptions=allow_interruptions)
+        if inspect.isawaitable(res):
+            await res
 
     async def send_image_frame(
         self,
@@ -1007,11 +1639,33 @@ class _SDKRealtimeAudioAdapter:
         metadata: Optional[dict[str, Any]] = None,
     ) -> None:
         del source, metadata
+        rt_sess = self._resolve_rt_session()
+        if rt_sess is not None and callable(getattr(rt_sess, "push_video", None)):
+            frame = decode_jpeg_to_video_frame(jpeg_bytes, rtc_module=self._rtc_module)
+            res = rt_sess.push_video(frame)
+            if inspect.isawaitable(res):
+                await res
+            return
+
+        activity = getattr(self._sdk, "_activity", None)
+        push_fn = getattr(activity, "push_video", None) or getattr(self._sdk, "push_video", None)
+        if callable(push_fn):
+            frame = decode_jpeg_to_video_frame(jpeg_bytes, rtc_module=self._rtc_module)
+            res = push_fn(frame)
+            if inspect.isawaitable(res):
+                await res
+            return
+
         send_fn = getattr(self._sdk, "send_image_frame", None)
         if callable(send_fn):
             res = send_fn(jpeg_bytes)
             if inspect.isawaitable(res):
                 await res
+            return
+
+        raise RuntimeError(
+            "REALTIME_VIDEO_PUSH_UNAVAILABLE: no active RealtimeSession.push_video target"
+        )
 
 
 class _SDKRoomAdapter:
@@ -1043,31 +1697,132 @@ class _SDKRoomAdapter:
                 await res
 
 
-def _parse_call_context_from_room(room: Any) -> LiveKitCallContext:
-    room_name = str(getattr(room, "name", "") or "")
-    raw_meta = str(getattr(room, "metadata", "") or "").strip()
-    meta: dict[str, Any] = {}
-    if raw_meta:
-        try:
-            parsed = json.loads(raw_meta)
-            if isinstance(parsed, dict):
-                meta = parsed
-        except json.JSONDecodeError:
-            meta = {}
+def _parse_json_metadata(raw: Any) -> dict[str, Any]:
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
-    attempt_id = str(meta.get("attempt_id") or "")
-    if not attempt_id and room_name.startswith("osm_"):
-        attempt_id = room_name[4:]
-    if not attempt_id:
-        attempt_id = f"att_{uuid.uuid4().hex[:10]}"
+
+def _iter_remote_participants(room: Any) -> list[Any]:
+    participants = getattr(room, "remote_participants", None)
+    if participants is None:
+        return []
+    if isinstance(participants, dict):
+        return list(participants.values())
+    try:
+        return list(participants)
+    except TypeError:
+        return []
+
+
+def _parse_call_context_from_room(
+    room: Any,
+    *,
+    sessions: Optional[Any] = None,
+) -> LiveKitCallContext:
+    """Resolve authoritative call context fail-closed (NEVER fabricates fake tenant/job IDs).
+
+    Resolution order:
+      1. `sessions.lookup_attempt_context(attempt_id)` from authoritative SQLite row.
+      2. Remote participant JWT `metadata` (`room.remote_participants`).
+      3. `room.metadata`.
+
+    Raises `LookupError("ATTEMPT_CONTEXT_NOT_FOUND")` if authoritative identity cannot
+    be resolved.
+    """
+    room_name = str(getattr(room, "name", "") or "").strip()
+    room_meta = _parse_json_metadata(getattr(room, "metadata", ""))
+
+    participant_meta: dict[str, Any] = {}
+    for participant in _iter_remote_participants(room):
+        p_meta = _parse_json_metadata(getattr(participant, "metadata", ""))
+        if p_meta:
+            participant_meta = p_meta
+            if p_meta.get("attempt_id"):
+                break
+
+    # Candidate attempt_id from room_name (`osm_<attempt_id>`), participant, or room metadata.
+    candidate_attempt_id = ""
+    if room_name.startswith("osm_") and len(room_name) > 4:
+        candidate_attempt_id = room_name[4:].strip()
+    if not candidate_attempt_id:
+        candidate_attempt_id = str(
+            participant_meta.get("attempt_id") or room_meta.get("attempt_id") or ""
+        ).strip()
+
+    # 1. Authoritative SQLite lookup first whenever sessions service is wired.
+    if sessions is not None and candidate_attempt_id:
+        lookup_fn = getattr(sessions, "lookup_attempt_context", None)
+        if callable(lookup_fn):
+            row = lookup_fn(candidate_attempt_id)
+            if isinstance(row, dict):
+                return LiveKitCallContext(
+                    attempt_id=str(row["attempt_id"]),
+                    session_id=str(row["session_id"]),
+                    tenant_id=str(row["tenant_id"]),
+                    user_id=str(row["user_id"]),
+                    device_id=str(row.get("device_id") or row.get("authenticated_device_id") or ""),
+                    job_id=str(row["job_id"]),
+                    room_name=room_name or f"osm_{row['attempt_id']}",
+                )
+
+    # 2. Participant metadata (from signed LiveKit JWT), then room metadata.
+    merged: dict[str, Any] = {}
+    merged.update(room_meta)
+    merged.update(participant_meta)
+
+    attempt_id = str(merged.get("attempt_id") or candidate_attempt_id).strip()
+    if sessions is not None and attempt_id and attempt_id != candidate_attempt_id:
+        lookup_fn = getattr(sessions, "lookup_attempt_context", None)
+        if callable(lookup_fn):
+            row = lookup_fn(attempt_id)
+            if isinstance(row, dict):
+                return LiveKitCallContext(
+                    attempt_id=str(row["attempt_id"]),
+                    session_id=str(row["session_id"]),
+                    tenant_id=str(row["tenant_id"]),
+                    user_id=str(row["user_id"]),
+                    device_id=str(row.get("device_id") or row.get("authenticated_device_id") or ""),
+                    job_id=str(row["job_id"]),
+                    room_name=room_name or f"osm_{row['attempt_id']}",
+                )
+
+    session_id = str(merged.get("session_id") or "").strip()
+    tenant_id = str(merged.get("tenant_id") or "").strip()
+    user_id = str(merged.get("user_id") or "").strip()
+    device_id = str(merged.get("device_id") or "").strip()
+    job_id = str(merged.get("job_id") or "").strip()
+
+    missing = [
+        name
+        for name, val in (
+            ("attempt_id", attempt_id),
+            ("session_id", session_id),
+            ("tenant_id", tenant_id),
+            ("user_id", user_id),
+            ("device_id", device_id),
+            ("job_id", job_id),
+        )
+        if not val
+    ]
+    if missing:
+        raise LookupError(
+            f"ATTEMPT_CONTEXT_NOT_FOUND: unable to resolve authoritative call context "
+            f"for room={room_name!r} (missing: {', '.join(missing)})"
+        )
 
     return LiveKitCallContext(
         attempt_id=attempt_id,
-        session_id=str(meta.get("session_id") or f"sess_{attempt_id}"),
-        tenant_id=str(meta.get("tenant_id") or "tenant-default"),
-        user_id=str(meta.get("user_id") or "user-unknown"),
-        device_id=str(meta.get("device_id") or "device-unknown"),
-        job_id=str(meta.get("job_id") or f"ijob_{attempt_id}"),
+        session_id=session_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        device_id=device_id,
+        job_id=job_id,
         room_name=room_name or f"osm_{attempt_id}",
     )
 
@@ -1078,16 +1833,20 @@ def build_livekit_entrypoint(
     ledger: IntegratedLedger,
     field_broker: IntegratedFieldBroker,
     oem_store: EvidenceProvider,
+    sessions: Optional[Any] = None,
+    livekit_broker: Optional[LiveKitSessionBroker] = None,
     on_settle: Optional[SettleCallback] = None,
+    hold_audio_generator: Optional[HoldAudioGenerator] = None,
     instructions: str = DEFAULT_AGENT_INSTRUCTIONS,
     _livekit_importer: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> Callable[[Any], Any]:
     """Build a LiveKit Agents worker entrypoint wiring Gemini Live + MIRA safety & tools.
 
-    Lazily imports `livekit-agents[google]` inside the returned coroutine so importing
-    this module and running offline unit tests require zero LiveKit SDK packages.
+    Lazily imports `livekit-agents[google]~=1.9.6` inside the returned coroutine so
+    importing this module and running offline unit tests require zero LiveKit SDK packages.
     """
     importer = _livekit_importer or _default_livekit_importer
+    use_real_sdk = _livekit_importer is None
 
     async def entrypoint(ctx: Any) -> MiraLiveKitAgentSession:
         try:
@@ -1100,38 +1859,74 @@ def build_livekit_entrypoint(
 
         await ctx.connect()
         sdk_room = ctx.room
-        call_ctx = _parse_call_context_from_room(sdk_room)
+        call_ctx = _parse_call_context_from_room(sdk_room, sessions=sessions)
+
+        # Mark LiveKit session connected/bound in SQLite so end_session never wipes budget.
+        if sessions is not None:
+            mark_fn = getattr(sessions, "mark_livekit_connected", None)
+            if callable(mark_fn):
+                mark_fn(call_ctx.attempt_id, call_ctx.room_name)
 
         realtime_cls = sdk["RealtimeModel"]
-        raw_model_kwargs = config.build_realtime_model_kwargs(instructions=instructions)
-        realtime_model = realtime_cls(
-            **_filter_kwargs_for_callable(realtime_cls, raw_model_kwargs)
+        try:
+            sdk_model_kwargs = config.build_sdk_realtime_model_kwargs(instructions=instructions)
+        except ImportError:
+            sdk_model_kwargs = config.build_realtime_model_kwargs(instructions=instructions)
+        # Pass exact SDK kwargs directly (zero silent dropping of unknown keys).
+        realtime_model = realtime_cls(**sdk_model_kwargs)
+
+        # SelectiveVideoFrameGate defaults to continuous camera OFF on entrypoint;
+        # Tap-to-Inspect (`mira.vision.inspect`) delivers single EXIF-free nonblank frames.
+        video_gate = SelectiveVideoFrameGate(
+            speaking_fps=config.speaking_fps,
+            silent_fps=config.silent_fps,
+            camera_enabled=False,
+            require_nonblank_decode=use_real_sdk,
         )
 
         sampler_cls = sdk["VoiceActivityVideoSampler"]
-        video_sampler = sampler_cls(
+        base_video_sampler = sampler_cls(
             speaking_fps=config.speaking_fps,
             silent_fps=config.silent_fps,
+        )
+        gated_video_sampler = GatedVideoSampler(
+            base_sampler=base_video_sampler,
+            video_gate=video_gate,
         )
 
         agent_session_cls = sdk["AgentSession"]
         sdk_session = agent_session_cls(
             **_filter_kwargs_for_callable(
                 agent_session_cls,
-                {"llm": realtime_model, "video_sampler": video_sampler},
+                {"llm": realtime_model, "video_sampler": gated_video_sampler},
             )
         )
 
+        effective_settle = on_settle
+        if effective_settle is None and sessions is not None:
+            effective_settle = getattr(sessions, "settle_livekit_disconnect", None)
+
+        realtime_adapter = _SDKRealtimeAudioAdapter(
+            sdk_session,
+            hold_audio_generator=hold_audio_generator,
+            rtc_module=sdk.get("rtc"),
+        )
         orchestrator = MiraLiveKitAgentSession(
             config=config,
             call=call_ctx,
             ledger=ledger,
             field_broker=field_broker,
             oem_store=oem_store,
-            realtime=_SDKRealtimeAudioAdapter(sdk_session),
+            realtime=realtime_adapter,
             room=_SDKRoomAdapter(sdk_room),
-            on_settle=on_settle,
+            on_settle=effective_settle,
+            video_gate=video_gate,
+            livekit_broker=livekit_broker,
         )
+        orchestrator.video_sampler = gated_video_sampler
+
+        if livekit_broker is not None:
+            livekit_broker.register_session(orchestrator)
 
         function_tool = sdk["function_tool"]
 

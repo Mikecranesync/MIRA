@@ -371,13 +371,16 @@ def test_config_build_realtime_model_kwargs_without_livekit_installed() -> None:
     assert kwargs["vertexai"] is True
     assert kwargs["project"] == "factorylm-prod"
     assert kwargs["location"] == "us-central1"
-    assert kwargs["context_window_compression"] is True
-    assert kwargs["enable_session_resumption"] is False
-    assert kwargs["store"] is False
-    assert kwargs["thinking_level"] == "minimal"
+    assert kwargs["context_window_compression"] == {"sliding_window": {}}
     assert kwargs["tool_behavior"] == "NON_BLOCKING"
-    assert kwargs["tool_response_scheduling"] == "WHEN_IDLE"
     assert kwargs["instructions"] == "Follow NFPA 70E."
+    # Vertex omits tool_response_scheduling; gemini-3.8-live omits thinking_config;
+    # zero fake/silently-dropped kwargs are ever emitted.
+    assert "tool_response_scheduling" not in kwargs
+    assert "thinking_config" not in kwargs
+    assert "thinking_level" not in kwargs
+    assert "enable_session_resumption" not in kwargs
+    assert "store" not in kwargs
 
 
 # ---------------------------------------------------------------------------
@@ -876,9 +879,11 @@ async def test_build_livekit_entrypoint_wires_agents_sdk_and_handles_missing_sdk
 
     assert ctx.connected is True
     assert captured["realtime_kwargs"]["model"] == "gemini-4-live"
-    assert captured["realtime_kwargs"]["context_window_compression"] is True
-    assert captured["realtime_kwargs"]["enable_session_resumption"] is False
-    assert captured["realtime_kwargs"]["store"] is False
+    assert "context_window_compression" in captured["realtime_kwargs"]
+    assert captured["realtime_kwargs"]["context_window_compression"] is not True
+    assert "enable_session_resumption" not in captured["realtime_kwargs"]
+    assert "store" not in captured["realtime_kwargs"]
+    assert "thinking_level" not in captured["realtime_kwargs"]
     assert captured["sampler"] == {"speaking_fps": 1.0, "silent_fps": 0.0}
     assert captured["room_options"]["video_input"] is True
     assert captured["agent"]["tools"] is not None

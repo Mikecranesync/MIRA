@@ -19,11 +19,13 @@ DEFAULT_MAX_DURATION_SECONDS = 660  # 11-minute hard watchdog
 DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN = 97_000  # ~$0.097/min worst-case (VoIP + Relay + LLM)
 DEFAULT_ATTEMPT_RESERVE_UUSD = 11 * DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN  # 1_067_000 uUSD
 
-LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN = 20_000  # $0.020/min gemini-4-live audio + 1 FPS video
+LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN = 35_000  # $0.035/min worst-case ceiling (audio + 1 FPS video)
 LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN = (
-    15_400  # $0.0154/min gemini-live-1 cached audio + 30% video
+    40_000  # $0.040/min worst-case ceiling (uncached audio + 1 FPS video)
 )
-LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN = 20_000  # $0.020/min Vertex gemini-3.8-live
+LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN = (
+    38_500  # $0.0385/min worst-case ceiling (+10% Vertex regional surcharge)
+)
 
 VALID_VOICE_TRANSPORTS = frozenset({"twilio", "livekit"})
 
@@ -31,6 +33,13 @@ _LIVEKIT_MODEL_RATES_UUSD_PER_MIN: dict[str, int] = {
     "gemini-4-live": LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN,
     "gemini-live-1": LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN,
     "gemini-3.8-live": LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN,
+}
+
+# Verified Dec 2026 settlement components: (audio_uusd_per_min, video_1fps_uusd_per_min)
+_LIVEKIT_SETTLEMENT_RATES_UUSD_PER_MIN: dict[str, tuple[int, int]] = {
+    "gemini-4-live": (22_500, 2_000),  # $0.0225/min audio + $0.002/min 1 FPS video
+    "gemini-live-1": (22_500, 15_000),  # $0.0225/min uncached audio + $0.015/min 1 FPS video
+    "gemini-3.8-live": (24_750, 2_200),  # +10% Vertex regional surcharge
 }
 
 
@@ -71,18 +80,20 @@ def estimate_livekit_cost_uusd(
 ) -> int:
     """Estimate integer micro-USD spend for a completed LiveKit + Gemini Live session.
 
-    Allocates 70% of the all-in rate to audio + WebRTC transport and 30% to active
-    1 FPS video so voice-only sessions settle strictly lower while full audio+video
-    matches `rate_uusd_per_min_for_transport("livekit", model)`.
+    Uses verified Dec 2026 per-model audio and 1 FPS video settlement rates:
+    - gemini-4-live: 22,500 uUSD/min audio + 2,000 uUSD/min 1 FPS video
+    - gemini-live-1: 22,500 uUSD/min uncached audio + 15,000 uUSD/min 1 FPS video
+    - gemini-3.8-live (Vertex): 24,750 uUSD/min audio + 2,200 uUSD/min 1 FPS video
     """
     eff_duration = max(0.0, float(duration_seconds))
     if eff_duration <= 0.0:
         return 0
     eff_video = min(eff_duration, max(0.0, float(video_seconds)))
-    all_in_rate = rate_uusd_per_min_for_transport("livekit", model)
-    audio_rtc_rate = int(round(all_in_rate * 0.70))
-    video_rate = all_in_rate - audio_rtc_rate
-    raw_uusd = (eff_duration / 60.0) * audio_rtc_rate + (eff_video / 60.0) * video_rate
+    norm_model = (model or "gemini-4-live").strip().lower()
+    audio_rate, video_rate = _LIVEKIT_SETTLEMENT_RATES_UUSD_PER_MIN.get(
+        norm_model, _LIVEKIT_SETTLEMENT_RATES_UUSD_PER_MIN["gemini-4-live"]
+    )
+    raw_uusd = (eff_duration / 60.0) * audio_rate + (eff_video / 60.0) * video_rate
     return max(1, int(round(raw_uusd)))
 
 

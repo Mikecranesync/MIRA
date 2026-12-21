@@ -179,6 +179,8 @@ class IntegratedSessionService:
         tenant_id: str = "",
         site_id: str = "",
         asset_id: str = "",
+        user_id: str = "",
+        device_id: str = "",
     ) -> str:
         """Mint an RFC 7519 HS256 LiveKit Room AccessToken JWT (pure stdlib)."""
         header = {"alg": "HS256", "typ": "JWT"}
@@ -190,6 +192,8 @@ class IntegratedSessionService:
                 "tenant_id": tenant_id,
                 "site_id": site_id,
                 "asset_id": asset_id,
+                "user_id": user_id,
+                "device_id": device_id,
             },
             separators=(",", ":"),
         )
@@ -226,6 +230,8 @@ class IntegratedSessionService:
         tenant_id: str = "",
         site_id: str = "",
         asset_id: str = "",
+        user_id: str = "",
+        device_id: str = "",
     ) -> dict[str, Any]:
         """Mint an outgoing-only SDK grant (never persisted in SQLite).
 
@@ -255,6 +261,8 @@ class IntegratedSessionService:
                     tenant_id=tenant_id,
                     site_id=site_id,
                     asset_id=asset_id,
+                    user_id=user_id,
+                    device_id=device_id,
                 )
                 return {
                     "transport": "livekit",
@@ -843,6 +851,8 @@ class IntegratedSessionService:
             tenant_id=auth.tenant_id,
             site_id=grant_site_id,
             asset_id=grant_asset_id,
+            user_id=auth.user_id,
+            device_id=auth.authenticated_device_id,
         )
         return (
             201,
@@ -910,7 +920,10 @@ class IntegratedSessionService:
             attempt_id = str(row["attempt_id"])
             cur_state = str(row["state"])
             if cur_state not in ("ending", "settled"):
-                was_unbound = row["call_sid"] is None
+                was_unbound = (
+                    row["call_sid"] is None
+                    and str(row["binding_status"] or "unbound") == "unbound"
+                )
                 next_state = "settled" if was_unbound else "ending"
                 next_settlement = "released" if was_unbound else "pending"
                 self._conn.execute(
@@ -1023,6 +1036,85 @@ class IntegratedSessionService:
                     (call_sid or None, ts, attempt_id),
                 )
             return cur.rowcount > 0
+
+    def mark_livekit_connected(
+        self,
+        attempt_id: str,
+        room_name: str = "",
+        *,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """Bind a LiveKit session upon worker room connection so end_session never wipes budget."""
+        clean_attempt = (attempt_id or "").strip()
+        if not clean_attempt:
+            return False
+        eff_room = (room_name or "").strip() or f"osm_{clean_attempt}"
+        lk_call_sid = f"lk:{eff_room}"
+        ts = self._utc_iso(now)
+        with transaction(self._conn, immediate=True):
+            cur = self._conn.execute(
+                """
+                UPDATE integrated_sessions
+                SET call_sid = COALESCE(call_sid, ?),
+                    state = CASE
+                        WHEN state IN ('reserved', 'connecting') THEN 'bound'
+                        ELSE state
+                    END,
+                    binding_status = 'bound',
+                    media_status = CASE
+                        WHEN media_status = 'pending' THEN 'connected'
+                        ELSE media_status
+                    END,
+                    updated_at = ?
+                WHERE attempt_id = ?
+                  AND state IN ('reserved', 'connecting', 'bound');
+                """,
+                (lk_call_sid, ts, clean_attempt),
+            )
+            if cur.rowcount > 0:
+                self._conn.execute(
+                    """
+                    UPDATE integrated_budget_ledger
+                    SET call_sid = COALESCE(call_sid, ?), updated_at = ?
+                    WHERE attempt_id = ? AND entry_type = 'reservation';
+                    """,
+                    (lk_call_sid, ts, clean_attempt),
+                )
+            return cur.rowcount > 0
+
+    def lookup_attempt_context(self, attempt_id: str) -> Optional[dict[str, Any]]:
+        """Return authoritative session + job scope context from SQLite for an attempt_id."""
+        clean_attempt = (attempt_id or "").strip()
+        if not clean_attempt:
+            return None
+        with transaction(self._conn, immediate=False):
+            row = self._conn.execute(
+                """
+                SELECT s.attempt_id, s.session_id, s.tenant_id, s.user_id,
+                       s.authenticated_device_id, s.job_id, s.state, s.call_sid,
+                       j.site_id, j.asset_id
+                FROM integrated_sessions AS s
+                JOIN integrated_jobs AS j
+                  ON j.tenant_id = s.tenant_id AND j.job_id = s.job_id
+                WHERE s.attempt_id = ?;
+                """,
+                (clean_attempt,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "attempt_id": str(row["attempt_id"]),
+                "session_id": str(row["session_id"]),
+                "tenant_id": str(row["tenant_id"]),
+                "user_id": str(row["user_id"]),
+                "device_id": str(row["authenticated_device_id"]),
+                "authenticated_device_id": str(row["authenticated_device_id"]),
+                "job_id": str(row["job_id"]),
+                "site_id": str(row["site_id"]),
+                "asset_id": str(row["asset_id"]),
+                "state": str(row["state"]),
+                "call_sid": row["call_sid"],
+            }
 
     def settle_livekit_disconnect(
         self,
@@ -1212,7 +1304,10 @@ class IntegratedSessionService:
             if existing is not None:
                 matched_attempt_id = str(existing["attempt_id"])
                 if str(existing["state"]) not in ("ending", "settled"):
-                    was_unbound = existing["call_sid"] is None
+                    was_unbound = (
+                        existing["call_sid"] is None
+                        and str(existing["binding_status"] or "unbound") == "unbound"
+                    )
                     resulting_state = "settled" if was_unbound else "ending"
                     self._conn.execute(
                         """

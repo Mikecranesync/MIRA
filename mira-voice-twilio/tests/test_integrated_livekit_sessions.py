@@ -207,7 +207,7 @@ def test_livekit_offline_synthetic_grant_and_constructor_override(
     assert grant["url"] == "wss://offline.livekit.invalid"
     assert grant["room_name"] == f"osm_{attempt_id}"
     assert grant["expires_at"] == body["expires_at"]
-    assert body["reserved_uusd"] == 220_000
+    assert body["reserved_uusd"] == 11 * LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN == 385_000
 
     # Even with LIVEKIT_* env vars set, offline_only=True keeps synthetic grant and echoes URL
     monkeypatch.setenv("LIVEKIT_URL", "wss://staging.livekit.example.com")
@@ -317,6 +317,8 @@ def test_livekit_online_hs256_jwt_claims_and_signature(
         "tenant_id": "tenant-42",
         "site_id": "plant-north",
         "asset_id": "vfd-12",
+        "user_id": "tech-9",
+        "device_id": "pixel-9a",
     }
 
     expected_sig = hmac.new(
@@ -439,15 +441,15 @@ def test_budget_rates_and_from_env_for_twilio_and_livekit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN == 97_000
-    assert LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN == 20_000
-    assert LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN == 15_400
-    assert LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN == 20_000
+    assert LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN == 35_000
+    assert LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN == 40_000
+    assert LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN == 38_500
 
     assert rate_uusd_per_min_for_transport("twilio") == 97_000
-    assert rate_uusd_per_min_for_transport("livekit") == 20_000
-    assert rate_uusd_per_min_for_transport("livekit", "gemini-4-live") == 20_000
-    assert rate_uusd_per_min_for_transport("livekit", "gemini-live-1") == 15_400
-    assert rate_uusd_per_min_for_transport("livekit", "gemini-3.8-live") == 20_000
+    assert rate_uusd_per_min_for_transport("livekit") == 35_000
+    assert rate_uusd_per_min_for_transport("livekit", "gemini-4-live") == 35_000
+    assert rate_uusd_per_min_for_transport("livekit", "gemini-live-1") == 40_000
+    assert rate_uusd_per_min_for_transport("livekit", "gemini-3.8-live") == 38_500
 
     for var in (
         "MIRA_VOICE_TRANSPORT",
@@ -463,13 +465,18 @@ def test_budget_rates_and_from_env_for_twilio_and_livekit(
 
     monkeypatch.setenv("MIRA_VOICE_TRANSPORT", "livekit")
     cfg_lk_default = IntegratedBudgetConfig.from_env()
-    assert cfg_lk_default.per_attempt_cap_uusd == 220_000
-    assert cfg_lk_default.attempt_reserve_uusd == 220_000
+    assert cfg_lk_default.per_attempt_cap_uusd == 11 * 35_000
+    assert cfg_lk_default.attempt_reserve_uusd == 11 * 35_000
 
     monkeypatch.setenv("MIRA_GEMINI_LIVE_MODEL", "gemini-live-1")
     cfg_lk_live1 = IntegratedBudgetConfig.from_env()
-    assert cfg_lk_live1.per_attempt_cap_uusd == 11 * 15_400
-    assert cfg_lk_live1.attempt_reserve_uusd == 11 * 15_400
+    assert cfg_lk_live1.per_attempt_cap_uusd == 11 * 40_000
+    assert cfg_lk_live1.attempt_reserve_uusd == 11 * 40_000
+
+    monkeypatch.setenv("MIRA_GEMINI_LIVE_MODEL", "gemini-3.8-live")
+    cfg_lk_v38 = IntegratedBudgetConfig.from_env()
+    assert cfg_lk_v38.per_attempt_cap_uusd == 11 * 38_500
+    assert cfg_lk_v38.attempt_reserve_uusd == 11 * 38_500
 
     # Explicit overrides take precedence
     monkeypatch.setenv("MIRA_PER_ATTEMPT_CAP_UUSD", "500000")
@@ -500,7 +507,7 @@ def test_settle_livekit_disconnect_meters_spend_and_releases_active_slot(
     )
     client = TestClient(app)
 
-    # 1. Create first LiveKit session (reserves 220,000 uUSD)
+    # 1. Create first LiveKit session (reserves 385,000 uUSD = 11 * $0.035/min)
     r1 = _signed_request(
         client,
         "POST",
@@ -516,7 +523,7 @@ def test_settle_livekit_disconnect_meters_spend_and_releases_active_slot(
     s1 = r1.json()
     attempt1 = s1["attempt_id"]
     job_id = s1["job_id"]
-    assert s1["reserved_uusd"] == 220_000
+    assert s1["reserved_uusd"] == 385_000
 
     # While active, a second session hits 409 CALL_ALREADY_ACTIVE
     r_conflict = _signed_request(
@@ -534,13 +541,13 @@ def test_settle_livekit_disconnect_meters_spend_and_releases_active_slot(
     assert r_conflict.json()["detail"] == "CALL_ALREADY_ACTIVE"
 
     # 2. Settle via positional args (matching LiveKit agent on_settle callback):
-    #    60s voice-only (0s video) on gemini-4-live
+    #    60s voice-only (0s video) on gemini-4-live -> 22,500 uUSD
     res_voice = app.state.integrated.sessions.settle_livekit_disconnect(
         attempt1, 60.0, 0.0, "gemini-4-live", "room_disconnected"
     )
     assert res_voice["settled"] is True
     assert res_voice["attempt_id"] == attempt1
-    assert 0 < res_voice["settled_uusd"] < 20_000
+    assert res_voice["settled_uusd"] == 22_500
 
     # Verify DB session state and budget ledger
     sess_row = app.state.conn.execute(
@@ -569,7 +576,7 @@ def test_settle_livekit_disconnect_meters_spend_and_releases_active_slot(
         tenant_id="t-settle", user_id="u-settle"
     )
     assert committed_after_1 == res_voice["settled_uusd"]
-    assert committed_after_1 < 220_000
+    assert committed_after_1 < 385_000
 
     # Idempotent repeat settlement does not double-mutate
     res_repeat = app.state.integrated.sessions.settle_livekit_disconnect(
@@ -597,7 +604,7 @@ def test_settle_livekit_disconnect_meters_spend_and_releases_active_slot(
     assert r2.status_code == 201
     attempt2 = r2.json()["attempt_id"]
 
-    # 60s with full 60s video costs strictly more than 60s voice-only and equals 20,000 uUSD
+    # 60s with full 60s video costs strictly more than voice-only (22,500 + 2,000 = 24,500 uUSD)
     res_video = app.state.integrated.sessions.settle_livekit_disconnect(
         attempt_id=attempt2,
         duration_seconds=60.0,
@@ -606,8 +613,12 @@ def test_settle_livekit_disconnect_meters_spend_and_releases_active_slot(
         end_reason="watchdog_timeout",
     )
     assert res_video["settled"] is True
-    assert res_video["settled_uusd"] == LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN
-    assert res_video["settled_uusd"] > res_voice["settled_uusd"]
+    assert res_video["settled_uusd"] == 24_500
+    assert (
+        res_voice["settled_uusd"]
+        < res_video["settled_uusd"]
+        <= LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN
+    )
 
     # 4. Zero-duration disconnect settles cleanly at 0 uUSD and releases slot
     r3 = _signed_request(
@@ -639,4 +650,5 @@ def test_pyproject_declares_livekit_optional_dependency_group() -> None:
     data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
     opt_deps = data["project"]["optional-dependencies"]
     assert "livekit" in opt_deps
-    assert "livekit-agents[google]~=1.9.4" in opt_deps["livekit"]
+    assert "livekit-agents[google]~=1.9.6; python_version >= '3.10'" in opt_deps["livekit"]
+    assert "pillow>=10.0.0" in opt_deps["livekit"]

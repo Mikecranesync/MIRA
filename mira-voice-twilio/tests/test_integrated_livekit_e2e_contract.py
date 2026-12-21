@@ -450,7 +450,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
         parsed_exp = datetime.fromisoformat(grant["expires_at"].replace("Z", "+00:00"))
         assert parsed_exp > fixed_now
         assert grant["outgoing_only"] is True
-        assert sess["reserved_uusd"] == 220_000
+        assert sess["reserved_uusd"] == 11 * LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN == 385_000
 
         # Active slot is now held -> concurrent second session returns 409 CALL_ALREADY_ACTIVE
         r_dup = _signed_request(
@@ -830,7 +830,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
         ).fetchone()
         assert led_row is not None
         assert led_row["settlement_status"] == "SETTLED"
-        assert led_row["reserved_uusd"] == 220_000
+        assert led_row["reserved_uusd"] == 11 * LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN == 385_000
         assert led_row["settled_uusd"] == settle_res["settled_uusd"]
 
         sess_row = app.state.conn.execute(
