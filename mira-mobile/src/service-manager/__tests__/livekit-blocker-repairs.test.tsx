@@ -652,6 +652,203 @@ describe("PR #6617 Blocker Repairs — Transport Selection, Fail-Closed Audio Ga
       expect(st.screen).toBe("safety_hold");
       expect(st.proceduralVeilRaised).toBe(true);
     });
+
+    it("full supervisor-stop -> reconnect -> external-latch clear WITHOUT sheet_ack -> explicit sheet_ack resume keeps <audio> muted until explicit sheet_ack_granted", async () => {
+      const room = new LocalFixtureLiveKitRoom();
+      let fieldHandlers: FieldSocketHandlers | null = null;
+      const sentAcks: Array<Record<string, unknown>> = [];
+      const { client, requestSnapshotCalls } = makeMockClient(
+        {
+          transport: "livekit",
+          token: makeThreePartJwt(),
+          identity: SCOPE.userId,
+          expiresAtMonoMs: Date.now() + 120_000,
+          url: "wss://lk-staging.factorylm.com",
+          roomName: "osm_att_supervisor_stop_lifecycle",
+        },
+        (h) => {
+          fieldHandlers = h;
+        },
+      );
+      const origOpenFieldSocket = client.openFieldSocket;
+      client.openFieldSocket = vi.fn((ticket, handlers) => {
+        const baseHandle = origOpenFieldSocket(ticket, handlers);
+        return {
+          ...baseHandle,
+          sendSheetAck: (ack: Parameters<FieldSocketHandle["sendSheetAck"]>[0]) => {
+            sentAcks.push(ack as unknown as Record<string, unknown>);
+          },
+        };
+      });
+
+      const plugin = new FakeServiceManagerVoicePlugin();
+
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={plugin}
+          storageBackend={new InMemoryStorageBackend()}
+          integratedClient={client}
+          liveKitRoomFactory={() => room}
+          onClose={() => {}}
+        />,
+      );
+
+      // 1. Connect LiveKit call & attach initial remote audio track (pre-muted)
+      fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+      await waitFor(() => {
+        expect(room.connectedUrl).toBe("wss://lk-staging.factorylm.com");
+      });
+
+      const track1 = new InstrumentedRemoteAudioTrack("agent-sup-stop-1");
+      act(() => {
+        room.emit(RoomEvent.TrackSubscribed, track1);
+      });
+      expect(track1.attachedEl!.muted).toBe(true);
+      expect(track1.attachedEl!.volume).toBe(0);
+      expect(track1.mediaStreamTrack.enabled).toBe(false);
+
+      // Open gate initially via clean snapshot + explicit sheet_ack_granted
+      const callBeforeStop = await plugin.currentCall({ expectedAccountScope: SCOPE });
+      const genBeforeStop = callBeforeStop.readinessGeneration;
+      act(() => {
+        fieldHandlers?.onSnapshot(makeCleanSnapshot({ seq: 1, external_latch_version: 1 }));
+      });
+      act(() => {
+        fieldHandlers?.onSheetAckGranted?.({
+          readinessGeneration: genBeforeStop,
+          renewalSeq: 1,
+          grantedAudioTtlMs: 30_000,
+          grantedDisplayTtlMs: 30_000,
+          serverLeaseExpiresAtMs: Date.now() + 30_000,
+          mediaBoundaryProof: "e".repeat(64),
+        });
+      });
+      await waitFor(() => {
+        expect(track1.attachedEl!.muted).toBe(false);
+        expect(track1.attachedEl!.volume).toBe(1);
+        expect(track1.mediaStreamTrack.enabled).toBe(true);
+      });
+      expect(plugin.isPlaybackGateOpen()).toBe(true);
+
+      // 2. Supervisor Stop (external latch HAZARD_TERMINAL) -> immediate mute + safety hold screen
+      act(() => {
+        fieldHandlers?.onSnapshot(
+          makeCleanSnapshot({
+            seq: 2,
+            job_hold: "NONE",
+            latched_external_hold: "HAZARD_TERMINAL",
+            effective_hold: "HAZARD_TERMINAL",
+            external_latch_version: 2,
+            safety_version: 2,
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getByTestId("osm-screen-safety-hold")).toBeTruthy();
+        expect(plugin.isPlaybackGateOpen()).toBe(false);
+      });
+      expect(track1.attachedEl!.muted).toBe(true);
+      expect(track1.attachedEl!.volume).toBe(0);
+      expect(track1.mediaStreamTrack.enabled).toBe(false);
+
+      // 3. Reconnect while under Supervisor Stop -> audio stays muted across Reconnecting & Reconnected
+      act(() => {
+        room.emit(RoomEvent.Reconnecting);
+      });
+      expect(track1.attachedEl!.muted).toBe(true);
+      expect(track1.attachedEl!.volume).toBe(0);
+      expect(track1.mediaStreamTrack.enabled).toBe(false);
+
+      act(() => {
+        room.emit(RoomEvent.Reconnected);
+      });
+      expect(requestSnapshotCalls.length).toBeGreaterThanOrEqual(1);
+      expect(track1.attachedEl!.muted).toBe(true);
+      expect(track1.attachedEl!.volume).toBe(0);
+      expect(track1.mediaStreamTrack.enabled).toBe(false);
+
+      // Post-reconnect newly subscribed remote audio track MUST also stay strictly muted
+      const track2 = new InstrumentedRemoteAudioTrack("agent-sup-stop-2");
+      act(() => {
+        room.emit(RoomEvent.TrackSubscribed, track2);
+      });
+      expect(track2.attachSnapshot!.elMutedAtAttach).toBe(true);
+      expect(track2.attachSnapshot!.elVolumeAtAttach).toBe(0);
+      expect(track2.attachSnapshot!.trackEnabledAtAttach).toBe(false);
+      expect(track2.attachedEl!.muted).toBe(true);
+      expect(track2.attachedEl!.volume).toBe(0);
+      expect(track2.mediaStreamTrack.enabled).toBe(false);
+
+      // 4. Supervisor clears external latch WITHOUT sheet_ack_granted -> MUST remain muted!
+      act(() => {
+        fieldHandlers?.onSnapshot(
+          makeCleanSnapshot({
+            seq: 3,
+            job_hold: "NONE",
+            latched_external_hold: "NONE",
+            effective_hold: "NONE",
+            external_latch_version: 3,
+            safety_version: 2,
+          }),
+        );
+      });
+
+      // Even a stale pre-stop sheet_ack_granted MUST NOT open audio!
+      act(() => {
+        fieldHandlers?.onSheetAckGranted?.({
+          readinessGeneration: genBeforeStop,
+          renewalSeq: 2,
+          grantedAudioTtlMs: 30_000,
+          grantedDisplayTtlMs: 30_000,
+          serverLeaseExpiresAtMs: Date.now() + 30_000,
+          mediaBoundaryProof: "f".repeat(64),
+        });
+      });
+
+      // Flush microtasks/rAF to prove neither cleared snapshot nor stale ack opens the gate
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+      expect(sentAcks.some((a) => a.external_latch_version === 3)).toBe(true);
+      expect(plugin.isPlaybackGateOpen()).toBe(false);
+      expect(plugin.isVeilRaised()).toBe(true);
+      expect(track1.attachedEl!.muted).toBe(true);
+      expect(track1.attachedEl!.volume).toBe(0);
+      expect(track1.mediaStreamTrack.enabled).toBe(false);
+      expect(track2.attachedEl!.muted).toBe(true);
+      expect(track2.attachedEl!.volume).toBe(0);
+      expect(track2.mediaStreamTrack.enabled).toBe(false);
+
+      // 5. Explicit fresh sheet_ack_granted with post-stop/post-reconnect readinessGeneration -> opens <audio>!
+      const callAfterClear = await plugin.currentCall({ expectedAccountScope: SCOPE });
+      expect(callAfterClear.readinessGeneration).toBeGreaterThan(genBeforeStop);
+      act(() => {
+        fieldHandlers?.onSheetAckGranted?.({
+          readinessGeneration: callAfterClear.readinessGeneration,
+          renewalSeq: 3,
+          grantedAudioTtlMs: 30_000,
+          grantedDisplayTtlMs: 30_000,
+          serverLeaseExpiresAtMs: Date.now() + 30_000,
+          mediaBoundaryProof: "a".repeat(64),
+        });
+      });
+
+      await waitFor(() => {
+        expect(track1.attachedEl!.muted).toBe(false);
+        expect(track1.attachedEl!.volume).toBe(1);
+        expect(track1.mediaStreamTrack.enabled).toBe(true);
+        expect(track2.attachedEl!.muted).toBe(false);
+        expect(track2.attachedEl!.volume).toBe(1);
+        expect(track2.mediaStreamTrack.enabled).toBe(true);
+        expect(plugin.isVeilRaised()).toBe(false);
+      });
+      expect(plugin.isPlaybackGateOpen()).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: /^Field Sheet$/i }));
+      await waitFor(() => {
+        expect(screen.getByTestId("osm-screen-field-sheet")).toBeTruthy();
+      });
+    });
   });
 
   // ---------------------------------------------------------------------------
