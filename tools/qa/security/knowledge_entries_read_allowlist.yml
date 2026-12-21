@@ -1301,30 +1301,6 @@ approved:
       updated = result.rowcount
               log.info("Updated %d rows", updated)
       
-  "mira-scan-monday/backend/vendor_rag.py:81":
-    approved_classification: UNFILTERED
-    query_sha256: "02d6515a9b8caf4920e9f0adb5db215c381caeca0caa22b7efd9f05ca4690db7"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-               WHERE ({mfr_clauses})
-                 AND content_tsv @@ plainto_tsquery('english', %s)
-  "mira-sidecar/rag/neon_store.py:38":
-    approved_classification: UNFILTERED
-    query_sha256: "6458222ed48815d642bd61170c1df677697b574385aee5cb897b0cf3429e8d0c"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      from __future__ import annotations
-      
-      import asyncio
-  "mira-sidecar/rag/neon_store.py:64":
-    approved_classification: UNFILTERED
-    query_sha256: "f61b75b32d063e7e554bcfdb3c65c9dbfaad276f7df7157217c24ac5de9179a4"
-    reason: "TODO: justify this read pattern"
-    query_snippet: |
-      FROM knowledge_entries
-                      WHERE embedding IS NOT NULL
-                      ORDER BY distance
   "tests/test_architecture.py:609":
     approved_classification: TENANT-ONLY
     query_sha256: "e52a17aa9ec6a2bf113db74427d67f6499d9de60b981073b47ff17614f921193"
