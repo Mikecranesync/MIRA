@@ -60,14 +60,39 @@ export interface FieldObservation {
   readonly effectiveFactEpoch?: number;
 }
 
+export interface OfflineOemPageData {
+  readonly entryId: string;
+  readonly manufacturer: string;
+  readonly model: string;
+  readonly publicationId: string;
+  readonly edition: string;
+  readonly chapterLabel: string;
+  readonly pageNumber: number;
+  readonly printedPageLabel: string;
+  readonly pageLabel: string;
+  readonly sourceUrl: string;
+  readonly pdfSha256: string;
+  readonly faultCode: string;
+  readonly excerpt: string;
+  readonly safetyNotes: string;
+  readonly nonClaims: string;
+  readonly contentDigest: string;
+}
+
 export interface ManualCitation {
   readonly id: string;
   readonly model: string;
   readonly edition: string;
   readonly documentHash: string;
   readonly pageLabel: string;
+  readonly printedPageLabel?: string;
   readonly pageNumber?: number;
   readonly fileUrl?: string;
+  readonly sourceUrl?: string;
+  readonly pdfSha256?: string;
+  readonly publicationId?: string;
+  readonly chapterLabel?: string;
+  readonly offlinePage?: OfflineOemPageData;
   readonly title: string;
   readonly available: boolean;
   readonly excerpt?: string;
@@ -464,15 +489,16 @@ export type ServiceManagerAction =
   | { readonly type: "SET_TRANSPORT_NOTICE"; readonly notice: string | null }
   | { readonly type: "CANCEL_ATTEMPT" }
   | { readonly type: "SET_MUTED"; readonly muted: boolean }
-  | { readonly type: "STOP_PLAYBACK"; readonly reason?: string }
-  | { readonly type: "SET_PASSDOWN_DRAFT_SAVING" }
+  | { readonly type: "STOP_PLAYBACK"; readonly reason?: string; readonly jobId?: string }
+  | { readonly type: "SET_PASSDOWN_DRAFT_SAVING"; readonly jobId?: string }
   | {
       readonly type: "PASSDOWN_DRAFT_SAVED";
+      readonly jobId?: string;
       readonly obsId: string;
       readonly draftRevision: number;
       readonly draftDigest: string;
     }
-  | { readonly type: "PASSDOWN_DRAFT_SAVE_ERROR"; readonly message: string }
+  | { readonly type: "PASSDOWN_DRAFT_SAVE_ERROR"; readonly jobId?: string; readonly message: string }
   | { readonly type: "SET_ENDPOINT"; readonly endpoint: AudioEndpoint }
   | { readonly type: "HEADSET_LOST" }
   | { readonly type: "SHEET_STATUS"; readonly status: ServiceManagerState["sheetStatus"] }
@@ -650,7 +676,8 @@ export function serviceManagerReducer(
         show15sRecoveryOptions: action.elapsedSec >= 15,
       };
 
-    case "RESERVATION_BOUND":
+    case "RESERVATION_BOUND": {
+      const switchedJob = state.jobId !== null && state.jobId !== action.jobId;
       return {
         ...state,
         attemptId: action.attemptId,
@@ -658,7 +685,25 @@ export function serviceManagerReducer(
         jobId: action.jobId,
         siteId: action.siteId,
         assetId: action.assetId,
+        ...(switchedJob
+          ? {
+              observations: [],
+              citations: [],
+              activeCitationId: null,
+              passdownDraft: null,
+              lookupStatus: "idle" as const,
+              draftSaveError: null,
+              playbackStopped: false,
+              lastAppliedSeq: 0,
+              jobRevision: 0,
+              assetEpoch: 0,
+              factEpoch: 0,
+              shiftReport: createInitialAudience("shift"),
+              managementReport: createInitialAudience("management"),
+            }
+          : {}),
       };
+    }
 
     case "CALL_RINGING":
       return {
@@ -800,6 +845,7 @@ export function serviceManagerReducer(
       return { ...state, muted: action.muted };
 
     case "STOP_PLAYBACK":
+      if (action.jobId && state.jobId && action.jobId !== state.jobId) return state;
       return {
         ...state,
         playbackStopped: true,
@@ -808,6 +854,7 @@ export function serviceManagerReducer(
       };
 
     case "SET_PASSDOWN_DRAFT_SAVING":
+      if (action.jobId && state.jobId && action.jobId !== state.jobId) return state;
       if (!state.passdownDraft) return state;
       return {
         ...state,
@@ -819,6 +866,7 @@ export function serviceManagerReducer(
       };
 
     case "PASSDOWN_DRAFT_SAVED":
+      if (action.jobId && state.jobId && action.jobId !== state.jobId) return state;
       if (!state.passdownDraft) return state;
       if (
         state.passdownDraft.draftRevision !== action.draftRevision ||
@@ -841,6 +889,7 @@ export function serviceManagerReducer(
       };
 
     case "PASSDOWN_DRAFT_SAVE_ERROR":
+      if (action.jobId && state.jobId && action.jobId !== state.jobId) return state;
       return {
         ...state,
         draftSaveError: action.message,
@@ -894,6 +943,10 @@ export function serviceManagerReducer(
 
     case "APPLY_FIELD_FRAME": {
       const f = action.frame;
+      // Ignore stale frames belonging to a previous/different job once a job is active
+      if (state.jobId && f.job && f.job !== state.jobId) {
+        return state;
+      }
       // Fail closed on missing/unknown lease_state or unresolved_correction_fence
       if (
         !isValidLeaseState(f.lease_state) ||
@@ -1307,13 +1360,34 @@ export function serviceManagerReducer(
       return { ...state, history: action.history };
 
     case "REOPEN_HISTORY_JOB": {
-      // Explicit reopen of same job with fresh authorization and ZERO automatic call
+      // Explicit reopen of a job with fresh authorization and ZERO automatic call.
+      // Always reset job-scoped draft, lookup, citation, stop, and approval state so
+      // nothing from a previous job can bleed into the newly opened job.
       if (!action.snapshot) {
         return {
           ...state,
           jobId: action.jobId,
+          sessionId: null,
           callPhase: "idle",
           activeOperationKey: null,
+          lastAppliedSeq: 0,
+          jobRevision: 0,
+          assetEpoch: 0,
+          factEpoch: 0,
+          observations: [],
+          citations: [],
+          activeCitations: [],
+          transcriptTurns: [],
+          lastPhotoAnalysis: null,
+          voiceCommandNotice: null,
+          activeCitationId: null,
+          passdownDraft: null,
+          lookupStatus: "idle",
+          draftSaveError: null,
+          playbackStopped: false,
+          stagedPhoto: null,
+          shiftReport: createInitialAudience("shift"),
+          managementReport: createInitialAudience("management"),
           screen: "field_sheet",
           statusBanner: `Opened job ${action.jobId} for review (no call started).`,
         };
@@ -1338,9 +1412,9 @@ export function serviceManagerReducer(
       return {
         ...state,
         jobId: f.job || action.jobId,
-        sessionId: f.session || state.sessionId,
+        sessionId: f.session || null,
         siteId: f.site || state.siteId,
-        assetId: f.asset_id || state.assetId,
+        assetId: f.asset_id || null,
         callPhase: "idle",
         activeOperationKey: null,
         sheetStatus: "live",
@@ -1363,6 +1437,13 @@ export function serviceManagerReducer(
         observations: f.observations ?? [],
         citations: f.citations ?? [],
         activeCitations: f.citations ?? [],
+        transcriptTurns: [],
+        lastPhotoAnalysis: null,
+        voiceCommandNotice: null,
+        passdownDraft: f.passdown_draft ?? null,
+        lookupStatus: f.lookup_status ?? "idle",
+        draftSaveError: null,
+        playbackStopped: f.playback_stopped === true,
         activeCitationId: null,
         stagedPhoto: null,
         shiftReport: {

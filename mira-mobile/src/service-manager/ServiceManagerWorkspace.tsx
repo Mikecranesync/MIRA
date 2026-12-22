@@ -16,6 +16,7 @@ import {
   type VisionRequestEvent,
 } from "./livekit-transport";
 import { OemManualViewer } from "./OemManualViewer";
+import { OfflineCitedOemPage } from "./OfflineCitedOemPage";
 import ServiceManagerVoice, {
   ServiceManagerBridgeError,
   type AccountScope,
@@ -1643,9 +1644,14 @@ export function ServiceManagerWorkspace({
   handleEndCallRef.current = handleEndCall;
 
   const handleStopPlayback = useCallback(async () => {
+    const targetJobId = stateRef.current.jobId;
     clearGateTtlTimer();
     liveKitRef.current?.stopPlayback();
-    dispatch({ type: "STOP_PLAYBACK", reason: "user_stop_button" });
+    dispatch({
+      type: "STOP_PLAYBACK",
+      reason: "user_stop_button",
+      jobId: targetJobId ?? undefined,
+    });
     if (stateRef.current.attemptId) {
       try {
         const sup = await pluginRef.current.suppressReadiness({
@@ -1658,10 +1664,12 @@ export function ServiceManagerWorkspace({
         // Local latched Stop still holds
       }
     }
-    const jobId = stateRef.current.jobId;
-    if (activeClient?.stopPlayback && jobId && online) {
+    if (activeClient?.stopPlayback && targetJobId && online) {
       try {
-        const res = await activeClient.stopPlayback(jobId, "user_stop_button");
+        const res = await activeClient.stopPlayback(targetJobId, "user_stop_button");
+        if (stateRef.current.jobId !== targetJobId) {
+          return;
+        }
         if (res.snapshot) {
           dispatch({ type: "APPLY_FIELD_FRAME", frame: res.snapshot });
         }
@@ -1674,39 +1682,48 @@ export function ServiceManagerWorkspace({
   const handleConfirmPassdownDraft = useCallback(async () => {
     const cur = stateRef.current;
     const draft = cur.passdownDraft;
+    const targetJobId = cur.jobId;
     if (!draft || draft.saved || draft.status === "saving") return;
-    if (!activeClient?.confirmPassdownDraft || !cur.jobId) {
+    if (!activeClient?.confirmPassdownDraft || !targetJobId) {
       dispatch({
         type: "PASSDOWN_DRAFT_SAVE_ERROR",
+        jobId: targetJobId ?? undefined,
         message: "Cannot confirm passdown draft without an active server job connection.",
       });
       return;
     }
-    dispatch({ type: "SET_PASSDOWN_DRAFT_SAVING" });
+    dispatch({ type: "SET_PASSDOWN_DRAFT_SAVING", jobId: targetJobId });
     try {
-      const res = await activeClient.confirmPassdownDraft(cur.jobId, {
+      const res = await activeClient.confirmPassdownDraft(targetJobId, {
         draftId: draft.draftId,
         draftRevision: draft.draftRevision,
         draftDigest: draft.draftDigest,
         operationId: createOperationKey(),
       });
+      if (stateRef.current.jobId !== targetJobId) {
+        return;
+      }
       if (res.snapshot) {
         dispatch({ type: "APPLY_FIELD_FRAME", frame: res.snapshot });
       }
       dispatch({
         type: "PASSDOWN_DRAFT_SAVED",
+        jobId: targetJobId,
         obsId: res.obsId,
         draftRevision: draft.draftRevision,
         draftDigest: draft.draftDigest,
       });
     } catch (err) {
+      if (stateRef.current.jobId !== targetJobId) {
+        return;
+      }
       const status = (err as { status?: number })?.status;
       const code = String((err as { code?: unknown })?.code ?? "");
       const msg =
         status === 409 || code === "STALE_DRAFT_APPROVAL"
           ? "Draft changed or prior approval was invalidated — review the latest draft on screen before saving."
           : `Could not save passdown draft: ${err instanceof Error ? err.message : "server error"}`;
-      dispatch({ type: "PASSDOWN_DRAFT_SAVE_ERROR", message: msg });
+      dispatch({ type: "PASSDOWN_DRAFT_SAVE_ERROR", jobId: targetJobId, message: msg });
     }
   }, [activeClient, dispatch]);
 
@@ -3179,19 +3196,11 @@ export function ServiceManagerWorkspace({
               <div className="osm-card" data-testid="osm-cited-oem-card">
                 <h3>Cited OEM Manual Page</h3>
                 {state.citations.map((cit) => (
-                  <div key={cit.id} className="osm-card">
-                    <p className="osm-mono">
-                      <strong>{cit.model}</strong> · {cit.edition} · {cit.pageLabel}
-                    </p>
-                    {cit.excerpt ? <p>{cit.excerpt}</p> : null}
-                    <button
-                      type="button"
-                      className="osm-btn"
-                      onClick={() => dispatch({ type: "OPEN_MANUAL", citationId: cit.id })}
-                    >
-                      Open Manual Page ({cit.pageLabel})
-                    </button>
-                  </div>
+                  <OfflineCitedOemPage
+                    key={cit.id}
+                    citation={cit}
+                    onOpenFullViewer={() => dispatch({ type: "OPEN_MANUAL", citationId: cit.id })}
+                  />
                 ))}
               </div>
             ) : state.passdownDraft?.citationStatus === "unsupported_model" ? (
@@ -3440,6 +3449,9 @@ export function ServiceManagerWorkspace({
                     </button>
                   ))}
                 </div>
+                {state.citations.map((cit) => (
+                  <OfflineCitedOemPage key={`offline-${cit.id}`} citation={cit} />
+                ))}
               </div>
             ) : state.passdownDraft?.citationStatus === "unsupported_model" ? (
               <div
