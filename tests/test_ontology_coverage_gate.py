@@ -217,7 +217,9 @@ class TestCoverageIsAGateNotANote:
         r = _result(report, "shapes:fixture-coverage")
         assert not r.skipped, "coverage must be a counted check, never a SKIP"
         assert not r.passed
-        assert "1/42" in r.detail
+        total = len(V.declared_shapes(shapes))
+        assert total >= 47
+        assert f"1/{total}" in r.detail
         assert "CommandNotFeedbackShape" in r.detail  # names what is missing
         assert not report.ok
 

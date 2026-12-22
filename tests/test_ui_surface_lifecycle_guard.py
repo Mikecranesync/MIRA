@@ -388,7 +388,8 @@ def test_control_patterns_are_hardcoded_constants_not_from_the_registry():
     assert "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md" in CONTROL_PATTERNS
     assert "tools/ui_surface_lifecycle_guard.py" in CONTROL_PATTERNS
     assert "tests/test_ui_surface_lifecycle_guard.py" in CONTROL_PATTERNS
-    assert ".claude/rules/factorylm-unified-ui-cutover.md" in CONTROL_PATTERNS
+    assert ".agents/rules/**" in CONTROL_PATTERNS
+    assert ".agents/rules/05-unified-ui-cutover.md" in CONTROL_PATTERNS
     assert ".claude/workflows/flm-ui-map.js" in CONTROL_PATTERNS
     assert ".claude/workflows/flm-ui-slice.js" in CONTROL_PATTERNS
     assert ".claude/workflows/flm-ui-verify.js" in CONTROL_PATTERNS
@@ -2955,7 +2956,7 @@ def test_charter_does_not_claim_github_actions_app_id_identifies_a_workflow():
     charter = (
         REPO_ROOT / "docs" / "architecture" / "convergence" / "UNIFIED_UI_CUTOVER.md"
     ).read_text(encoding="utf-8")
-    focused_rule = (REPO_ROOT / ".claude" / "rules" / "factorylm-unified-ui-cutover.md").read_text(
+    focused_rule = (REPO_ROOT / ".agents" / "rules" / "05-unified-ui-cutover.md").read_text(
         encoding="utf-8"
     )
 
@@ -4697,7 +4698,7 @@ def test_codex_prompt_makes_legacy_expansion_a_blocker_and_names_the_guard():
     assert "introduces or expands" in prompt
     assert "BLOCKER" in prompt
     assert "never produce GREEN" in prompt
-    assert ".claude/rules/factorylm-unified-ui-cutover.md" in prompt
+    assert ".agents/rules/05-unified-ui-cutover.md" in prompt
     assert "## Lifecycle guard rationale" in prompt
     assert "reviewed_body_sha256" in prompt
     assert "not automatically a BLOCKER" in prompt
@@ -4709,7 +4710,7 @@ def test_codex_prompt_makes_legacy_expansion_a_blocker_and_names_the_guard():
     "relative_path",
     [
         ".github/pull_request_template.md",
-        ".claude/rules/factorylm-unified-ui-cutover.md",
+        ".agents/rules/05-unified-ui-cutover.md",
         "docs/adversarial-review-workflow.md",
         "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md",
     ],
@@ -4737,7 +4738,7 @@ def test_governing_documentation_describes_the_sole_exact_snapshot_route(relativ
         "tools/ui_surface_lifecycle_guard.py",
         ".github/workflows/ui-lifecycle-guard.yml",
         ".github/pull_request_template.md",
-        ".claude/rules/factorylm-unified-ui-cutover.md",
+        ".agents/rules/05-unified-ui-cutover.md",
         "docs/adversarial-review-workflow.md",
         "tests/test_adversarial_review_scripts.py",
         "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md",
@@ -4776,6 +4777,8 @@ def test_control_plane_guards_every_adversarial_producer_and_instruction_surface
     required = {
         "AGENTS.md",
         "CLAUDE.md",
+        ".agents/rules/**",
+        ".agents/rules/05-unified-ui-cutover.md",
         ".claude/**",
         "scripts/adversarial-review.sh",
         "scripts/adversarial-review-loop.sh",
@@ -4954,10 +4957,10 @@ def test_a_newer_review_withdraws_a_converged_authorization(tmp_path):
 
 _ROOT = Path(__file__).resolve().parents[1]
 _REVIEW_ENTRYPOINTS = (
-    "CLAUDE.md",
+    "AGENTS.md",
     ".claude/CLAUDE.md",
-    ".claude/rules/multi-session-protocol.md",
-    ".claude/rules/factorylm-unified-ui-cutover.md",
+    ".agents/rules/03-session-and-tdd-protocol.md",
+    ".agents/rules/05-unified-ui-cutover.md",
     "docs/architecture/mira-sdlc-v1.md",
     "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md",
     "docs/adversarial-review-workflow.md",

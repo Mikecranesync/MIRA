@@ -1,0 +1,18 @@
+# PROTECTS: mirash:VoiceTranscriptProvenanceShape
+#
+# R9c satisfied — VoiceTranscript links to its generating AudioTranscriptionActivity via
+# mira:generatedBy, names its STT transcribeModel, and carries a non-empty raw-audio sourceHash.
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:stt_run_1 a mira:AudioTranscriptionActivity ;
+    mira:tool_version "openai-gpt-4o-mini-transcribe-2026" .
+
+ex:voice_note_1 a mira:VoiceTranscript ;
+    mira:generatedBy ex:stt_run_1 ;
+    mira:transcribeModel "gpt-4o-mini-transcribe" ;
+    mira:sourceHash "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" ;
+    mira:audioDurationSeconds 12.4 ;
+    mira:transcriptConfidence 0.94 .
