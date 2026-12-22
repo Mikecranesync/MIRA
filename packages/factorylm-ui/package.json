@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./shell.css": "./src/shell.css",
-    "./conversation.css": "./src/conversation.css"
+    "./conversation.css": "./src/conversation.css",
+    "./field-sheet.css": "./src/field-sheet.css"
   },
   "dependencies": {
     "@factorylm/interaction": "workspace:*",
