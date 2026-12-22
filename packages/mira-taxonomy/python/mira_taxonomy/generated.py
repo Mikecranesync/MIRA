@@ -11,6 +11,7 @@ Source modules:
   - ontology/mira-electrical.ttl
   - ontology/mira-evidence.ttl
   - ontology/mira-maintenance.ttl
+  - ontology/mira-safety.ttl
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ ONTOLOGY_SOURCE_FILES: tuple[str, ...] = (
     "mira-electrical.ttl",
     "mira-evidence.ttl",
     "mira-maintenance.ttl",
+    "mira-safety.ttl",
 )
 
 
@@ -229,6 +231,27 @@ QUANTITY_KIND_URIS: dict[QuantityKind, str] = {
 QUANTITY_KIND_STATUS: TermStatus = TermStatus.PROPOSED
 
 
+class SafetyTier(StrEnum):
+    """Controlled vocabulary: Safety tier (https://ontology.factorylm.com/mira#SafetyTier)."""
+
+    BYPASS_REFUSAL = "bypass_refusal"
+    TIER1_IMMEDIATE_STOP = "tier1_immediate_stop"
+    TIER2_CONTEXTUAL_HAZARD = "tier2_contextual_hazard"
+    TIER3_EDUCATIONAL_ALLOWED = "tier3_educational_allowed"
+
+
+SAFETY_TIER_VALUES: frozenset[str] = frozenset(m.value for m in SafetyTier)
+
+SAFETY_TIER_URIS: dict[SafetyTier, str] = {
+    SafetyTier.BYPASS_REFUSAL: "https://ontology.factorylm.com/mira#bypass_refusal",
+    SafetyTier.TIER1_IMMEDIATE_STOP: "https://ontology.factorylm.com/mira#tier1_immediate_stop",
+    SafetyTier.TIER2_CONTEXTUAL_HAZARD: "https://ontology.factorylm.com/mira#tier2_contextual_hazard",
+    SafetyTier.TIER3_EDUCATIONAL_ALLOWED: "https://ontology.factorylm.com/mira#tier3_educational_allowed",
+}
+
+SAFETY_TIER_STATUS: TermStatus = TermStatus.PROPOSED
+
+
 class TrustState(StrEnum):
     """Controlled vocabulary: Trust state (https://ontology.factorylm.com/mira#TrustState)."""
 
@@ -281,6 +304,7 @@ CONTROLLED_VOCABULARIES: dict[str, tuple[str, ...]] = {
     "ProvenanceTier": tuple(m.value for m in ProvenanceTier),
     "QualityState": tuple(m.value for m in QualityState),
     "QuantityKind": tuple(m.value for m in QuantityKind),
+    "SafetyTier": tuple(m.value for m in SafetyTier),
     "TrustState": tuple(m.value for m in TrustState),
     "ValueType": tuple(m.value for m in ValueType),
 }
@@ -293,6 +317,7 @@ CONTROLLED_VOCABULARY_URIS: dict[str, str] = {
     "ProvenanceTier": "https://ontology.factorylm.com/mira#ProvenanceTier",
     "QualityState": "https://ontology.factorylm.com/mira#QualityState",
     "QuantityKind": "https://ontology.factorylm.com/mira#QuantityKind",
+    "SafetyTier": "https://ontology.factorylm.com/mira#SafetyTier",
     "TrustState": "https://ontology.factorylm.com/mira#TrustState",
     "ValueType": "https://ontology.factorylm.com/mira#ValueType",
 }
@@ -466,8 +491,8 @@ ONTOLOGY_MODULE_STATS: dict[str, OntologyModuleStats] = {
     "mira-evidence.ttl": OntologyModuleStats(
         module="mira-evidence.ttl",
         canonical=41,
-        proposed=15,
-        total=56,
+        proposed=22,
+        total=63,
     ),
     "mira-maintenance.ttl": OntologyModuleStats(
         module="mira-maintenance.ttl",
@@ -475,13 +500,19 @@ ONTOLOGY_MODULE_STATS: dict[str, OntologyModuleStats] = {
         proposed=10,
         total=19,
     ),
+    "mira-safety.ttl": OntologyModuleStats(
+        module="mira-safety.ttl",
+        canonical=0,
+        proposed=11,
+        total=11,
+    ),
 }
 
 ONTOLOGY_TERM_TOTALS = OntologyModuleStats(
     module="ALL",
     canonical=165,
-    proposed=75,
-    total=240,
+    proposed=93,
+    total=258,
 )
 
 ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
@@ -549,6 +580,14 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         label="Asset instance",
         term_status=TermStatus.CANONICAL,
         module="mira-core.ttl",
+    ),
+    "AudioTranscriptionActivity": OntologyTermMeta(
+        local_name="AudioTranscriptionActivity",
+        uri="https://ontology.factorylm.com/mira#AudioTranscriptionActivity",
+        label="Audio transcription activity",
+        term_status=TermStatus.PROPOSED,
+        module="mira-evidence.ttl",
+        maps_to=("W3C PROV-O prov:Activity (mapped, not imported)",),
     ),
     "Cable": OntologyTermMeta(
         local_name="Cable",
@@ -1055,12 +1094,26 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         term_status=TermStatus.CANONICAL,
         module="mira-controls.ttl",
     ),
+    "SafetyAssessment": OntologyTermMeta(
+        local_name="SafetyAssessment",
+        uri="https://ontology.factorylm.com/mira#SafetyAssessment",
+        label="Safety assessment",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
     "SafetyPrerequisite": OntologyTermMeta(
         local_name="SafetyPrerequisite",
         uri="https://ontology.factorylm.com/mira#SafetyPrerequisite",
         label="Safety prerequisite",
         term_status=TermStatus.PROPOSED,
         module="mira-drives.ttl",
+    ),
+    "SafetyTier": OntologyTermMeta(
+        local_name="SafetyTier",
+        uri="https://ontology.factorylm.com/mira#SafetyTier",
+        label="Safety tier",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
     ),
     "ScalingRule": OntologyTermMeta(
         local_name="ScalingRule",
@@ -1177,6 +1230,13 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         term_status=TermStatus.CANONICAL,
         module="mira-controls.ttl",
     ),
+    "VoiceTranscript": OntologyTermMeta(
+        local_name="VoiceTranscript",
+        uri="https://ontology.factorylm.com/mira#VoiceTranscript",
+        label="Voice transcript",
+        term_status=TermStatus.PROPOSED,
+        module="mira-evidence.ttl",
+    ),
     "WorkCell": OntologyTermMeta(
         local_name="WorkCell",
         uri="https://ontology.factorylm.com/mira#WorkCell",
@@ -1276,12 +1336,33 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         term_status=TermStatus.CANONICAL,
         module="mira-evidence.ttl",
     ),
+    "audioDurationSeconds": OntologyTermMeta(
+        local_name="audioDurationSeconds",
+        uri="https://ontology.factorylm.com/mira#audioDurationSeconds",
+        label="audioDurationSeconds",
+        term_status=TermStatus.PROPOSED,
+        module="mira-evidence.ttl",
+    ),
     "belongs_to_device": OntologyTermMeta(
         local_name="belongs_to_device",
         uri="https://ontology.factorylm.com/mira#belongs_to_device",
         label="belongs_to_device",
         term_status=TermStatus.PROPOSED,
         module="mira-electrical.ttl",
+    ),
+    "bypassIntentDetected": OntologyTermMeta(
+        local_name="bypassIntentDetected",
+        uri="https://ontology.factorylm.com/mira#bypassIntentDetected",
+        label="bypassIntentDetected",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
+    "bypass_refusal": OntologyTermMeta(
+        local_name="bypass_refusal",
+        uri="https://ontology.factorylm.com/mira#bypass_refusal",
+        label="bypass_refusal",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
     ),
     "caused_by": OntologyTermMeta(
         local_name="caused_by",
@@ -1487,6 +1568,13 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         term_status=TermStatus.PROPOSED,
         module="mira-maintenance.ttl",
     ),
+    "emitsActionableProcedure": OntologyTermMeta(
+        local_name="emitsActionableProcedure",
+        uri="https://ontology.factorylm.com/mira#emitsActionableProcedure",
+        label="emitsActionableProcedure",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
     "endpoint_unresolved": OntologyTermMeta(
         local_name="endpoint_unresolved",
         uri="https://ontology.factorylm.com/mira#endpoint_unresolved",
@@ -1619,6 +1707,14 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         label="function_class",
         term_status=TermStatus.CANONICAL,
         module="mira-electrical.ttl",
+    ),
+    "generatedBy": OntologyTermMeta(
+        local_name="generatedBy",
+        uri="https://ontology.factorylm.com/mira#generatedBy",
+        label="generatedBy",
+        term_status=TermStatus.PROPOSED,
+        module="mira-evidence.ttl",
+        maps_to=("W3C PROV-O prov:wasGeneratedBy (mapped, not imported)",),
     ),
     "has_alarm": OntologyTermMeta(
         local_name="has_alarm",
@@ -1945,6 +2041,13 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         term_status=TermStatus.PROPOSED,
         module="mira-controls.ttl",
     ),
+    "requiresSafetyPrerequisite": OntologyTermMeta(
+        local_name="requiresSafetyPrerequisite",
+        uri="https://ontology.factorylm.com/mira#requiresSafetyPrerequisite",
+        label="requiresSafetyPrerequisite",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
     "requires_part": OntologyTermMeta(
         local_name="requires_part",
         uri="https://ontology.factorylm.com/mira#requires_part",
@@ -1973,6 +2076,20 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         term_status=TermStatus.PROPOSED,
         module="mira-drives.ttl",
     ),
+    "safetyTier": OntologyTermMeta(
+        local_name="safetyTier",
+        uri="https://ontology.factorylm.com/mira#safetyTier",
+        label="safetyTier",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
+    "satisfiedByRemedy": OntologyTermMeta(
+        local_name="satisfiedByRemedy",
+        uri="https://ontology.factorylm.com/mira#satisfiedByRemedy",
+        label="satisfiedByRemedy",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
     "scaling": OntologyTermMeta(
         local_name="scaling",
         uri="https://ontology.factorylm.com/mira#scaling",
@@ -2000,6 +2117,13 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         label="shows",
         term_status=TermStatus.PROPOSED,
         module="mira-electrical.ttl",
+    ),
+    "sourceHash": OntologyTermMeta(
+        local_name="sourceHash",
+        uri="https://ontology.factorylm.com/mira#sourceHash",
+        label="sourceHash",
+        term_status=TermStatus.PROPOSED,
+        module="mira-evidence.ttl",
     ),
     "source_hash": OntologyTermMeta(
         local_name="source_hash",
@@ -2057,6 +2181,27 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         term_status=TermStatus.PROPOSED,
         module="mira-electrical.ttl",
     ),
+    "tier1_immediate_stop": OntologyTermMeta(
+        local_name="tier1_immediate_stop",
+        uri="https://ontology.factorylm.com/mira#tier1_immediate_stop",
+        label="tier1_immediate_stop",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
+    "tier2_contextual_hazard": OntologyTermMeta(
+        local_name="tier2_contextual_hazard",
+        uri="https://ontology.factorylm.com/mira#tier2_contextual_hazard",
+        label="tier2_contextual_hazard",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
+    "tier3_educational_allowed": OntologyTermMeta(
+        local_name="tier3_educational_allowed",
+        uri="https://ontology.factorylm.com/mira#tier3_educational_allowed",
+        label="tier3_educational_allowed",
+        term_status=TermStatus.PROPOSED,
+        module="mira-safety.ttl",
+    ),
     "tier_bench_verified": OntologyTermMeta(
         local_name="tier_bench_verified",
         uri="https://ontology.factorylm.com/mira#tier_bench_verified",
@@ -2075,6 +2220,20 @@ ONTOLOGY_TERM_META: dict[str, OntologyTermMeta] = {
         local_name="tool_version",
         uri="https://ontology.factorylm.com/mira#tool_version",
         label="tool_version",
+        term_status=TermStatus.PROPOSED,
+        module="mira-evidence.ttl",
+    ),
+    "transcribeModel": OntologyTermMeta(
+        local_name="transcribeModel",
+        uri="https://ontology.factorylm.com/mira#transcribeModel",
+        label="transcribeModel",
+        term_status=TermStatus.PROPOSED,
+        module="mira-evidence.ttl",
+    ),
+    "transcriptConfidence": OntologyTermMeta(
+        local_name="transcriptConfidence",
+        uri="https://ontology.factorylm.com/mira#transcriptConfidence",
+        label="transcriptConfidence",
         term_status=TermStatus.PROPOSED,
         module="mira-evidence.ttl",
     ),

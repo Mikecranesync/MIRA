@@ -21,7 +21,11 @@ import shutil
 import sys
 from pathlib import Path
 
-from rdflib import Graph, Namespace
+import pytest
+
+rdflib = pytest.importorskip("rdflib")
+Graph = rdflib.Graph
+Namespace = rdflib.Namespace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ONTOLOGY_DIR = REPO_ROOT / "ontology"

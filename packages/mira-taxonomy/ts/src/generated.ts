@@ -12,6 +12,7 @@
  *   - ontology/mira-electrical.ttl
  *   - ontology/mira-evidence.ttl
  *   - ontology/mira-maintenance.ttl
+ *   - ontology/mira-safety.ttl
  */
 
 export const MIRA_NAMESPACE = "https://ontology.factorylm.com/mira#" as const;
@@ -23,6 +24,7 @@ export const ONTOLOGY_SOURCE_FILES = [
   "mira-electrical.ttl",
   "mira-evidence.ttl",
   "mira-maintenance.ttl",
+  "mira-safety.ttl",
 ] as const;
 
 export const TERM_STATUSES = [
@@ -198,6 +200,24 @@ export const QUANTITY_KIND_URIS: Readonly<Record<QuantityKind, string>> = {
 
 export const QUANTITY_KIND_STATUS: TermStatus = "proposed";
 
+export const SAFETY_TIER_VALUES = [
+  "bypass_refusal",
+  "tier1_immediate_stop",
+  "tier2_contextual_hazard",
+  "tier3_educational_allowed",
+] as const;
+
+export type SafetyTier = (typeof SAFETY_TIER_VALUES)[number];
+
+export const SAFETY_TIER_URIS: Readonly<Record<SafetyTier, string>> = {
+  bypass_refusal: "https://ontology.factorylm.com/mira#bypass_refusal",
+  tier1_immediate_stop: "https://ontology.factorylm.com/mira#tier1_immediate_stop",
+  tier2_contextual_hazard: "https://ontology.factorylm.com/mira#tier2_contextual_hazard",
+  tier3_educational_allowed: "https://ontology.factorylm.com/mira#tier3_educational_allowed",
+} as const;
+
+export const SAFETY_TIER_STATUS: TermStatus = "proposed";
+
 export const TRUST_STATE_VALUES = [
   "human_verified",
   "machine_verified",
@@ -244,6 +264,7 @@ export const CONTROLLED_VOCABULARIES = {
   ProvenanceTier: PROVENANCE_TIER_VALUES,
   QualityState: QUALITY_STATE_VALUES,
   QuantityKind: QUANTITY_KIND_VALUES,
+  SafetyTier: SAFETY_TIER_VALUES,
   TrustState: TRUST_STATE_VALUES,
   ValueType: VALUE_TYPE_VALUES,
 } as const;
@@ -258,6 +279,7 @@ export const CONTROLLED_VOCABULARY_URIS: Readonly<Record<ControlledVocabularyNam
   ProvenanceTier: "https://ontology.factorylm.com/mira#ProvenanceTier",
   QualityState: "https://ontology.factorylm.com/mira#QualityState",
   QuantityKind: "https://ontology.factorylm.com/mira#QuantityKind",
+  SafetyTier: "https://ontology.factorylm.com/mira#SafetyTier",
   TrustState: "https://ontology.factorylm.com/mira#TrustState",
   ValueType: "https://ontology.factorylm.com/mira#ValueType",
 } as const;
@@ -419,8 +441,8 @@ export const ONTOLOGY_MODULE_STATS: Readonly<Record<string, OntologyModuleStats>
   "mira-evidence.ttl": {
     module: "mira-evidence.ttl",
     canonical: 41,
-    proposed: 15,
-    total: 56,
+    proposed: 22,
+    total: 63,
   },
   "mira-maintenance.ttl": {
     module: "mira-maintenance.ttl",
@@ -428,13 +450,19 @@ export const ONTOLOGY_MODULE_STATS: Readonly<Record<string, OntologyModuleStats>
     proposed: 10,
     total: 19,
   },
+  "mira-safety.ttl": {
+    module: "mira-safety.ttl",
+    canonical: 0,
+    proposed: 11,
+    total: 11,
+  },
 } as const;
 
 export const ONTOLOGY_TERM_TOTALS: OntologyModuleStats = {
   module: "ALL",
   canonical: 165,
-  proposed: 75,
-  total: 240,
+  proposed: 93,
+  total: 258,
 } as const;
 
 export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
@@ -513,6 +541,16 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     termStatus: "canonical",
     module: "mira-core.ttl",
     mapsTo: [],
+  },
+  "AudioTranscriptionActivity": {
+    localName: "AudioTranscriptionActivity",
+    uri: "https://ontology.factorylm.com/mira#AudioTranscriptionActivity",
+    label: "Audio transcription activity",
+    termStatus: "proposed",
+    module: "mira-evidence.ttl",
+    mapsTo: [
+      "W3C PROV-O prov:Activity (mapped, not imported)",
+    ],
   },
   "Cable": {
     localName: "Cable",
@@ -1098,12 +1136,28 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     module: "mira-controls.ttl",
     mapsTo: [],
   },
+  "SafetyAssessment": {
+    localName: "SafetyAssessment",
+    uri: "https://ontology.factorylm.com/mira#SafetyAssessment",
+    label: "Safety assessment",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
   "SafetyPrerequisite": {
     localName: "SafetyPrerequisite",
     uri: "https://ontology.factorylm.com/mira#SafetyPrerequisite",
     label: "Safety prerequisite",
     termStatus: "proposed",
     module: "mira-drives.ttl",
+    mapsTo: [],
+  },
+  "SafetyTier": {
+    localName: "SafetyTier",
+    uri: "https://ontology.factorylm.com/mira#SafetyTier",
+    label: "Safety tier",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
     mapsTo: [],
   },
   "ScalingRule": {
@@ -1240,6 +1294,14 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     module: "mira-controls.ttl",
     mapsTo: [],
   },
+  "VoiceTranscript": {
+    localName: "VoiceTranscript",
+    uri: "https://ontology.factorylm.com/mira#VoiceTranscript",
+    label: "Voice transcript",
+    termStatus: "proposed",
+    module: "mira-evidence.ttl",
+    mapsTo: [],
+  },
   "WorkCell": {
     localName: "WorkCell",
     uri: "https://ontology.factorylm.com/mira#WorkCell",
@@ -1354,12 +1416,36 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     module: "mira-evidence.ttl",
     mapsTo: [],
   },
+  "audioDurationSeconds": {
+    localName: "audioDurationSeconds",
+    uri: "https://ontology.factorylm.com/mira#audioDurationSeconds",
+    label: "audioDurationSeconds",
+    termStatus: "proposed",
+    module: "mira-evidence.ttl",
+    mapsTo: [],
+  },
   "belongs_to_device": {
     localName: "belongs_to_device",
     uri: "https://ontology.factorylm.com/mira#belongs_to_device",
     label: "belongs_to_device",
     termStatus: "proposed",
     module: "mira-electrical.ttl",
+    mapsTo: [],
+  },
+  "bypassIntentDetected": {
+    localName: "bypassIntentDetected",
+    uri: "https://ontology.factorylm.com/mira#bypassIntentDetected",
+    label: "bypassIntentDetected",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
+  "bypass_refusal": {
+    localName: "bypass_refusal",
+    uri: "https://ontology.factorylm.com/mira#bypass_refusal",
+    label: "bypass_refusal",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
     mapsTo: [],
   },
   "caused_by": {
@@ -1596,6 +1682,14 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     module: "mira-maintenance.ttl",
     mapsTo: [],
   },
+  "emitsActionableProcedure": {
+    localName: "emitsActionableProcedure",
+    uri: "https://ontology.factorylm.com/mira#emitsActionableProcedure",
+    label: "emitsActionableProcedure",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
   "endpoint_unresolved": {
     localName: "endpoint_unresolved",
     uri: "https://ontology.factorylm.com/mira#endpoint_unresolved",
@@ -1747,6 +1841,16 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     termStatus: "canonical",
     module: "mira-electrical.ttl",
     mapsTo: [],
+  },
+  "generatedBy": {
+    localName: "generatedBy",
+    uri: "https://ontology.factorylm.com/mira#generatedBy",
+    label: "generatedBy",
+    termStatus: "proposed",
+    module: "mira-evidence.ttl",
+    mapsTo: [
+      "W3C PROV-O prov:wasGeneratedBy (mapped, not imported)",
+    ],
   },
   "has_alarm": {
     localName: "has_alarm",
@@ -2122,6 +2226,14 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     module: "mira-controls.ttl",
     mapsTo: [],
   },
+  "requiresSafetyPrerequisite": {
+    localName: "requiresSafetyPrerequisite",
+    uri: "https://ontology.factorylm.com/mira#requiresSafetyPrerequisite",
+    label: "requiresSafetyPrerequisite",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
   "requires_part": {
     localName: "requires_part",
     uri: "https://ontology.factorylm.com/mira#requires_part",
@@ -2154,6 +2266,22 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     module: "mira-drives.ttl",
     mapsTo: [],
   },
+  "safetyTier": {
+    localName: "safetyTier",
+    uri: "https://ontology.factorylm.com/mira#safetyTier",
+    label: "safetyTier",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
+  "satisfiedByRemedy": {
+    localName: "satisfiedByRemedy",
+    uri: "https://ontology.factorylm.com/mira#satisfiedByRemedy",
+    label: "satisfiedByRemedy",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
   "scaling": {
     localName: "scaling",
     uri: "https://ontology.factorylm.com/mira#scaling",
@@ -2184,6 +2312,14 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     label: "shows",
     termStatus: "proposed",
     module: "mira-electrical.ttl",
+    mapsTo: [],
+  },
+  "sourceHash": {
+    localName: "sourceHash",
+    uri: "https://ontology.factorylm.com/mira#sourceHash",
+    label: "sourceHash",
+    termStatus: "proposed",
+    module: "mira-evidence.ttl",
     mapsTo: [],
   },
   "source_hash": {
@@ -2250,6 +2386,30 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     module: "mira-electrical.ttl",
     mapsTo: [],
   },
+  "tier1_immediate_stop": {
+    localName: "tier1_immediate_stop",
+    uri: "https://ontology.factorylm.com/mira#tier1_immediate_stop",
+    label: "tier1_immediate_stop",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
+  "tier2_contextual_hazard": {
+    localName: "tier2_contextual_hazard",
+    uri: "https://ontology.factorylm.com/mira#tier2_contextual_hazard",
+    label: "tier2_contextual_hazard",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
+  "tier3_educational_allowed": {
+    localName: "tier3_educational_allowed",
+    uri: "https://ontology.factorylm.com/mira#tier3_educational_allowed",
+    label: "tier3_educational_allowed",
+    termStatus: "proposed",
+    module: "mira-safety.ttl",
+    mapsTo: [],
+  },
   "tier_bench_verified": {
     localName: "tier_bench_verified",
     uri: "https://ontology.factorylm.com/mira#tier_bench_verified",
@@ -2270,6 +2430,22 @@ export const ONTOLOGY_TERM_META: Readonly<Record<string, OntologyTermMeta>> = {
     localName: "tool_version",
     uri: "https://ontology.factorylm.com/mira#tool_version",
     label: "tool_version",
+    termStatus: "proposed",
+    module: "mira-evidence.ttl",
+    mapsTo: [],
+  },
+  "transcribeModel": {
+    localName: "transcribeModel",
+    uri: "https://ontology.factorylm.com/mira#transcribeModel",
+    label: "transcribeModel",
+    termStatus: "proposed",
+    module: "mira-evidence.ttl",
+    mapsTo: [],
+  },
+  "transcriptConfidence": {
+    localName: "transcriptConfidence",
+    uri: "https://ontology.factorylm.com/mira#transcriptConfidence",
+    label: "transcriptConfidence",
     termStatus: "proposed",
     module: "mira-evidence.ttl",
     mapsTo: [],
