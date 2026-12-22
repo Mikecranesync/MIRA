@@ -112,6 +112,27 @@ export interface SessionHistoryItem {
   readonly status: "settled" | "held" | "reconciliation_pending";
 }
 
+export type PassdownLookupStatus = "idle" | "searching" | "ready" | "unsupported" | "canceled";
+
+export interface PassdownDraftState {
+  readonly draftId: string;
+  readonly draftRevision: number;
+  readonly draftDigest: string;
+  readonly equipmentModel: string;
+  readonly summaryText: string;
+  readonly citationStatus: string;
+  readonly unsupportedNotice: string | null;
+  readonly lookupStatus: PassdownLookupStatus;
+  readonly lookupQuery: string | null;
+  readonly lookupGeneration: number;
+  readonly status: "unsaved" | "saving" | "saved";
+  readonly saved: boolean;
+  readonly priorApprovalInvalidated: boolean;
+  readonly approvalVersion: number;
+  readonly savedObsId: string | null;
+  readonly savedAt: string | null;
+}
+
 /** Authoritative /integrated/field WebSocket snapshot frame (Spec §4). */
 export interface FieldSnapshotFrame {
   readonly v: number;
@@ -141,6 +162,9 @@ export interface FieldSnapshotFrame {
   readonly management_grant_generation?: number;
   readonly observations?: readonly FieldObservation[];
   readonly citations?: readonly ManualCitation[];
+  readonly passdown_draft?: PassdownDraftState | null;
+  readonly lookup_status?: PassdownLookupStatus;
+  readonly playback_stopped?: boolean;
 }
 
 export interface ServiceManagerState {
@@ -173,6 +197,7 @@ export interface ServiceManagerState {
   readonly micPermission: "unknown" | "granted" | "denied" | "prompt" | "unavailable";
   readonly transportNotice: string | null;
   readonly muted: boolean;
+  readonly playbackStopped: boolean;
   readonly endpoint: AudioEndpoint;
   readonly lastAppliedSeq: number;
 
@@ -200,9 +225,12 @@ export interface ServiceManagerState {
   readonly reconciliationRequired: boolean;
   readonly unnotifiedPeerWarning: string | null;
 
-  // Evidence, manuals, camera, reports & history
+  // Evidence, manuals, unsaved passdown draft, camera, reports & history
   readonly observations: readonly FieldObservation[];
   readonly citations: readonly ManualCitation[];
+  readonly passdownDraft: PassdownDraftState | null;
+  readonly lookupStatus: PassdownLookupStatus;
+  readonly draftSaveError: string | null;
   readonly activeCitationId: string | null;
   readonly manualZoom: number;
   readonly stagedPhoto: StagedPhotoCapture | null;
@@ -286,6 +314,7 @@ export function createInitialServiceManagerState(
     micPermission: "unknown",
     transportNotice: null,
     muted: false,
+    playbackStopped: false,
     endpoint: settings.preferredAudioRoute,
     lastAppliedSeq: 0,
 
@@ -313,6 +342,9 @@ export function createInitialServiceManagerState(
 
     observations: [],
     citations: [],
+    passdownDraft: null,
+    lookupStatus: "idle",
+    draftSaveError: null,
     activeCitationId: null,
     manualZoom: 1,
     stagedPhoto: null,
@@ -343,6 +375,15 @@ export type ServiceManagerAction =
   | { readonly type: "SET_TRANSPORT_NOTICE"; readonly notice: string | null }
   | { readonly type: "CANCEL_ATTEMPT" }
   | { readonly type: "SET_MUTED"; readonly muted: boolean }
+  | { readonly type: "STOP_PLAYBACK"; readonly reason?: string }
+  | { readonly type: "SET_PASSDOWN_DRAFT_SAVING" }
+  | {
+      readonly type: "PASSDOWN_DRAFT_SAVED";
+      readonly obsId: string;
+      readonly draftRevision: number;
+      readonly draftDigest: string;
+    }
+  | { readonly type: "PASSDOWN_DRAFT_SAVE_ERROR"; readonly message: string }
   | { readonly type: "SET_ENDPOINT"; readonly endpoint: AudioEndpoint }
   | { readonly type: "HEADSET_LOST" }
   | { readonly type: "SHEET_STATUS"; readonly status: ServiceManagerState["sheetStatus"] }
@@ -496,6 +537,8 @@ export function serviceManagerReducer(
         show15sRecoveryOptions: false,
         mediaConnectedAtMs: null,
         terminationStatus: "unknown",
+        playbackStopped: false,
+        draftSaveError: null,
         proceduralVeilRaised: true,
         veilReason: "connecting_restoring",
         screen: "connecting",
@@ -593,6 +636,60 @@ export function serviceManagerReducer(
 
     case "SET_MUTED":
       return { ...state, muted: action.muted };
+
+    case "STOP_PLAYBACK":
+      return {
+        ...state,
+        playbackStopped: true,
+        statusBanner:
+          "Playback stopped — audio will remain muted (including after reconnect) until a new call.",
+      };
+
+    case "SET_PASSDOWN_DRAFT_SAVING":
+      if (!state.passdownDraft) return state;
+      return {
+        ...state,
+        draftSaveError: null,
+        passdownDraft: {
+          ...state.passdownDraft,
+          status: "saving",
+        },
+      };
+
+    case "PASSDOWN_DRAFT_SAVED":
+      if (!state.passdownDraft) return state;
+      if (
+        state.passdownDraft.draftRevision !== action.draftRevision ||
+        state.passdownDraft.draftDigest !== action.draftDigest
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        draftSaveError: null,
+        passdownDraft: {
+          ...state.passdownDraft,
+          status: "saved",
+          saved: true,
+          priorApprovalInvalidated: false,
+          savedObsId: action.obsId,
+          savedAt: new Date().toISOString(),
+        },
+        statusBanner: `Passdown draft Rev ${action.draftRevision} saved once (${action.obsId}).`,
+      };
+
+    case "PASSDOWN_DRAFT_SAVE_ERROR":
+      return {
+        ...state,
+        draftSaveError: action.message,
+        passdownDraft: state.passdownDraft
+          ? {
+              ...state.passdownDraft,
+              status: state.passdownDraft.saved ? "saved" : "unsaved",
+            }
+          : null,
+        statusBanner: action.message,
+      };
 
     case "SET_ENDPOINT":
       return { ...state, endpoint: action.endpoint };
@@ -722,6 +819,15 @@ export function serviceManagerReducer(
             })
           : { shiftReport: state.shiftReport, managementReport: state.managementReport };
 
+      const nextCitations = f.citations ?? state.citations;
+      const activeCitationStillPresent =
+        state.activeCitationId !== null &&
+        nextCitations.some((c) => c.id === state.activeCitationId);
+      const nextPassdownDraft =
+        f.passdown_draft !== undefined ? f.passdown_draft : state.passdownDraft;
+      const draftRevisionChanged =
+        nextPassdownDraft?.draftRevision !== state.passdownDraft?.draftRevision;
+
       return {
         ...state,
         ...previewReset,
@@ -748,6 +854,7 @@ export function serviceManagerReducer(
         assetEpoch: Math.max(state.assetEpoch, f.asset_epoch),
         factEpoch: Math.max(state.factEpoch, f.fact_epoch),
         sheetStatus: "live",
+        playbackStopped: state.playbackStopped || f.playback_stopped === true,
         proceduralVeilRaised: mustSuppress ? true : state.proceduralVeilRaised,
         veilReason:
           nextEffectiveHold !== "NONE"
@@ -762,9 +869,12 @@ export function serviceManagerReducer(
                     ? "fact_epoch_changed"
                     : state.veilReason,
         stagedPhoto: isBlockingSafetyHold(nextEffectiveHold) ? null : state.stagedPhoto,
-        activeCitationId: assetChanged ? null : state.activeCitationId,
+        activeCitationId: assetChanged || !activeCitationStillPresent ? null : state.activeCitationId,
         observations: f.observations ?? state.observations,
-        citations: f.citations ?? state.citations,
+        citations: nextCitations,
+        passdownDraft: nextPassdownDraft,
+        lookupStatus: f.lookup_status ?? state.lookupStatus,
+        draftSaveError: draftRevisionChanged ? null : state.draftSaveError,
         screen: nextScreen,
       };
     }

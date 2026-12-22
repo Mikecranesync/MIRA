@@ -27,6 +27,8 @@ import {
   type FieldObservation,
   type FieldSnapshotFrame,
   type ManualCitation,
+  type PassdownDraftState,
+  type PassdownLookupStatus,
   type SessionHistoryItem,
 } from "./state-machine";
 
@@ -438,6 +440,31 @@ export interface IntegratedServiceManagerClient {
     readonly reportedCorrections: readonly Record<string, unknown>[];
     readonly pendingEscalationsPresent: boolean;
   }): Promise<{ readonly reconciled: boolean }>;
+  confirmPassdownDraft?(
+    jobId: string,
+    opts: {
+      readonly draftId: string;
+      readonly draftRevision: number;
+      readonly draftDigest: string;
+      readonly operationId?: string;
+    },
+  ): Promise<{
+    readonly saved: boolean;
+    readonly alreadySaved: boolean;
+    readonly obsId: string;
+    readonly snapshot?: FieldSnapshotFrame;
+  }>;
+  correctPassdownModel?(
+    jobId: string,
+    opts: {
+      readonly model: string;
+      readonly contextNote?: string;
+    },
+  ): Promise<{ readonly snapshot?: FieldSnapshotFrame }>;
+  stopPlayback?(
+    jobId: string,
+    reason?: string,
+  ): Promise<{ readonly stopped: boolean; readonly snapshot?: FieldSnapshotFrame }>;
   openFieldSocket(wsTicket: string, handlers: FieldSocketHandlers): FieldSocketHandle;
 }
 
@@ -567,9 +594,69 @@ export function normalizeCitation(raw: Record<string, unknown>): ManualCitation 
   };
 }
 
+function normalizeLookupStatus(raw: unknown): PassdownLookupStatus {
+  if (
+    raw === "idle" ||
+    raw === "searching" ||
+    raw === "ready" ||
+    raw === "unsupported" ||
+    raw === "canceled"
+  ) {
+    return raw;
+  }
+  return "idle";
+}
+
+export function normalizePassdownDraft(
+  raw: Record<string, unknown> | null | undefined,
+): PassdownDraftState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const draftId = String(raw.draftId ?? raw.draft_id ?? "").trim();
+  const summaryText = String(raw.summaryText ?? raw.summary_text ?? "").trim();
+  if (!draftId || !summaryText) return null;
+  const saved = raw.saved === true || raw.status === "saved";
+  return {
+    draftId,
+    draftRevision: Number(raw.draftRevision ?? raw.draft_revision ?? 1),
+    draftDigest: String(raw.draftDigest ?? raw.draft_digest ?? ""),
+    equipmentModel: String(raw.equipmentModel ?? raw.equipment_model ?? ""),
+    summaryText,
+    citationStatus: String(raw.citationStatus ?? raw.citation_status ?? "idle"),
+    unsupportedNotice:
+      typeof (raw.unsupportedNotice ?? raw.unsupported_notice) === "string"
+        ? String(raw.unsupportedNotice ?? raw.unsupported_notice)
+        : null,
+    lookupStatus: normalizeLookupStatus(raw.lookupStatus ?? raw.lookup_status),
+    lookupQuery:
+      typeof (raw.lookupQuery ?? raw.lookup_query) === "string"
+        ? String(raw.lookupQuery ?? raw.lookup_query)
+        : null,
+    lookupGeneration: Number(raw.lookupGeneration ?? raw.lookup_generation ?? 0),
+    status: saved ? "saved" : "unsaved",
+    saved,
+    priorApprovalInvalidated: Boolean(
+      raw.priorApprovalInvalidated ?? raw.prior_approval_invalidated ?? false,
+    ),
+    approvalVersion: Number(raw.approvalVersion ?? raw.approval_version ?? 1),
+    savedObsId:
+      typeof (raw.savedObsId ?? raw.saved_obs_id) === "string"
+        ? String(raw.savedObsId ?? raw.saved_obs_id)
+        : null,
+    savedAt:
+      typeof (raw.savedAt ?? raw.saved_at) === "string"
+        ? String(raw.savedAt ?? raw.saved_at)
+        : null,
+  };
+}
+
 export function normalizeFieldSnapshotFrame(raw: Record<string, unknown>): FieldSnapshotFrame {
   const obsRaw = Array.isArray(raw.observations) ? raw.observations : undefined;
   const citRaw = Array.isArray(raw.citations) ? raw.citations : undefined;
+  const hasDraftKey = "passdown_draft" in raw || "passdownDraft" in raw;
+  const draftRaw = (raw.passdown_draft ?? raw.passdownDraft) as
+    | Record<string, unknown>
+    | null
+    | undefined;
   return {
     v: Number(raw.v ?? 1),
     type: raw.type === "delta" ? "delta" : "snapshot",
@@ -620,6 +707,15 @@ export function normalizeFieldSnapshotFrame(raw: Record<string, unknown>): Field
           .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
           .map(normalizeCitation)
       : undefined,
+    ...(hasDraftKey ? { passdown_draft: normalizePassdownDraft(draftRaw) } : {}),
+    ...(raw.lookup_status !== undefined || raw.lookupStatus !== undefined
+      ? { lookup_status: normalizeLookupStatus(raw.lookup_status ?? raw.lookupStatus) }
+      : {}),
+    ...(typeof raw.playback_stopped === "boolean"
+      ? { playback_stopped: raw.playback_stopped }
+      : typeof raw.playbackStopped === "boolean"
+        ? { playback_stopped: raw.playbackStopped }
+        : {}),
   };
 }
 
@@ -1335,6 +1431,82 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       },
     );
     return { reconciled: Boolean(data.reconciled ?? true) };
+  }
+
+  async confirmPassdownDraft(
+    jobId: string,
+    opts: {
+      readonly draftId: string;
+      readonly draftRevision: number;
+      readonly draftDigest: string;
+      readonly operationId?: string;
+    },
+  ): Promise<{
+    readonly saved: boolean;
+    readonly alreadySaved: boolean;
+    readonly obsId: string;
+    readonly snapshot?: FieldSnapshotFrame;
+  }> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/passdown-draft/confirm`,
+      {
+        body: {
+          draft_id: opts.draftId,
+          draft_revision: opts.draftRevision,
+          draft_digest: opts.draftDigest,
+          ...(opts.operationId ? { operation_id: opts.operationId } : {}),
+        },
+      },
+    );
+    const snapRaw = data.snapshot as Record<string, unknown> | undefined;
+    return {
+      saved: Boolean(data.saved ?? true),
+      alreadySaved: Boolean(data.already_saved ?? false),
+      obsId: String(data.obs_id ?? ""),
+      snapshot: snapRaw ? normalizeFieldSnapshotFrame(snapRaw) : undefined,
+    };
+  }
+
+  async correctPassdownModel(
+    jobId: string,
+    opts: {
+      readonly model: string;
+      readonly contextNote?: string;
+    },
+  ): Promise<{ readonly snapshot?: FieldSnapshotFrame }> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/passdown-draft/correct-model`,
+      {
+        body: {
+          model: opts.model,
+          ...(opts.contextNote ? { context_note: opts.contextNote } : {}),
+        },
+      },
+    );
+    const snapRaw = data.snapshot as Record<string, unknown> | undefined;
+    return {
+      snapshot: snapRaw ? normalizeFieldSnapshotFrame(snapRaw) : undefined,
+    };
+  }
+
+  async stopPlayback(
+    jobId: string,
+    reason = "user_stop",
+  ): Promise<{ readonly stopped: boolean; readonly snapshot?: FieldSnapshotFrame }> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/stop-playback`,
+      {
+        body: { reason },
+      },
+    );
+    const snapRaw = data.snapshot as Record<string, unknown> | undefined;
+    return {
+      stopped: Boolean(data.stopped ?? true),
+      snapshot: snapRaw ? normalizeFieldSnapshotFrame(snapRaw) : undefined,
+    };
   }
 
   openFieldSocket(wsTicket: string, handlers: FieldSocketHandlers): FieldSocketHandle {
