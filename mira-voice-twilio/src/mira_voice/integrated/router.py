@@ -414,7 +414,7 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
     async def get_job(request: Request, job_id: str) -> Response:
         try:
             auth = await _auth(request)
-            snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id, auth=auth)
             return JSONResponse(
                 status_code=200, content=snap, headers={"Cache-Control": "no-store"}
             )
@@ -783,7 +783,7 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
         try:
             auth = await _auth(request)
             res = state.ledger.record_spoken_correction(
-                tenant_id=auth.tenant_id, job_id=job_id, details=body.details
+                tenant_id=auth.tenant_id, job_id=job_id, details=body.details, auth=auth
             )
             state.field_broker.invalidate_job_acks(auth.tenant_id, job_id)
             await state.field_broker.broadcast_to_job(

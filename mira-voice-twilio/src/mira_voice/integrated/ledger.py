@@ -372,6 +372,7 @@ class IntegratedLedger:
         active_citations: list[dict[str, Any]] = []
         passdown_draft: Optional[dict[str, Any]] = None
         lookup_status = "idle"
+        lookup_generation = 0
         try:
             draft_row = self._conn.execute(
                 """
@@ -390,6 +391,7 @@ class IntegratedLedger:
                 if isinstance(parsed_cits, list):
                     active_citations = [c for c in parsed_cits if isinstance(c, dict)]
                 lookup_status = str(draft_row["lookup_status"] or "idle")
+                lookup_generation = int(draft_row["lookup_generation"] or 0)
                 has_draft_body = bool(str(draft_row["summary_text"] or "").strip())
                 if has_draft_body:
                     passdown_draft = {
@@ -402,7 +404,7 @@ class IntegratedLedger:
                         "unsupported_notice": draft_row["unsupported_notice"],
                         "lookup_status": lookup_status,
                         "lookup_query": draft_row["lookup_query"],
-                        "lookup_generation": int(draft_row["lookup_generation"]),
+                        "lookup_generation": lookup_generation,
                         "status": str(draft_row["status"]),
                         "saved": str(draft_row["status"]) == "saved",
                         "prior_approval_invalidated": bool(draft_row["prior_approval_invalidated"]),
@@ -456,6 +458,7 @@ class IntegratedLedger:
             "citations": active_citations,
             "passdown_draft": passdown_draft,
             "lookup_status": lookup_status,
+            "lookup_generation": lookup_generation,
             "playback_stopped": playback_stopped,
             "grants": grants,
             "shift_grant_generation": int(job["shift_grant_generation"]),
@@ -507,8 +510,12 @@ class IntegratedLedger:
         tenant_id: str,
         job_id: str,
         session_id: Optional[str] = None,
+        auth: Optional[IntegratedAuthContext] = None,
     ) -> dict[str, Any]:
         with transaction(self._conn, immediate=False):
+            if auth is not None:
+                job = self._get_job_row_locked(auth.tenant_id, job_id)
+                self._authorize_job_access_locked(auth=auth, job=job, action="get_job_snapshot")
             return self._build_snapshot_locked(
                 tenant_id=tenant_id, job_id=job_id, session_id=session_id
             )
@@ -891,6 +898,7 @@ class IntegratedLedger:
         peers = sorted({str(p) for p in active_peer_session_ids if str(p)})
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="reserve_correction_lease")
             if str(job["lease_state"]) != "none":
                 raise IntegratedLedgerError(
                     409,
@@ -1069,6 +1077,7 @@ class IntegratedLedger:
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="release_or_revoke_lease")
             if str(job["lease_state"]) == "none":
                 return self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
 
@@ -1154,8 +1163,9 @@ class IntegratedLedger:
         ).hexdigest()
 
         with transaction(self._conn, immediate=True):
-            # 1. Verify job exists in caller's tenant first (authorization before dedup).
+            # 1. Verify job exists and caller is authorized (authorization before dedup).
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action=f"apply_operation:{kind}")
 
             # 2. Check idempotency dedup before revision conflicts.
             dedup = self._conn.execute(
@@ -1708,6 +1718,7 @@ class IntegratedLedger:
 
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="add_attachment")
             next_seq = int(job["seq"]) + 1
             self._conn.execute(
                 """
@@ -1791,11 +1802,17 @@ class IntegratedLedger:
         tenant_id: str,
         job_id: str,
         details: Optional[dict[str, Any]] = None,
+        auth: Optional[IntegratedAuthContext] = None,
         now: Optional[datetime] = None,
     ) -> dict[str, Any]:
         """Record an unverified spoken correction candidate regardless of lease ownership."""
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
+            if auth is not None:
+                job = self._get_job_row_locked(auth.tenant_id, job_id)
+                self._authorize_job_access_locked(
+                    auth=auth, job=job, action="record_spoken_correction"
+                )
             res = self._add_correction_candidate_locked(
                 tenant_id=tenant_id,
                 job_id=job_id,
@@ -1820,6 +1837,7 @@ class IntegratedLedger:
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="clear_correction_fence")
             cur_ver = int(job["correction_fence_version"])
             if int(expected_correction_fence_version) != cur_ver:
                 raise IntegratedLedgerError(
@@ -2023,6 +2041,8 @@ class IntegratedLedger:
         expires_at = self._utc_iso(dt_now + timedelta(seconds=ttl_seconds))
 
         with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="create_preview")
             self._assert_device_not_recovery_fenced_locked(auth)
             snap = self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
             if snap["lease_state"] != "none":
@@ -2126,6 +2146,10 @@ class IntegratedLedger:
         ts = self._utc_iso(dt_now)
 
         with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(
+                auth=auth, job=job, action=f"publish_disclosure:{audience}"
+            )
             self._assert_device_not_recovery_fenced_locked(auth)
             prev = self._conn.execute(
                 """
@@ -2270,7 +2294,10 @@ class IntegratedLedger:
             )
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
-            self._get_job_row_locked(auth.tenant_id, job_id)
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(
+                auth=auth, job=job, action=f"revoke_disclosure:{audience}"
+            )
             cur = self._conn.execute(
                 """
                 UPDATE integrated_disclosures
