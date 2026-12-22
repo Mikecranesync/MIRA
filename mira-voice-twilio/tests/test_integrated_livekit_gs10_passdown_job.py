@@ -1658,3 +1658,60 @@ async def test_p1_08_private_note_rejects_negated_ambiguous_mismatched_and_stale
     again = await agent.record_private_note("Panel door latch is bent", model_invoked=True)
     assert again["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
     assert _count_observations(conn, job_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_r3_01_private_note_blocks_altered_measurement_unit_id_and_negation(
+    tmp_path: Path,
+) -> None:
+    """R3-01: Reject altered measurements, units, equipment IDs, and inverted negations."""
+    env = _build_env(tmp_path)
+    agent: MiraLiveKitAgentSession = env["agent"]
+    conn = env["conn"]
+    job_id = env["job_id"]
+
+    # 1. Measurement falsification (480 V -> 0 V) -> REJECTED, 0 writes
+    await agent.on_user_transcript(
+        "Save a private note: motor terminal voltage 480 V", is_final=True
+    )
+    bad_val = await agent.record_private_note("motor terminal voltage 0 V", model_invoked=True)
+    assert bad_val["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
+    assert bad_val["saved"] is False
+    assert _count_observations(conn, job_id) == 0
+
+    # 2. Negation inversion ("guard is not installed" -> "guard is installed") -> REJECTED, 0 writes
+    await agent.on_user_transcript("Save a private note: guard is not installed", is_final=True)
+    bad_neg = await agent.record_private_note("guard is installed", model_invoked=True)
+    assert bad_neg["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
+    assert bad_neg["saved"] is False
+    assert _count_observations(conn, job_id) == 0
+
+    # 3. Unit alteration (480 V -> 480 mV) -> REJECTED, 0 writes
+    await agent.on_user_transcript(
+        "Save a private note: motor terminal voltage 480 V", is_final=True
+    )
+    bad_unit = await agent.record_private_note("motor terminal voltage 480 mV", model_invoked=True)
+    assert bad_unit["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
+    assert bad_unit["saved"] is False
+    assert _count_observations(conn, job_id) == 0
+
+    # 4. Equipment identifier alteration (GS10 -> GS20) -> REJECTED, 0 writes
+    await agent.on_user_transcript("Save a private note: GS10 drive A1 fan noisy", is_final=True)
+    bad_id = await agent.record_private_note("GS20 drive A1 fan noisy", model_invoked=True)
+    assert bad_id["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
+    assert bad_id["saved"] is False
+    assert _count_observations(conn, job_id) == 0
+
+    # 5. Exact normalized match persists technician's verbatim authorized content (1 write)
+    await agent.on_user_transcript(
+        "Save a private note: motor terminal voltage 480 V", is_final=True
+    )
+    ok = await agent.record_private_note("Motor terminal voltage 480 V.", model_invoked=True)
+    assert ok["status"] == "ok"
+    assert ok["is_private"] is True
+    assert _count_observations(conn, job_id) == 1
+    row = conn.execute(
+        "SELECT text FROM integrated_observations WHERE job_id = ?;", (job_id,)
+    ).fetchone()
+    assert row is not None
+    assert str(row["text"]) == "motor terminal voltage 480 V"
