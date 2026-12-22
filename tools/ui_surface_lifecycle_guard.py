@@ -72,6 +72,8 @@ DEFAULT_REGISTRY_REL = "docs/architecture/convergence/REGISTRY.yaml"
 CONTROL_PATTERNS: tuple[str, ...] = (
     "AGENTS.md",
     "CLAUDE.md",
+    ".agents/rules/**",
+    ".agents/rules/05-unified-ui-cutover.md",
     ".claude/**",
     "conftest.py",
     "docs/architecture/convergence/REGISTRY.yaml",
@@ -92,7 +94,6 @@ CONTROL_PATTERNS: tuple[str, ...] = (
     "tests/test_adversarial_review_scripts.py",
     ".claude/settings.json",
     ".claude/settings.local.json",
-    ".claude/rules/factorylm-unified-ui-cutover.md",
     ".claude/workflows/flm-ui-map.js",
     ".claude/workflows/flm-ui-slice.js",
     ".claude/workflows/flm-ui-verify.js",

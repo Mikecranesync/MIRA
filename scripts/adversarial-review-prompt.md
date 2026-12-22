@@ -77,7 +77,7 @@ finding. Any change that **introduces or expands** frozen legacy presentation
 or behavior (a new legacy surface, new user-facing behavior inside a frozen
 implementation, a new dependency on the frozen tree, or a bypass of the
 canonical shell) is a **BLOCKER** finding citing
-`.claude/rules/factorylm-unified-ui-cutover.md` and can never produce GREEN.
+`.agents/rules/05-unified-ui-cutover.md` and can never produce GREEN.
 
 A guard/control-plane change is not automatically a BLOCKER. Review it like
 any other security-sensitive change. It may produce GREEN only when the change
