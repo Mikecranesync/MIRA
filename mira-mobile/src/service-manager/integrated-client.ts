@@ -601,14 +601,61 @@ export function normalizeCitation(raw: Record<string, unknown>): ManualCitation 
     typeof pageNumRaw === "number" && Number.isInteger(pageNumRaw) && pageNumRaw >= 1
       ? pageNumRaw
       : undefined;
+  const rawOffline = (raw.offlinePage ?? raw.offline_page) as Record<string, unknown> | undefined;
+  const offlinePage =
+    rawOffline && typeof rawOffline === "object"
+      ? {
+          entryId: String(rawOffline.entryId ?? rawOffline.entry_id ?? ""),
+          manufacturer: String(rawOffline.manufacturer ?? ""),
+          model: String(rawOffline.model ?? ""),
+          publicationId: String(rawOffline.publicationId ?? rawOffline.publication_id ?? ""),
+          edition: String(rawOffline.edition ?? ""),
+          chapterLabel: String(rawOffline.chapterLabel ?? rawOffline.chapter_label ?? ""),
+          pageNumber: Number(rawOffline.pageNumber ?? rawOffline.page_number ?? 0),
+          printedPageLabel: String(
+            rawOffline.printedPageLabel ?? rawOffline.printed_page_label ?? "",
+          ),
+          pageLabel: String(rawOffline.pageLabel ?? rawOffline.page_label ?? ""),
+          sourceUrl: String(rawOffline.sourceUrl ?? rawOffline.source_url ?? ""),
+          pdfSha256: String(rawOffline.pdfSha256 ?? rawOffline.pdf_sha256 ?? ""),
+          faultCode: String(rawOffline.faultCode ?? rawOffline.fault_code ?? ""),
+          excerpt: String(rawOffline.excerpt ?? ""),
+          safetyNotes: String(rawOffline.safetyNotes ?? rawOffline.safety_notes ?? ""),
+          nonClaims: String(rawOffline.nonClaims ?? rawOffline.non_claims ?? ""),
+          contentDigest: String(rawOffline.contentDigest ?? rawOffline.content_digest ?? ""),
+        }
+      : undefined;
+  const sourceUrlCandidate = raw.sourceUrl ?? raw.source_url ?? fileUrlCandidate;
+  const pdfSha256Candidate = raw.pdfSha256 ?? raw.pdf_sha256;
   return {
     id: String(raw.id ?? raw.citation_id ?? `cit_${Date.now()}`),
     model: String(raw.model ?? raw.equipment_model ?? "Unknown OEM Model"),
     edition: String(raw.edition ?? raw.manual_edition ?? "Verified OEM Edition"),
     documentHash: String(raw.documentHash ?? raw.document_hash ?? "unverified"),
     pageLabel: String(raw.pageLabel ?? raw.page_label ?? raw.page ?? "p. 1"),
+    printedPageLabel:
+      typeof (raw.printedPageLabel ?? raw.printed_page_label) === "string"
+        ? String(raw.printedPageLabel ?? raw.printed_page_label)
+        : undefined,
     pageNumber: parsedPage,
     fileUrl: typeof fileUrlCandidate === "string" && fileUrlCandidate.trim() ? fileUrlCandidate.trim() : undefined,
+    sourceUrl:
+      typeof sourceUrlCandidate === "string" && sourceUrlCandidate.trim()
+        ? sourceUrlCandidate.trim()
+        : undefined,
+    pdfSha256:
+      typeof pdfSha256Candidate === "string" && pdfSha256Candidate.trim()
+        ? pdfSha256Candidate.trim()
+        : undefined,
+    publicationId:
+      typeof (raw.publicationId ?? raw.publication_id) === "string"
+        ? String(raw.publicationId ?? raw.publication_id)
+        : undefined,
+    chapterLabel:
+      typeof (raw.chapterLabel ?? raw.chapter_label) === "string"
+        ? String(raw.chapterLabel ?? raw.chapter_label)
+        : undefined,
+    offlinePage,
     title: String(raw.title ?? raw.section ?? "OEM Reference"),
     available: raw.available !== false,
     excerpt: typeof raw.excerpt === "string" ? raw.excerpt : typeof raw.text === "string" ? raw.text : undefined,

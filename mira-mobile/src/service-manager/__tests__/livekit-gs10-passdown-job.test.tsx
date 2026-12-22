@@ -12,7 +12,15 @@ import {
 import { InMemoryStorageBackend } from "../local-storage";
 import { FakeServiceManagerVoicePlugin } from "../../plugins/service-manager-voice-fake";
 import type { AccountScope, VoiceGrant } from "../../plugins/service-manager-voice";
-import type { FieldSnapshotFrame, PassdownDraftState } from "../state-machine";
+import {
+  createInitialServiceManagerState,
+  serviceManagerReducer,
+  type FieldSnapshotFrame,
+  type ManualCitation,
+  type OfflineOemPageData,
+  type PassdownDraftState,
+} from "../state-machine";
+import { computeOfflineOemPageDigest } from "../OfflineCitedOemPage";
 import { ServiceManagerWorkspace } from "../ServiceManagerWorkspace";
 import {
   LiveKitTransport,
@@ -351,110 +359,191 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
     await waitFor(() => expect(screen.getByRole("button", { name: "Unmute" })).toBeTruthy());
 
     // 2. GS10 citation + UNSAVED draft appear together on the same phone (0 saves!)
-    const gs10Draft: PassdownDraftState = {
-      draftId: "idraft_gs10",
-      draftRevision: 1,
-      draftDigest: "digest_gs10_rev1",
-      equipmentModel: "AutomationDirect DURApulse GS10",
-      summaryText: "Shift Passdown Draft (UNSAVED) — AutomationDirect DURApulse GS10 (GS10-M p. 214)",
-      citationStatus: "verified",
-      unsupportedNotice: null,
-      lookupStatus: "ready",
-      lookupQuery: "Find the right GS10 manual page and draft my passdown.",
-      lookupGeneration: 1,
-      status: "unsaved",
-      saved: false,
-      priorApprovalInvalidated: false,
-      approvalVersion: 1,
-      savedObsId: null,
-      savedAt: null,
+    const gs10OfflineBase: Omit<OfflineOemPageData, "contentDigest"> = {
+      entryId: "automationdirect-gs10-revb-ch6-p6-8-ce10",
+      manufacturer: "AutomationDirect",
+      model: "DURApulse GS10",
+      publicationId: "GS10-M",
+      edition: "GS10-M 1st Ed., Rev B",
+      chapterLabel: "Ch. 6 Troubleshooting",
+      pageNumber: 8,
+      printedPageLabel: "6-8",
+      pageLabel: "p. 6-8",
+      sourceUrl: "https://cdn.automationdirect.com/static/manuals/gs10m/ch6.pdf#page=8",
+      pdfSha256: "df9cfc7bf1b9fc1e0f1093122c0d5c358cea921f848d942da8e6fb3f18d43669",
+      faultCode: "CE10",
+      excerpt:
+        "DURApulse GS10 AC Drive User Manual (1st Ed., Rev B, Ch. 6 Troubleshooting, printed p. 6-8): Fault CE10 indicates RS-485 Modbus time-out.",
+      safetyNotes:
+        "Apply full LOTO, wait for DC bus discharge, and verify zero voltage before touching terminals.",
+      nonClaims: "Does not prove cable failure or authorize drive restart without field verification.",
     };
-    act(() => {
-      h.getHandlers()?.onSnapshot(
-        makeSnapshot({
-          seq: 3,
-          lookup_status: "ready",
-          citations: [
-            {
-              id: "automationdirect-gs10-ch5-p214",
-              model: "AutomationDirect DURApulse GS10",
-              edition: "GS10-M 2nd Ed.",
-              documentHash: "gs10hash",
-              pageLabel: "p. 214",
-              pageNumber: 214,
-              title: "DURApulse GS10 OC — GS10-M",
-              available: true,
-              excerpt: "DURApulse GS10 Ch. 5 Troubleshooting",
-              assetEpoch: 1,
-              effectiveFactEpoch: 1,
-            },
-          ],
-          passdown_draft: gs10Draft,
-        }),
-      );
-    });
-
-    expect(screen.getByTestId("osm-cited-oem-card").textContent).toContain("DURApulse GS10");
-    expect(screen.getByTestId("osm-cited-oem-card").textContent).toContain("p. 214");
-    expect(screen.getByTestId("osm-passdown-draft-status").textContent).toContain("Unsaved Draft · Rev 1");
-    expect(screen.getByTestId("osm-passdown-draft-text").textContent).toContain("GS10");
-    expect(h.confirmCalls).toHaveLength(0);
-
-    // 3. Tech corrects model -> GS10 citation removed, ABB ACS150 shown, draft Rev 2 + prior approval invalidated!
-    const acs150Draft: PassdownDraftState = {
-      ...gs10Draft,
-      draftRevision: 2,
-      draftDigest: "digest_acs150_rev2",
-      equipmentModel: "ABB ACS150",
-      summaryText: "Shift Passdown Draft (UNSAVED) — ABB ACS150 F0001 (3AFE68576032 Rev D p. 130)",
-      priorApprovalInvalidated: true,
-      approvalVersion: 2,
+    const gs10Citation: ManualCitation = {
+      id: gs10OfflineBase.entryId,
+      model: "AutomationDirect DURApulse GS10",
+      edition: gs10OfflineBase.edition,
+      documentHash: gs10OfflineBase.pdfSha256,
+      pageLabel: "p. 6-8",
+      printedPageLabel: "6-8",
+      pageNumber: 8,
+      fileUrl: gs10OfflineBase.sourceUrl,
+      sourceUrl: gs10OfflineBase.sourceUrl,
+      pdfSha256: gs10OfflineBase.pdfSha256,
+      publicationId: "GS10-M",
+      chapterLabel: "Ch. 6 Troubleshooting",
+      offlinePage: {
+        ...gs10OfflineBase,
+        contentDigest: computeOfflineOemPageDigest(gs10OfflineBase),
+      },
+      title: "DURApulse GS10 CE10 — GS10-M",
+      available: true,
+      excerpt: gs10OfflineBase.excerpt,
+      assetEpoch: 1,
+      effectiveFactEpoch: 1,
     };
-    act(() => {
-      h.getHandlers()?.onSnapshot(
-        makeSnapshot({
-          seq: 4,
-          lookup_status: "ready",
-          citations: [
-            {
-              id: "abb-acs150-f0001",
-              model: "ABB ACS150",
-              edition: "3AFE68576032 Rev D",
-              documentHash: "acs150hash",
-              pageLabel: "p. 130",
-              pageNumber: 130,
-              title: "ACS150 F0001 — 3AFE68576032",
-              available: true,
-              excerpt: "F0001 OVERCURRENT diagnostic checks.",
-              assetEpoch: 1,
-              effectiveFactEpoch: 1,
-            },
-          ],
-          passdown_draft: acs150Draft,
-        }),
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("NETWORK_DISABLED_OFFLINE_TEST"));
+
+    try {
+      const gs10Draft: PassdownDraftState = {
+        draftId: "idraft_gs10",
+        draftRevision: 1,
+        draftDigest: "digest_gs10_rev1",
+        equipmentModel: "AutomationDirect DURApulse GS10",
+        summaryText:
+          "Shift Passdown Draft (UNSAVED) — AutomationDirect DURApulse GS10 (GS10-M 1st Ed., Rev B p. 6-8)",
+        citationStatus: "verified",
+        unsupportedNotice: null,
+        lookupStatus: "ready",
+        lookupQuery: "Find the right GS10 manual page and draft my passdown.",
+        lookupGeneration: 1,
+        status: "unsaved",
+        saved: false,
+        priorApprovalInvalidated: false,
+        approvalVersion: 1,
+        savedObsId: null,
+        savedAt: null,
+      };
+      act(() => {
+        h.getHandlers()?.onSnapshot(
+          makeSnapshot({
+            seq: 3,
+            lookup_status: "ready",
+            citations: [gs10Citation],
+            passdown_draft: gs10Draft,
+          }),
+        );
+      });
+
+      // Actual digest-verified offline page AND unsaved passdown draft render together with 0 network calls!
+      const renderedPage = screen.getByTestId("osm-offline-cited-page");
+      expect(renderedPage.getAttribute("data-verified")).toBe("true");
+      expect(screen.getByTestId("osm-offline-page-verified-badge").textContent).toContain(
+        "Digest Verified · Offline",
       );
-    });
+      expect(renderedPage.textContent).toContain("DURApulse GS10");
+      expect(renderedPage.textContent).toContain("1st Ed., Rev B");
+      expect(renderedPage.textContent).toContain("p. 6-8");
+      expect(screen.getByTestId("osm-offline-page-body").textContent).toContain("Fault CE10");
+      expect(screen.getByTestId("osm-passdown-draft-status").textContent).toContain(
+        "Unsaved Draft · Rev 1",
+      );
+      expect(screen.getByTestId("osm-passdown-draft-text").textContent).toContain("GS10");
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(h.confirmCalls).toHaveLength(0);
 
-    expect(screen.getByTestId("osm-cited-oem-card").textContent).toContain("ABB ACS150");
-    expect(screen.getByTestId("osm-cited-oem-card").textContent).not.toContain("GS10");
-    expect(screen.getByTestId("osm-passdown-draft-status").textContent).toContain("Unsaved Draft · Rev 2");
-    expect(screen.getByTestId("osm-prior-approval-invalidated")).toBeTruthy();
-    expect(h.confirmCalls).toHaveLength(0);
+      // 3. Tech corrects model -> GS10 offline page removed, ABB ACS150 verified page shown, draft Rev 2 + prior approval invalidated!
+      const acsOfflineBase: Omit<OfflineOemPageData, "contentDigest"> = {
+        entryId: "abb-acs150-f0001",
+        manufacturer: "ABB",
+        model: "ACS150",
+        publicationId: "3AFE68576032",
+        edition: "3AFE68576032 Rev D",
+        chapterLabel: "Fault",
+        pageNumber: 130,
+        printedPageLabel: "130",
+        pageLabel: "p. 130",
+        sourceUrl:
+          "https://library.e.abb.com/public/dff8b3662110475cbbd5363575334004/EN_ACS150_Drives_UM_D_A4.pdf#page=130",
+        pdfSha256: "ecc26a17b7f5d3b774263caea016488537ddb1ac7575e9fe38991d551bd4ec95",
+        faultCode: "F0001",
+        excerpt: "F0001 (OVERCURRENT, FAULT) diagnostic checks on ABB ACS150 Rev D p. 130.",
+        safetyNotes: "Complete ABB ACS150 Rev D page 11 electrical isolation before probing.",
+        nonClaims: "Motor failure and mechanical jam remain unproved; restart not authorized.",
+      };
+      const acs150Draft: PassdownDraftState = {
+        ...gs10Draft,
+        draftRevision: 2,
+        draftDigest: "digest_acs150_rev2",
+        equipmentModel: "ABB ACS150",
+        summaryText: "Shift Passdown Draft (UNSAVED) — ABB ACS150 F0001 (3AFE68576032 Rev D p. 130)",
+        priorApprovalInvalidated: true,
+        approvalVersion: 2,
+      };
+      act(() => {
+        h.getHandlers()?.onSnapshot(
+          makeSnapshot({
+            seq: 4,
+            lookup_status: "ready",
+            citations: [
+              {
+                id: "abb-acs150-f0001",
+                model: "ABB ACS150",
+                edition: acsOfflineBase.edition,
+                documentHash: acsOfflineBase.pdfSha256,
+                pageLabel: "p. 130",
+                printedPageLabel: "130",
+                pageNumber: 130,
+                fileUrl: acsOfflineBase.sourceUrl,
+                sourceUrl: acsOfflineBase.sourceUrl,
+                pdfSha256: acsOfflineBase.pdfSha256,
+                publicationId: "3AFE68576032",
+                chapterLabel: "Fault",
+                offlinePage: {
+                  ...acsOfflineBase,
+                  contentDigest: computeOfflineOemPageDigest(acsOfflineBase),
+                },
+                title: "ACS150 F0001 — 3AFE68576032",
+                available: true,
+                excerpt: acsOfflineBase.excerpt,
+                assetEpoch: 1,
+                effectiveFactEpoch: 1,
+              },
+            ],
+            passdown_draft: acs150Draft,
+          }),
+        );
+      });
 
-    // 4. Tech explicitly confirms exact Rev 2 draft on screen -> saves EXACTLY ONCE!
-    const confirmBtn = screen.getByTestId("osm-confirm-passdown-draft-btn") as HTMLButtonElement;
-    fireEvent.click(confirmBtn);
-    await waitFor(() =>
-      expect(screen.getByTestId("osm-passdown-draft-status").textContent).toContain("Saved · Rev 2"),
-    );
-    expect(confirmBtn.disabled).toBe(true);
-    fireEvent.click(confirmBtn); // second tap does nothing
-    expect(h.confirmCalls).toHaveLength(1);
-    expect(h.confirmCalls[0]).toMatchObject({
-      draftId: "idraft_gs10",
-      draftRevision: 2,
-      draftDigest: "digest_acs150_rev2",
-    });
+      const updatedPage = screen.getByTestId("osm-offline-cited-page");
+      expect(updatedPage.textContent).toContain("ACS150");
+      expect(updatedPage.textContent).not.toContain("GS10");
+      expect(screen.getByTestId("osm-passdown-draft-status").textContent).toContain(
+        "Unsaved Draft · Rev 2",
+      );
+      expect(screen.getByTestId("osm-prior-approval-invalidated")).toBeTruthy();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(h.confirmCalls).toHaveLength(0);
+
+      // 4. Tech explicitly confirms exact Rev 2 draft on screen -> saves EXACTLY ONCE!
+      const confirmBtn = screen.getByTestId("osm-confirm-passdown-draft-btn") as HTMLButtonElement;
+      fireEvent.click(confirmBtn);
+      await waitFor(() =>
+        expect(screen.getByTestId("osm-passdown-draft-status").textContent).toContain("Saved · Rev 2"),
+      );
+      expect(confirmBtn.disabled).toBe(true);
+      fireEvent.click(confirmBtn); // second tap does nothing
+      expect(h.confirmCalls).toHaveLength(1);
+      expect(h.confirmCalls[0]).toMatchObject({
+        draftId: "idraft_gs10",
+        draftRevision: 2,
+        draftDigest: "digest_acs150_rev2",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("handles unsupported model (clears old citation), stale 409 approval rejection (0 saves), and cancel/reconnect cleanly", async () => {
@@ -619,5 +708,313 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
     expect(uiTrack.volume).toBe(0);
     expect(uiTrack.mediaStreamTrack.enabled).toBe(false);
     expect(uiTrack.playCalls).toBe(uiPlaysBeforeStop);
+  });
+
+  it("P0-06: resets draft, lookup, citation, stop, and approval state on job switch A -> B (no snapshot, empty draft, different draft, and late A confirm)", async () => {
+    const draftA: PassdownDraftState = {
+      draftId: "idraft_job_A",
+      draftRevision: 1,
+      draftDigest: "digest_A_1",
+      equipmentModel: "AutomationDirect DURApulse GS10",
+      summaryText: "Shift Passdown Draft (UNSAVED) — Job A GS10",
+      citationStatus: "verified",
+      unsupportedNotice: null,
+      lookupStatus: "ready",
+      lookupQuery: "GS10",
+      lookupGeneration: 1,
+      status: "unsaved",
+      saved: false,
+      priorApprovalInvalidated: true,
+      approvalVersion: 2,
+      savedObsId: null,
+      savedAt: null,
+    };
+
+    const draftB: PassdownDraftState = {
+      draftId: "idraft_job_B",
+      draftRevision: 1,
+      draftDigest: "digest_B_1",
+      equipmentModel: "ABB ACS150",
+      summaryText: "Shift Passdown Draft (UNSAVED) — Job B ACS150",
+      citationStatus: "verified",
+      unsupportedNotice: null,
+      lookupStatus: "ready",
+      lookupQuery: "ACS150 F0001",
+      lookupGeneration: 1,
+      status: "unsaved",
+      saved: false,
+      priorApprovalInvalidated: false,
+      approvalVersion: 1,
+      savedObsId: null,
+      savedAt: null,
+    };
+
+    // Hydrate Job A with draft A, error, stop latch, and citation
+    let stateA = createInitialServiceManagerState();
+    stateA = serviceManagerReducer(stateA, {
+      type: "APPLY_FIELD_FRAME",
+      frame: makeSnapshot({
+        job: "job-A",
+        seq: 1,
+        lookup_status: "ready",
+        playback_stopped: true,
+        citations: [
+          {
+            id: "cit-job-A",
+            model: "AutomationDirect DURApulse GS10",
+            edition: "GS10-M 1st Ed., Rev B",
+            documentHash: "hA",
+            pageLabel: "p. 6-8",
+            title: "GS10 CE10",
+            available: true,
+            assetEpoch: 1,
+            effectiveFactEpoch: 1,
+          },
+        ],
+        passdown_draft: draftA,
+      }),
+    });
+    stateA = serviceManagerReducer(stateA, {
+      type: "PASSDOWN_DRAFT_SAVE_ERROR",
+      jobId: "job-A",
+      message: "Prior job A save error",
+    });
+    expect(stateA.jobId).toBe("job-A");
+    expect(stateA.passdownDraft?.draftId).toBe("idraft_job_A");
+
+    // 1. Switch A -> B with NO snapshot -> everything from A MUST be cleared
+    const stateBNoSnap = serviceManagerReducer(stateA, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-B",
+    });
+    expect(stateBNoSnap.jobId).toBe("job-B");
+    expect(stateBNoSnap.passdownDraft).toBeNull();
+    expect(stateBNoSnap.citations).toEqual([]);
+    expect(stateBNoSnap.lookupStatus).toBe("idle");
+    expect(stateBNoSnap.draftSaveError).toBeNull();
+    expect(stateBNoSnap.playbackStopped).toBe(false);
+
+    // 2. Switch A -> B with authoritative snapshot having passdown_draft: null -> MUST NOT keep draft A!
+    const stateBEmpty = serviceManagerReducer(stateA, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-B",
+      snapshot: makeSnapshot({
+        job: "job-B",
+        seq: 1,
+        passdown_draft: null,
+        citations: [],
+        lookup_status: "idle",
+        playback_stopped: false,
+      }),
+    });
+    expect(stateBEmpty.jobId).toBe("job-B");
+    expect(stateBEmpty.passdownDraft).toBeNull();
+    expect(stateBEmpty.citations).toEqual([]);
+    expect(stateBEmpty.lookupStatus).toBe("idle");
+    expect(stateBEmpty.draftSaveError).toBeNull();
+    expect(stateBEmpty.playbackStopped).toBe(false);
+
+    // 3. Switch A -> B with authoritative snapshot carrying different draft B -> ONLY draft B shown
+    const stateBDiff = serviceManagerReducer(stateA, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-B",
+      snapshot: makeSnapshot({
+        job: "job-B",
+        seq: 1,
+        passdown_draft: draftB,
+        lookup_status: "ready",
+        citations: [],
+        playback_stopped: false,
+      }),
+    });
+    expect(stateBDiff.jobId).toBe("job-B");
+    expect(stateBDiff.passdownDraft?.draftId).toBe("idraft_job_B");
+    expect(stateBDiff.passdownDraft?.equipmentModel).toBe("ABB ACS150");
+
+    // 4. Late confirmation response / snapshot for Job A arriving while Job B is active MUST be ignored!
+    const afterLateAConfirm = serviceManagerReducer(stateBDiff, {
+      type: "PASSDOWN_DRAFT_SAVED",
+      jobId: "job-A",
+      obsId: "ipass_stale_A",
+      draftRevision: 1,
+      draftDigest: "digest_A_1",
+    });
+    expect(afterLateAConfirm.jobId).toBe("job-B");
+    expect(afterLateAConfirm.passdownDraft?.draftId).toBe("idraft_job_B");
+    expect(afterLateAConfirm.passdownDraft?.saved).toBe(false);
+
+    const afterLateAFrame = serviceManagerReducer(afterLateAConfirm, {
+      type: "APPLY_FIELD_FRAME",
+      frame: makeSnapshot({
+        job: "job-A",
+        seq: 99,
+        passdown_draft: { ...draftA, saved: true, status: "saved" },
+      }),
+    });
+    expect(afterLateAFrame.jobId).toBe("job-B");
+    expect(afterLateAFrame.passdownDraft?.draftId).toBe("idraft_job_B");
+    expect(afterLateAFrame.passdownDraft?.saved).toBe(false);
+  });
+
+  it("P1-09: withholds tampered or missing offline page digest honestly with network disabled and clears rendered page on correction", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("NETWORK_DISABLED_OFFLINE_TEST"));
+
+    try {
+      const h = createFakeWorkspaceHarness();
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={h.plugin}
+          storageBackend={h.storage}
+          integratedClient={h.client}
+          liveKitRoomFactory={() => h.room}
+          onClose={() => {}}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+      await waitFor(() => expect(h.getHandlers()).not.toBeNull());
+      await h.emitCleanSnapshotAndGrant(makeSnapshot({ seq: 1 }));
+      await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+      // 1. Tampered contentDigest MUST NOT render verified page body; renders honest unavailable state
+      const tamperedPage: OfflineOemPageData = {
+        entryId: "automationdirect-gs10-revb-ch6-p6-8-ce10",
+        manufacturer: "AutomationDirect",
+        model: "DURApulse GS10",
+        publicationId: "GS10-M",
+        edition: "GS10-M 1st Ed., Rev B",
+        chapterLabel: "Ch. 6 Troubleshooting",
+        pageNumber: 8,
+        printedPageLabel: "6-8",
+        pageLabel: "p. 6-8",
+        sourceUrl: "https://cdn.automationdirect.com/static/manuals/gs10m/ch6.pdf#page=8",
+        pdfSha256: "df9cfc7bf1b9fc1e0f1093122c0d5c358cea921f848d942da8e6fb3f18d43669",
+        faultCode: "CE10",
+        excerpt: "TAMPERED TEXT THAT MUST NEVER RENDER",
+        safetyNotes: "LOTO",
+        nonClaims: "None",
+        contentDigest: "0".repeat(64),
+      };
+
+      act(() => {
+        h.getHandlers()?.onSnapshot(
+          makeSnapshot({
+            seq: 2,
+            lookup_status: "ready",
+            citations: [
+              {
+                id: tamperedPage.entryId,
+                model: "AutomationDirect DURApulse GS10",
+                edition: tamperedPage.edition,
+                documentHash: tamperedPage.pdfSha256,
+                pageLabel: "p. 6-8",
+                offlinePage: tamperedPage,
+                title: "GS10 CE10",
+                available: true,
+                assetEpoch: 1,
+                effectiveFactEpoch: 1,
+              },
+            ],
+          }),
+        );
+      });
+
+      expect(screen.queryByTestId("osm-offline-cited-page")).toBeNull();
+      const unavail = screen.getByTestId("osm-offline-page-unavailable");
+      expect(unavail.textContent).toContain("digest check failed");
+      expect(unavail.textContent).not.toContain("TAMPERED TEXT");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // 2. Valid digest-verified offline page renders alongside unsaved draft, then disappears on unsupported correction
+      const validBase: Omit<OfflineOemPageData, "contentDigest"> = {
+        ...tamperedPage,
+        excerpt: "Verified GS10 Rev B Ch. 6 printed p. 6-8: Fault CE10 RS-485 Modbus time-out.",
+      };
+      act(() => {
+        h.getHandlers()?.onSnapshot(
+          makeSnapshot({
+            seq: 3,
+            lookup_status: "ready",
+            citations: [
+              {
+                id: validBase.entryId,
+                model: "AutomationDirect DURApulse GS10",
+                edition: validBase.edition,
+                documentHash: validBase.pdfSha256,
+                pageLabel: "p. 6-8",
+                offlinePage: {
+                  ...validBase,
+                  contentDigest: computeOfflineOemPageDigest(validBase),
+                },
+                title: "GS10 CE10",
+                available: true,
+                assetEpoch: 1,
+                effectiveFactEpoch: 1,
+              },
+            ],
+            passdown_draft: {
+              draftId: "idraft_offline_1",
+              draftRevision: 1,
+              draftDigest: "digest_off_1",
+              equipmentModel: "AutomationDirect DURApulse GS10",
+              summaryText: "Shift Passdown Draft (UNSAVED) — GS10 CE10",
+              citationStatus: "verified",
+              unsupportedNotice: null,
+              lookupStatus: "ready",
+              lookupQuery: "GS10 CE10",
+              lookupGeneration: 1,
+              status: "unsaved",
+              saved: false,
+              priorApprovalInvalidated: false,
+              approvalVersion: 1,
+              savedObsId: null,
+              savedAt: null,
+            },
+          }),
+        );
+      });
+
+      expect(screen.getByTestId("osm-offline-cited-page")).toBeTruthy();
+      expect(screen.getByTestId("osm-passdown-draft-card")).toBeTruthy();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Correction to unsupported model GS99 removes the rendered offline page completely!
+      act(() => {
+        h.getHandlers()?.onSnapshot(
+          makeSnapshot({
+            seq: 4,
+            lookup_status: "unsupported",
+            citations: [],
+            passdown_draft: {
+              draftId: "idraft_offline_1",
+              draftRevision: 2,
+              draftDigest: "digest_off_2",
+              equipmentModel: "GS99",
+              summaryText: "Shift Passdown Draft (UNSAVED) — GS99 (No verified manual)",
+              citationStatus: "unsupported_model",
+              unsupportedNotice: "No verified OEM manual page available for GS99. Previous citation removed.",
+              lookupStatus: "unsupported",
+              lookupQuery: "GS99",
+              lookupGeneration: 2,
+              status: "unsaved",
+              saved: false,
+              priorApprovalInvalidated: true,
+              approvalVersion: 2,
+              savedObsId: null,
+              savedAt: null,
+            },
+          }),
+        );
+      });
+
+      expect(screen.queryByTestId("osm-offline-cited-page")).toBeNull();
+      expect(screen.getByTestId("osm-unsupported-model-notice").textContent).toContain("GS99");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
