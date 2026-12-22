@@ -9,15 +9,21 @@ name: Legacy UI Lifecycle Guard
 # runtime `base.ref == main` backstop, and metadata fetched before any
 # checked-out/base code executes.
 #
-# Runs on `pull_request_target` so it ALWAYS evaluates the PR against the
-# TRUSTED BASE revision's registry + guard code — never a revision the PR
-# author controls, even from a fork. It checks out ONLY `base.sha`, with
-# credential persistence disabled; it never checks out or executes the head
-# ref or any PR code. A separate, token-bearing metadata step fetches changed
-# files, immutable merge-base/head Git trees, one current PR snapshot, the PR
-# body, and review comments as DATA ONLY (never interpolated into executable
-# script text — always written to a file and read back by the guard). The
-# guard-evaluation step itself carries no token and makes no network call.
+# Runs via trusted `workflow_dispatch` on `refs/heads/main` (matching
+# `.github/workflows/r2-signal-floor.yml` from #6613 after GitHub blocked
+# `pull_request_target` on public repos in Dec 2026, which caused 973+
+# consecutive `startup_failure` runs). Dispatched automatically by
+# `scripts/adversarial-review.sh` (`gh workflow run ui-lifecycle-guard.yml
+# --ref main -f pr_number=<N>`) or manually on demand. Because it runs ONLY
+# from `refs/heads/main`, it ALWAYS evaluates the PR against the TRUSTED BASE
+# revision's registry + guard code — never a revision the PR author controls,
+# even from a fork. It checks out ONLY `base.sha`, with credential persistence
+# disabled; it never checks out or executes the head ref or any PR code. A
+# separate, token-bearing metadata step fetches changed files, immutable
+# merge-base/head Git trees, one current PR snapshot, the PR body, and review
+# comments as DATA ONLY (never interpolated into executable script text —
+# always written to a file and read back by the guard). The guard-evaluation
+# step itself carries no token and makes no network call.
 #
 # Job split (finding #4): `snapshot` captures the current immutable PR tuple,
 # then `pending` (posts the pending status, holds statuses:write ONLY) ->
@@ -31,11 +37,9 @@ name: Legacy UI Lifecycle Guard
 # never itself post a status — status-posting is isolated to jobs that never
 # run repository code.
 #
-# Trigger is restricted to `branches: [main]` (finding #3) AND the `guard`
-# job independently asserts `github.event.pull_request.base.ref == 'main'`
-# at runtime and fails the job otherwise — the trigger filter alone is a
-# coarse net; the in-job assertion is defense in depth against any GitHub
-# Actions trigger-matching edge case.
+# Dispatch is restricted at runtime to `refs/heads/main` AND both `snapshot`
+# and `guard` independently assert `base.ref == 'main'` and fail closed
+# otherwise — defense in depth against any dispatch or target-branch edge case.
 #
 # Bootstrap note: this workflow cannot run on the PR that first introduces it
 # (a workflow file change from a PR is not trusted until it exists on the
@@ -46,15 +50,6 @@ name: Legacy UI Lifecycle Guard
 # §3.1).
 
 on:
-  pull_request_target:
-    branches:
-      - main
-    types:
-      - opened
-      - reopened
-      - synchronize
-      - edited
-      - ready_for_review
   workflow_dispatch:
     inputs:
       pr_number:
@@ -63,7 +58,7 @@ on:
         type: string
 
 concurrency:
-  group: ui-lifecycle-guard-${{ github.event.pull_request.number || inputs.pr_number }}
+  group: ui-lifecycle-guard-${{ inputs.pr_number }}
   cancel-in-progress: true
 
 # No blanket workflow-level grant. Every job below declares exactly the
@@ -88,11 +83,11 @@ jobs:
       head_sha: ${{ steps.snapshot.outputs.head_sha }}
     steps:
       - name: Assert trusted workflow-dispatch ref
-        if: github.event_name == 'workflow_dispatch'
         env:
+          EVENT_NAME: ${{ github.event_name }}
           DISPATCH_REF: ${{ github.ref }}
         run: |
-          if [ "$DISPATCH_REF" != "refs/heads/main" ]; then
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$DISPATCH_REF" != "refs/heads/main" ]; then
             echo "::error::workflow_dispatch must execute the current default-branch workflow"
             exit 1
           fi
@@ -101,10 +96,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         run: |
-          PR_NUMBER="${EVENT_PR_NUMBER:-$INPUT_PR_NUMBER}"
+          PR_NUMBER="$INPUT_PR_NUMBER"
           if [[ ! "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::a numeric pull request number is required"
             exit 1
@@ -154,13 +148,14 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      # Defense in depth alongside `on.pull_request_target.branches: [main]`
-      # above — an explicit runtime check that fails the job outright rather
-      # than trusting the trigger filter alone.
+      # Defense in depth alongside `snapshot`'s base.ref == main check above —
+      # an explicit runtime assertion that fails the job outright on mismatch.
       - name: Assert base ref is main
+        env:
+          BASE_REF: ${{ needs.snapshot.outputs.base_ref }}
         run: |
-          if [ "${{ needs.snapshot.outputs.base_ref }}" != "main" ]; then
-            echo "::error::captured base.ref is '${{ needs.snapshot.outputs.base_ref }}', expected 'main'"
+          if [ "$BASE_REF" != "main" ]; then
+            echo "::error::captured base.ref is '$BASE_REF', expected 'main'"
             exit 1
           fi
 
