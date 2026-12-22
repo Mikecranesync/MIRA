@@ -261,6 +261,7 @@ export class LiveKitTransport {
   private videoPausedByBackground = false;
   private publishedVideoTrack: MediaStreamTrack | SharedVideoTrackLike | null = null;
   private gate: PlaybackGateState;
+  private userStopped = false;
   private activeUrl: string | null = null;
   private activeRoomName: string | null = null;
   private audioContainerEl: HTMLDivElement | null = null;
@@ -301,6 +302,10 @@ export class LiveKitTransport {
     return this.gate;
   }
 
+  get isPlaybackStopped(): boolean {
+    return this.userStopped;
+  }
+
   get url(): string | null {
     return this.activeUrl;
   }
@@ -332,6 +337,7 @@ export class LiveKitTransport {
     this.activeUrl = cleanUrl;
     this.activeRoomName = params.roomName ?? null;
     this.muted = false;
+    this.userStopped = false;
     this.desiredLiveVision = false;
     this.liveVisionActive = false;
     this.videoPausedByBackground = false;
@@ -438,10 +444,24 @@ export class LiveKitTransport {
     this.videoPausedByBackground = false;
   }
 
+  /**
+   * Latches explicit user Stop during playback: immediately mutes and pauses all
+   * remote audio tracks and blocks any subsequent `setPlaybackGate("open")` — even
+   * after LiveKit reconnects or new remote tracks subscribe.
+   */
+  stopPlayback(): void {
+    this.userStopped = true;
+    this.gate = "closed";
+    for (const track of this.remoteAudioTracks) {
+      this.applyGateToRemoteAudioTrack(track, false);
+    }
+  }
+
   setPlaybackGate(gate: PlaybackGateState): void {
+    const effectiveGate: PlaybackGateState = this.userStopped ? "closed" : gate;
     const wasClosed = this.gate !== "open";
-    this.gate = gate;
-    const shouldRetryPlay = wasClosed && gate === "open";
+    this.gate = effectiveGate;
+    const shouldRetryPlay = !this.userStopped && wasClosed && effectiveGate === "open";
     for (const track of this.remoteAudioTracks) {
       this.applyGateToRemoteAudioTrack(track, shouldRetryPlay);
     }
@@ -649,7 +669,7 @@ export class LiveKitTransport {
 
   private trackRemoteAudio(track: LiveKitRemoteAudioTrackLike): void {
     this.remoteAudioTracks.add(track);
-    const isClosed = this.gate !== "open";
+    const isClosed = this.gate !== "open" || this.userStopped;
 
     // Zero pre-gate audio blip: disable the underlying MediaStreamTrack and set volume=0
     // BEFORE attaching to any <audio> element whenever the playback gate is closed.
@@ -669,7 +689,7 @@ export class LiveKitTransport {
           preMutedEl = document.createElement("audio");
           preMutedEl.muted = true;
           preMutedEl.volume = 0;
-          preMutedEl.autoplay = true;
+          preMutedEl.autoplay = !this.userStopped;
           preMutedEl.setAttribute("playsinline", "true");
           preMutedEl.setAttribute("data-osm-livekit-audio", track.sid ?? "remote");
           preMutedEl.style.display = "none";
@@ -743,7 +763,7 @@ export class LiveKitTransport {
     track: LiveKitRemoteAudioTrackLike,
     shouldRetryPlay: boolean,
   ): void {
-    const isOpen = this.gate === "open";
+    const isOpen = this.gate === "open" && !this.userStopped;
     const el = this.attachedAudioElements.get(track);
 
     if (!isOpen) {
@@ -754,6 +774,13 @@ export class LiveKitTransport {
           el.volume = 0;
         } catch {
           // Ignore mock elements with read-only volume
+        }
+        if (this.userStopped && typeof el.pause === "function") {
+          try {
+            el.pause();
+          } catch {
+            // Ignore jsdom pause errors
+          }
         }
       }
       if (track.mediaStreamTrack) {

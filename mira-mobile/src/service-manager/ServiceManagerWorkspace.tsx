@@ -632,6 +632,10 @@ export function ServiceManagerWorkspace({
           reconnectAttemptRef.current = 0;
         },
         onSnapshot: (frame) => {
+          if (frame.playback_stopped === true) {
+            clearGateTtlTimer();
+            liveKitRef.current?.stopPlayback();
+          }
           dispatch({ type: "APPLY_FIELD_FRAME", frame });
           if (
             frame.effective_hold === "NONE" &&
@@ -691,6 +695,14 @@ export function ServiceManagerWorkspace({
             cur.reconciliationRequired
           ) {
             closeLiveKitPlaybackGate();
+            return;
+          }
+          if (cur.playbackStopped || liveKitRef.current?.isPlaybackStopped) {
+            clearGateTtlTimer();
+            liveKitRef.current?.stopPlayback();
+            if (cur.proceduralVeilRaised) {
+              dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+            }
             return;
           }
           const nowMono = Date.now();
@@ -758,14 +770,18 @@ export function ServiceManagerWorkspace({
                 return;
               }
 
-              // Open LiveKit remote audio playback gate ONLY after native gate opened, WS is live,
-              // and snapshot is clean; arm client-side grantedAudioTtlMs watchdog timer.
-              liveKitRef.current?.setPlaybackGate("open");
-              clearGateTtlTimer();
-              gateTtlTimerRef.current = setTimeout(() => {
-                gateTtlTimerRef.current = null;
-                liveKitRef.current?.setPlaybackGate("closed");
-              }, ack.grantedAudioTtlMs);
+              // Open LiveKit remote audio playback gate ONLY when user has NOT tapped Stop.
+              if (latest.playbackStopped || liveKitRef.current?.isPlaybackStopped) {
+                clearGateTtlTimer();
+                liveKitRef.current?.stopPlayback();
+              } else {
+                liveKitRef.current?.setPlaybackGate("open");
+                clearGateTtlTimer();
+                gateTtlTimerRef.current = setTimeout(() => {
+                  gateTtlTimerRef.current = null;
+                  liveKitRef.current?.setPlaybackGate("closed");
+                }, ack.grantedAudioTtlMs);
+              }
 
               // L3: Call native confirmRenderedFrame() whenever the native or React veil is still raised
               // so Android executes showNativeVeilOverlay(false) and reveals the live Active Call UI.
@@ -1466,6 +1482,74 @@ export function ServiceManagerWorkspace({
     dispatch({ type: "END_CALL", terminationStatus: status });
   }, [activeClient, accountScope, closeFieldSocket, disconnectLiveKit, dispatch, state.attemptId, state.audioStatus, state.callPhase, state.sessionId]);
   handleEndCallRef.current = handleEndCall;
+
+  const handleStopPlayback = useCallback(async () => {
+    clearGateTtlTimer();
+    liveKitRef.current?.stopPlayback();
+    dispatch({ type: "STOP_PLAYBACK", reason: "user_stop_button" });
+    if (stateRef.current.attemptId) {
+      try {
+        const sup = await pluginRef.current.suppressReadiness({
+          expectedAccountScope: accountScope,
+          expectedAttemptId: stateRef.current.attemptId,
+          reason: "user_stop_playback",
+        });
+        readinessGenRef.current = sup.readinessGeneration;
+      } catch {
+        // Local latched Stop still holds
+      }
+    }
+    const jobId = stateRef.current.jobId;
+    if (activeClient?.stopPlayback && jobId && online) {
+      try {
+        const res = await activeClient.stopPlayback(jobId, "user_stop_button");
+        if (res.snapshot) {
+          dispatch({ type: "APPLY_FIELD_FRAME", frame: res.snapshot });
+        }
+      } catch {
+        // Local latched Stop still holds across reconnect
+      }
+    }
+  }, [accountScope, activeClient, clearGateTtlTimer, dispatch, online]);
+
+  const handleConfirmPassdownDraft = useCallback(async () => {
+    const cur = stateRef.current;
+    const draft = cur.passdownDraft;
+    if (!draft || draft.saved || draft.status === "saving") return;
+    if (!activeClient?.confirmPassdownDraft || !cur.jobId) {
+      dispatch({
+        type: "PASSDOWN_DRAFT_SAVE_ERROR",
+        message: "Cannot confirm passdown draft without an active server job connection.",
+      });
+      return;
+    }
+    dispatch({ type: "SET_PASSDOWN_DRAFT_SAVING" });
+    try {
+      const res = await activeClient.confirmPassdownDraft(cur.jobId, {
+        draftId: draft.draftId,
+        draftRevision: draft.draftRevision,
+        draftDigest: draft.draftDigest,
+        operationId: createOperationKey(),
+      });
+      if (res.snapshot) {
+        dispatch({ type: "APPLY_FIELD_FRAME", frame: res.snapshot });
+      }
+      dispatch({
+        type: "PASSDOWN_DRAFT_SAVED",
+        obsId: res.obsId,
+        draftRevision: draft.draftRevision,
+        draftDigest: draft.draftDigest,
+      });
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      const code = String((err as { code?: unknown })?.code ?? "");
+      const msg =
+        status === 409 || code === "STALE_DRAFT_APPROVAL"
+          ? "Draft changed or prior approval was invalidated — review the latest draft on screen before saving."
+          : `Could not save passdown draft: ${err instanceof Error ? err.message : "server error"}`;
+      dispatch({ type: "PASSDOWN_DRAFT_SAVE_ERROR", message: msg });
+    }
+  }, [activeClient, dispatch]);
 
   const handleReportSafetyHazard = useCallback(async () => {
     closeLiveKitPlaybackGate();
@@ -2866,10 +2950,114 @@ export function ServiceManagerWorkspace({
 
             <p className="osm-mono">
               Audio route: {state.endpoint} | Muted: {state.muted ? "Yes" : "No"}
+              {state.playbackStopped ? " | Playback: Stopped" : ""}
               {liveKitActive
                 ? ` | Live Camera: ${liveVisionEnabled ? "On (1 FPS)" : "Off"}`
                 : ""}
             </p>
+            {state.lookupStatus === "searching" ? (
+              <div
+                className="osm-banner"
+                data-testid="osm-lookup-searching"
+                role="status"
+              >
+                Searching verified OEM manual pages… Voice remains responsive.
+              </div>
+            ) : null}
+            {state.citations.length > 0 ? (
+              <div className="osm-card" data-testid="osm-cited-oem-card">
+                <h3>Cited OEM Manual Page</h3>
+                {state.citations.map((cit) => (
+                  <div key={cit.id} className="osm-card">
+                    <p className="osm-mono">
+                      <strong>{cit.model}</strong> · {cit.edition} · {cit.pageLabel}
+                    </p>
+                    {cit.excerpt ? <p>{cit.excerpt}</p> : null}
+                    <button
+                      type="button"
+                      className="osm-btn"
+                      onClick={() => dispatch({ type: "OPEN_MANUAL", citationId: cit.id })}
+                    >
+                      Open Manual Page ({cit.pageLabel})
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : state.passdownDraft?.citationStatus === "unsupported_model" ? (
+              <div
+                className="osm-banner osm-banner--safety"
+                data-testid="osm-unsupported-model-notice"
+                role="status"
+              >
+                {state.passdownDraft.unsupportedNotice ??
+                  "No verified OEM manual page available for this model. Previous citation removed."}
+              </div>
+            ) : null}
+            {state.passdownDraft ? (
+              <div className="osm-card" data-testid="osm-passdown-draft-card">
+                <div className="osm-row">
+                  <h3>Passdown Draft</h3>
+                  <span
+                    className={`osm-pill ${state.passdownDraft.saved ? "osm-pill--ok" : "osm-pill--warn"}`}
+                    data-testid="osm-passdown-draft-status"
+                  >
+                    {state.passdownDraft.saved
+                      ? `Saved · Rev ${state.passdownDraft.draftRevision}`
+                      : `Unsaved Draft · Rev ${state.passdownDraft.draftRevision}`}
+                  </span>
+                </div>
+                {state.passdownDraft.priorApprovalInvalidated && !state.passdownDraft.saved ? (
+                  <div
+                    className="osm-banner osm-banner--safety"
+                    data-testid="osm-prior-approval-invalidated"
+                    role="status"
+                  >
+                    Prior approval invalidated after model update — confirm the updated draft on screen to save.
+                  </div>
+                ) : null}
+                <pre className="osm-mono" data-testid="osm-passdown-draft-text">
+                  {state.passdownDraft.summaryText}
+                </pre>
+                {state.draftSaveError ? (
+                  <div
+                    className="osm-banner osm-banner--fault"
+                    data-testid="osm-draft-save-error"
+                    role="alert"
+                  >
+                    {state.draftSaveError}
+                  </div>
+                ) : null}
+                <div className="osm-row">
+                  <button
+                    type="button"
+                    className="osm-btn osm-btn--primary"
+                    data-testid="osm-confirm-passdown-draft-btn"
+                    disabled={
+                      state.passdownDraft.saved || state.passdownDraft.status === "saving"
+                    }
+                    onClick={() => void handleConfirmPassdownDraft()}
+                  >
+                    {state.passdownDraft.saved
+                      ? "Saved"
+                      : state.passdownDraft.status === "saving"
+                        ? "Saving…"
+                        : "Confirm & Save Draft"}
+                  </button>
+                  <button
+                    type="button"
+                    className="osm-btn"
+                    onClick={() =>
+                      dispatch({
+                        type: "ENTER_ISOLATED_CORRECTION",
+                        leaseEpoch: state.leaseEpoch + 1,
+                      })
+                    }
+                  >
+                    Correct Model
+                  </button>
+                </div>
+              </div>
+            ) : null}
             {visionRequest ? (
               <div
                 className="osm-banner osm-banner--safety"
@@ -2973,6 +3161,15 @@ export function ServiceManagerWorkspace({
                 Job: {state.jobId} · Asset: {state.assetId ?? "Unassigned"} · Rev: {state.jobRevision}
               </p>
             ) : null}
+            {state.lookupStatus === "searching" ? (
+              <div
+                className="osm-banner"
+                data-testid="osm-lookup-searching"
+                role="status"
+              >
+                Searching verified OEM manual pages… Voice remains responsive.
+              </div>
+            ) : null}
             <div className="osm-row">
               <label className="osm-field">
                 <span>Blank Observation Entry</span>
@@ -3029,6 +3226,69 @@ export function ServiceManagerWorkspace({
                       {cit.model} · {cit.edition} ({cit.pageLabel})
                     </button>
                   ))}
+                </div>
+              </div>
+            ) : state.passdownDraft?.citationStatus === "unsupported_model" ? (
+              <div
+                className="osm-banner osm-banner--safety"
+                data-testid="osm-unsupported-model-notice"
+                role="status"
+              >
+                {state.passdownDraft.unsupportedNotice ??
+                  "No verified OEM manual page available for this model. Previous citation removed."}
+              </div>
+            ) : null}
+
+            {state.passdownDraft ? (
+              <div className="osm-card" data-testid="osm-passdown-draft-card">
+                <div className="osm-row">
+                  <h3>Passdown Draft</h3>
+                  <span
+                    className={`osm-pill ${state.passdownDraft.saved ? "osm-pill--ok" : "osm-pill--warn"}`}
+                    data-testid="osm-passdown-draft-status"
+                  >
+                    {state.passdownDraft.saved
+                      ? `Saved · Rev ${state.passdownDraft.draftRevision}`
+                      : `Unsaved Draft · Rev ${state.passdownDraft.draftRevision}`}
+                  </span>
+                </div>
+                {state.passdownDraft.priorApprovalInvalidated && !state.passdownDraft.saved ? (
+                  <div
+                    className="osm-banner osm-banner--safety"
+                    data-testid="osm-prior-approval-invalidated"
+                    role="status"
+                  >
+                    Prior approval invalidated after model update — confirm the updated draft on screen to save.
+                  </div>
+                ) : null}
+                <pre className="osm-mono" data-testid="osm-passdown-draft-text">
+                  {state.passdownDraft.summaryText}
+                </pre>
+                {state.draftSaveError ? (
+                  <div
+                    className="osm-banner osm-banner--fault"
+                    data-testid="osm-draft-save-error"
+                    role="alert"
+                  >
+                    {state.draftSaveError}
+                  </div>
+                ) : null}
+                <div className="osm-row">
+                  <button
+                    type="button"
+                    className="osm-btn osm-btn--primary"
+                    data-testid="osm-confirm-passdown-draft-btn"
+                    disabled={
+                      state.passdownDraft.saved || state.passdownDraft.status === "saving"
+                    }
+                    onClick={() => void handleConfirmPassdownDraft()}
+                  >
+                    {state.passdownDraft.saved
+                      ? "Saved"
+                      : state.passdownDraft.status === "saving"
+                        ? "Saving…"
+                        : "Confirm & Save Draft"}
+                  </button>
                 </div>
               </div>
             ) : null}
@@ -3466,6 +3726,15 @@ export function ServiceManagerWorkspace({
         <footer className="osm-controls-bar" data-testid="osm-incall-bar" aria-label="In-call controls">
           <button type="button" className="osm-btn" onClick={() => void handleToggleMute()}>
             {state.muted ? "Unmute" : "Mute"}
+          </button>
+          <button
+            type="button"
+            className={`osm-btn ${state.playbackStopped ? "osm-btn--danger" : "osm-btn--warn"}`}
+            data-testid="osm-stop-playback-btn"
+            aria-pressed={state.playbackStopped}
+            onClick={() => void handleStopPlayback()}
+          >
+            {state.playbackStopped ? "Stopped" : "Stop"}
           </button>
           <button
             type="button"
