@@ -37,6 +37,7 @@ from urllib.parse import unquote
 import httpx
 import yaml
 
+from ..sentry_agent_tracing import llm_span
 from .run_budget import (
     BudgetExceeded,
     BudgetReservation,
@@ -647,11 +648,15 @@ class InferenceRouter:
 
         has_image = _has_image(messages)
         last_error: dict = {}
+        cascade_attempt = 0
+        fallback_from: str | None = None
 
         for provider in self.providers:
             # For image requests, skip providers that lack a vision model
             if has_image and not provider.vision_model:
                 continue
+
+            cascade_attempt += 1
 
             # Per-run OpenAI spend hard stop (owner directive 2026-10-11): the
             # only metered provider is refused BEFORE the request once this
@@ -673,10 +678,12 @@ class InferenceRouter:
                     # rather than guess; the free vision provider takes it.
                     logger.warning("OPENAI_VISION_MODEL_UNVERIFIED %s — skipping openai", exc)
                     last_error = {"provider": "openai", "error": "vision_model_unverified"}
+                    fallback_from = "openai:vision_model_unverified"
                     continue
                 except BudgetExceeded as exc:
                     logger.warning("OPENAI_BUDGET_EXHAUSTED %s — skipping openai", exc)
                     last_error = {"provider": "openai", "error": "budget_exhausted"}
+                    fallback_from = "openai:budget_exhausted"
                     continue
 
             try:
@@ -688,6 +695,8 @@ class InferenceRouter:
                     has_image,
                     reasoning_retry=reasoning_retry,
                     reservation=reservation,
+                    cascade_attempt=cascade_attempt,
+                    fallback_from=fallback_from,
                 )
                 if content:
                     if has_image and _is_gibberish(content):
@@ -697,6 +706,7 @@ class InferenceRouter:
                             len(content),
                         )
                         last_error = usage
+                        fallback_from = f"{provider.name}:vision_gibberish"
                         continue
                     self._track_provider_call(provider.name)
                     self._record_session_model(session_id, usage.get("model"))
@@ -711,7 +721,9 @@ class InferenceRouter:
                     provider.name,
                 )
                 last_error = usage
-            except _ProviderSkip:
+                fallback_from = f"{provider.name}:empty_reply"
+            except _ProviderSkip as skip_exc:
+                fallback_from = f"{skip_exc.provider}:{skip_exc.reason}"
                 continue
 
         logger.warning(
@@ -731,6 +743,8 @@ class InferenceRouter:
         has_image: bool,
         reasoning_retry: bool = True,
         reservation: BudgetReservation | None = None,
+        cascade_attempt: int = 1,
+        fallback_from: str | None = None,
     ) -> tuple[str, dict]:
         """Call an OpenAI-compatible provider (OpenAI, Groq, Cerebras, Together).
 
@@ -807,72 +821,120 @@ class InferenceRouter:
                 if not _hold(attempt_cap, "retry" if attempt_idx else "request"):
                     break
                 payload[_cap_key(provider)] = attempt_cap
-                t0 = time.monotonic()
-                async with httpx.AsyncClient(timeout=provider.timeout) as client:
-                    resp = await client.post(provider.api_url, headers=headers, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
-                elapsed_ms = int((time.monotonic() - t0) * 1000)
-
-                usage = data.get("usage") or {}
-                # Book the attempt BEFORE anything else can throw: a served
-                # response is billed whether or not it parses.
-                _settle(usage, attempt_cap)
-                message = data["choices"][0]["message"]
-                raw_content = message.get("content") or ""
-                content = _strip_reasoning(raw_content)
-                usage_dict = {
-                    "input_tokens": usage.get("prompt_tokens", 0),
-                    "output_tokens": usage.get("completion_tokens", 0),
-                    "provider": provider.name,
-                    "model": f"{provider.name}/{model}",
+                span_attrs: dict[str, object] = {
+                    "mira.inference.cascade_attempt": cascade_attempt,
+                    "mira.inference.attempt_index": attempt_idx,
+                    "mira.inference.has_image": has_image,
+                    "mira.inference.metered": metered,
                 }
-
-                logger.info(
-                    "LLM_CALL provider=%s model=%s latency_ms=%d input=%d output=%d",
-                    provider.name,
+                if fallback_from:
+                    span_attrs["mira.inference.fallback_from"] = fallback_from
+                with llm_span(
                     model,
-                    elapsed_ms,
-                    usage_dict["input_tokens"],
-                    usage_dict["output_tokens"],
-                )
-                if elapsed_ms > _LATENCY_WARN_MS:
-                    logger.warning(
-                        "SLOW_LLM_CALL provider=%s latency_ms=%d input_tokens=%d — "
-                        "consider trimming context",
-                        provider.name,
-                        elapsed_ms,
-                        usage_dict["input_tokens"],
+                    provider=provider.name,
+                    agent_name="mira-supervisor",
+                    input_messages=messages,
+                    max_tokens=attempt_cap,
+                    streaming=False,
+                    attributes=span_attrs,
+                ) as chat_span:
+                    t0 = time.monotonic()
+                    async with httpx.AsyncClient(timeout=provider.timeout) as client:
+                        resp = await client.post(provider.api_url, headers=headers, json=payload)
+                        resp.raise_for_status()
+                        data = resp.json()
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+                    usage = data.get("usage") or {}
+                    # Book the attempt BEFORE anything else can throw: a served
+                    # response is billed whether or not it parses.
+                    _settle(usage, attempt_cap)
+                    choice0 = data["choices"][0]
+                    message = choice0["message"]
+                    raw_content = message.get("content") or ""
+                    content = _strip_reasoning(raw_content)
+                    usage_dict = {
+                        "input_tokens": usage.get("prompt_tokens", 0),
+                        "output_tokens": usage.get("completion_tokens", 0),
+                        "provider": provider.name,
+                        "model": f"{provider.name}/{model}",
+                    }
+
+                    completion_details = usage.get("completion_tokens_details") or {}
+                    prompt_details = usage.get("prompt_tokens_details") or {}
+                    chat_span.record_usage(
+                        input_tokens=usage_dict["input_tokens"],
+                        output_tokens=usage_dict["output_tokens"],
+                        total_tokens=usage.get("total_tokens"),
+                        reasoning_output_tokens=(
+                            completion_details.get("reasoning_tokens")
+                            if isinstance(completion_details, dict)
+                            else None
+                        ),
+                        cache_read_input_tokens=(
+                            prompt_details.get("cached_tokens")
+                            if isinstance(prompt_details, dict)
+                            else None
+                        ),
+                    )
+                    chat_span.record_response(
+                        text=content,
+                        response_model=data.get("model") or model,
+                        response_id=data.get("id"),
+                        finish_reason=choice0.get("finish_reason"),
+                        reasoning_text=message.get("reasoning_content") or None,
                     )
 
-                self.write_api_usage(
-                    session_id=session_id,
-                    usage=usage_dict,
-                    model=f"{provider.name}/{model}",
-                    has_image=has_image,
-                    response_time_ms=elapsed_ms,
-                )
-
-                if content:
-                    break
-
-                retry_cap = _reasoning_retry_max_tokens()
-                burned = (
-                    usage_dict["output_tokens"] >= attempt_cap
-                    or bool(message.get("reasoning_content"))
-                    or "<think>" in raw_content.lower()
-                )
-                if reasoning_retry and attempt_idx == 0 and burned and retry_cap > attempt_cap:
-                    logger.warning(
-                        "REASONING_BURN provider=%s model=%s output=%d cap=%d — "
-                        "retrying once with max_tokens=%d",
+                    logger.info(
+                        "LLM_CALL provider=%s model=%s latency_ms=%d input=%d output=%d",
                         provider.name,
                         model,
+                        elapsed_ms,
+                        usage_dict["input_tokens"],
                         usage_dict["output_tokens"],
-                        attempt_cap,
-                        retry_cap,
                     )
-                    attempt_caps.append(retry_cap)
+                    if elapsed_ms > _LATENCY_WARN_MS:
+                        logger.warning(
+                            "SLOW_LLM_CALL provider=%s latency_ms=%d input_tokens=%d — "
+                            "consider trimming context",
+                            provider.name,
+                            elapsed_ms,
+                            usage_dict["input_tokens"],
+                        )
+
+                    self.write_api_usage(
+                        session_id=session_id,
+                        usage=usage_dict,
+                        model=f"{provider.name}/{model}",
+                        has_image=has_image,
+                        response_time_ms=elapsed_ms,
+                    )
+
+                    if content:
+                        if has_image and _is_gibberish(content):
+                            chat_span.set_attribute("mira.inference.vision_gibberish", True)
+                        break
+
+                    retry_cap = _reasoning_retry_max_tokens()
+                    burned = (
+                        usage_dict["output_tokens"] >= attempt_cap
+                        or bool(message.get("reasoning_content"))
+                        or "<think>" in raw_content.lower()
+                    )
+                    chat_span.set_attribute("mira.inference.empty_reply", True)
+                    chat_span.set_attribute("mira.inference.reasoning_burn", bool(burned))
+                    if reasoning_retry and attempt_idx == 0 and burned and retry_cap > attempt_cap:
+                        chat_span.set_attribute("mira.inference.reasoning_retry_triggered", True)
+                        logger.warning(
+                            "REASONING_BURN provider=%s model=%s output=%d cap=%d — "
+                            "retrying once with max_tokens=%d",
+                            provider.name,
+                            model,
+                            usage_dict["output_tokens"],
+                            attempt_cap,
+                            retry_cap,
+                        )
+                        attempt_caps.append(retry_cap)
 
             return content, usage_dict
 
@@ -900,20 +962,46 @@ class InferenceRouter:
                 retry_cap = current_cap
                 if _hold(retry_cap, "rate-limit retry"):
                     try:
-                        async with httpx.AsyncClient(timeout=provider.timeout) as rc:
-                            r2 = await rc.post(provider.api_url, headers=headers, json=payload)
-                            r2.raise_for_status()
-                            d2 = r2.json()
-                        u2 = d2.get("usage") or {}
-                        _settle(u2, retry_cap)
-                        retry_usage = {
-                            "input_tokens": u2.get("prompt_tokens", 0),
-                            "output_tokens": u2.get("completion_tokens", 0),
-                            "provider": provider.name,
-                        }
-                        return _strip_reasoning(
-                            d2["choices"][0]["message"]["content"] or ""
-                        ), retry_usage
+                        with llm_span(
+                            model,
+                            provider=provider.name,
+                            agent_name="mira-supervisor",
+                            input_messages=messages,
+                            max_tokens=retry_cap,
+                            streaming=False,
+                            attributes={
+                                "mira.inference.cascade_attempt": cascade_attempt,
+                                "mira.inference.rate_limit_retry": True,
+                                "mira.inference.has_image": has_image,
+                                "mira.inference.metered": metered,
+                            },
+                        ) as retry_span:
+                            async with httpx.AsyncClient(timeout=provider.timeout) as rc:
+                                r2 = await rc.post(provider.api_url, headers=headers, json=payload)
+                                r2.raise_for_status()
+                                d2 = r2.json()
+                            u2 = d2.get("usage") or {}
+                            _settle(u2, retry_cap)
+                            retry_usage = {
+                                "input_tokens": u2.get("prompt_tokens", 0),
+                                "output_tokens": u2.get("completion_tokens", 0),
+                                "provider": provider.name,
+                            }
+                            retry_text = _strip_reasoning(
+                                d2["choices"][0]["message"]["content"] or ""
+                            )
+                            retry_span.record_usage(
+                                input_tokens=retry_usage["input_tokens"],
+                                output_tokens=retry_usage["output_tokens"],
+                                total_tokens=u2.get("total_tokens"),
+                            )
+                            retry_span.record_response(
+                                text=retry_text,
+                                response_model=d2.get("model") or model,
+                                response_id=d2.get("id"),
+                                finish_reason=d2["choices"][0].get("finish_reason"),
+                            )
+                            return retry_text, retry_usage
                     except httpx.HTTPStatusError:
                         _release()  # rejected again: nothing billable ran
                     except Exception:
