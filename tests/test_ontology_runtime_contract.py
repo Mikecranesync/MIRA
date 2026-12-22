@@ -173,7 +173,9 @@ class TestTheInventoryDocument:
     def test_every_shape_has_a_row_with_both_examples_or_a_stated_exclusion(self):
         rows = [r for r in V.INVENTORY_FILE.read_text().splitlines() if r.startswith("| `")]
         shape_rows = [r for r in rows if r.split("|")[1].strip().endswith("Shape`")]
-        assert len(shape_rows) == 42
+        expected_count = len(V.declared_shapes(V.load_graph(V.shape_files())))
+        assert expected_count >= 47
+        assert len(shape_rows) == expected_count
         for row in shape_rows:
             cells = [c.strip() for c in row.split("|")]
             assert "UNMAPPED" not in row
