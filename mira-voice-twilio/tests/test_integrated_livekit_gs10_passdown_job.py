@@ -1220,3 +1220,441 @@ async def test_p1_08_wrong_tool_record_private_note_blocked_during_passdown_draf
     second_call = await sdk_private_note_tool("Second unprompted write")
     assert second_call["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
     assert _count_observations(env["conn"], env["job_id"]) == 1
+
+
+# ----------------------------------------------------------------------
+# 10. Round 3 Regression Tests (P0-01, P0-02, P0-04, P0-05, P1-08)
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_p0_01_second_technician_denied_on_lease_operations_and_get_job(
+    tmp_path: Path,
+) -> None:
+    """P0-01: Second enrolled technician in same tenant gets 403 on GET job, lease, operations."""
+    env = _build_env(tmp_path)
+    agent: MiraLiveKitAgentSession = env["agent"]
+    ledger: IntegratedLedger = env["ledger"]
+    client: TestClient = env["client"]
+    conn = env["conn"]
+    job_id = env["job_id"]
+
+    # Stage an initial GS10 draft for owner USER.
+    res = await agent.stage_passdown_draft("Find the right GS10 manual page and draft my passdown.")
+    assert res["status"] == "draft_ready"
+    snap_before = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    assert snap_before["passdown_draft"]["draft_revision"] == 1
+    assert snap_before["lease_state"] == "none"
+
+    # 1. GET /api/voice/jobs/{job_id} by second enrolled technician -> 403, no snapshot leaked
+    nonce = f"n_{uuid.uuid4().hex[:12]}"
+    path_get = f"/api/voice/jobs/{job_id}"
+    sig_get = compute_device_request_signature(
+        device_secret_hex=SECRET_HEX_2,
+        method="GET",
+        path=path_get,
+        nonce=nonce,
+        body_bytes=b"",
+    )
+    r_get = await asyncio.to_thread(
+        client.request,
+        "GET",
+        path_get,
+        headers={
+            "X-Mira-Tenant-Id": TENANT,
+            "X-Mira-User-Id": USER_2,
+            "X-Mira-Device-Id": DEVICE_2,
+            "X-Mira-Roles": "technician",
+            "X-Mira-Site-Id": SITE,
+            "X-Mira-Device-Nonce": nonce,
+            "X-Mira-Device-Signature": sig_get,
+        },
+    )
+    assert r_get.status_code == 403
+    assert "passdown_draft" not in r_get.json()
+    assert "snapshot" not in r_get.json()
+
+    # 2. POST /lease/reserve by second enrolled technician -> 403, 0 lease change, no snapshot
+    r_lease = await _async_signed_request(
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/lease/reserve",
+        {},
+        user_id=USER_2,
+        device_id=DEVICE_2,
+        secret_hex=SECRET_HEX_2,
+    )
+    assert r_lease.status_code == 403
+    assert "snapshot" not in r_lease.json()
+
+    # 3. POST /lease/release by second enrolled technician -> 403, no snapshot
+    r_rel = await _async_signed_request(
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/lease/release",
+        {"reason": "intruder_release"},
+        user_id=USER_2,
+        device_id=DEVICE_2,
+        secret_hex=SECRET_HEX_2,
+    )
+    assert r_rel.status_code == 403
+    assert "snapshot" not in r_rel.json()
+
+    # 4. POST /operations (correct_equipment & private_note) by second technician -> 403, 0 writes
+    r_op_eq = await _async_signed_request(
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/operations",
+        {
+            "operation_id": "op_intruder_eq_1",
+            "kind": "correct_equipment",
+            "expected_revision": snap_before["job_revision"],
+            "submitted_asset_id": snap_before["asset_id"],
+            "submitted_asset_epoch": snap_before["asset_epoch"],
+            "submitted_fact_epoch": snap_before["fact_epoch"],
+            "payload": {"model": "ACS580"},
+        },
+        user_id=USER_2,
+        device_id=DEVICE_2,
+        secret_hex=SECRET_HEX_2,
+    )
+    assert r_op_eq.status_code == 403
+
+    r_op_note = await _async_signed_request(
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/operations",
+        {
+            "operation_id": "op_intruder_note_1",
+            "kind": "private_note",
+            "expected_revision": snap_before["job_revision"],
+            "submitted_asset_id": snap_before["asset_id"],
+            "submitted_asset_epoch": snap_before["asset_epoch"],
+            "submitted_fact_epoch": snap_before["fact_epoch"],
+            "payload": {"text": "Unauthorized note"},
+        },
+        user_id=USER_2,
+        device_id=DEVICE_2,
+        secret_hex=SECRET_HEX_2,
+    )
+    assert r_op_note.status_code == 403
+
+    # 5. POST /preview by second technician -> 403
+    r_prev = await _async_signed_request(
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/preview",
+        {"audience": "shift"},
+        user_id=USER_2,
+        device_id=DEVICE_2,
+        secret_hex=SECRET_HEX_2,
+    )
+    assert r_prev.status_code == 403
+
+    # Owner's job state, draft revision, lease state, and observation count remain untouched!
+    snap_after = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    assert snap_after["lease_state"] == "none"
+    assert snap_after["job_revision"] == snap_before["job_revision"]
+    assert snap_after["passdown_draft"]["draft_revision"] == 1
+    assert snap_after["passdown_draft"]["equipment_model"] == "AutomationDirect DURApulse GS10"
+    assert _count_observations(conn, job_id) == 0
+
+
+def test_p0_02_gs10_unverified_symptoms_abstain_cleanly() -> None:
+    """P0-02: Unverified GS10 symptoms (overheating, phase loss, encoder) return zero citations."""
+    store = OEMKnowledgeStore()
+    for unverified_query in (
+        "GS10 overheating",
+        "GS10 thermal overload",
+        "GS10 phase loss",
+        "GS10 encoder fault",
+        "GS10 short circuit",
+        "GS10 bearing vibration",
+    ):
+        label, cits, supported = match_manual_citations(store, unverified_query)
+        assert label == "AutomationDirect DURApulse GS10"
+        assert supported is False, f"Expected abstention for {unverified_query!r}"
+        assert cits == [], f"Expected zero citations for {unverified_query!r}"
+
+    # General manual request & exact verified GS10 pages continue to resolve cleanly.
+    label_gen, cits_gen, sup_gen = match_manual_citations(
+        store, "Find the right GS10 manual page and draft my passdown."
+    )
+    assert label_gen == "AutomationDirect DURApulse GS10"
+    assert sup_gen is True
+    assert len(cits_gen) >= 1
+
+    _, cits_ce10, sup_ce10 = match_manual_citations(store, "GS10 CE10")
+    assert sup_ce10 is True
+    assert cits_ce10[0].fault_code == "CE10"
+
+    _, cits_p01, sup_p01 = match_manual_citations(store, "GS10 P01.12")
+    assert sup_p01 is True
+    assert [c.fault_code for c in cits_p01] == ["P01.12"]
+
+
+@pytest.mark.asyncio
+async def test_p0_04_reconnect_with_delayed_interrupt_never_publishes_stale_lookup(
+    tmp_path: Path,
+) -> None:
+    """P0-04: Delayed interrupt() during on_reconnected() cannot let an in-flight lookup commit."""
+    env = _build_env(tmp_path)
+    agent: MiraLiveKitAgentSession = env["agent"]
+    ledger: IntegratedLedger = env["ledger"]
+    realtime = env["realtime"]
+    job_id = env["job_id"]
+
+    interrupt_entered = asyncio.Event()
+    release_interrupt = asyncio.Event()
+    lookup_started = asyncio.Event()
+    release_lookup = asyncio.Event()
+
+    async def _delayed_interrupt(*, force: bool = True) -> None:
+        del force
+        interrupt_entered.set()
+        await release_interrupt.wait()
+
+    realtime.interrupt = _delayed_interrupt
+
+    async def _uncooperative_lookup(_q: str, _m: Optional[str]) -> None:
+        lookup_started.set()
+        try:
+            await release_lookup.wait()
+        except asyncio.CancelledError:
+            # Simulate an uncooperative task that finishes instead of propagating CancelledError.
+            return
+
+    _gen, lookup_task = await agent.start_manual_lookup_and_draft(
+        "Find the right GS10 manual page and draft my passdown.",
+        lookup_fn=_uncooperative_lookup,
+    )
+    await lookup_started.wait()
+
+    # Start on_reconnected() -> durable generation MUST invalidate BEFORE interrupt() awaits!
+    reconnect_task = asyncio.create_task(agent.on_reconnected())
+    await interrupt_entered.wait()
+
+    # While interrupt() is still paused, unblock the lookup so it attempts to commit right now!
+    release_lookup.set()
+    lookup_res = await lookup_task
+    assert lookup_res["status"] == "stale_lookup_discarded"
+
+    release_interrupt.set()
+    await reconnect_task
+
+    final_snap = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    assert final_snap["lookup_status"] == "canceled"
+    assert final_snap["citations"] == []
+    assert final_snap["passdown_draft"] is None
+    assert _count_observations(env["conn"], job_id) == 0
+
+
+@pytest.mark.asyncio
+async def test_p0_05_stop_closes_output_before_interrupt_and_production_sdk_adapter(
+    tmp_path: Path,
+) -> None:
+    """P0-05: Stop closes audio output synchronously BEFORE awaiting interrupt() and works
+    through the production `_SDKRealtimeAudioAdapter` + `build_livekit_entrypoint`."""
+    env = _build_env(tmp_path)
+    ledger: IntegratedLedger = env["ledger"]
+    job_id = env["job_id"]
+
+    interrupt_entered = asyncio.Event()
+    release_interrupt = asyncio.Event()
+    frames_attempted_during_stop: list[str] = []
+
+    class _FakeOutput:
+        def __init__(self) -> None:
+            self.audio_enabled = True
+
+        def set_audio_enabled(self, enabled: bool) -> None:
+            self.audio_enabled = bool(enabled)
+
+    class _FakeInput:
+        def __init__(self) -> None:
+            self.audio_enabled = True
+
+        def set_audio_enabled(self, enabled: bool) -> None:
+            self.audio_enabled = bool(enabled)
+
+    class _ProdStyleSDKSession:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.output = _FakeOutput()
+            self.input = _FakeInput()
+            self.handlers: dict[str, Any] = {}
+            self.say_calls: list[str] = []
+            self.interrupt_calls = 0
+
+        def on(self, event: str, cb: Any) -> None:
+            self.handlers[event] = cb
+
+        async def start(self, **_kwargs: Any) -> None:
+            return None
+
+        async def interrupt(self, *, force: bool = True) -> None:
+            del force
+            self.interrupt_calls += 1
+            # Prove output gate is ALREADY closed before interrupt() even suspends!
+            if self.output.audio_enabled:
+                frames_attempted_during_stop.append("LEAKED_FRAME_DURING_STOP")
+            interrupt_entered.set()
+            await release_interrupt.wait()
+
+        async def clear_user_turn(self) -> None:
+            return None
+
+        async def say(self, text: str, *, allow_interruptions: bool = True) -> None:
+            del allow_interruptions
+            self.say_calls.append(text)
+
+    sdk_holder: dict[str, _ProdStyleSDKSession] = {}
+
+    def _make_sdk_session(**kwargs: Any) -> _ProdStyleSDKSession:
+        sess = _ProdStyleSDKSession(**kwargs)
+        sdk_holder["sess"] = sess
+        return sess
+
+    class _FakeSDKAgent:
+        def __init__(self, *, instructions: str, tools: list[Any]) -> None:
+            self.instructions = instructions
+            self.tools = tools
+
+    class _FakeCtx:
+        def __init__(self) -> None:
+            meta = json.dumps(
+                {
+                    "attempt_id": env["attempt_id"],
+                    "session_id": env["session_id"],
+                    "tenant_id": TENANT,
+                    "user_id": USER,
+                    "device_id": DEVICE,
+                    "job_id": job_id,
+                }
+            )
+            self.room = type(
+                "FakeRoom",
+                (),
+                {
+                    "name": f"osm_{env['attempt_id']}",
+                    "metadata": meta,
+                    "remote_participants": {},
+                    "on": lambda self, evt, cb: None,
+                },
+            )()
+
+        async def connect(self) -> None:
+            return None
+
+    entrypoint = build_livekit_entrypoint(
+        config=GeminiLiveConfig(offline_only=True),
+        ledger=ledger,
+        field_broker=env["field_broker"],
+        oem_store=env["oem_store"],
+        livekit_broker=env["livekit_broker"],
+        _livekit_importer=lambda: {
+            "Agent": _FakeSDKAgent,
+            "AgentSession": _make_sdk_session,
+            "RoomOptions": lambda **kw: kw,
+            "VoiceActivityVideoSampler": lambda **kw: object(),
+            "RealtimeModel": lambda **kw: object(),
+            "function_tool": lambda: lambda fn: fn,
+        },
+    )
+    orch = await entrypoint(_FakeCtx())
+    sdk_sess = sdk_holder["sess"]
+
+    # 1. Start Stop while interrupt() is blocked -> output MUST be closed BEFORE interrupt awaits!
+    stop_task = asyncio.create_task(orch.stop_playback(reason="ui_stop_button"))
+    await interrupt_entered.wait()
+    assert sdk_sess.output.audio_enabled is False
+    assert sdk_sess.input.audio_enabled is True
+    assert frames_attempted_during_stop == []
+
+    release_interrupt.set()
+    stop_res = await stop_task
+    assert stop_res["stopped"] is True
+    assert sdk_sess.output.audio_enabled is False
+    assert sdk_sess.input.audio_enabled is True
+    assert sdk_sess.say_calls == []
+
+    # 2. Emergency utterance via wired SDK `user_input_transcribed` escalates HAZARD_TERMINAL
+    #    with ZERO playback audio emitted!
+    transcribed_cb = sdk_sess.handlers["user_input_transcribed"]
+    transcribed_cb(type("Evt", (), {"transcript": "I see smoke and sparks!", "is_final": True})())
+    await asyncio.sleep(0.05)
+
+    snap_emergency = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    assert snap_emergency["effective_hold"] == "HAZARD_TERMINAL"
+    assert snap_emergency["playback_stopped"] is True
+    assert sdk_sess.output.audio_enabled is False
+    assert sdk_sess.input.audio_enabled is True
+    assert sdk_sess.say_calls == []
+
+    # 3. Reconnect after Stop NEVER re-enables playback audio and keeps emergency ingress active.
+    reopened = await orch.on_reconnected()
+    assert reopened is False
+    assert sdk_sess.output.audio_enabled is False
+    assert sdk_sess.input.audio_enabled is True
+    assert sdk_sess.say_calls == []
+
+
+@pytest.mark.asyncio
+async def test_p1_08_private_note_rejects_negated_ambiguous_mismatched_and_stale_turn(
+    tmp_path: Path,
+) -> None:
+    """P1-08: Reject negated/question private-note utterances, mismatched content, & stale turns."""
+    env = _build_env(tmp_path)
+    agent: MiraLiveKitAgentSession = env["agent"]
+    conn = env["conn"]
+    job_id = env["job_id"]
+
+    # 1. Negated utterances MUST NOT grant private-note consent.
+    for negated in (
+        "Do not save a private note",
+        "Don't save a private note: panel door latch is bent",
+        "Never record a private note about this drive",
+        "Skip private note: terminal block loose",
+    ):
+        await agent.on_user_transcript(negated, is_final=True)
+        res = await agent.record_private_note("Panel door latch is bent", model_invoked=True)
+        assert res["code"] == "PRIVATE_NOTE_INTENT_REQUIRED", f"Should reject {negated!r}"
+        assert res["saved"] is False
+    assert _count_observations(conn, job_id) == 0
+
+    # 2. Ambiguous / question utterances MUST NOT grant private-note consent.
+    for ambiguous in (
+        "Should I save a private note about the bent latch?",
+        "Maybe save a private note: panel door latch is bent",
+        "Could we record a private note?",
+    ):
+        await agent.on_user_transcript(ambiguous, is_final=True)
+        res = await agent.record_private_note("Panel door latch is bent", model_invoked=True)
+        assert res["code"] == "PRIVATE_NOTE_INTENT_REQUIRED", f"Should reject {ambiguous!r}"
+        assert res["saved"] is False
+    assert _count_observations(conn, job_id) == 0
+
+    # 3. Affirmative turn + UNRELATED model-supplied text -> rejected (0 writes).
+    await agent.on_user_transcript("Save a private note: panel door latch is bent", is_final=True)
+    mismatched = await agent.record_private_note(
+        "Replaced drive and restarted conveyor line", model_invoked=True
+    )
+    assert mismatched["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
+    assert mismatched["saved"] is False
+    assert _count_observations(conn, job_id) == 0
+
+    # 4. Subsequent unrelated turn invalidates the prior turn's unused grant -> rejected.
+    await agent.on_user_transcript("What page covers CE10?", is_final=True)
+    stale_turn = await agent.record_private_note("Panel door latch is bent", model_invoked=True)
+    assert stale_turn["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
+    assert _count_observations(conn, job_id) == 0
+
+    # 5. Affirmative turn + matching content -> succeeds once, then single-use grant consumed.
+    await agent.on_user_transcript("Save a private note: panel door latch is bent", is_final=True)
+    ok = await agent.record_private_note("Panel door latch is bent", model_invoked=True)
+    assert ok["status"] == "ok"
+    assert ok["is_private"] is True
+    assert _count_observations(conn, job_id) == 1
+
+    again = await agent.record_private_note("Panel door latch is bent", model_invoked=True)
+    assert again["code"] == "PRIVATE_NOTE_INTENT_REQUIRED"
+    assert _count_observations(conn, job_id) == 1

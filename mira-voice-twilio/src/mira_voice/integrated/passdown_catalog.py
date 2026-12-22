@@ -284,11 +284,130 @@ _TOPIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("modbus", re.compile(r"\b(?:modbus|comm(?:unication)?\s*time[\s-]?out|ce10|p09\.03)\b", re.I)),
     ("acceleration", re.compile(r"\b(?:accel(?:eration)?|ramp\s*time|p01\.12)\b", re.I)),
     ("alarm_a2001", re.compile(r"\ba2001\b", re.I)),
+    (
+        "overheating",
+        re.compile(
+            r"\b(?:over[\s-]?heat(?:ing|ed)?|over[\s-]?temp(?:erature)?|thermal|oh\d*)\b", re.I
+        ),
+    ),
+    (
+        "phase_loss",
+        re.compile(r"\b(?:phase\s+loss|missing\s+phase|input\s+phase|output\s+phase)\b", re.I),
+    ),
+    ("short_circuit", re.compile(r"\b(?:short[\s-]?circuit|phase[\s-]?to[\s-]?phase)\b", re.I)),
+    ("braking", re.compile(r"\b(?:brak(?:e|ing)|regen(?:eration|erative)?)\b", re.I)),
+    ("encoder", re.compile(r"\b(?:encoder|feedback\s+loss|tach(?:ometer)?)\b", re.I)),
+    ("sto_interlock", re.compile(r"\b(?:safe\s+torque\s+off|\bsto\b|interlock)\b", re.I)),
+    ("deceleration", re.compile(r"\b(?:decel(?:eration)?|p01\.13)\b", re.I)),
+    (
+        "mechanical",
+        re.compile(r"\b(?:bearing|vibration|jam(?:med)?|locked\s+rotor|fan\s+fail)\b", re.I),
+    ),
 )
 
 _EXPLICIT_FAULT_QUERY_RE = re.compile(
-    r"\b(F\d{3,4}|A\d{4}|P\d{2}\.\d{2}|CE\d{1,2}|GFF|LVD|OL|EF)\b",
+    r"\b(F\d{3,4}|A\d{4}|P\d{2}\.\d{2}|CE\d{1,2}|GFF|LVD|OL|EF|OH\d*|E\d{2,4})\b",
     re.I,
+)
+
+# Generic conversational / request words permitted in a general manual lookup (NOT symptoms).
+_GENERAL_REQUEST_WORDS = frozenset(
+    {
+        "a",
+        "about",
+        "actually",
+        "an",
+        "and",
+        "be",
+        "by",
+        "can",
+        "check",
+        "citation",
+        "cited",
+        "confirm",
+        "correct",
+        "corrected",
+        "could",
+        "doc",
+        "docs",
+        "documentation",
+        "draft",
+        "drive",
+        "equipment",
+        "find",
+        "for",
+        "from",
+        "get",
+        "guide",
+        "help",
+        "i",
+        "in",
+        "info",
+        "information",
+        "instead",
+        "is",
+        "isn",
+        "it",
+        "its",
+        "job",
+        "look",
+        "lookup",
+        "make",
+        "manual",
+        "manuals",
+        "me",
+        "model",
+        "my",
+        "nameplate",
+        "need",
+        "no",
+        "not",
+        "of",
+        "on",
+        "open",
+        "page",
+        "pages",
+        "passdown",
+        "please",
+        "prepare",
+        "pull",
+        "rather",
+        "reads",
+        "reference",
+        "report",
+        "right",
+        "section",
+        "sheet",
+        "shift",
+        "show",
+        "showing",
+        "shows",
+        "stage",
+        "start",
+        "t",
+        "tech",
+        "technician",
+        "than",
+        "that",
+        "the",
+        "this",
+        "to",
+        "unit",
+        "up",
+        "update",
+        "updated",
+        "use",
+        "user",
+        "verify",
+        "vfd",
+        "was",
+        "wasn",
+        "we",
+        "with",
+        "write",
+        "wrong",
+        "you",
+    }
 )
 
 
@@ -407,14 +526,33 @@ def extract_model_from_text(text: str) -> tuple[str, Optional[str]]:
     return ("Unspecified Equipment", None)
 
 
+def _strip_model_spans(text: str) -> str:
+    """Remove recognized model tokens so residual words can be inspected for symptoms."""
+    scrubbed = str(text or "")
+    for pat, _label, _key in _MODEL_PATTERNS:
+        scrubbed = pat.sub(" ", scrubbed)
+    return scrubbed
+
+
 def _extract_requested_topics_and_codes(text: str) -> tuple[set[str], set[str]]:
-    """Extract explicit fault/symptom topics and explicit fault/parameter codes from query."""
+    """Extract explicit fault/symptom topics, codes, and unverified residual symptom terms."""
     clean = str(text or "")
     topics: set[str] = set()
     for name, pat in _TOPIC_PATTERNS:
         if pat.search(clean):
             topics.add(name)
     codes = {m.group(1).upper() for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)}
+
+    # If no known topic/code matched, check whether the caller specified an unverified
+    # symptom/fault word (e.g. "GS10 overheating", "GS10 tripping", "GS10 humming")
+    # vs a general manual request ("Find the right GS10 manual page and draft my passdown").
+    if not topics and not codes:
+        residual = _strip_model_spans(clean)
+        for tok in re.findall(r"[A-Za-z][A-Za-z0-9._-]{1,}", residual):
+            low = tok.strip("._-").lower()
+            if not low or low in _GENERAL_REQUEST_WORDS or low.upper() in _IGNORED_TOKENS:
+                continue
+            topics.add(f"unverified_symptom:{low}")
     return (topics, codes)
 
 
