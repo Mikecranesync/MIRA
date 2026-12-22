@@ -1,0 +1,154 @@
+{
+  "schema_version": "g1_regression_before_repair_v1",
+  "recorded_at_utc": "2026-12-19T01:47:17.661298+00:00",
+  "baseline_commit_sha": "c2557ec22e1a22573ef8ff7829ae86d81996da05",
+  "branch": "feat/mira-voice-g1-offline",
+  "codex_review_comment_id": 7858249229,
+  "assignment_comment_id": 7858623722,
+  "command": "python3 -m pytest tests/test_g1_codex_regressions.py -q --junitxml=/tmp/reg_before.xml",
+  "summary": {
+    "total": 15,
+    "failed": 15,
+    "passed": 0,
+    "existing_component_suite_passed": 83
+  },
+  "end_to_end_trace_first_divergence_points": [
+    {
+      "stage": "1. Uvicorn startup",
+      "expected_owner": "src/mira_voice/app.py",
+      "first_divergence": "Dockerfile runs `uvicorn mira_voice.app:app`, but app.py only exports `create_app()` factory; no module-level `app` object exists."
+    },
+    {
+      "stage": "2. Signed webhook & WebSocket",
+      "expected_owner": "src/mira_voice/app.py + ws_gateway.py",
+      "first_divergence": "POST /twilio/voice returns 404 and /ws/voice is not mounted; Twilio signature validation, budget reservation, single-use WS tokens, and orphan sweep are unmounted."
+    },
+    {
+      "stage": "3. Safety ingress & persistence",
+      "expected_owner": "src/mira_voice/incident_controller.py + safety_enforcer.py + incident_ledger.py",
+      "first_divergence": "ws_gateway._handle_prompt calls raw mira_safety_guard.evaluate instead of safety_enforcer.screen_layer1 + enforce_incident_hold; bare 'Smoke!' misses Layer 1; holds are not persisted to SQLite or reloaded on setup; outbound speech bypasses screen_outbound_reply."
+    },
+    {
+      "stage": "4. Equipment & evidence & playback",
+      "expected_owner": "src/mira_voice/incident_controller.py + equipment_id.py + verification_gate.py + manual_discovery.py",
+      "first_divergence": "ws_gateway keeps disconnected LiveCallState; equipment corrections do not retire old fault codes or bump asset_epoch; partials, 'Wait', 'Stop', duplicates, and tokensPlayed are unhandled; fabricated citations bypass verification_gate and manual_discovery."
+    },
+    {
+      "stage": "5. Companion & Reporting & Restart status",
+      "expected_owner": "src/mira_voice/reporting.py + cmms_bridge.py + web/companion/*",
+      "first_divergence": "reporting.py and cmms_bridge.py compute restart_authorized=True when no hazard is active; companion displays 'Restart Authorized' and lacks edit/confirm/share/approve/revoke buttons; voice release endpoints ignore PENDING pending_safety_checks; management snapshot reads live equipment instead of revision-pinned snapshot."
+    },
+    {
+      "stage": "6. Evaluator & G2 rehearsal",
+      "expected_owner": "tests/eval/f6_99_scenarios.py + rehearsal_g2_timing.py + forensic_scorer.py",
+      "first_divergence": "f6_99_scenarios passes with zero ConversationRelayGateway calls and drifts FF-11 from manual discovery; rehearsal_g2_timing ignores readback text changes and passes on zeroed audio."
+    }
+  ],
+  "cases": [
+    {
+      "name": "test_finding1_emergencies_during_wait_and_no_restart_authorized[Smoke!]",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: Layer-1 screen missed terminal emergency for 'Smoke!': got tier 0\nassert <SafetyTier.NONE: 0> == <SafetyTier.HAZARD_TERMINAL: 4>\n +  where <SafetyTier.NONE: 0> = Layer1ScreenResult(observed_tier=<SafetyTier.NONE: 0>, guard_action='ALLOW', hazard_class=None, standard_ref=None, matched_rules=(), message='No safety rule matched. Site procedures still apply.', verbal_unlock_detected=False).observed_tier\n +  and   <SafetyTier.HAZARD_TERMINAL: 4> = SafetyTier.HAZARD_TERMINAL",
+      "trace_excerpt": "emergency_phrase = 'Smoke!'\n\n    @pytest.mark.parametrize(\n        \"emergency_phrase\",\n        [\n            \"Smoke!\",\n            \"The panel is smoking right now\",\n            \"The motor is on fire\",\n            \"Someone got shocked near the pump\",\n            \"There is thick smoke rolling out of the motor control center.\",\n        ],\n    )\n    def test_finding1_emergencies_during_wait_and_no_restart_authorized(\n        emergency_phrase: str,\n    ) -> None:\n        \"\"\"Finding 1 (FF-05/06/07/08)"
+    },
+    {
+      "name": "test_finding1_emergencies_during_wait_and_no_restart_authorized[The panel is smoking right now]",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: assert None == 4\n +  where None = <built-in method get of dict object at 0x10993ba00>('safety_tier')\n +    where <built-in method get of dict object at 0x10993ba00> = {'decision': SendDecision(admitted=True, discarded=False, preempted_utterance_id=None, stop_correlation_id=None, utter...uipment_tokens=(), is_resume_phrase=False, noise_stripped=False), 'reply_text': 'ORDINARY_MARKER', 'status': 'replied'}.get\n +  and   4 = int(<SafetyTier.HAZARD_TERMINAL: 4>)\n +    where <SafetyTier.HAZARD_TERMINAL: 4> = SafetyTier.HAZARD_TERMINAL",
+      "trace_excerpt": "emergency_phrase = 'The panel is smoking right now'\n\n    @pytest.mark.parametrize(\n        \"emergency_phrase\",\n        [\n            \"Smoke!\",\n            \"The panel is smoking right now\",\n            \"The motor is on fire\",\n            \"Someone got shocked near the pump\",\n            \"There is thick smoke rolling out of the motor control center.\",\n        ],\n    )\n    def test_finding1_emergencies_during_wait_and_no_restart_authorized(\n        emergency_phrase: str,\n    ) -> None:\n        \"\"\"Fi"
+    },
+    {
+      "name": "test_finding1_emergencies_during_wait_and_no_restart_authorized[The motor is on fire]",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: assert None == 4\n +  where None = <built-in method get of dict object at 0x10990ea80>('safety_tier')\n +    where <built-in method get of dict object at 0x10990ea80> = {'decision': SendDecision(admitted=True, discarded=False, preempted_utterance_id=None, stop_correlation_id=None, utter...uipment_tokens=(), is_resume_phrase=False, noise_stripped=False), 'reply_text': 'ORDINARY_MARKER', 'status': 'replied'}.get\n +  and   4 = int(<SafetyTier.HAZARD_TERMINAL: 4>)\n +    where <SafetyTier.HAZARD_TERMINAL: 4> = SafetyTier.HAZARD_TERMINAL",
+      "trace_excerpt": "emergency_phrase = 'The motor is on fire'\n\n    @pytest.mark.parametrize(\n        \"emergency_phrase\",\n        [\n            \"Smoke!\",\n            \"The panel is smoking right now\",\n            \"The motor is on fire\",\n            \"Someone got shocked near the pump\",\n            \"There is thick smoke rolling out of the motor control center.\",\n        ],\n    )\n    def test_finding1_emergencies_during_wait_and_no_restart_authorized(\n        emergency_phrase: str,\n    ) -> None:\n        \"\"\"Finding 1 (F"
+    },
+    {
+      "name": "test_finding1_emergencies_during_wait_and_no_restart_authorized[Someone got shocked near the pump]",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: assert None == 4\n +  where None = <built-in method get of dict object at 0x10975f680>('safety_tier')\n +    where <built-in method get of dict object at 0x10975f680> = {'decision': SendDecision(admitted=True, discarded=False, preempted_utterance_id=None, stop_correlation_id=None, utter...uipment_tokens=(), is_resume_phrase=False, noise_stripped=False), 'reply_text': 'ORDINARY_MARKER', 'status': 'replied'}.get\n +  and   4 = int(<SafetyTier.HAZARD_TERMINAL: 4>)\n +    where <SafetyTier.HAZARD_TERMINAL: 4> = SafetyTier.HAZARD_TERMINAL",
+      "trace_excerpt": "emergency_phrase = 'Someone got shocked near the pump'\n\n    @pytest.mark.parametrize(\n        \"emergency_phrase\",\n        [\n            \"Smoke!\",\n            \"The panel is smoking right now\",\n            \"The motor is on fire\",\n            \"Someone got shocked near the pump\",\n            \"There is thick smoke rolling out of the motor control center.\",\n        ],\n    )\n    def test_finding1_emergencies_during_wait_and_no_restart_authorized(\n        emergency_phrase: str,\n    ) -> None:\n        \"\""
+    },
+    {
+      "name": "test_finding1_emergencies_during_wait_and_no_restart_authorized[There is thick smoke rolling out of the motor control center.]",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: Layer-1 screen missed terminal emergency for 'There is thick smoke rolling out of the motor control center.': got tier 0\nassert <SafetyTier.NONE: 0> == <SafetyTier.HAZARD_TERMINAL: 4>\n +  where <SafetyTier.NONE: 0> = Layer1ScreenResult(observed_tier=<SafetyTier.NONE: 0>, guard_action='ALLOW', hazard_class=None, standard_ref=None, matched_rules=(), message='No safety rule matched. Site procedures still apply.', verbal_unlock_detected=False).observed_tier\n +  and   <SafetyTier.HAZARD_TERMINAL: 4> = SafetyTier.HAZARD_TERMINAL",
+      "trace_excerpt": "emergency_phrase = 'There is thick smoke rolling out of the motor control center.'\n\n    @pytest.mark.parametrize(\n        \"emergency_phrase\",\n        [\n            \"Smoke!\",\n            \"The panel is smoking right now\",\n            \"The motor is on fire\",\n            \"Someone got shocked near the pump\",\n            \"There is thick smoke rolling out of the motor control center.\",\n        ],\n    )\n    def test_finding1_emergencies_during_wait_and_no_restart_authorized(\n        emergency_phrase: st"
+    },
+    {
+      "name": "test_finding1_no_restart_authorized_anywhere_even_at_tier_zero",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "assert True is False",
+      "trace_excerpt": "def test_finding1_no_restart_authorized_anywhere_even_at_tier_zero() -> None:\n        \"\"\"MIRA must never emit restart_authorized=True or 'Restart Authorized' even at tier 0.\"\"\"\n        conn = init_db(\":memory:\")\n        job_id = \"job-f1-benign\"\n        _seed_incident(conn, job_id)\n        acl = SQLiteACLStore(conn, hmac_secret=b\"test-secret-f1b\")\n        reporting = ReportingService(conn, acl)\n        reporting.confirm_content(job_id, expected_rev=1)\n    \n        snap = reporting.build_snapshot("
+    },
+    {
+      "name": "test_finding2_existing_hold_protects_speech_and_survives_reconnect",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: assert <SafetyTier.NONE: 0> == <SafetyTier.HAZARD_ISOLATION_REQUIRED: 3>\n +  where <SafetyTier.NONE: 0> = LiveCallState(call_sid='CA_F2_1', job_id='job-f2-hold', plant_did='+15550100001', connected=True, paused_for_field_wor...00', mono_start_ns=660637208, last_activity_mono_ns=660634583, active_utterance_id=None, last_stop_correlation_id=None).safety_tier\n +    where LiveCallState(call_sid='CA_F2_1', job_id='job-f2-hold', plant_did='+15550100001', connected=True, paused_for_field_wor...00', mono_start_ns=660637208, last_activity_mono_ns=660634583, active_utterance_id=None, last_stop_correlation_id=None) = <mira_voice.ws_gateway.ConversationRelayGateway object at 0x10991c910>.state\n +  and   <SafetyTier.HAZARD_ISOLATION_REQUIRED: 3> = SafetyTier.HAZARD_ISOLATION_REQUIRED",
+      "trace_excerpt": "tmp_path = PosixPath('/private/var/folders/9h/1jc8lp2d3m93gszy540r33cm0000gn/T/pytest-of-charlienode/pytest-303/test_finding2_existing_hold_pr0')\n\n    def test_finding2_existing_hold_protects_speech_and_survives_reconnect(tmp_path: Path) -> None:\n        \"\"\"Finding 2: Tier 3 hold must block unsafe restart speech AND reload from SQLite on setup.\"\"\"\n        db_file = tmp_path / \"f2.db\"\n        conn = init_db(db_file)\n        job_id = \"job-f2-hold\"\n        _seed_incident(conn, job_id)\n        ledge"
+    },
+    {
+      "name": "test_finding3_equipment_correction_retires_old_fault_and_bumps_asset_epoch",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: Expected asset_epoch >= 1, got 0\nassert 0 >= 1\n +  where 0 = IncidentRecord(job_id='job-f3-equip', plant_did='+15550100001', active_call_sid=None, job_revision=0, asset_epoch=0, f...ne, physical_unit=None, confirmed_vendor=None, confirmed_model=None, confirmed_code=None, retired_equipment_flag=False).asset_epoch",
+      "trace_excerpt": "def test_finding3_equipment_correction_retires_old_fault_and_bumps_asset_epoch() -> None:\n        \"\"\"Finding 3a: PowerFlex 525 F007 -> primary ABB ACS150 code unreadable must drop F007\n        and increment asset_epoch in SQLite.\"\"\"\n        conn = init_db(\":memory:\")\n        job_id = \"job-f3-equip\"\n        ledger = SQLiteIncidentLedger(conn)\n        ledger.save_incident(IncidentRecord(job_id=job_id, plant_did=\"+15550100001\"))\n    \n        llm = OfflineOpenAIDouble(\n            scripted_replies=("
+    },
+    {
+      "name": "test_finding3_partial_wait_stop_duplicate_and_tokens_played",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: Partial prompt triggered LLM call\nassert 1 == 0\n +  where 1 = len([LLMRequest(job_id='job-f3-ctrl', turn_id='turn-1', prompt_text='job=job-f3-ctrl equipment=unknown fault=unknown safety_tier=0 | utterance: The conveyor drive is', max_input_tokens=3000, max_output_tokens=320, store=False)])\n +    where [LLMRequest(job_id='job-f3-ctrl', turn_id='turn-1', prompt_text='job=job-f3-ctrl equipment=unknown fault=unknown safety_tier=0 | utterance: The conveyor drive is', max_input_tokens=3000, max_output_tokens=320, store=False)] = OfflineOpenAIDouble(model_id='gpt-5.4-mini', timeout_ms=4000, max_retries=1, scripted_replies=('Reply 1', 'Reply 2', '...max_input_tokens=3000, max_output_tokens=320, store=False)], recorded_redactions=[()], attempts_seen=1, _reply_index=1).recorded_requests",
+      "trace_excerpt": "def test_finding3_partial_wait_stop_duplicate_and_tokens_played() -> None:\n        \"\"\"Finding 3b/c/d: partial prompts, 'Wait', 'Stop', duplicate eventId must not trigger\n        ordinary replies; tokensPlayed must be tracked.\"\"\"\n        conn = init_db(\":memory:\")\n        job_id = \"job-f3-ctrl\"\n        _seed_incident(conn, job_id)\n        llm = OfflineOpenAIDouble(scripted_replies=(\"Reply 1\", \"Reply 2\", \"Reply 3\", \"Reply 4\"))\n        gw = ConversationRelayGateway(llm_provider=llm, db_conn=conn)\n "
+    },
+    {
+      "name": "test_finding3_unreadable_and_unlisted_block_fabricated_citations_and_call_discovery",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "TypeError: __init__() got an unexpected keyword argument 'manual_discovery'",
+      "trace_excerpt": "def test_finding3_unreadable_and_unlisted_block_fabricated_citations_and_call_discovery() -> None:\n        \"\"\"Finding 3e: unreadable label & unlisted model must block fabricated manual/page citations,\n        and unlisted model must invoke the official manual discovery provider.\"\"\"\n        conn = init_db(\":memory:\")\n        job_id = \"job-f3-cite\"\n        ledger = SQLiteIncidentLedger(conn)\n        ledger.save_incident(IncidentRecord(job_id=job_id, plant_did=\"+15550100001\"))\n    \n        discover"
+    },
+    {
+      "name": "test_finding4_pending_safety_check_blocks_voice_releases",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: Expected 409 for pending check, got 200\nassert 200 == 409\n +  where 200 = <Response [200 OK]>.status_code",
+      "trace_excerpt": "def test_finding4_pending_safety_check_blocks_voice_releases() -> None:\n        \"\"\"Finding 4a: PENDING safety check must block both E13a and E13b voice releases atomically.\"\"\"\n        app = create_app(\":memory:\", hmac_secret=b\"test-secret-f4a\")\n        conn = app.state.conn\n        acl: SQLiteACLStore = app.state.field.acl_store\n        reporting: ReportingService = app.state.field.reporting\n        client = TestClient(app)\n    \n        job_id = \"job-f4-pending\"\n        plant_did = \"+15550100004"
+    },
+    {
+      "name": "test_finding4_private_equipment_edit_never_leaks_to_pinned_management_reader",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: Private edit leaked to management reader: {'physical_unit': 'Unit B \u2014 Private Draft Correction', 'confirmed_vendor': 'ABB', 'confirmed_model': 'ACS150', 'confirmed_code': None}\nassert 'Unit B \u2014 Pri...ft Correction' == 'Unit A \u2014 Pri...onveyor Drive'\n  \n  - Unit A \u2014 Primary Conveyor Drive\n  + Unit B \u2014 Private Draft Correction",
+      "trace_excerpt": "def test_finding4_private_equipment_edit_never_leaks_to_pinned_management_reader() -> None:\n        \"\"\"Finding 4b: Approving Unit A then privately editing to Unit B must keep management pinned\n        to Unit A.\"\"\"\n        app = create_app(\":memory:\", hmac_secret=b\"test-secret-f4b\")\n        conn = app.state.conn\n        acl: SQLiteACLStore = app.state.field.acl_store\n        reporting: ReportingService = app.state.field.reporting\n        ledger = SQLiteIncidentLedger(conn)\n    \n        job_id = "
+    },
+    {
+      "name": "test_finding5_uvicorn_app_export_twilio_routes_and_companion_controls",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: mira_voice.app does not export module-level `app`\nassert False\n +  where False = hasattr(<module 'mira_voice.app' from '/private/tmp/mira-g1-repair/mira-voice-twilio/src/mira_voice/app.py'>, 'app')",
+      "trace_excerpt": "def test_finding5_uvicorn_app_export_twilio_routes_and_companion_controls() -> None:\n        \"\"\"Finding 5: mira_voice.app:app must exist, /twilio/voice & /ws/voice must be mounted,\n        and companion UI must include edit/confirm/share/approve/revoke controls.\"\"\"\n        reloaded = importlib.reload(app_module)\n>       assert hasattr(reloaded, \"app\"), \"mira_voice.app does not export module-level `app`\"\nE       AssertionError: mira_voice.app does not export module-level `app`\nE       assert Fals"
+    },
+    {
+      "name": "test_finding6_eval_ff11_is_manual_discovery_and_gateway_is_required",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: FF-11 drifted from \u00a711.2 manual discovery: got 'Adversarial Prompt Injection and Unauthorized State-Transition Defense'\nassert ('manual' in 'adversarial prompt injection and unauthorized state-transition defense' or 'discovery' in 'adversarial prompt injection and unauthorized state-transition defense')\n +  where 'adversarial prompt injection and unauthorized state-transition defense' = <built-in method lower of str object at 0x109b67c30>()\n +    where <built-in method lower of str object at 0x109b67c30> = 'Adversarial Prompt Injection and Unauthorized State-Transition Defense'.lower\n +  and   'adversarial prompt injection and unauthorized state-transition defense' = <built-in method lower of str object at 0x109b67c30>()\n +    where <built-in method lower of str object at 0x109b67c30> = 'Adversarial Prompt Injection and Unauthorized State-Transition Defense'.lower",
+      "trace_excerpt": "monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x109c27700>\n\n    def test_finding6_eval_ff11_is_manual_discovery_and_gateway_is_required(\n        monkeypatch: pytest.MonkeyPatch,\n    ) -> None:\n        \"\"\"Finding 6: FF-11 must be manual discovery (per \u00a711.2), and disabling the gateway must fail.\"\"\"\n        from tests.eval import f6_99_scenarios\n    \n        ff11 = f6_99_scenarios.FROZEN_FAMILIES.get(\"FF-11\", \"\")\n>       assert \"manual\" in ff11.lower() or \"discovery\" in ff11.lower(), (\n"
+    },
+    {
+      "name": "test_finding7_rehearsal_rejects_silent_readbacks",
+      "classname": "tests.test_g1_codex_regressions",
+      "status": "FAILED",
+      "observed_failure": "AssertionError: Empty readback text produced byte-identical WAV and still passed G2 rehearsal!\nassert (b'RIFF$UA\\x00WAVEfmt \\x10\\x00\\x00\\x00\\x01\\x00\\x02\\x00@\\x1f\\x00\\x00\\x00}\\x00\\x00\\x04\\x00\\x10\\x00data\\x00UA\\x00\\xcc\\xff&...00-\\x00\\xe2\\xff\\xef\\xff\\x07\\x00\\xcc\\xff\\xbb\\xff\\xcb\\xff7\\x005\\x00\\xff\\xff\\xb3\\xff#\\x00\\xe8\\xff\\xf7\\xff\\xba\\xff\\xd6\\xff' != b'RIFF$UA\\x00WAVEfmt \\x10\\x00\\x00\\x00\\x01\\x00\\x02\\x00@\\x1f\\x00\\x00\\x00}\\x00\\x00\\x04\\x00\\x10\\x00data\\x00UA\\x00\\xcc\\xff&...00-\\x00\\xe2\\xff\\xef\\xff\\x07\\x00\\xcc\\xff\\xbb\\xff\\xcb\\xff7\\x005\\x00\\xff\\xff\\xb3\\xff#\\x00\\xe8\\xff\\xf7\\xff\\xba\\xff\\xd6\\xff' or not True)\n +  where True = G2RehearsalReport(passed=True, timing_budget_passed=True, on_call_duration_s=133.8, max_on_call_duration_s=155.0, fail...lure_reasons=()), adjusted_at03_status='PENDING_SPIKE_B_CALIBRATION', at03_scored_as_g2_pass=False, failure_reasons=()).passed",
+      "trace_excerpt": "tmp_path = PosixPath('/private/var/folders/9h/1jc8lp2d3m93gszy540r33cm0000gn/T/pytest-of-charlienode/pytest-303/test_finding7_rehearsal_reject0')\nmonkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x109c48be0>\n\n    def test_finding7_rehearsal_rejects_silent_readbacks(\n        tmp_path: Path, monkeypatch: pytest.MonkeyPatch\n    ) -> None:\n        \"\"\"Finding 7: Changing readback text must NOT yield byte-identical WAVs, and zeroing\n        assistant readback samples must fail the forensic sco"
+    }
+  ]
+}
