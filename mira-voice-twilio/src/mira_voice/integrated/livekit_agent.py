@@ -100,33 +100,6 @@ _PRIVATE_NOTE_AMBIGUOUS_RE = re.compile(
     re.I,
 )
 
-_PRIVATE_NOTE_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "that",
-        "this",
-        "with",
-        "from",
-        "are",
-        "was",
-        "were",
-        "has",
-        "have",
-        "had",
-        "will",
-        "its",
-        "into",
-        "onto",
-        "about",
-        "just",
-        "please",
-        "note",
-        "private",
-    }
-)
-
 _PASSDOWN_OR_DRAFT_REQUEST_RE = re.compile(
     r"\b(?:pass\s*down|hand\s*over|shift\s+report|draft\b|manual\s+page)\b",
     re.I,
@@ -166,29 +139,17 @@ def _has_explicit_private_note_intent(utterance: str) -> bool:
     return _extract_explicit_private_note_content(utterance) is not None
 
 
-def _private_note_tokens(text: str) -> set[str]:
-    raw = re.findall(r"[a-z0-9]+", str(text or "").lower())
-    return {tok for tok in raw if len(tok) >= 3 and tok not in _PRIVATE_NOTE_STOPWORDS}
+def _normalize_private_note_exact(text: str) -> str:
+    """Normalize case/spaces/outer punctuation; preserve all words, digits, units & negations."""
+    stripped = str(text or "").strip().strip(".,!?;:\"'`")
+    return " ".join(stripped.lower().split())
 
 
 def _note_matches_granted_content(granted_content: str, candidate_note: str) -> bool:
-    """Verify model-supplied note is grounded in the technician's granted turn content."""
-    norm_granted = " ".join(re.findall(r"[a-z0-9]+", str(granted_content or "").lower()))
-    norm_candidate = " ".join(re.findall(r"[a-z0-9]+", str(candidate_note or "").lower()))
-    if not norm_granted or not norm_candidate:
-        return False
-    if norm_granted == norm_candidate:
-        return True
-    granted_toks = _private_note_tokens(granted_content)
-    candidate_toks = _private_note_tokens(candidate_note)
-    if not granted_toks or not candidate_toks:
-        return norm_candidate in norm_granted or norm_granted in norm_candidate
-    overlap = granted_toks & candidate_toks
-    if not overlap:
-        return False
-    recall = len(overlap) / len(granted_toks)
-    precision = len(overlap) / len(candidate_toks)
-    return recall >= 0.5 and precision >= 0.5
+    """Require strict normalized equality with the technician's authorized note content."""
+    norm_granted = _normalize_private_note_exact(granted_content)
+    norm_candidate = _normalize_private_note_exact(candidate_note)
+    return bool(norm_granted) and norm_granted == norm_candidate
 
 
 def _is_passdown_or_draft_request(utterance: str) -> bool:
@@ -2103,6 +2064,7 @@ class MiraLiveKitAgentSession:
                     "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                     "scheduling": TOOL_SCHEDULING_SILENT,
                 }
+            clean = granted_content.strip()
             self._state.explicit_private_note_intent_granted = False
             self._state.private_note_grant_turn_id = None
             self._state.private_note_grant_content = None
