@@ -3,6 +3,9 @@
 /* ─── FactoryLM Design Tokens ──────────────────────────────────────── */
 :root {
   /* Brand */
+  --brand-mira-orange: #FF6B1A;
+  --brand-mira-orange-hover: #FF8A45;
+  --brand-mira-navy: #0B1220;
   --brand-blue: #2563EB;
   --brand-cyan: #0891B2;
   --brand-blue-hover: #1D4ED8;
@@ -163,6 +166,8 @@
   --color-status-orange: var(--status-orange);
   --color-brand: var(--brand-blue);
   --color-brand-cyan: var(--brand-cyan);
+  --color-brand-mira-orange: var(--brand-mira-orange);
+  --color-brand-mira-navy: var(--brand-mira-navy);
   --color-surface-0: var(--surface-0);
   --color-surface-1: var(--surface-1);
   --color-surface-2: var(--surface-2);
