@@ -13,6 +13,8 @@
  *    separately-scoped capabilities.
  */
 
+import { classifyFaultEntry, getGuideQuarantineInfo, isGuideQuarantined } from "./fault-verification.js";
+
 export const SITE_ORIGIN = "https://factorylm.com";
 export const OG_IMAGE_URL = `${SITE_ORIGIN}/factorylm-next-assets/assets/og-image.jpg`;
 export const OG_IMAGE_ALT =
@@ -161,6 +163,15 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", "&#x27;");
 }
 
+export function faultAnchorId(code: string): string {
+  const slug = code
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `fault-${slug || "code"}`;
+}
+
 /** Escape `<` inside inline JSON-LD `<script>` tags so `</script>` can never break out. */
 export function serializeJsonLd(payload: unknown): string {
   return JSON.stringify(payload).replaceAll("<", "\\u003c");
@@ -233,6 +244,22 @@ export function validateEquipmentGuide(guide: EquipmentGuide): string[] {
 
 export function buildEquipmentGuideJsonLd(guide: EquipmentGuide): Record<string, unknown> {
   const url = `${SITE_ORIGIN}${guide.path}`;
+  if (isGuideQuarantined(guide.slug)) {
+    return {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebPage",
+          "@id": `${url}#webpage`,
+          name: guide.title,
+          url,
+          publisher: { "@id": `${SITE_ORIGIN}/#organization` },
+        },
+        ORGANIZATION_SCHEMA,
+        WEBSITE_SCHEMA,
+      ],
+    };
+  }
   const citation = `${guide.source.title}, ${guide.manufacturer} publication ${guide.source.publicationNumber} (${guide.source.revision}, ${guide.source.publishedDate}), ${guide.source.pages}`;
   return {
     "@context": "https://schema.org",
@@ -288,10 +315,10 @@ export function renderSharedHeader(): string {
   <div class="wrap nav-inner">
     <a class="logo" href="/" aria-label="FactoryLM home"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
     <nav class="nav-links" aria-label="Primary">
-      <a href="/mira">MIRA</a>
+      <a href="/toolkit">Free Toolkit</a>
       <a href="/equipment">Equipment Library</a>
-      <a href="/#how-it-works">How it works</a>
-      <a href="/#for-teams">For teams</a>
+      <a href="/swap">Drive Swap</a>
+      <a href="/mira">MIRA</a>
       <a href="/about">About</a>
     </nav>
     <div class="nav-cta">
@@ -301,10 +328,13 @@ export function renderSharedHeader(): string {
     </div>
   </div>
   <div class="drawer" id="drawer" hidden>
-    <a href="/mira">MIRA</a>
+    <a href="/toolkit">Free Toolkit</a>
     <a href="/equipment">Equipment Library</a>
-    <a href="/#how-it-works">How it works</a>
-    <a href="/#for-teams">For teams</a>
+    <a href="/toolkit/fault-lookup">Fault Lookup</a>
+    <a href="/toolkit/flowchart">Troubleshooting Flowchart</a>
+    <a href="/swap">Drive Swap</a>
+    <a href="/parameters">Parameter Catalog</a>
+    <a href="/mira">MIRA</a>
     <a href="/about">About</a>
     <a href="/blog">Blog</a>
     <a href="/security">Security</a>
@@ -323,12 +353,12 @@ export function renderSharedFooter(): string {
     <div class="foot-brand">
       <a class="logo" href="/"><svg width="24" height="24" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#FF6B1A"/><path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/></svg><span>FactoryLM</span></a>
       <p>MIRA is a general industrial maintenance AI assistant that grows more equipment-specific as your verified manuals, equipment identity, and maintenance history accumulate.</p>
-      <p class="safety">Check answers against the cited document. Disconnect power per the equipment manual and lock out per site procedure.</p>
+      <p class="safety">Informational aid for qualified personnel only. Verify against the exact OEM manual, follow site OSHA 1910.147 LOTO &amp; NFPA 70E procedures, and verify zero energy (Live-Dead-Live, VFD DC-bus bleed, bled air/hydraulic pressure, blocked loads). FactoryLM is not affiliated with or endorsed by any OEM.</p>
     </div>
-    <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment guides</a><a href="/#how-it-works">How it works</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
-    <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="/status">Status</a></div>
+    <div><h4>Free Toolkit</h4><a href="/toolkit">All 10 Free Tools</a><a href="/toolkit/flowchart">Troubleshooting Flowchart</a><a href="/toolkit/fault-lookup">Fault-Code Lookup</a><a href="/toolkit/manuals">OEM Manual Finder</a><a href="/toolkit/calculators">Engineering Calculators</a><a href="/swap">Drive Swap Cross-Ref</a><a href="/toolkit/machine-passport">Machine Passport QR</a></div>
+    <div><h4>Platform</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment Library</a><a href="/parameters">Parameter Catalog</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/demo">Plant walkthrough</a><a href="/about">About</a><a href="/status">Status</a></div>
     <div><h4>Trust</h4><a href="/security">Security</a><a href="/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
-    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/free-technicians">Terms</a></div>
+    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/free-technicians">Free access policy</a></div>
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span><span>Free for technicians.</span></div>
 </footer>`;
@@ -341,24 +371,26 @@ export function renderHead(opts: {
   readonly jsonLd: Record<string, unknown>;
   readonly ogType?: "website" | "article";
   readonly extraStyles?: string;
+  readonly noindex?: boolean;
 }): string {
   const urlEsc = escapeHtml(`${SITE_ORIGIN}${opts.canonicalPath}`);
   const titleEsc = escapeHtml(opts.title);
   const descEsc = escapeHtml(opts.description);
   const ogType = opts.ogType ?? "article";
+  const robots = opts.noindex ? "noindex, follow" : "index, follow";
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="index, follow">
+<meta name="robots" content="${robots}">
 <title>${titleEsc}</title>
 <meta name="description" content="${descEsc}">
 <link rel="icon" href="/factorylm-next-assets/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0B1220">
 <link rel="stylesheet" href="/factorylm-next-assets/assets/mira-workspace-tokens.css">
 <link rel="stylesheet" href="/factorylm-next-assets/styles.css">
-<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=8d920f251c4a">
+<link rel="stylesheet" href="/factorylm-next-assets/next.css">
 <link rel="canonical" href="${urlEsc}">
 <meta property="og:type" content="${ogType}">
 <meta property="og:title" content="${titleEsc}">
@@ -392,6 +424,8 @@ export const GUIDE_EXTRA_CSS = `
 .pillar-badge--scoped{background:rgba(240,160,0,.15);color:#fcd34d}
 .pillar-links{display:flex;flex-wrap:wrap;gap:10px;margin-top:auto;padding-top:6px}
 .pillar-links a{font-size:14px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
+tr[id^="fault-"]{scroll-margin-top:96px}
+tr[id^="fault-"]:target{background:rgba(255,107,26,.16);outline:2px solid var(--accent,#FF6B1A);outline-offset:-2px}
 `;
 
 export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly includePricing?: boolean } = {}): string {
@@ -402,13 +436,19 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     ? `${escapeHtml(guide.clearing.heading)} (${escapeHtml(clearingRef)})`
     : escapeHtml(guide.clearing.heading);
   const jsonLd = buildEquipmentGuideJsonLd(guide);
-  const rows = guide.faults
+  const quarantine = getGuideQuarantineInfo(guide.slug);
+  const displayFaults = quarantine
+    ? guide.faults
+    : guide.faults.filter((f) => Boolean(classifyFaultEntry(guide, f).verificationTier));
+  const excludedCount = quarantine ? 0 : guide.faults.length - displayFaults.length;
+  const rows = displayFaults
     .map((f) => {
       const checks = f.oemChecks.map((c) => `<li>${escapeHtml(c)}</li>`).join("");
       const page = f.manualUrl?.startsWith("https://")
         ? `<a href="${escapeHtml(f.manualUrl)}">${escapeHtml(f.pageRef)}</a>`
         : escapeHtml(f.pageRef);
-      return `<tr><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${page}</td></tr>`;
+      const rowId = faultAnchorId(f.code);
+      return `<tr id="${escapeHtml(rowId)}"><td><strong>${escapeHtml(f.code)}</strong></td><td>${escapeHtml(f.name)}</td><td>${escapeHtml(f.faultType)}</td><td>${escapeHtml(f.summary)}<ul class="oem-checks">${checks}</ul></td><td>${page}</td></tr>`;
     })
     .join("\n");
 
@@ -416,7 +456,7 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     ? `<p style="margin-top:10px;font-size:14px"><strong>Cross-referenced OEM source:</strong> ${escapeHtml(guide.secondarySource.title)}, publication ${escapeHtml(guide.secondarySource.publicationNumber)} (${escapeHtml(guide.secondarySource.revision)}, ${escapeHtml(guide.secondarySource.publishedDate)}), ${escapeHtml(guide.secondarySource.pages)}. ${escapeHtml(guide.secondarySource.scopeNote)}</p>`
     : "";
 
-  const sourceLink = isFaultGuide && guide.source.officialUrl?.startsWith("https://")
+  const sourceLink = guide.source.officialUrl?.startsWith("https://")
     ? `<p><a href="${escapeHtml(guide.source.officialUrl)}">Open OEM manual</a></p>`
     : "";
   const guideCtas = isFaultGuide
@@ -430,20 +470,38 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
     .map((r) => `<a href="${escapeHtml(r.href)}"><b>${escapeHtml(r.title)}</b><span>${escapeHtml(r.subtitle)}</span></a>`)
     .join("");
 
+  const quarantineBanner = quarantine
+    ? `<div class="safety-card" data-quarantine-banner style="border-left-color:#ef4444;background:rgba(239,68,68,.12);margin-bottom:20px"><p><strong>VERIFICATION HOLD (Quarantined Legacy Index):</strong> ${escapeHtml(quarantine.summary)}${
+        quarantine.replacementPath
+          ? ` <a href="${escapeHtml(quarantine.replacementPath)}">${escapeHtml(quarantine.replacementLabel ?? "Open verified guide")}</a>.`
+          : ""
+      }</p></div>`
+    : "";
+  const sourceCardHeading = quarantine ? "Quarantined legacy source metadata (unverified)" : "Verified OEM source reference";
+  const faultListHeading = quarantine ? "Quarantined legacy entries (held for verification)" : "Verified fault codes";
+  const filteredNote =
+    excludedCount > 0
+      ? `<p class="fine" style="margin:6px 0 10px">Showing ${displayFaults.length} verified fault codes only (${excludedCount} non-fault parameter/spec or incomplete extractor rows excluded; browse parameters in the <a href="/parameters">Parameter Catalog</a>).</p>`
+      : "";
+  const footerSummaryText = quarantine
+    ? "This legacy page is held under verification quarantine and is NOT a verified OEM fault reference. Verify all fault codes directly in the manufacturer's official manual for your exact catalog number."
+    : "This reference summarizes verified OEM fault entries and cites the manual pages where they appear. It is not a site repair procedure. Always verify against the exact revision of your equipment's manual and follow site lockout/tagout and arc flash procedures.";
+
   return `${renderHead({
     title: guide.title,
     description: guide.metaDescription,
     canonicalPath: guide.path,
     jsonLd,
     extraStyles: GUIDE_EXTRA_CSS,
+    noindex: Boolean(quarantine),
   })}
 <body>
 ${renderSharedHeader()}
 <main id="main">
 <section class="page-hero"><div class="wrap"><p class="eyebrow">${escapeHtml(guide.eyebrow)}</p><h1>${escapeHtml(guide.h1)}</h1><p class="lede">${escapeHtml(guide.lede)}</p></div></section>
 <section class="doc"><div class="wrap doc-grid"><nav class="toc" aria-label="On this page"><a href="#source">OEM source</a><a href="#list">Fault code list</a><a href="#clear">${clearLabel}</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav><div>
-<div class="oem-source-card" id="source">
-  <strong>Verified OEM source reference</strong>
+${quarantineBanner}<div class="oem-source-card" id="source">
+  <strong>${sourceCardHeading}</strong>
   <dl>
     <div><dt>Equipment model</dt><dd>${escapeHtml(guide.manufacturer)} ${escapeHtml(guide.exactModel)}</dd></div>
     <div><dt>Document</dt><dd>${escapeHtml(guide.source.title)}</dd></div>
@@ -453,8 +511,8 @@ ${renderSharedHeader()}
   <p style="margin-top:10px;font-size:14px">${escapeHtml(guide.source.scopeNote)}</p>${sourceLink}${secondarySourceHtml}
 </div>
 ${isFaultGuide ? `<div class="safety-card"><p>${escapeHtml(guide.clearing.safetyNote)}</p></div>` : ""}
-<h2 id="list">Verified fault codes</h2>
-<div class="table-wrap"><table>
+<h2 id="list">${faultListHeading}</h2>
+${filteredNote}<div class="table-wrap"><table>
 <thead><tr><th>Code</th><th>Fault</th><th>Type / Class</th><th>OEM description &amp; checks</th><th>Manual page</th></tr></thead>
 <tbody>
 ${rows}
@@ -476,12 +534,13 @@ ${clearingItems}
 ${faqItems}
 <h2 id="safety">Safety</h2>
 <div class="safety-card"><p>Disconnect power per the equipment manual and lock out per site procedure. Verify zero energy before opening covers or touching power wiring.</p></div>
-<p style="margin-top:16px">This reference summarizes verified OEM fault entries and cites the manual pages where they appear. It is not a site repair procedure. Always verify against the exact revision of your equipment's manual and follow site lockout/tagout and arc flash procedures.</p>
+<p style="margin-top:16px">${footerSummaryText}</p>
 <div class="related">${relatedItems}</div>
 </div></div></section>
 </main>
 ${renderSharedFooter()}
 <script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/toolkit.js" defer></script>
 </body>
 </html>`;
 }
@@ -597,7 +656,7 @@ ${pillarsHtml}
 <div class="guide-cta-strip">
   <div>
     <strong>Bring one machine and one real question</strong>
-    <p>Individual technicians get a free MIRA workspace with no credit card. Plant teams can book a 30-minute walkthrough with Mike Harper using your own manuals or electrical prints.</p>
+    <p>Individual technicians get a free MIRA workspace with no credit card. Plant teams can book a 30-minute technical walkthrough with the FactoryLM engineering team using your own manuals or electrical prints.</p>
   </div>
   <div class="cta-row"><a class="btn btn-primary" href="https://app.factorylm.com/signup/">Create free account</a><a class="btn btn-ghost" href="/demo">Book 30-min demo</a></div>
 </div>
