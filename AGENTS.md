@@ -104,6 +104,9 @@ See local `AGENTS.md` in each module for deep context.
 | `mira-sidecar` | **Archived 2026-12-21** | Legacy ChromaDB RAG removed from `docker-compose.saas.yml` (ADR-0014); replaced by mira-pipeline + Open WebUI native KB. | tag `archive/week2-dead-modules-2026-12` |
 | `mira-scan-monday` | **Archived 2026-12-21** | Ported into `mira-bots/shared/manual_search/` (PR #3042); zero runtime callers. | tag `archive/week2-dead-modules-2026-12` |
 | `mira-bots/reddit` | **Archived 2026-12-21** | Dormant Reddit bot; zero external/CI/compose callers. | tag `archive/week2-dead-modules-2026-12` |
+| `mira-ignition-exchange` | **Archived 2026-12-22** | Standalone Ignition Exchange packaging bundle; zero compose/CI/test/code callers. | tag `archive/week2-orphan-modules-2026-12` |
+| `mira-machine-logic-graph` | **Archived 2026-12-22** | Experimental Bun/TS ST parser duplicating `mira-plc-parser`; zero tests or callers. | tag `archive/week2-orphan-modules-2026-12` |
+| `paperclip` | **Archived 2026-12-22** | April 2026 Claude multi-agent dev experiment (DBT-023); zero callers. | tag `archive/week2-orphan-modules-2026-12` |
 | `mira-connect` | **Deferred to "Config 4"** (post-MVP) | Modbus TCP / PLC drivers; not in MVP critical path | still in repo, dormant |
 | `mira-relay` | **Active SaaS infrastructure** (NOT deferred) | Cloud endpoint for Ignition factory→cloud tag streaming; powers MIRA Connect activation flow on `factorylm.com`. Lives in `docker-compose.saas.yml` only. | still in repo + saas.yml |
 
