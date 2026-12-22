@@ -22,12 +22,19 @@ from mira_voice.integrated.budget import IntegratedBudgetError, IntegratedBudget
 from mira_voice.integrated.ledger import IntegratedLedger, IntegratedLedgerError
 from mira_voice.integrated.livekit_agent import LiveKitSessionBroker
 from mira_voice.integrated.livekit_control import verify_control_secret
+from mira_voice.integrated.passdown_catalog import (
+    build_passdown_draft_text,
+    format_citations_for_field_sheet,
+    match_manual_citations,
+)
 from mira_voice.integrated.sessions import IntegratedSessionError, IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.integrated.ws_relay import (
     CORRECTION_FENCE_HOLD_MESSAGE,
     IntegratedRelayBroker,
 )
+from mira_voice.interfaces import EvidenceProvider
+from mira_voice.oem_knowledge import OEMKnowledgeStore
 from mira_voice.safety_enforcer import HOLD_REFUSAL_MESSAGE, TERMINAL_EMERGENCY_MESSAGE
 
 
@@ -42,6 +49,7 @@ class IntegratedAppState:
     field_broker: IntegratedFieldBroker
     relay_broker: Optional[IntegratedRelayBroker] = None
     livekit_broker: Optional[LiveKitSessionBroker] = None
+    oem_store: Optional[EvidenceProvider] = None
     twilio_auth_token: str = ""
 
 
@@ -150,6 +158,22 @@ class PublishDisclosureBody(BaseModel):
 
 class RevokeDisclosureBody(BaseModel):
     audience: str = Field(..., description="shift or management")
+
+
+class ConfirmPassdownDraftBody(BaseModel):
+    draft_id: str = Field(..., min_length=1)
+    draft_revision: int = Field(..., ge=1)
+    draft_digest: str = Field(..., min_length=1)
+    operation_id: Optional[str] = None
+
+
+class CorrectPassdownModelBody(BaseModel):
+    model: str = Field(..., min_length=1, max_length=128)
+    context_note: str = Field(default="")
+
+
+class StopPlaybackBody(BaseModel):
+    reason: str = Field(default="user_stop")
 
 
 def _error_response(exc: Exception) -> JSONResponse:
@@ -565,7 +589,47 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
             )
             if body.kind == "correct_equipment":
                 state.field_broker.invalidate_job_acks(auth.tenant_id, job_id)
+                corrected_model_raw = str(body.payload.get("model") or "").strip()
+                job_snap_pre = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                if corrected_model_raw and job_snap_pre.get("passdown_draft") is not None:
+                    oem = state.oem_store or OEMKnowledgeStore()
+                    model_label, matched, supported = match_manual_citations(
+                        oem,
+                        corrected_model_raw,
+                        explicit_model=corrected_model_raw,
+                    )
+                    formatted = format_citations_for_field_sheet(
+                        matched,
+                        asset_epoch=int(job_snap_pre["asset_epoch"]),
+                        fact_epoch=int(job_snap_pre["fact_epoch"]),
+                    )
+                    notice = (
+                        None
+                        if supported
+                        else (
+                            f"No verified OEM manual page available for {model_label}. "
+                            "Previous citation removed."
+                        )
+                    )
+                    draft_text = build_passdown_draft_text(
+                        equipment_model=model_label,
+                        citations=formatted,
+                        job_id=job_id,
+                        asset_id=str(job_snap_pre["asset_id"]),
+                    )
+                    state.ledger.upsert_passdown_draft(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        equipment_model=model_label,
+                        summary_text=draft_text,
+                        citations=formatted,
+                        citation_status="verified" if supported else "unsupported_model",
+                        unsupported_notice=notice,
+                        invalidate_prior_approval=True,
+                    )
             job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            if isinstance(res, dict) and "snapshot" in res:
+                res["snapshot"] = job_snap
             await state.field_broker.broadcast_to_job(
                 tenant_id=auth.tenant_id,
                 job_id=job_id,
@@ -587,6 +651,118 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                         speak_message=None,
                     )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/passdown-draft/confirm")
+    async def confirm_passdown_draft(
+        request: Request, job_id: str, body: ConfirmPassdownDraftBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.confirm_passdown_draft(
+                auth=auth,
+                job_id=job_id,
+                draft_id=body.draft_id,
+                draft_revision=body.draft_revision,
+                draft_digest=body.draft_digest,
+                operation_id=body.operation_id,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=res["snapshot"],
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/passdown-draft/correct-model")
+    async def correct_passdown_model(
+        request: Request, job_id: str, body: CorrectPassdownModelBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            snap_pre = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            oem = state.oem_store or OEMKnowledgeStore()
+            model_label, matched, supported = match_manual_citations(
+                oem,
+                body.model,
+                explicit_model=body.model,
+            )
+            formatted = format_citations_for_field_sheet(
+                matched,
+                asset_epoch=int(snap_pre["asset_epoch"]),
+                fact_epoch=int(snap_pre["fact_epoch"]),
+            )
+            notice = (
+                None
+                if supported
+                else (
+                    f"No verified OEM manual page available for {model_label}. "
+                    "Previous citation removed."
+                )
+            )
+            draft_text = build_passdown_draft_text(
+                equipment_model=model_label,
+                citations=formatted,
+                job_id=job_id,
+                asset_id=str(snap_pre["asset_id"]),
+                context_note=body.context_note,
+            )
+            res = state.ledger.upsert_passdown_draft(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                equipment_model=model_label,
+                summary_text=draft_text,
+                citations=formatted,
+                citation_status="verified" if supported else "unsupported_model",
+                unsupported_notice=notice,
+                invalidate_prior_approval=True,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=res["snapshot"],
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/stop-playback")
+    async def stop_playback(request: Request, job_id: str, body: StopPlaybackBody) -> Response:
+        try:
+            auth = await _auth(request)
+            snap = state.ledger.set_playback_stopped(
+                auth=auth,
+                job_id=job_id,
+                stopped=True,
+                reason=body.reason,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=snap,
+            )
+            if state.relay_broker is not None:
+                await state.relay_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="user_stop_playback",
+                    speak_message=None,
+                )
+            if state.livekit_broker is not None:
+                await state.livekit_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="user_stop_playback",
+                    speak_message=None,
+                )
+            return JSONResponse(
+                status_code=200,
+                content={"stopped": True, "job_id": job_id, "snapshot": snap},
+                headers={"Cache-Control": "no-store"},
+            )
         except Exception as exc:
             return _error_response(exc)
 
