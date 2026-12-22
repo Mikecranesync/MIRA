@@ -31,6 +31,8 @@ INTEGRATED_TABLES: tuple[str, ...] = (
     "integrated_attachments",
     "integrated_job_citations",
     "integrated_field_acks",
+    "integrated_passdown_drafts",
+    "integrated_playback_stops",
 )
 
 INTEGRATED_SCHEMA_SQL = """
@@ -407,6 +409,49 @@ CREATE TABLE IF NOT EXISTS integrated_field_acks (
 
 CREATE INDEX IF NOT EXISTS idx_integrated_field_acks_job
     ON integrated_field_acks(tenant_id, job_id);
+
+CREATE TABLE IF NOT EXISTS integrated_passdown_drafts (
+    tenant_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    draft_id TEXT NOT NULL,
+    draft_revision INTEGER NOT NULL DEFAULT 1,
+    draft_digest TEXT NOT NULL,
+    equipment_model TEXT NOT NULL DEFAULT '',
+    summary_text TEXT NOT NULL DEFAULT '',
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    citation_status TEXT NOT NULL DEFAULT 'idle'
+        CHECK (citation_status IN (
+            'idle', 'searching', 'verified', 'unsupported_model', 'canceled'
+        )),
+    unsupported_notice TEXT,
+    lookup_status TEXT NOT NULL DEFAULT 'idle'
+        CHECK (lookup_status IN ('idle', 'searching', 'ready', 'unsupported', 'canceled')),
+    lookup_query TEXT,
+    lookup_generation INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'unsaved' CHECK (status IN ('unsaved', 'saved')),
+    prior_approval_invalidated INTEGER NOT NULL DEFAULT 0
+        CHECK (prior_approval_invalidated IN (0, 1)),
+    approval_version INTEGER NOT NULL DEFAULT 1,
+    saved_obs_id TEXT,
+    saved_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, job_id),
+    FOREIGN KEY (tenant_id, job_id) REFERENCES integrated_jobs(tenant_id, job_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS integrated_playback_stops (
+    tenant_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    stopped INTEGER NOT NULL DEFAULT 0 CHECK (stopped IN (0, 1)),
+    reason TEXT NOT NULL DEFAULT 'user_stop',
+    stopped_by_user_id TEXT,
+    stopped_by_device_id TEXT,
+    stopped_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, job_id),
+    FOREIGN KEY (tenant_id, job_id) REFERENCES integrated_jobs(tenant_id, job_id)
+        ON DELETE CASCADE
+);
 """
 
 
