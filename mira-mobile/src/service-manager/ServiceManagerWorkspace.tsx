@@ -1807,21 +1807,27 @@ export function ServiceManagerWorkspace({
   const handleReopenHistoryJob = useCallback(
     async (jobId: string) => {
       if (reopeningJobId) return;
-      const detachPriorSocket = () => {
-        clearAckHeartbeat();
-        clearReconnectTimer();
-        latestCleanSnapshotRef.current = null;
-        if (wsRef.current) {
-          const prior = wsRef.current;
-          wsRef.current = null;
-          prior.close();
+      const teardownPriorActiveCall = async () => {
+        const prior = stateRef.current;
+        closeFieldSocket();
+        await disconnectLiveKit();
+        if (prior.attemptId && prior.callPhase !== "idle") {
+          await pluginRef.current
+            .end({
+              expectedAccountScope: accountScope,
+              expectedAttemptId: prior.attemptId,
+            })
+            .catch(() => {});
+        }
+        if (activeClient && prior.sessionId) {
+          await activeClient.endSession(prior.sessionId).catch(() => {});
         }
       };
       if (activeClient?.getJob && online) {
         setReopeningJobId(jobId);
         try {
           const snapshot = await activeClient.getJob(jobId);
-          detachPriorSocket();
+          await teardownPriorActiveCall();
           dispatch({ type: "REOPEN_HISTORY_JOB", jobId, snapshot });
         } catch (err) {
           dispatch({
@@ -1833,10 +1839,18 @@ export function ServiceManagerWorkspace({
         }
         return;
       }
-      detachPriorSocket();
+      await teardownPriorActiveCall();
       dispatch({ type: "REOPEN_HISTORY_JOB", jobId });
     },
-    [activeClient, online, reopeningJobId, clearAckHeartbeat, clearReconnectTimer, dispatch],
+    [
+      accountScope,
+      activeClient,
+      online,
+      reopeningJobId,
+      closeFieldSocket,
+      disconnectLiveKit,
+      dispatch,
+    ],
   );
 
   const handleSubmitIsolatedCorrection = useCallback(async () => {

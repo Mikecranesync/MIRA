@@ -1294,4 +1294,124 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
       fetchSpy.mockRestore();
     }
   });
+
+  it("R3-02: reopening Job B during an active Job A call disables microphone, disconnects LiveKit room, ends native leg and session, and resets audio state", async () => {
+    // 1. Reducer unit check: REOPEN_HISTORY_JOB resets active call/audio fields in both branches
+    const activeCallJobA = {
+      ...createInitialServiceManagerState(),
+      jobId: "job-a",
+      sessionId: "sess-a",
+      attemptId: "att-a",
+      callPhase: "connected" as const,
+      audioStatus: "connected" as const,
+      muted: true,
+      mediaConnectedAtMs: 123456,
+      connectingElapsedSec: 7,
+      show15sRecoveryOptions: true,
+      terminationStatus: "unknown" as const,
+      sheetStatus: "live" as const,
+    };
+
+    const reopenedNoSnap = serviceManagerReducer(activeCallJobA, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-b",
+    });
+    expect(reopenedNoSnap.callPhase).toBe("idle");
+    expect(reopenedNoSnap.audioStatus).toBe("disconnected");
+    expect(reopenedNoSnap.muted).toBe(false);
+    expect(reopenedNoSnap.mediaConnectedAtMs).toBeNull();
+    expect(reopenedNoSnap.connectingElapsedSec).toBe(0);
+    expect(reopenedNoSnap.show15sRecoveryOptions).toBe(false);
+    expect(reopenedNoSnap.terminationStatus).toBe("settled");
+
+    const reopenedWithSnap = serviceManagerReducer(activeCallJobA, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-b",
+      snapshot: makeSnapshot({ job: "job-b", session: "", site: "site-b", asset_id: "asset-b" }),
+    });
+    expect(reopenedWithSnap.callPhase).toBe("idle");
+    expect(reopenedWithSnap.audioStatus).toBe("disconnected");
+    expect(reopenedWithSnap.muted).toBe(false);
+    expect(reopenedWithSnap.mediaConnectedAtMs).toBeNull();
+    expect(reopenedWithSnap.terminationStatus).toBe("settled");
+
+    // 2. Workspace integration: observe LiveKit room, mic, plugin, and session BEFORE switching jobs!
+    const h = createFakeWorkspaceHarness();
+    const micSpy = vi.spyOn(h.room.localParticipant, "setMicrophoneEnabled");
+    const disconnectSpy = vi.spyOn(h.room, "disconnect");
+    const pluginEndSpy = vi.spyOn(h.plugin, "end");
+    const endSessionSpy = vi.spyOn(h.client, "endSession");
+
+    const jobBSnap = makeSnapshot({
+      job: "job-b",
+      session: "",
+      site: "site-b",
+      asset_id: "asset-b",
+      seq: 1,
+      observations: [],
+      citations: [],
+      passdown_draft: null,
+      playback_stopped: false,
+      effective_hold: "NONE",
+    });
+    h.client.listJobs = vi.fn(async () => [
+      {
+        jobId: "job-b",
+        sessionId: "sess-b",
+        assetLabel: "Asset B",
+        startedAtIso: "2026-12-22T10:00:00Z",
+        effectiveHold: "NONE" as const,
+        status: "settled" as const,
+      },
+    ]);
+    h.client.getJob = vi.fn(async () => jobBSnap);
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={h.plugin}
+        storageBackend={h.storage}
+        integratedClient={h.client}
+        liveKitRoomFactory={() => h.room}
+        onClose={() => {}}
+      />,
+    );
+
+    // Connect Job A voice call and verify microphone is enabled once (0 disables, 0 disconnects).
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(h.getHandlers()).not.toBeNull());
+    await h.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    const micEnablesBefore = (micSpy.mock.calls as readonly (readonly unknown[])[]).filter(
+      (c) => c[0] === true,
+    ).length;
+    const micDisablesBefore = (micSpy.mock.calls as readonly (readonly unknown[])[]).filter(
+      (c) => c[0] === false,
+    ).length;
+    expect(micEnablesBefore).toBe(1);
+    expect(micDisablesBefore).toBe(0);
+    expect(disconnectSpy).toHaveBeenCalledTimes(0);
+
+    // Switch to History and reopen Job B -> MUST tear down Job A's mic, LiveKit room, plugin leg, & session!
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await waitFor(() => expect(screen.getByText("Reopen Job (No Call)")).toBeTruthy());
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+
+    await waitFor(() => {
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    });
+
+    const micDisablesAfter = (micSpy.mock.calls as readonly (readonly unknown[])[]).filter(
+      (c) => c[0] === false,
+    ).length;
+    expect(micDisablesAfter).toBeGreaterThanOrEqual(1);
+    expect(pluginEndSpy).toHaveBeenCalledTimes(1);
+    expect(endSessionSpy).toHaveBeenCalledWith("sess-gs10-1");
+
+    // Audio pill must show disconnected (no live microphone/voice session remaining on Job B).
+    await waitFor(() => {
+      expect(screen.getByText(/Audio:\s*disconnected/i)).toBeTruthy();
+    });
+  });
 });
