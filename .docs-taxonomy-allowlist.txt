@@ -1,0 +1,233 @@
+# Grandfathered legacy documentation entries — burn down, do not grow.
+#
+# Enforced by tests/test_docs_taxonomy.py (Phase 3 Item 4 strict 4-bucket
+# documentation taxonomy CI ratchet).
+#
+# Canonical 4-Bucket Documentation Taxonomy (always allowed for new docs):
+#   1. docs/adr/       — Immutable Architecture Decision Records
+#   2. docs/specs/     — Frozen functional & technical specifications
+#   3. docs/runbooks/  — Operational & incident procedures
+#   4. wiki/           — Living reference & domain knowledge pages (repo root)
+#
+# Structural exceptions (always allowed, never listed here):
+#   - docs/architecture/ (machine-generated container-map.md, convergence/REGISTRY.yaml, C4 diagrams)
+#   - docs/agents/       (agent portability docs)
+#   - docs/README.md     (4-bucket taxonomy index)
+#   - Root canonical *.md: AGENTS.md, CHANGELOG.md, CLAUDE.md, MODULES.md, PLAN.md, README.md, SECURITY.md
+#
+# Rules:
+#   - Any NEW stray root *.md, NEW direct docs/<file>, or NEW ad-hoc docs/<subdir>/
+#     FAILS CI. Place new documentation in one of the 4 canonical buckets instead.
+#   - Deleting a grandfathered file or directory listed below passes CI cleanly
+#     (safe for cleanup waves); prune deleted entries from this file when convenient.
+#   - Entries must use prefix root:<filename>, docs-dir:<dirname>, or docs-file:<filename>,
+#     contain no duplicates, remain disjoint from canonical sets, and stay sorted
+#     lexicographically across the entire file.
+#
+# Baseline counts on main @ ab63cff31: 105 docs-dir, 79 docs-file, 16 root (200 total)
+
+# --- Grandfathered docs/ subdirectories (docs-dir:<dirname>) ---
+docs-dir:CHANGELOG.d
+docs-dir:PRDS
+docs-dir:agent-prompts
+docs-dir:agent-standard
+docs-dir:agent-workflows
+docs-dir:agentic-os
+docs-dir:api-reference
+docs-dir:archive
+docs-dir:assets
+docs-dir:audits
+docs-dir:auth
+docs-dir:benchmarks
+docs-dir:case-studies
+docs-dir:ci
+docs-dir:competitive-intelligence
+docs-dir:competitor-intelligence
+docs-dir:competitors
+docs-dir:context
+docs-dir:contracts
+docs-dir:conveyor-fault-detective-demo
+docs-dir:cowork
+docs-dir:demo
+docs-dir:demos
+docs-dir:design
+docs-dir:design-history
+docs-dir:developer
+docs-dir:discovery
+docs-dir:dogfood
+docs-dir:drive-commander
+docs-dir:eval
+docs-dir:evals
+docs-dir:evaluations
+docs-dir:fixes
+docs-dir:foundation
+docs-dir:gtm
+docs-dir:guides
+docs-dir:handoff
+docs-dir:handoffs
+docs-dir:hardening
+docs-dir:ideation
+docs-dir:implementation
+docs-dir:incidents
+docs-dir:initiatives
+docs-dir:instructions
+docs-dir:integrations
+docs-dir:investigations
+docs-dir:issues
+docs-dir:kb-reference
+docs-dir:known-issues
+docs-dir:legacy
+docs-dir:legal
+docs-dir:linkedin
+docs-dir:marketing
+docs-dir:memory-snapshots
+docs-dir:migrations
+docs-dir:mira
+docs-dir:missions
+docs-dir:north-star
+docs-dir:observability
+docs-dir:onboarding
+docs-dir:ops
+docs-dir:partners
+docs-dir:perf
+docs-dir:planning
+docs-dir:plans
+docs-dir:playbooks
+docs-dir:prd
+docs-dir:preview
+docs-dir:printsense
+docs-dir:product
+docs-dir:promo-screenshots
+docs-dir:proof
+docs-dir:proof-packets
+docs-dir:proofs
+docs-dir:proposals
+docs-dir:prototypes
+docs-dir:proveit
+docs-dir:reference
+docs-dir:references
+docs-dir:release
+docs-dir:releases
+docs-dir:reports
+docs-dir:research
+docs-dir:review
+docs-dir:reviews
+docs-dir:sample-reports
+docs-dir:simlab
+docs-dir:strategy
+docs-dir:superpowers
+docs-dir:sweeps
+docs-dir:tech-debt
+docs-dir:templates
+docs-dir:testing
+docs-dir:user-manual
+docs-dir:user-manuals
+docs-dir:ux
+docs-dir:v1
+docs-dir:verification
+docs-dir:vision
+docs-dir:visual-technician
+docs-dir:voice
+docs-dir:wip
+docs-dir:workflows
+docs-dir:xprize
+docs-dir:zta
+
+# --- Grandfathered docs/ direct files (docs-file:<filename>) ---
+docs-file:ADAPTER_ARCHITECTURE.md
+docs-file:ARCHITECTURE.md
+docs-file:AUDIT.md
+docs-file:BOTTOM_LAYER_TEST_RESULTS.md
+docs-file:CHANGELOG.md
+docs-file:DATA_ENGINEERING_AUDIT.md
+docs-file:ELEGANCE_AUDIT_2026-04-14.md
+docs-file:FLEET_ARCHITECTURE.md
+docs-file:GATE_AND_BLOCKER_REGISTER.md
+docs-file:GITHUB_SETUP.md
+docs-file:HANDOFF-mnb-phase-1.md
+docs-file:HANDOFF-mnb-phase-2.md
+docs-file:HARDWARE_INDEPENDENCE.md
+docs-file:HNSW_MIGRATION.md
+docs-file:INSTALL_MIRA_HMI.md
+docs-file:INTEGRATION_IMPLEMENTATION_GUIDE.md
+docs-file:MIRA_DOCS_MAP_2026-06-07.pdf
+docs-file:ORCHESTRATOR.md
+docs-file:PRD_Hub_Integrations_v1.md
+docs-file:PRD_v1.0.md
+docs-file:QUALITY_SCORE.md
+docs-file:RESUME_2026-06-14_maintenance-intelligence-module.md
+docs-file:RESUME_2026-06-14_vfd-analyzer-auto-map.md
+docs-file:RESUME_2026-06-16_vfd-wizard-and-plc-parser.md
+docs-file:RESUME_2026-06-22_proveit-buildout.md
+docs-file:RESUME_2026-07-03_electrical-prints-and-mira-grounding.md
+docs-file:RESUME_2026-07-04_cv101-live-machine-memory.md
+docs-file:RESUME_2026-07-04_dogfood-routine-durability.md
+docs-file:RESUME_2026-08-12_notebook-retrieval-answer-fix.md
+docs-file:SETUP_TEAMS.md
+docs-file:SETUP_WHATSAPP.md
+docs-file:TEST_RESULTS_BASELINE.md
+docs-file:TEXTBOOK_SOURCES.md
+docs-file:THEORY_OF_OPERATIONS.md
+docs-file:V3_PATH_TO_SHIPPING.md
+docs-file:adversarial-review-workflow.md
+docs-file:android-staging-flavor.md
+docs-file:brand-and-positioning-2026-04-26.md
+docs-file:command-center-ignition-display.md
+docs-file:competitor-intelligence-2026-05-28.md
+docs-file:competitor-intelligence-2026-06-02.md
+docs-file:competitor-research-2026-05-19.md
+docs-file:competitor-research-2026-05-20.md
+docs-file:competitor-research-2026-05-21.md
+docs-file:competitor-research-2026-05-30.md
+docs-file:competitor-research-2026-06-05.md
+docs-file:competitor-research-2026-06-06.md
+docs-file:competitor-research-2026-06-07.md
+docs-file:competitors-2026-06-03.md
+docs-file:competitors-2026-06-11.md
+docs-file:competitors-2026-06-14.html
+docs-file:competitors-and-innovators-2026.md
+docs-file:customer-interviews.md
+docs-file:customer-usability-survey-2026-04-26.md
+docs-file:design-handoff-2026-04-26.md
+docs-file:design-system-2026-04-26.md
+docs-file:env-vars.md
+docs-file:environments.md
+docs-file:factorylm-style-guide.md
+docs-file:gh-alignment-2026-04-26.md
+docs-file:hallucination-audit.md
+docs-file:ignition-8.3-alignment-plan.md
+docs-file:known-issues.md
+docs-file:launch-plan-2026-04-26.md
+docs-file:mira-ignition-secure-architecture.md
+docs-file:observability-and-evaluation.md
+docs-file:observability-and-preformatted-agents.md
+docs-file:projects-monetization-playbook-2026-04-26.md
+docs-file:research-synthesis-2026-04-26.md
+docs-file:review-cheap-lane.md
+docs-file:review-regimes-comparison.md
+docs-file:sales-audit-2026-04-26.md
+docs-file:sales-github-issues-2026-04-26.md
+docs-file:sales-implementation-plan-2026-04-26.md
+docs-file:seo-geo-strategy-2026-04-26.md
+docs-file:site-hardening-plan-2026-04-30.md
+docs-file:system-health-2026-05-15.md
+docs-file:versioning.md
+docs-file:website-refactor-roadmap-2026-04-26.md
+
+# --- Grandfathered repo-root markdown files (root:<filename>) ---
+root:ARCHITECTURE.md
+root:CONTEXT-MAP.md
+root:CONTEXT.md
+root:DELIVERY.md
+root:DEVLOG.md
+root:HANDOFF.md
+root:KNOWLEDGE.md
+root:MIRA_LlamaIndex_RAG_PRD.docx.md
+root:MISSION_REPORT.md
+root:NORTH_STAR.md
+root:PLAN.dst.md
+root:REMEDIATION_CHECKLIST.md
+root:STAGING_FLAVOR_SUMMARY.md
+root:STRATEGY.md
+root:expo-discovery-questionnaire.md
+root:mira_prd_v2.md
