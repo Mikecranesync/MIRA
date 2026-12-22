@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mira-taxonomy"
+version = "0.1.0"
+description = "Zero-dependency Python enums and URI constants generated from the MIRA ontology (ADR-0032)"
+readme = "../README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["mira_taxonomy"]
+
+[tool.setuptools.package-data]
+mira_taxonomy = ["py.typed"]
