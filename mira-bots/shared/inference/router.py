@@ -24,6 +24,7 @@ Uses httpx directly — no provider SDKs.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -32,12 +33,16 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 import httpx
 import yaml
 
-from ..sentry_agent_tracing import llm_span
+try:
+    from ..sentry_agent_tracing import llm_span
+except ImportError:
+    from sentry_agent_tracing import llm_span
 from .run_budget import (
     BudgetExceeded,
     BudgetReservation,
@@ -48,6 +53,12 @@ from .run_budget import (
 )
 
 logger = logging.getLogger("mira-gsd")
+
+# Per-task cascade telemetry metadata passed from complete() to _call_openai_compat()
+# without changing _call_openai_compat()'s public signature (preserves test monkeypatches).
+_CASCADE_META: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "mira_inference_cascade_meta", default=None
+)
 
 # Providers billed per token. Their LLM_USAGE line must never read as free
 # (est_cost=$0.00000) — see InferenceRouter.log_usage. Groq / Cerebras /
@@ -686,6 +697,12 @@ class InferenceRouter:
                     fallback_from = "openai:budget_exhausted"
                     continue
 
+            meta_token = _CASCADE_META.set(
+                {
+                    "cascade_attempt": cascade_attempt,
+                    "fallback_from": fallback_from,
+                }
+            )
             try:
                 content, usage = await self._call_openai_compat(
                     provider,
@@ -695,8 +712,6 @@ class InferenceRouter:
                     has_image,
                     reasoning_retry=reasoning_retry,
                     reservation=reservation,
-                    cascade_attempt=cascade_attempt,
-                    fallback_from=fallback_from,
                 )
                 if content:
                     if has_image and _is_gibberish(content):
@@ -725,6 +740,8 @@ class InferenceRouter:
             except _ProviderSkip as skip_exc:
                 fallback_from = f"{skip_exc.provider}:{skip_exc.reason}"
                 continue
+            finally:
+                _CASCADE_META.reset(meta_token)
 
         logger.warning(
             "All providers exhausted — cascade returned empty (providers=%s, last_error=%s). "
@@ -743,8 +760,6 @@ class InferenceRouter:
         has_image: bool,
         reasoning_retry: bool = True,
         reservation: BudgetReservation | None = None,
-        cascade_attempt: int = 1,
-        fallback_from: str | None = None,
     ) -> tuple[str, dict]:
         """Call an OpenAI-compatible provider (OpenAI, Groq, Cerebras, Together).
 
@@ -755,6 +770,9 @@ class InferenceRouter:
         exception — booked at the worst case in the ``finally`` below: never
         free budget on an outcome we cannot see. Settle/release are idempotent,
         so the ``finally`` is a no-op on paths that already decided."""
+        _cascade_meta = _CASCADE_META.get() or {}
+        cascade_attempt = int(_cascade_meta.get("cascade_attempt", 1))
+        fallback_from: str | None = _cascade_meta.get("fallback_from")
         metered = provider.name == "openai"
         # The hold for the metered HTTP attempt currently in flight, and the
         # completion cap it was sized for. EVERY OpenAI request this method sends

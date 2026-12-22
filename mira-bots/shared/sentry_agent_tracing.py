@@ -58,12 +58,10 @@ def _load_canonical_redactors() -> tuple[re.Pattern[str], re.Pattern[str], re.Pa
     """Load canonical IPv4, MAC, and serial regexes from InferenceRouter (single source)."""
     try:
         from .inference.router import _IPV4_RE, _MAC_RE, _SERIAL_RE
+    except ImportError:
+        from inference.router import _IPV4_RE, _MAC_RE, _SERIAL_RE
 
-        return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
-    except Exception:  # pragma: no cover - fallback for lightweight standalone imports
-        from .langfuse_setup import _IPV4_RE, _MAC_RE, _SERIAL_RE
-
-        return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
+    return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
 
 
 def scrub_text(value: Any) -> Any:
