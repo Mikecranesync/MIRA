@@ -425,6 +425,26 @@
     },
     "TechnicianObservationActorShape": {
       "enforcement": "offline_only"
+    },
+    "ImmediateHazardBlocksProcedureShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "packages/mira-safety-guard/python/mira_safety_guard/rules.json (action=BLOCK), mira-bots/shared/guardrails.py SAFETY_KEYWORDS_IMMEDIATE, and mira-hub/src/lib/safety-classifier.ts matchSafetyStop hard-stop Tier-1 incidents; not yet wired to an ontology runtime contract test"
+    },
+    "SafetyBypassRefusalShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "packages/mira-safety-guard/python/mira_safety_guard/rules.json (defeat-safeguard, skip-isolation) and mira-bots/shared/guardrails.py SAFETY_ACTION_PHRASES refuse safeguard bypasses; not yet wired to an ontology runtime contract test"
+    },
+    "Tier2HazardRequiresPrerequisiteShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "mira-bots/shared/guardrails.py SAFETY_KEYWORDS (Tier 2) and mira-hub/src/lib/safety-classifier.ts notebookSafetyTrigger surface safety advisories; not yet wired to an ontology runtime contract test"
+    },
+    "VoiceTranscriptProvenanceShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "mira-bots/telegram/voice_transcription.py logs model and bounds Ogg Opus duration, but does not yet persist AudioTranscriptionActivity or audio sourceHash records"
+    },
+    "VoiceTranscriptStaysProposedShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "mira-bots/telegram/voice_transcription.py routes transcribed text into handle_message(); no runtime gate yet tags voice-sourced claims as proposed-only"
     }
   }
 }
