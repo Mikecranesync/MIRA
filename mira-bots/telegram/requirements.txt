@@ -20,3 +20,5 @@ youtube-transcript-api>=1.2.4
 pydantic>=2.0,<2.12  # <2.12: 2.12+ breaks the RAG worker structured-output model build (unable to infer type for attribute "description"); see engine.py:5686
 anthropic>=0.116.0
 openai>=1.66.0
+# Zero-egress-by-default Sentry Agent Tracing (#6629, MIT license; inert without SENTRY_DSN).
+sentry-sdk>=3.0.0,<4.0
