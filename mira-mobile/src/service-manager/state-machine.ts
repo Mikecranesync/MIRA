@@ -1190,19 +1190,43 @@ export function serviceManagerReducer(
 
     case "REOPEN_HISTORY_JOB": {
       // Explicit reopen of a job with fresh authorization and ZERO automatic call.
-      // Always reset job-scoped draft, lookup, citation, stop, and approval state so
-      // nothing from a previous job can bleed into the newly opened job.
+      // Always reset ALL job-scoped fields so nothing from a previous job can bleed
+      // into the newly opened job, while conservatively preserving any unresolved
+      // blocking safety hold until an authoritative matching snapshot arrives.
       if (!action.snapshot) {
+        const preserveBlockingHold = isBlockingSafetyHold(state.effectiveHold);
+        const nextJobHold: HoldTier = preserveBlockingHold ? state.jobHold : "NONE";
+        const nextLatched: HoldTier = preserveBlockingHold ? state.latchedExternalHold : "NONE";
+        const nextEffective: HoldTier = preserveBlockingHold ? state.effectiveHold : "NONE";
         return {
           ...state,
           jobId: action.jobId,
+          attemptId: null,
           sessionId: null,
+          siteId: null,
+          assetId: null,
           callPhase: "idle",
           activeOperationKey: null,
+          sheetStatus: "restoring",
           lastAppliedSeq: 0,
           jobRevision: 0,
+          safetyVersion: 0,
+          siteHoldVersion: 0,
+          assetHoldVersion: 0,
+          externalLatchVersion: 0,
+          correctionFenceVersion: 0,
+          openCorrectionCandidateIds: [],
+          leaseEpoch: 0,
+          leaseState: "none",
+          unresolvedCorrectionFence: false,
+          jobHold: nextJobHold,
+          latchedExternalHold: nextLatched,
+          effectiveHold: nextEffective,
           assetEpoch: 0,
           factEpoch: 0,
+          proceduralVeilRaised: true,
+          veilReason: preserveBlockingHold ? "safety_hold_active" : "reopen_restoring",
+          isolatedSurface: "none",
           observations: [],
           citations: [],
           activeCitationId: null,
@@ -1214,11 +1238,17 @@ export function serviceManagerReducer(
           shiftReport: createInitialAudience("shift"),
           managementReport: createInitialAudience("management"),
           screen: "field_sheet",
-          statusBanner: `Opened job ${action.jobId} for review (no call started).`,
+          statusBanner: `Restoring job ${action.jobId} for review (no call started).`,
         };
       }
 
       const f = action.snapshot;
+      if (f.job && f.job !== action.jobId) {
+        return {
+          ...state,
+          statusBanner: `Ignored mismatched snapshot for job ${f.job} while opening ${action.jobId}.`,
+        };
+      }
       const nextJobHold = normalizeHoldTier(f.job_hold);
       const nextLatched = normalizeHoldTier(f.latched_external_hold);
       const nextEffective = maxHold(maxHold(nextJobHold, nextLatched), f.effective_hold);
@@ -1237,8 +1267,9 @@ export function serviceManagerReducer(
       return {
         ...state,
         jobId: f.job || action.jobId,
+        attemptId: null,
         sessionId: f.session || null,
-        siteId: f.site || state.siteId,
+        siteId: f.site || null,
         assetId: f.asset_id || null,
         callPhase: "idle",
         activeOperationKey: null,

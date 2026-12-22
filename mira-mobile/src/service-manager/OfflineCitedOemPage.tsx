@@ -132,9 +132,92 @@ export type OfflinePageVerification =
   | { readonly valid: true; readonly digest: string; readonly page: OfflineOemPageData }
   | { readonly valid: false; readonly reason: string };
 
+function normalizeBindingText(value: string | undefined | null): string {
+  return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function citationModelMatchesPage(
+  citationModel: string,
+  pageManufacturer: string,
+  pageModel: string,
+): boolean {
+  const c = normalizeBindingText(citationModel);
+  const m = normalizeBindingText(pageModel);
+  const full = normalizeBindingText(`${pageManufacturer} ${pageModel}`);
+  if (!c || !m) return false;
+  return c === m || c === full;
+}
+
+function escapeSvgXml(text: string): string {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function wrapSvgLines(text: string, maxChars: number, maxLines: number): string[] {
+  const words = String(text ?? "").trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (candidate.length <= maxChars) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = word;
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  return lines;
+}
+
+function buildOfflineReferenceSheetSvgDataUri(page: OfflineOemPageData, digest: string): string {
+  const header = `${page.manufacturer} ${page.model} · ${page.edition}`;
+  const subheader = `${page.chapterLabel} · Printed p. ${page.printedPageLabel} (PDF #${page.pageNumber})`;
+  const codeLine = page.faultCode ? `Fault / Parameter: ${page.faultCode}` : `Entry: ${page.entryId}`;
+  const excerptLines = wrapSvgLines(page.excerpt, 62, 4);
+  const excerptSvg = excerptLines
+    .map(
+      (line, idx) =>
+        `<text x="20" y="${124 + idx * 18}" font-family="monospace" font-size="11" fill="#1e293b">${escapeSvgXml(line)}</text>`,
+    )
+    .join("");
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="520" height="230" viewBox="0 0 520 230">',
+    '<rect x="1" y="1" width="518" height="228" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="2"/>',
+    '<rect x="1" y="1" width="518" height="44" rx="8" fill="#0f172a"/>',
+    `<text x="20" y="20" font-family="sans-serif" font-size="12" font-weight="bold" fill="#f8fafc">${escapeSvgXml(header)}</text>`,
+    `<text x="20" y="36" font-family="monospace" font-size="10" fill="#cbd5e1">${escapeSvgXml(subheader)}</text>`,
+    `<text x="20" y="68" font-family="sans-serif" font-size="11" font-weight="bold" fill="#0f172a">CURATED OEM SUMMARY SHEET (VERIFIED AGAINST SOURCE PDF DIGEST)</text>`,
+    `<text x="20" y="88" font-family="monospace" font-size="11" fill="#334155">${escapeSvgXml(codeLine)} · ${escapeSvgXml(page.publicationId)}</text>`,
+    '<line x1="20" y1="98" x2="500" y2="98" stroke="#cbd5e1" stroke-width="1"/>',
+    excerptSvg,
+    '<line x1="20" y1="196" x2="500" y2="196" stroke="#cbd5e1" stroke-width="1"/>',
+    `<text x="20" y="214" font-family="monospace" font-size="9" fill="#475569">PDF SHA-256: ${escapeSvgXml(page.pdfSha256.slice(0, 20))}... · Bundle Digest: ${escapeSvgXml(digest.slice(0, 20))}...</text>`,
+    "</svg>",
+  ].join("");
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 export function verifyOfflineOemPage(
-  page: OfflineOemPageData | null | undefined,
+  citationOrPage: ManualCitation | OfflineOemPageData | null | undefined,
 ): OfflinePageVerification {
+  const isCitation =
+    citationOrPage !== null &&
+    citationOrPage !== undefined &&
+    "id" in citationOrPage &&
+    "available" in citationOrPage;
+  const citation: ManualCitation | null = isCitation ? citationOrPage : null;
+  const page: OfflineOemPageData | null | undefined = isCitation
+    ? citationOrPage.offlinePage
+    : citationOrPage;
+
   if (!page) {
     return {
       valid: false,
@@ -172,6 +255,83 @@ export function verifyOfflineOemPage(
       reason: "Offline OEM page digest check failed — unverified page content withheld.",
     };
   }
+
+  // Strictly verify the offline bundle binds to the enclosing ManualCitation so a
+  // valid bundle from another page or model can never render under a mismatched citation.
+  if (citation) {
+    if (page.entryId !== citation.id) {
+      return {
+        valid: false,
+        reason: `Offline OEM page entryId (${page.entryId}) does not match citation (${citation.id}).`,
+      };
+    }
+    if (page.pageLabel !== citation.pageLabel) {
+      return {
+        valid: false,
+        reason: `Offline OEM page label (${page.pageLabel}) does not match cited page (${citation.pageLabel}).`,
+      };
+    }
+    if (citation.printedPageLabel && page.printedPageLabel !== citation.printedPageLabel) {
+      return {
+        valid: false,
+        reason: `Offline OEM printed page (${page.printedPageLabel}) does not match cited page (${citation.printedPageLabel}).`,
+      };
+    }
+    if (citation.pageNumber !== undefined && page.pageNumber !== citation.pageNumber) {
+      return {
+        valid: false,
+        reason: `Offline OEM PDF page number (${page.pageNumber}) does not match citation (${citation.pageNumber}).`,
+      };
+    }
+    if (citation.edition && page.edition !== citation.edition) {
+      return {
+        valid: false,
+        reason: `Offline OEM manual edition (${page.edition}) does not match citation (${citation.edition}).`,
+      };
+    }
+    if (citation.publicationId && page.publicationId !== citation.publicationId) {
+      return {
+        valid: false,
+        reason: `Offline OEM publicationId (${page.publicationId}) does not match citation (${citation.publicationId}).`,
+      };
+    }
+    if (
+      citation.model &&
+      !citationModelMatchesPage(citation.model, page.manufacturer, page.model)
+    ) {
+      return {
+        valid: false,
+        reason: `Offline OEM model (${page.manufacturer} ${page.model}) does not match citation (${citation.model}).`,
+      };
+    }
+    if (
+      citation.pdfSha256 &&
+      page.pdfSha256.toLowerCase() !== citation.pdfSha256.toLowerCase()
+    ) {
+      return {
+        valid: false,
+        reason: "Offline OEM PDF SHA-256 does not match the enclosing citation.",
+      };
+    }
+    if (
+      citation.documentHash &&
+      HEX64_RE.test(citation.documentHash) &&
+      page.pdfSha256.toLowerCase() !== citation.documentHash.toLowerCase()
+    ) {
+      return {
+        valid: false,
+        reason: "Offline OEM PDF SHA-256 does not match the citation documentHash.",
+      };
+    }
+    const enclosingSourceUrl = citation.sourceUrl || citation.fileUrl;
+    if (enclosingSourceUrl && page.sourceUrl !== enclosingSourceUrl) {
+      return {
+        valid: false,
+        reason: "Offline OEM source URL does not match the enclosing citation.",
+      };
+    }
+  }
+
   return { valid: true, digest: expected, page };
 }
 
@@ -181,7 +341,7 @@ export interface OfflineCitedOemPageProps {
 }
 
 export function OfflineCitedOemPage({ citation, onOpenFullViewer }: OfflineCitedOemPageProps) {
-  const check = verifyOfflineOemPage(citation.offlinePage);
+  const check = verifyOfflineOemPage(citation);
 
   if (!check.valid) {
     return (
@@ -200,6 +360,8 @@ export function OfflineCitedOemPage({ citation, onOpenFullViewer }: OfflineCited
   }
 
   const { page, digest } = check;
+  const previewSvgUri = buildOfflineReferenceSheetSvgDataUri(page, digest);
+
   return (
     <article
       className="osm-card"
@@ -215,11 +377,23 @@ export function OfflineCitedOemPage({ citation, onOpenFullViewer }: OfflineCited
           Digest Verified · Offline
         </span>
       </div>
-      <p className="osm-mono" data-testid="osm-offline-page-provenance">
-        {page.chapterLabel} · Printed p. {page.printedPageLabel} (PDF #{page.pageNumber})
-        {page.faultCode ? ` · Code: ${page.faultCode}` : ""} · PDF SHA-256:{" "}
-        {page.pdfSha256.slice(0, 12)}… · Page Digest: {digest.slice(0, 12)}…
+      <p className="osm-muted" data-testid="osm-offline-page-summary-label">
+        <strong>Curated OEM Summary (Verified Against Source PDF Digest)</strong> — offline
+        reference sheet bound to {page.publicationId} printed p. {page.printedPageLabel}.
       </p>
+      <div className="osm-card" data-testid="osm-offline-page-sheet">
+        <img
+          src={previewSvgUri}
+          alt={`Offline reference sheet for ${page.manufacturer} ${page.model} ${page.pageLabel}`}
+          data-testid="osm-offline-page-preview"
+          style={{ width: "100%", height: "auto", display: "block", borderRadius: 6 }}
+        />
+        <p className="osm-mono" data-testid="osm-offline-page-provenance">
+          {page.chapterLabel} · Printed p. {page.printedPageLabel} (PDF #{page.pageNumber})
+          {page.faultCode ? ` · Code: ${page.faultCode}` : ""} · PDF SHA-256:{" "}
+          {page.pdfSha256.slice(0, 12)}… · Page Digest: {digest.slice(0, 12)}…
+        </p>
+      </div>
       <div className="osm-card" data-testid="osm-offline-page-body">
         <p>{page.excerpt}</p>
         {page.safetyNotes ? (

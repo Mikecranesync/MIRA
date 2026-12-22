@@ -1017,4 +1017,281 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
       fetchSpy.mockRestore();
     }
   });
+
+  it("P0-06: REOPEN_HISTORY_JOB without snapshot resets Job A fields, preserves unresolved hold, and ignores delayed Job A socket frames with zero side effects", async () => {
+    // 1. Reducer unit check: populated Job A -> reopen Job B without snapshot resets ALL Job A fields
+    const populatedJobA = {
+      ...createInitialServiceManagerState(),
+      jobId: "job-a",
+      sessionId: "sess-a",
+      attemptId: "att-a",
+      siteId: "site-a",
+      assetId: "asset-a",
+      sheetStatus: "live" as const,
+      lastAppliedSeq: 9,
+      jobRevision: 4,
+      safetyVersion: 2,
+      siteHoldVersion: 1,
+      assetHoldVersion: 1,
+      externalLatchVersion: 3,
+      correctionFenceVersion: 2,
+      openCorrectionCandidateIds: ["cand-a-1"],
+      leaseEpoch: 5,
+      leaseState: "lease_active" as const,
+      unresolvedCorrectionFence: true,
+      jobHold: "NONE" as const,
+      latchedExternalHold: "NONE" as const,
+      effectiveHold: "NONE" as const,
+      proceduralVeilRaised: false,
+      veilReason: null,
+      playbackStopped: true,
+    };
+
+    const reopenedClean = serviceManagerReducer(populatedJobA, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-b",
+    });
+    expect(reopenedClean.jobId).toBe("job-b");
+    expect(reopenedClean.attemptId).toBeNull();
+    expect(reopenedClean.sessionId).toBeNull();
+    expect(reopenedClean.siteId).toBeNull();
+    expect(reopenedClean.assetId).toBeNull();
+    expect(reopenedClean.openCorrectionCandidateIds).toEqual([]);
+    expect(reopenedClean.leaseEpoch).toBe(0);
+    expect(reopenedClean.leaseState).toBe("none");
+    expect(reopenedClean.unresolvedCorrectionFence).toBe(false);
+    expect(reopenedClean.sheetStatus).toBe("restoring");
+    expect(reopenedClean.proceduralVeilRaised).toBe(true);
+    expect(reopenedClean.veilReason).toBe("reopen_restoring");
+    expect(reopenedClean.playbackStopped).toBe(false);
+    expect(reopenedClean.effectiveHold).toBe("NONE");
+
+    // 1b. Blocking hold variant: unresolved HAZARD_TERMINAL hold is conservatively preserved!
+    const heldJobA = {
+      ...populatedJobA,
+      jobHold: "HAZARD_TERMINAL" as const,
+      effectiveHold: "HAZARD_TERMINAL" as const,
+    };
+    const reopenedHeld = serviceManagerReducer(heldJobA, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-b",
+    });
+    expect(reopenedHeld.jobId).toBe("job-b");
+    expect(reopenedHeld.assetId).toBeNull();
+    expect(reopenedHeld.siteId).toBeNull();
+    expect(reopenedHeld.effectiveHold).toBe("HAZARD_TERMINAL");
+    expect(reopenedHeld.proceduralVeilRaised).toBe(true);
+    expect(reopenedHeld.veilReason).toBe("safety_hold_active");
+
+    // 2. Workspace integration: delayed Job A socket callbacks after reopening Job B trigger ZERO side effects!
+    const h = createFakeWorkspaceHarness();
+    const jobBSnap = makeSnapshot({
+      job: "job-b",
+      session: "",
+      site: "site-b",
+      asset_id: "asset-b",
+      seq: 1,
+      observations: [],
+      citations: [],
+      passdown_draft: null,
+      playback_stopped: false,
+      effective_hold: "NONE",
+    });
+    h.client.listJobs = vi.fn(async () => [
+      {
+        jobId: "job-b",
+        sessionId: "sess-b",
+        assetLabel: "Asset B",
+        startedAtIso: "2026-12-22T10:00:00Z",
+        effectiveHold: "NONE" as const,
+        status: "settled" as const,
+      },
+    ]);
+    h.client.getJob = vi.fn(async () => jobBSnap);
+
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={h.plugin}
+        storageBackend={h.storage}
+        integratedClient={h.client}
+        liveKitRoomFactory={() => h.room}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(h.getHandlers()).not.toBeNull());
+    const staleJobAHandlers = h.getHandlers()!;
+    await h.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    // Navigate to History and reopen Job B (detaches Job A socket).
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await waitFor(() => expect(screen.getByText("Reopen Job (No Call)")).toBeTruthy());
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+    await waitFor(() => expect(h.client.getJob).toHaveBeenCalledWith("job-b"));
+
+    const stopSpy = vi.spyOn(h.room, "disconnect");
+    const suppressSpy = vi.spyOn(h.plugin, "suppressReadiness");
+    suppressSpy.mockClear();
+
+    // Fire delayed stale Job A socket callbacks AFTER Job B is active.
+    act(() => {
+      staleJobAHandlers.onSnapshot(
+        makeSnapshot({
+          job: "job-gs10-1",
+          session: "sess-gs10-1",
+          seq: 99,
+          playback_stopped: true,
+          effective_hold: "HAZARD_TERMINAL",
+          job_hold: "HAZARD_TERMINAL",
+        }),
+      );
+      staleJobAHandlers.onExternalScopeHold?.(55);
+      staleJobAHandlers.onSpokenCorrectionDetected?.("cand-stale", 55);
+      staleJobAHandlers.onSheetAckGranted?.({
+        readinessGeneration: 1,
+        renewalSeq: 99,
+        grantedAudioTtlMs: 3000,
+        grantedDisplayTtlMs: 5000,
+        serverLeaseExpiresAtMs: Date.now() + 5000,
+        mediaBoundaryProof: "stale_proof",
+      });
+    });
+
+    expect(suppressSpy).not.toHaveBeenCalled();
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("osm-playback-stopped-banner")).toBeNull();
+  });
+
+  it("P1-09: OfflineCitedOemPage rejects valid mismatched bundle attached to wrong citation and renders honest curated summary + offline SVG preview", async () => {
+    const h = createFakeWorkspaceHarness();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("NETWORK_DISABLED_OFFLINE_TEST"));
+
+    try {
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={h.plugin}
+          storageBackend={h.storage}
+          integratedClient={h.client}
+          liveKitRoomFactory={() => h.room}
+          onClose={() => {}}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+      await waitFor(() => expect(h.getHandlers()).not.toBeNull());
+      await h.emitCleanSnapshotAndGrant(makeSnapshot({ seq: 1 }));
+      await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+      // Genuine digest-valid P01.12 (p. 4-69) bundle attached to a CE10 (p. 6-8) citation!
+      const p0112Base: Omit<OfflineOemPageData, "contentDigest"> = {
+        entryId: "automationdirect-gs10-revb-ch4-p4-69-p01-12",
+        manufacturer: "AutomationDirect",
+        model: "DURApulse GS10",
+        publicationId: "GS10-M",
+        edition: "GS10-M 1st Ed., Rev B",
+        chapterLabel: "Ch. 4 Drive Parameters",
+        pageNumber: 69,
+        printedPageLabel: "4-69",
+        pageLabel: "p. 4-69",
+        sourceUrl: "https://cdn.automationdirect.com/static/manuals/gs10m/ch4.pdf#page=69",
+        pdfSha256: "e02a37a5b3eb5ec38605e604f0b731cfdb5a80f9b205121d4f49fb634625e6f4",
+        faultCode: "P01.12",
+        excerpt: "P01.12 Acceleration Time 1 parameter page 4-69 content that must not show under CE10.",
+        safetyNotes: "LOTO before servicing.",
+        nonClaims: "Verify drive parameter table.",
+      };
+      const validP0112Bundle: OfflineOemPageData = {
+        ...p0112Base,
+        contentDigest: computeOfflineOemPageDigest(p0112Base),
+      };
+
+      const mismatchedCitation: ManualCitation = {
+        id: "automationdirect-gs10-revb-ch6-p6-8-ce10",
+        model: "AutomationDirect DURApulse GS10",
+        edition: "GS10-M 1st Ed., Rev B",
+        documentHash: "df9cfc7bf1b9fc1e0f1093122c0d5c358cea921f848d942da8e6fb3f18d43669",
+        pageLabel: "p. 6-8",
+        printedPageLabel: "6-8",
+        pageNumber: 8,
+        fileUrl: "https://cdn.automationdirect.com/static/manuals/gs10m/ch6.pdf#page=8",
+        sourceUrl: "https://cdn.automationdirect.com/static/manuals/gs10m/ch6.pdf#page=8",
+        pdfSha256: "df9cfc7bf1b9fc1e0f1093122c0d5c358cea921f848d942da8e6fb3f18d43669",
+        publicationId: "GS10-M",
+        chapterLabel: "Ch. 6 Troubleshooting",
+        offlinePage: validP0112Bundle,
+        title: "GS10 CE10",
+        available: true,
+        assetEpoch: 1,
+        effectiveFactEpoch: 1,
+      };
+
+      act(() => {
+        h.getHandlers()?.onSnapshot(
+          makeSnapshot({
+            seq: 2,
+            lookup_status: "ready",
+            citations: [mismatchedCitation],
+          }),
+        );
+      });
+
+      expect(screen.queryByTestId("osm-offline-cited-page")).toBeNull();
+      const mismatchBanner = screen.getByTestId("osm-offline-page-unavailable");
+      expect(mismatchBanner.textContent).toContain("does not match");
+      expect(mismatchBanner.textContent).not.toContain("Acceleration Time 1");
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Now deliver matching digest-valid CE10 (p. 6-8) bundle -> renders honest curated summary + SVG preview
+      const ce10Base: Omit<OfflineOemPageData, "contentDigest"> = {
+        entryId: "automationdirect-gs10-revb-ch6-p6-8-ce10",
+        manufacturer: "AutomationDirect",
+        model: "DURApulse GS10",
+        publicationId: "GS10-M",
+        edition: "GS10-M 1st Ed., Rev B",
+        chapterLabel: "Ch. 6 Troubleshooting",
+        pageNumber: 8,
+        printedPageLabel: "6-8",
+        pageLabel: "p. 6-8",
+        sourceUrl: "https://cdn.automationdirect.com/static/manuals/gs10m/ch6.pdf#page=8",
+        pdfSha256: "df9cfc7bf1b9fc1e0f1093122c0d5c358cea921f848d942da8e6fb3f18d43669",
+        faultCode: "CE10",
+        excerpt: "Fault CE10 indicates RS-485 Modbus communication time-out on GS10.",
+        safetyNotes: "Apply LOTO and verify zero energy.",
+        nonClaims: "Does not prove cable failure.",
+      };
+      const matchingCitation: ManualCitation = {
+        ...mismatchedCitation,
+        offlinePage: {
+          ...ce10Base,
+          contentDigest: computeOfflineOemPageDigest(ce10Base),
+        },
+      };
+
+      act(() => {
+        h.getHandlers()?.onSnapshot(
+          makeSnapshot({
+            seq: 3,
+            lookup_status: "ready",
+            citations: [matchingCitation],
+          }),
+        );
+      });
+
+      expect(screen.getByTestId("osm-offline-cited-page")).toBeTruthy();
+      expect(screen.getByTestId("osm-offline-page-summary-label").textContent).toContain(
+        "Curated OEM Summary (Verified Against Source PDF Digest)",
+      );
+      const previewImg = screen.getByTestId("osm-offline-page-preview") as HTMLImageElement;
+      expect(previewImg.getAttribute("src")).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

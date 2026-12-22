@@ -620,11 +620,26 @@ export function ServiceManagerWorkspace({
         });
       };
 
+      const isActiveSocketForSession = (
+        frameJobId?: string | null,
+        frameSessionId?: string | null,
+      ): boolean => {
+        if (wsRef.current !== handle) return false;
+        const cur = stateRef.current;
+        if (cur.sessionId !== sessionInfo.sessionId) return false;
+        if (cur.jobId !== sessionInfo.jobId) return false;
+        if (frameJobId && frameJobId !== sessionInfo.jobId) return false;
+        if (frameSessionId && frameSessionId !== sessionInfo.sessionId) return false;
+        return true;
+      };
+
       const handle = client.openFieldSocket(wsTicket, {
         onOpen: () => {
+          if (wsRef.current !== handle) return;
           reconnectAttemptRef.current = 0;
         },
         onSnapshot: (frame) => {
+          if (!isActiveSocketForSession(frame.job, frame.session)) return;
           if (frame.playback_stopped === true) {
             clearGateTtlTimer();
             liveKitRef.current?.stopPlayback();
@@ -645,6 +660,8 @@ export function ServiceManagerWorkspace({
                 if (
                   wsRef.current !== handle ||
                   !cleanFrame ||
+                  cur.sessionId !== sessionInfo.sessionId ||
+                  cur.jobId !== sessionInfo.jobId ||
                   cur.effectiveHold !== "NONE" ||
                   cur.leaseState !== "none" ||
                   cur.unresolvedCorrectionFence ||
@@ -677,9 +694,9 @@ export function ServiceManagerWorkspace({
           }
         },
         onSheetAckGranted: (ack) => {
+          if (!isActiveSocketForSession()) return;
           const cur = stateRef.current;
           if (
-            wsRef.current !== handle ||
             ack.grantedAudioTtlMs <= 0 ||
             cur.effectiveHold !== "NONE" ||
             cur.leaseState !== "none" ||
@@ -742,6 +759,8 @@ export function ServiceManagerWorkspace({
               if (
                 gateRes.playbackGate !== "open" ||
                 wsRef.current !== handle ||
+                latest.sessionId !== sessionInfo.sessionId ||
+                latest.jobId !== sessionInfo.jobId ||
                 ack.readinessGeneration !== readinessGenRef.current ||
                 latest.sheetStatus !== "live" ||
                 latest.effectiveHold !== "NONE" ||
@@ -802,6 +821,7 @@ export function ServiceManagerWorkspace({
               dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
             })
             .catch((err) => {
+              if (!isActiveSocketForSession()) return;
               closeLiveKitPlaybackGate();
               // Only lift WebView veil when no native call leg exists (local fixture no-SDK mode or
               // $0 staging offline synthetic grant mode); NEVER lift veil on safety/watermark/proof rejections.
@@ -816,6 +836,7 @@ export function ServiceManagerWorkspace({
             });
         },
         onSheetAckRejected: (code) => {
+          if (!isActiveSocketForSession()) return;
           closeLiveKitPlaybackGate();
           dispatch({
             type: "SET_BANNER",
@@ -823,6 +844,7 @@ export function ServiceManagerWorkspace({
           });
         },
         onExternalScopeHold: (externalLatchVersion) => {
+          if (!isActiveSocketForSession()) return;
           clearAckHeartbeat();
           closeLiveKitPlaybackGate();
           releaseAllCameraResources();
@@ -840,6 +862,7 @@ export function ServiceManagerWorkspace({
           dispatch({ type: "EXTERNAL_SCOPE_HOLD", externalLatchVersion });
         },
         onSpokenCorrectionDetected: (candidateId, correctionFenceVersion) => {
+          if (!isActiveSocketForSession()) return;
           clearAckHeartbeat();
           closeLiveKitPlaybackGate();
           releaseAllCameraResources();
@@ -861,12 +884,14 @@ export function ServiceManagerWorkspace({
           });
         },
         onClose: () => {
+          if (wsRef.current !== handle) return;
           clearAckHeartbeat();
           closeLiveKitPlaybackGate();
           wsRef.current = null;
           const cur = stateRef.current;
           if (
             cur.sessionId === sessionInfo.sessionId &&
+            cur.jobId === sessionInfo.jobId &&
             (cur.callPhase === "connected" || cur.sheetStatus === "live") &&
             cur.terminationStatus !== "settled"
           ) {
@@ -1707,10 +1732,21 @@ export function ServiceManagerWorkspace({
   const handleReopenHistoryJob = useCallback(
     async (jobId: string) => {
       if (reopeningJobId) return;
+      const detachPriorSocket = () => {
+        clearAckHeartbeat();
+        clearReconnectTimer();
+        latestCleanSnapshotRef.current = null;
+        if (wsRef.current) {
+          const prior = wsRef.current;
+          wsRef.current = null;
+          prior.close();
+        }
+      };
       if (activeClient?.getJob && online) {
         setReopeningJobId(jobId);
         try {
           const snapshot = await activeClient.getJob(jobId);
+          detachPriorSocket();
           dispatch({ type: "REOPEN_HISTORY_JOB", jobId, snapshot });
         } catch (err) {
           dispatch({
@@ -1722,9 +1758,10 @@ export function ServiceManagerWorkspace({
         }
         return;
       }
+      detachPriorSocket();
       dispatch({ type: "REOPEN_HISTORY_JOB", jobId });
     },
-    [activeClient, online, reopeningJobId, dispatch],
+    [activeClient, online, reopeningJobId, clearAckHeartbeat, clearReconnectTimer, dispatch],
   );
 
   const handleSubmitIsolatedCorrection = useCallback(async () => {
