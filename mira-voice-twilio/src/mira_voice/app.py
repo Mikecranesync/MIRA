@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
+import time
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -21,7 +23,12 @@ from mira_voice.oem_knowledge import OEMKnowledgeStore
 from mira_voice.openai_adapter import DirectOpenAIAdapter, OfflineOpenAIDouble
 from mira_voice.reporting import ReportingService
 from mira_voice.routes_field import FieldAppState, create_field_router
-from mira_voice.run_budget import RunBudgetGuard
+from mira_voice.run_budget import (
+    VALID_WINDOWS,
+    RunBudgetGuard,
+    TwilioDIDPauseHook,
+    compute_call_cost_uusd,
+)
 from mira_voice.sse_broker import DEFAULT_HEARTBEAT_INTERVAL_S, SSEBroker
 from mira_voice.ws_gateway import (
     ConversationRelayGateway,
@@ -35,6 +42,39 @@ def _parse_offline_only_env(explicit: Optional[bool] = None) -> bool:
         return bool(explicit)
     raw = os.environ.get("MIRA_OFFLINE_ONLY", "1").strip().lower()
     return raw not in ("0", "false", "no", "off")
+
+
+def _resolve_budget_window(explicit: Optional[str] = None) -> str:
+    candidate = (
+        explicit
+        if explicit is not None
+        else os.environ.get("MIRA_VOICE_BUDGET_WINDOW", "dev_qa").strip()
+    )
+    return candidate if candidate in VALID_WINDOWS else "dev_qa"
+
+
+def _resolve_did_pause_hook(
+    *,
+    offline_only_mode: bool,
+    explicit_hook: Optional[TwilioDIDPauseHook] = None,
+) -> Optional[TwilioDIDPauseHook]:
+    if explicit_hook is not None:
+        return explicit_hook
+    if offline_only_mode:
+        return None
+    account_sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    auth_token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    phone_number_sid = (
+        os.environ.get("TWILIO_PHONE_NUMBER_SID", "").strip()
+        or os.environ.get("TWILIO_DID_SID", "").strip()
+    )
+    if account_sid and auth_token and phone_number_sid:
+        return TwilioDIDPauseHook(
+            account_sid=account_sid,
+            auth_token=auth_token,
+            phone_number_sid=phone_number_sid,
+        )
+    return None
 
 
 def _build_budget_denial_twiml() -> str:
@@ -113,11 +153,17 @@ def create_app(
     oem_store: Optional[EvidenceProvider] = None,
     offline_only: Optional[bool] = None,
     server_boot_id: Optional[str] = None,
-    budget_window: str = "dev_qa",
+    budget_window: Optional[str] = None,
     default_call_minutes: int = 4,
+    did_pause_hook: Optional[TwilioDIDPauseHook] = None,
 ) -> FastAPI:
     """Create a configured FastAPI app backed by durable SQLite WAL storage."""
     offline_only_mode = _parse_offline_only_env(offline_only)
+    effective_budget_window = _resolve_budget_window(budget_window)
+    effective_did_pause_hook = _resolve_did_pause_hook(
+        offline_only_mode=offline_only_mode,
+        explicit_hook=did_pause_hook,
+    )
     if hmac_secret is not None:
         effective_hmac_secret: Optional[bytes] = hmac_secret
     else:
@@ -139,7 +185,12 @@ def create_app(
     acl_store = SQLiteACLStore(db_conn, hmac_secret=effective_hmac_secret)
     reporting = ReportingService(db_conn, acl_store)
     sse_broker = SSEBroker(heartbeat_interval_s=heartbeat_interval_s)
-    budget_guard = RunBudgetGuard(db_conn)
+    budget_guard = RunBudgetGuard(
+        db_conn,
+        did_pause_hook=effective_did_pause_hook,
+        g6_upstream_cutoff_verified=(effective_did_pause_hook is not None),
+    )
+    reservations_by_call_sid: dict[str, tuple[str, float]] = {}
     effective_oem_store: EvidenceProvider = (
         oem_store if oem_store is not None else OEMKnowledgeStore()
     )
@@ -196,6 +247,9 @@ def create_app(
     app.state.field = field_state
     app.state.controller = controller
     app.state.budget_guard = budget_guard
+    app.state.budget_window = effective_budget_window
+    app.state.did_pause_hook = effective_did_pause_hook
+    app.state.reservations_by_call_sid = reservations_by_call_sid
     app.state.oem_store = effective_oem_store
     app.state.offline_only_mode = offline_only_mode
     app.state.llm_provider = provider
@@ -227,7 +281,9 @@ def create_app(
         job_id = params.get("job_id") or f"job-{uuid.uuid4().hex[:10]}"
 
         # Reserve pre-dial budget atomically before accepting the call
-        reservation = budget_guard.reserve_call(call_sid, budget_window, default_call_minutes)
+        reservation = budget_guard.reserve_call(
+            call_sid, effective_budget_window, default_call_minutes
+        )
         if not reservation.admitted:
             return Response(
                 content=_build_budget_denial_twiml(),
@@ -237,6 +293,11 @@ def create_app(
                     "X-Mira-Budget-Denied": "1",
                     "X-Mira-Budget-Reason": str(reservation.reason or "budget_exceeded"),
                 },
+            )
+        if reservation.reservation_id:
+            reservations_by_call_sid[call_sid] = (
+                reservation.reservation_id,
+                time.monotonic(),
             )
 
         # Ensure authoritative incident exists & issue single-use WS session token
@@ -283,7 +344,25 @@ def create_app(
         gw.state.job_id = session_meta["job_id"]
         gw.state.plant_did = session_meta["plant_did"]
         app.state.gateways.append(gw)
-        await gw.handle_websocket(websocket)
+        try:
+            await gw.handle_websocket(websocket)
+        finally:
+            try:
+                app.state.gateways.remove(gw)
+            except ValueError:
+                pass
+            res_entry = reservations_by_call_sid.pop(session_meta["call_sid"], None)
+            if res_entry is not None:
+                reservation_id, started_at = res_entry
+                elapsed_s = max(0.0, time.monotonic() - started_at)
+                billed_minutes = max(1, math.ceil(elapsed_s / 60.0))
+                settled_uusd = compute_call_cost_uusd(
+                    billed_minutes, budget_guard.rate_uusd_per_min
+                )
+                try:
+                    budget_guard.settle_call(reservation_id, settled_uusd)
+                except Exception:
+                    pass
 
     return app
 

@@ -381,3 +381,97 @@ def test_twilio_did_pause_hook_on_decline_threshold_breach_and_transport_error()
     assert row["upstream_pause_triggered"] == 0
     assert row["settlement_status"] == "PENDING_SETTLEMENT"
     assert guard.g6_upstream_cutoff_verified is False
+
+
+def test_create_app_wires_did_pause_hook_and_budget_window_in_live_mode_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mira_voice.app import create_app
+
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC00000000000000000000000000000099")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "live-test-token")
+    monkeypatch.setenv("TWILIO_PHONE_NUMBER_SID", "PN00000000000000000000000000000099")
+    monkeypatch.setenv("MIRA_VOICE_BUDGET_WINDOW", "official_judging")
+
+    offline_app = create_app(":memory:", offline_only=True)
+    assert offline_app.state.did_pause_hook is None
+    assert offline_app.state.budget_guard.g6_upstream_cutoff_verified is False
+    assert offline_app.state.budget_window == "official_judging"
+
+    live_app = create_app(
+        ":memory:",
+        offline_only=False,
+        llm_provider=OfflineOpenAIDouble(),
+    )
+    assert isinstance(live_app.state.did_pause_hook, TwilioDIDPauseHook)
+    assert live_app.state.budget_guard.g6_upstream_cutoff_verified is True
+    assert live_app.state.budget_window == "official_judging"
+
+
+def test_app_settles_reservation_and_cleans_gateway_on_ws_disconnect() -> None:
+    import xml.etree.ElementTree as ET
+    from urllib.parse import parse_qs as parse_query
+    from urllib.parse import urlsplit
+
+    from fastapi.testclient import TestClient
+
+    from mira_voice.app import create_app
+    from mira_voice.ws_gateway import compute_twilio_signature
+
+    captured_pauses: list[dict[str, str]] = []
+
+    def mock_twilio(request: httpx.Request) -> httpx.Response:
+        captured_pauses.append({"url": str(request.url), "body": request.content.decode("utf-8")})
+        return httpx.Response(
+            200, json={"sid": "PN00000000000000000000000000000088", "voice_url": ""}
+        )
+
+    hook = TwilioDIDPauseHook(
+        account_sid="AC00000000000000000000000000000088",
+        auth_token="test-auth-token",
+        phone_number_sid="PN00000000000000000000000000000088",
+        http_transport=httpx.MockTransport(mock_twilio),
+    )
+
+    app = create_app(
+        ":memory:",
+        offline_only=True,
+        twilio_auth_token="test-auth-token",
+        did_pause_hook=hook,
+        budget_window="official_judging",
+    )
+    app.state.budget_guard.active_total_cap_uusd = 500_000
+
+    client = TestClient(app)
+    form_params = {
+        "CallSid": "CA_APP_SETTLE_0001",
+        "From": "+15550001111",
+        "To": "+15550002222",
+    }
+    sig = compute_twilio_signature("test-auth-token", "http://testserver/twilio/voice", form_params)
+    resp = client.post(
+        "/twilio/voice",
+        data=form_params,
+        headers={"X-Twilio-Signature": sig},
+    )
+    assert resp.status_code == 200
+    assert len(captured_pauses) == 1
+    assert "VoiceUrl=" in captured_pauses[0]["body"]
+
+    root = ET.fromstring(resp.text)
+    relay = root.find(".//ConversationRelay")
+    assert relay is not None
+    ws_url = relay.attrib["url"]
+    token = parse_query(urlsplit(ws_url).query)["token"][0]
+
+    with client.websocket_connect(f"/ws/voice?token={token}") as ws:
+        ws.send_json({"type": "setup", "callSid": "CA_APP_SETTLE_0001"})
+
+    assert len(app.state.gateways) == 0
+    row = app.state.conn.execute(
+        "SELECT settlement_status, settled_uusd FROM budget_ledger "
+        "WHERE call_sid = 'CA_APP_SETTLE_0001' AND entry_type = 'reservation'"
+    ).fetchone()
+    assert row is not None
+    assert row["settlement_status"] == "SETTLED"
+    assert int(row["settled_uusd"]) > 0
