@@ -549,6 +549,7 @@ export class LiveKitTransport {
     }
 
     if (room) {
+      await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
       for (const { event, listener } of this.boundHandlers) {
         room.off(event, listener);
       }
