@@ -178,6 +178,7 @@ class ConfirmPassdownDraftBody(BaseModel):
 class CorrectPassdownModelBody(BaseModel):
     model: str = Field(..., min_length=1, max_length=128)
     context_note: str = Field(default="")
+    operation_id: Optional[str] = None
 
 
 class StopPlaybackBody(BaseModel):
@@ -577,10 +578,53 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
         except Exception as exc:
             return _error_response(exc)
 
+    def _make_passdown_resolver(*, job_id: str, context_note: str = "") -> Any:
+        def _resolve(
+            raw_model: str, asset_id: str, asset_epoch: int, fact_epoch: int
+        ) -> dict[str, Any]:
+            oem = state.oem_store or OEMKnowledgeStore()
+            model_label, matched, supported = match_manual_citations(
+                oem,
+                raw_model,
+                explicit_model=raw_model,
+            )
+            formatted = format_citations_for_field_sheet(
+                matched,
+                asset_epoch=asset_epoch,
+                fact_epoch=fact_epoch,
+            )
+            notice = (
+                None
+                if supported
+                else (
+                    f"No verified OEM manual page available for {model_label}. "
+                    "Previous citation removed."
+                )
+            )
+            draft_text = build_passdown_draft_text(
+                equipment_model=model_label,
+                citations=formatted,
+                job_id=job_id,
+                asset_id=asset_id,
+                context_note=context_note,
+            )
+            return {
+                "equipment_model": model_label,
+                "citations": formatted,
+                "citation_status": "verified" if supported else "unsupported_model",
+                "unsupported_notice": notice,
+                "summary_text": draft_text,
+            }
+
+        return _resolve
+
     @router.post("/api/voice/jobs/{job_id}/operations")
     async def apply_operation(request: Request, job_id: str, body: OperationBody) -> Response:
         try:
             auth = await _auth(request)
+            resolver = (
+                _make_passdown_resolver(job_id=job_id) if body.kind == "correct_equipment" else None
+            )
             res = state.ledger.apply_operation(
                 auth=auth,
                 job_id=job_id,
@@ -594,50 +638,19 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 payload=body.payload,
                 resolved_candidate_ids=body.resolved_candidate_ids,
                 expected_correction_fence_version=body.expected_correction_fence_version,
+                passdown_draft_resolver=resolver,
             )
+            if isinstance(res, dict) and res.get("deduplicated"):
+                return JSONResponse(
+                    status_code=200, content=res, headers={"Cache-Control": "no-store"}
+                )
             if body.kind == "correct_equipment":
                 state.field_broker.invalidate_job_acks(auth.tenant_id, job_id)
-                corrected_model_raw = str(body.payload.get("model") or "").strip()
-                job_snap_pre = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
-                if corrected_model_raw and job_snap_pre.get("passdown_draft") is not None:
-                    oem = state.oem_store or OEMKnowledgeStore()
-                    model_label, matched, supported = match_manual_citations(
-                        oem,
-                        corrected_model_raw,
-                        explicit_model=corrected_model_raw,
-                    )
-                    formatted = format_citations_for_field_sheet(
-                        matched,
-                        asset_epoch=int(job_snap_pre["asset_epoch"]),
-                        fact_epoch=int(job_snap_pre["fact_epoch"]),
-                    )
-                    notice = (
-                        None
-                        if supported
-                        else (
-                            f"No verified OEM manual page available for {model_label}. "
-                            "Previous citation removed."
-                        )
-                    )
-                    draft_text = build_passdown_draft_text(
-                        equipment_model=model_label,
-                        citations=formatted,
-                        job_id=job_id,
-                        asset_id=str(job_snap_pre["asset_id"]),
-                    )
-                    state.ledger.upsert_passdown_draft(
-                        tenant_id=auth.tenant_id,
-                        job_id=job_id,
-                        equipment_model=model_label,
-                        summary_text=draft_text,
-                        citations=formatted,
-                        citation_status="verified" if supported else "unsupported_model",
-                        unsupported_notice=notice,
-                        invalidate_prior_approval=True,
-                    )
-            job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
-            if isinstance(res, dict) and "snapshot" in res:
-                res["snapshot"] = job_snap
+            job_snap = (
+                res["snapshot"]
+                if isinstance(res, dict) and isinstance(res.get("snapshot"), dict)
+                else state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            )
             await state.field_broker.broadcast_to_job(
                 tenant_id=auth.tenant_id,
                 job_id=job_id,
@@ -691,48 +704,20 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
     ) -> Response:
         try:
             auth = await _auth(request)
-            snap_pre = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
-            oem = state.oem_store or OEMKnowledgeStore()
-            model_label, matched, supported = match_manual_citations(
-                oem,
-                body.model,
-                explicit_model=body.model,
-            )
-            formatted = format_citations_for_field_sheet(
-                matched,
-                asset_epoch=int(snap_pre["asset_epoch"]),
-                fact_epoch=int(snap_pre["fact_epoch"]),
-            )
-            notice = (
-                None
-                if supported
-                else (
-                    f"No verified OEM manual page available for {model_label}. "
-                    "Previous citation removed."
-                )
-            )
-            draft_text = build_passdown_draft_text(
-                equipment_model=model_label,
-                citations=formatted,
+            res = state.ledger.correct_passdown_model(
+                auth=auth,
                 job_id=job_id,
-                asset_id=str(snap_pre["asset_id"]),
+                model=body.model,
                 context_note=body.context_note,
+                operation_id=body.operation_id,
+                resolver=_make_passdown_resolver(job_id=job_id, context_note=body.context_note),
             )
-            res = state.ledger.upsert_passdown_draft(
-                tenant_id=auth.tenant_id,
-                job_id=job_id,
-                equipment_model=model_label,
-                summary_text=draft_text,
-                citations=formatted,
-                citation_status="verified" if supported else "unsupported_model",
-                unsupported_notice=notice,
-                invalidate_prior_approval=True,
-            )
-            await state.field_broker.broadcast_to_job(
-                tenant_id=auth.tenant_id,
-                job_id=job_id,
-                message=res["snapshot"],
-            )
+            if not res.get("deduplicated"):
+                await state.field_broker.broadcast_to_job(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    message=res["snapshot"],
+                )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error_response(exc)

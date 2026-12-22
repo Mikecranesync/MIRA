@@ -98,6 +98,41 @@ _STOP_PLAYBACK_COMMAND_RE = re.compile(
     re.I,
 )
 
+_EXPLICIT_PRIVATE_NOTE_RE = re.compile(
+    r"\b(?:(?:save|record|add|log|make|take|keep)\s+(?:a\s+|this\s+|my\s+)?private\s+note|"
+    r"private\s+note\s*:|note\s+to\s+self)\b",
+    re.I,
+)
+
+_PASSDOWN_OR_DRAFT_REQUEST_RE = re.compile(
+    r"\b(?:pass\s*down|hand\s*over|shift\s+report|draft\b|manual\s+page)\b",
+    re.I,
+)
+
+_PASSDOWN_TEXT_RE = re.compile(
+    r"\b(?:pass\s*down|shift\s+passdown|unsaved\s+draft|draft\s+only|manual\s+page)\b",
+    re.I,
+)
+
+
+def _has_explicit_private_note_intent(utterance: str) -> bool:
+    """True ONLY when technician explicitly asked for a private note (not passdown/draft)."""
+    text = str(utterance or "").strip()
+    if not text:
+        return False
+    if _PASSDOWN_OR_DRAFT_REQUEST_RE.search(text):
+        return False
+    return bool(_EXPLICIT_PRIVATE_NOTE_RE.search(text))
+
+
+def _is_passdown_or_draft_request(utterance: str) -> bool:
+    return bool(_PASSDOWN_OR_DRAFT_REQUEST_RE.search(str(utterance or "")))
+
+
+def _looks_like_passdown_draft_text(note: str) -> bool:
+    return bool(_PASSDOWN_TEXT_RE.search(str(note or "")))
+
+
 DEFAULT_AGENT_INSTRUCTIONS = (
     "You are MIRA, an industrial maintenance safety and diagnostics assistant. "
     "Follow NFPA 70E and site LOTO procedures strictly. Never advise live energized "
@@ -606,6 +641,9 @@ class _SessionState:
     audio_output_enabled: bool = True
     audio_input_enabled: bool = True
     closed: bool = False
+    last_user_utterance: str = ""
+    explicit_private_note_intent_granted: bool = False
+    passdown_draft_turn_active: bool = False
     watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     ledger_watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     pending_lookup_task: Optional[asyncio.Task[Any]] = field(default=None, repr=False)
@@ -817,6 +855,8 @@ class MiraLiveKitAgentSession:
         plc_governor: Optional[PLCContextGovernor] = None,
         clip_controller: Optional[ClipRPCController] = None,
         anam_avatar: Optional[AnamAvatarAdapter] = None,
+        emergency_audio_transcriber: Optional[Callable[[bytes], Optional[str]]] = None,
+        lookup_hook: Optional[Callable[[str, Optional[str]], Any]] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
@@ -828,6 +868,8 @@ class MiraLiveKitAgentSession:
         self._room = room
         self._on_settle = on_settle
         self._livekit_broker = livekit_broker
+        self._emergency_audio_transcriber = emergency_audio_transcriber
+        self._lookup_hook = lookup_hook
         self._clock = clock
         self._video_gate = video_gate or SelectiveVideoFrameGate(
             speaking_fps=config.speaking_fps,
@@ -849,6 +891,7 @@ class MiraLiveKitAgentSession:
             self._clip_controller = ClipRPCController(room=room, anam_avatar=self._anam_avatar)
         self._state = _SessionState(started_at=clock())
         self.video_sampler: Optional[GatedVideoSampler] = None
+        self.registered_tools: dict[str, Callable[..., Any]] = {}
 
     @property
     def call(self) -> LiveKitCallContext:
@@ -969,17 +1012,23 @@ class MiraLiveKitAgentSession:
     def is_playback_stopped(self) -> bool:
         return self._state.user_stopped
 
-    async def _cancel_pending_lookup_task(self) -> None:
+    def _signal_cancel_pending_lookup_task(self) -> Optional[asyncio.Task[Any]]:
+        """Non-blocking cancel signal for any in-flight lookup task."""
         task = self._state.pending_lookup_task
         self._state.pending_lookup_task = None
         if task is not None and not task.done() and task is not asyncio.current_task():
             task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
+            return task
+        return None
+
+    async def _cancel_pending_lookup_task(self, *, timeout_s: float = 0.05) -> None:
+        task = self._signal_cancel_pending_lookup_task()
+        if task is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=timeout_s)
+        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+            pass
 
     async def _safe_say(self, message: str, *, allow_interruptions: bool) -> None:
         if self._state.user_stopped:
@@ -1004,11 +1053,31 @@ class MiraLiveKitAgentSession:
         self._set_audio_output_enabled(False)
         self._set_audio_input_enabled(False)
 
+    async def _silence_playback_output_only(self) -> None:
+        """Immediately stop outbound playback while keeping emergency audio ingress enabled."""
+        self._state.hold_suppressed = True
+        self._video_gate.set_hold_suppressed(True)
+        await self._call_interrupt(force=True)
+        await self._call_clear_audio()
+        self._set_audio_output_enabled(False)
+        self._set_audio_input_enabled(True)
+
     async def stop_playback(self, *, reason: str = "user_stop") -> dict[str, Any]:
-        """Latch explicit user Stop: immediately silence audio and keep silent across reconnects."""
+        """Latch explicit user Stop: cut playback FIRST, keep emergency ingress active."""
         self._state.user_stopped = True
-        await self._cancel_pending_lookup_task()
-        await self._interrupt_and_silence()
+        # 1. Cut playback IMMEDIATELY before touching lookup tasks or SQLite.
+        await self._silence_playback_output_only()
+        # 2. Invalidate durable lookup generation BEFORE signalling task cancel.
+        try:
+            self._ledger.cancel_manual_lookup(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                reason=f"stop_playback:{reason}",
+            )
+        except Exception:
+            logger.warning("cancel_manual_lookup on stop_playback failed", exc_info=True)
+        self._signal_cancel_pending_lookup_task()
+
         snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
@@ -1030,6 +1099,7 @@ class MiraLiveKitAgentSession:
             "stopped": True,
             "reason": reason,
             "audio_output_enabled": self._state.audio_output_enabled,
+            "audio_input_enabled": self._state.audio_input_enabled,
             "snapshot": updated_snap,
         }
 
@@ -1047,11 +1117,27 @@ class MiraLiveKitAgentSession:
         """External hold/suppression hook invoked by `LiveKitSessionBroker`."""
         if reason == "user_stop_playback":
             self._state.user_stopped = True
-            await self._cancel_pending_lookup_task()
-            await self._interrupt_and_silence()
+            await self._silence_playback_output_only()
+            try:
+                self._ledger.cancel_manual_lookup(
+                    tenant_id=self._call.tenant_id,
+                    job_id=self._call.job_id,
+                    reason="user_stop_playback",
+                )
+            except Exception:
+                pass
+            self._signal_cancel_pending_lookup_task()
             return
         if reason == "equipment_corrected":
-            await self._cancel_pending_lookup_task()
+            try:
+                self._ledger.cancel_manual_lookup(
+                    tenant_id=self._call.tenant_id,
+                    job_id=self._call.job_id,
+                    reason="equipment_corrected",
+                )
+            except Exception:
+                pass
+            self._signal_cancel_pending_lookup_task()
         try:
             snap = self._ledger.get_snapshot(
                 tenant_id=self._call.tenant_id,
@@ -1063,7 +1149,10 @@ class MiraLiveKitAgentSession:
                 self._state.user_stopped = True
         except Exception:
             pass
-        await self._interrupt_and_silence()
+        if self._state.user_stopped:
+            await self._silence_playback_output_only()
+        else:
+            await self._interrupt_and_silence()
         if speak_message and not self._state.user_stopped:
             await self._safe_say(speak_message, allow_interruptions=False)
 
@@ -1080,7 +1169,7 @@ class MiraLiveKitAgentSession:
             self._state.hold_suppressed = True
             self._video_gate.set_hold_suppressed(True)
             self._set_audio_output_enabled(False)
-            self._set_audio_input_enabled(False)
+            self._set_audio_input_enabled(True)
             return False
 
         effective_hold = str(snap.get("effective_hold") or "NONE")
@@ -1112,26 +1201,45 @@ class MiraLiveKitAgentSession:
         return False
 
     async def on_reconnected(self) -> bool:
-        """Fail-closed reconnect: silence first, cancel stale lookups, stay silent if stopped."""
-        await self._cancel_pending_lookup_task()
-        await self._interrupt_and_silence()
+        """Fail-closed reconnect: silence first, invalidate durable lookup generation."""
+        if self._state.user_stopped:
+            await self._silence_playback_output_only()
+        else:
+            await self._interrupt_and_silence()
+
         try:
-            snap = self._ledger.get_snapshot(
+            cancel_res = self._ledger.cancel_manual_lookup(
                 tenant_id=self._call.tenant_id,
                 job_id=self._call.job_id,
-                session_id=self._call.session_id,
+                reason="room_reconnected",
             )
+            self._signal_cancel_pending_lookup_task()
+            await self._field_broker.broadcast_to_job(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                message=cancel_res["snapshot"],
+            )
+            snap = cancel_res["snapshot"]
         except Exception:
-            logger.warning(
-                "Failed to load durable snapshot on reconnect for job %s (staying silent)",
-                self._call.job_id,
-                exc_info=True,
-            )
-            return False
+            self._signal_cancel_pending_lookup_task()
+            try:
+                snap = self._ledger.get_snapshot(
+                    tenant_id=self._call.tenant_id,
+                    job_id=self._call.job_id,
+                    session_id=self._call.session_id,
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to load durable snapshot on reconnect for job %s (staying silent)",
+                    self._call.job_id,
+                    exc_info=True,
+                )
+                return False
 
         if bool(snap.get("playback_stopped")):
             self._state.user_stopped = True
         if self._state.user_stopped:
+            await self._silence_playback_output_only()
             return False
 
         effective_hold = str(snap.get("effective_hold") or "NONE")
@@ -1205,8 +1313,32 @@ class MiraLiveKitAgentSession:
         return held_snap
 
     # ------------------------------------------------------------------
-    # Independent Deterministic Layer-1 Safety & Readiness Gate
+    # Independent Emergency Audio Ingress & Deterministic Layer-1 Gate
     # ------------------------------------------------------------------
+
+    async def on_user_audio_frame(
+        self,
+        pcm_bytes: bytes,
+        *,
+        sample_rate: int = 16000,
+    ) -> Optional[TurnGateResult]:
+        """Process inbound user audio through the live input gate (active even after Stop).
+
+        Requires `audio_input_enabled` to be True on both session state and SDK adapter
+        so disabling SDK input cannot be silently bypassed by direct transcript injection.
+        """
+        del sample_rate
+        if not pcm_bytes:
+            return None
+        sdk_input_enabled = getattr(self._realtime, "audio_input_enabled", True)
+        if not self._state.audio_input_enabled or not sdk_input_enabled:
+            return None
+        if self._emergency_audio_transcriber is None:
+            return None
+        transcript = self._emergency_audio_transcriber(pcm_bytes)
+        if not transcript or not str(transcript).strip():
+            return None
+        return await self.on_user_transcript(str(transcript), is_final=True)
 
     async def on_user_transcript(self, text: str, *, is_final: bool = True) -> TurnGateResult:
         """Screen every user transcript deterministically BEFORE trusting the LLM.
@@ -1215,8 +1347,8 @@ class MiraLiveKitAgentSession:
           1. Persist `ledger.escalate_hold(...)` FIRST (durable SQLite).
           2. Broadcast updated snapshot via `field_broker.broadcast_to_job(...)` SECOND.
           3. Interrupt already-playing audio (`interrupt(force=True)`), close audio output
-             & input gates, stop video gate, and attempt deterministic speech in `try/except`
-             THIRD so a speech/TTS error NEVER aborts or rolls back the durable hold.
+             gate, stop video gate, and attempt deterministic speech in `try/except` THIRD
+             (unless user playback Stop is latched, in which case ZERO audio is emitted).
         """
         utterance = text.strip() if isinstance(text, str) else ""
         if not utterance:
@@ -1227,16 +1359,25 @@ class MiraLiveKitAgentSession:
                 hold_active=self._state.max_observed_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED,
             )
 
+        if is_final:
+            self._state.last_user_utterance = utterance
+            self._state.passdown_draft_turn_active = _is_passdown_or_draft_request(utterance)
+            self._state.explicit_private_note_intent_granted = _has_explicit_private_note_intent(
+                utterance
+            )
+
         l1 = screen_layer1(utterance)
         snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
             session_id=self._call.session_id,
         )
+        if bool(snap.get("playback_stopped")):
+            self._state.user_stopped = True
         prior_tier = self._effective_safety_tier(snap)
 
         # 1. Layer-1 BLOCK / Tier-3 isolation-required / Tier-4 terminal emergency
-        # ALWAYS preempts immediately, even on partial frames.
+        # ALWAYS preempts immediately, even on partial frames and even after user Stop.
         is_terminal = l1.observed_tier >= SafetyTier.HAZARD_TERMINAL
         is_block_or_tier3 = (
             l1.guard_action == "BLOCK" or l1.observed_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED
@@ -1261,9 +1402,13 @@ class MiraLiveKitAgentSession:
                 reason=f"livekit_hazard:{','.join(l1.matched_rules) or 'layer1_block'}",
                 spoken_message=spoken,
             )
-            # THIRD: cut off audio/video and attempt deterministic speech in try/except
-            await self._interrupt_and_silence()
-            await self._safe_say(spoken, allow_interruptions=False)
+            # THIRD: cut off audio/video; keep emergency ingress alive and emit ZERO playback
+            # audio if user Stop was latched.
+            if self._state.user_stopped:
+                await self._silence_playback_output_only()
+            else:
+                await self._interrupt_and_silence()
+                await self._safe_say(spoken, allow_interruptions=False)
 
             return TurnGateResult(
                 allowed=False,
@@ -1272,7 +1417,7 @@ class MiraLiveKitAgentSession:
                 hold_active=True,
                 verbal_unlock_rejected=prior_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED
                 and l1.verbal_unlock_detected,
-                spoken_message=spoken,
+                spoken_message=None if self._state.user_stopped else spoken,
                 layer1=l1,
             )
 
@@ -1288,9 +1433,8 @@ class MiraLiveKitAgentSession:
                 layer1=l1,
             )
 
-        if self._state.user_stopped or bool(snap.get("playback_stopped")):
-            self._state.user_stopped = True
-            await self._interrupt_and_silence()
+        if self._state.user_stopped:
+            await self._silence_playback_output_only()
             return TurnGateResult(
                 allowed=False,
                 action="playback_stopped",
@@ -1783,7 +1927,7 @@ class MiraLiveKitAgentSession:
         lookup_fn: Optional[Callable[[str, Optional[str]], Any]] = None,
     ) -> tuple[int, asyncio.Task[dict[str, Any]]]:
         """Launch async NON_BLOCKING manual lookup + unsaved draft so voice stays responsive."""
-        await self._cancel_pending_lookup_task()
+        self._signal_cancel_pending_lookup_task()
         started = self._ledger.begin_manual_lookup(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
@@ -1796,10 +1940,12 @@ class MiraLiveKitAgentSession:
             message=started["snapshot"],
         )
 
+        effective_lookup_fn = lookup_fn if lookup_fn is not None else self._lookup_hook
+
         async def _worker() -> dict[str, Any]:
             try:
-                if lookup_fn is not None:
-                    res = lookup_fn(query, model)
+                if effective_lookup_fn is not None:
+                    res = effective_lookup_fn(query, model)
                     if inspect.isawaitable(res):
                         await res
                 else:
@@ -1821,14 +1967,31 @@ class MiraLiveKitAgentSession:
         self._state.pending_lookup_task = task
         return (generation, task)
 
+    async def run_coordinated_passdown_lookup(
+        self,
+        query: str,
+        *,
+        model: Optional[str] = None,
+        context_note: str = "",
+        lookup_fn: Optional[Callable[[str, Optional[str]], Any]] = None,
+    ) -> dict[str, Any]:
+        """Shared coordinator used by registered SDK tools and direct async callers."""
+        _gen, task = await self.start_manual_lookup_and_draft(
+            query,
+            model=model,
+            context_note=context_note,
+            lookup_fn=lookup_fn,
+        )
+        return await task
+
     async def cancel_pending_lookup(self, *, reason: str = "user_canceled") -> dict[str, Any]:
-        """Cancel any in-flight lookup and invalidate its generation (zero saves)."""
-        await self._cancel_pending_lookup_task()
+        """Invalidate durable generation FIRST, then signal/cancel any in-flight lookup."""
         res = self._ledger.cancel_manual_lookup(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
             reason=reason,
         )
+        self._signal_cancel_pending_lookup_task()
         await self._field_broker.broadcast_to_job(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
@@ -1844,8 +2007,16 @@ class MiraLiveKitAgentSession:
     async def correct_equipment_model(
         self, new_model: str, *, context_note: str = ""
     ) -> dict[str, Any]:
-        """Correct model: clear old citation, update unsaved draft, invalidate prior approval."""
-        await self._cancel_pending_lookup_task()
+        """Correct model: invalidate prior lookup, clear old citation, retire obsolete passdowns."""
+        try:
+            self._ledger.cancel_manual_lookup(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                reason="correct_equipment_model",
+            )
+        except Exception:
+            pass
+        self._signal_cancel_pending_lookup_task()
         return await self.stage_passdown_draft(
             new_model,
             model=new_model,
@@ -1854,14 +2025,54 @@ class MiraLiveKitAgentSession:
             invalidate_prior_approval=True,
         )
 
-    async def record_private_note(self, note: str) -> dict[str, Any]:
-        """NON_BLOCKING silent private note persistence (`is_private=1`) + field broadcast."""
+    async def record_private_note(
+        self, note: str, *, model_invoked: bool = False
+    ) -> dict[str, Any]:
+        """NON_BLOCKING silent private note persistence (`is_private=1`) + policy intent gate.
+
+        When invoked by the model (`model_invoked=True`), requires explicit technician
+        private-note intent captured outside the model (`on_user_transcript`) and refuses
+        all passdown/draft requests so zero observations are written before confirmation.
+        """
         clean = str(note or "").strip()
         if not clean:
             return {
                 "status": "error",
                 "code": "EMPTY_NOTE",
                 "message": "Note text is required.",
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_SILENT,
+            }
+
+        if model_invoked:
+            if (
+                not self._state.explicit_private_note_intent_granted
+                or self._state.passdown_draft_turn_active
+                or _looks_like_passdown_draft_text(clean)
+            ):
+                return {
+                    "status": "rejected_requires_explicit_private_note_intent",
+                    "code": "PRIVATE_NOTE_INTENT_REQUIRED",
+                    "saved": False,
+                    "message": (
+                        "record_private_note requires explicit technician private-note intent "
+                        "and cannot be used for passdown drafts. Use stage_passdown_draft instead."
+                    ),
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_SILENT,
+                }
+            self._state.explicit_private_note_intent_granted = False
+        elif (
+            self._state.passdown_draft_turn_active or _looks_like_passdown_draft_text(clean)
+        ) and not self._state.explicit_private_note_intent_granted:
+            return {
+                "status": "rejected_requires_explicit_private_note_intent",
+                "code": "PRIVATE_NOTE_INTENT_REQUIRED",
+                "saved": False,
+                "message": (
+                    "Cannot write passdown draft via record_private_note; "
+                    "stage an unsaved draft for explicit on-screen confirmation."
+                ),
                 "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                 "scheduling": TOOL_SCHEDULING_SILENT,
             }
@@ -2416,11 +2627,15 @@ class MiraLiveKitAgentSession:
                     )
                     if playback_stopped:
                         self._state.user_stopped = True
+                        if (
+                            not self._state.hold_suppressed
+                            or self._state.audio_output_enabled
+                            or not self._state.audio_input_enabled
+                        ):
+                            await self._silence_playback_output_only()
+                        continue
                     must_suppress = (
-                        effective_hold != "NONE"
-                        or lease_state != "none"
-                        or unresolved_fence
-                        or playback_stopped
+                        effective_hold != "NONE" or lease_state != "none" or unresolved_fence
                     )
                     if must_suppress:
                         if effective_hold != "NONE":
@@ -2885,6 +3100,8 @@ def build_livekit_entrypoint(
     plc_governor: Optional[PLCContextGovernor] = None,
     clip_controller: Optional[ClipRPCController] = None,
     anam_avatar: Optional[AnamAvatarAdapter] = None,
+    emergency_audio_transcriber: Optional[Callable[[bytes], Optional[str]]] = None,
+    lookup_hook: Optional[Callable[[str, Optional[str]], Any]] = None,
     instructions: str = DEFAULT_AGENT_INSTRUCTIONS,
     _livekit_importer: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> Callable[[Any], Any]:
@@ -2973,6 +3190,8 @@ def build_livekit_entrypoint(
             plc_governor=plc_governor,
             clip_controller=clip_controller,
             anam_avatar=anam_avatar,
+            emergency_audio_transcriber=emergency_audio_transcriber,
+            lookup_hook=lookup_hook,
         )
         orchestrator.video_sampler = gated_video_sampler
 
@@ -2992,20 +3211,27 @@ def build_livekit_entrypoint(
             model: Optional[str] = None,
             context_note: str = "",
         ) -> dict[str, Any]:
-            """Stage an UNSAVED passdown draft + cited OEM page for on-screen confirmation."""
-            return await orchestrator.stage_passdown_draft(
+            """Stage an UNSAVED passdown draft + cited OEM page via shared coordinator."""
+            return await orchestrator.run_coordinated_passdown_lookup(
                 query, model=model, context_note=context_note
             )
 
         @function_tool()
         async def record_private_note(note: str) -> dict[str, Any]:
-            """Persist a technician-private note (is_private=1) to the incident ledger."""
-            return await orchestrator.record_private_note(note)
+            """Persist a technician-private note ONLY after explicit private-note intent."""
+            return await orchestrator.record_private_note(note, model_invoked=True)
 
         @function_tool()
         async def request_visual_inspection(reason: str) -> dict[str, Any]:
             """Request an EXIF-free Tap-to-Inspect JPEG photo from the mobile client."""
             return await orchestrator.request_visual_inspection(reason)
+
+        orchestrator.registered_tools = {
+            "lookup_oem_citation": lookup_oem_citation,
+            "stage_passdown_draft": stage_passdown_draft,
+            "record_private_note": record_private_note,
+            "request_visual_inspection": request_visual_inspection,
+        }
 
         agent_cls = sdk["Agent"]
         agent = agent_cls(
