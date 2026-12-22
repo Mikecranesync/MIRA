@@ -1053,21 +1053,23 @@ def test_tag_regex_extractor_catches_desync():
 
 
 # ---------------------------------------------------------------------------
-# Contract 12: the CLAUDE.md Container Map matches the compose files
+# Contract 12: docs/architecture/container-map.md matches the compose files
 # ---------------------------------------------------------------------------
 # Drift finding D-2 (CU-02): the hand-kept container map rotted (phantom
 # mira-docling, wrong mira-mcp ports) and agents planned against it. CU-02 made
 # the map GENERATED (tools/gen_container_map.py, doctrine section 11 — prefer
 # machine-validated facts); this contract is the permanent re-drift fence CU-06
-# wires into CI: any compose change that is not re-rendered into CLAUDE.md
-# fails here. Runs the script's --check mode via subprocess (sys.executable,
-# the repo's established cross-platform shape — see tests/test_machine_print_pack.py).
+# wires into CI: any compose change that is not re-rendered into
+# docs/architecture/container-map.md fails here. Runs the script's --check mode
+# via subprocess (sys.executable, the repo's established cross-platform shape —
+# see tests/test_machine_print_pack.py).
 
 _GEN_CONTAINER_MAP = "tools/gen_container_map.py"
+_CONTAINER_MAP_MD = "docs/architecture/container-map.md"
 
 
 def test_container_map_matches_compose():
-    """CLAUDE.md's generated Container Map is byte-identical to regeneration."""
+    """docs/architecture/container-map.md's generated Container Map matches regeneration."""
     result = subprocess.run(
         [sys.executable, str(_ROOT / _GEN_CONTAINER_MAP), "--check"],
         capture_output=True,
@@ -1076,7 +1078,7 @@ def test_container_map_matches_compose():
         cwd=str(_ROOT),
     )
     assert result.returncode == 0, (
-        "The root CLAUDE.md Container Map disagrees with the compose files. "
+        f"{_CONTAINER_MAP_MD} disagrees with the compose files. "
         "Regenerate it (never hand-edit): python3 tools/gen_container_map.py --write\n\n"
         f"stdout: {result.stdout}\nstderr: {result.stderr}"
     )
@@ -1094,10 +1096,10 @@ def _load_gen_container_map():
 def test_container_map_checker_catches_drift():
     """The Contract 12 comparison must FAIL on a mutated map (red-first proof)."""
     mod = _load_gen_container_map()
-    text = (_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    text = (_ROOT / _CONTAINER_MAP_MD).read_text(encoding="utf-8")
     section = mod.generate_section()
-    parts = mod._split_claude_md(text)
-    assert parts is not None, "CLAUDE.md lost its Container Map section/markers"
+    parts = mod._split_container_map(text)
+    assert parts is not None, f"{_CONTAINER_MAP_MD} lost its Container Map section/markers"
     _, current, _ = parts
     # The committed section matches regeneration (same equality --check uses)...
     assert current.strip("\n") == section.strip("\n")
@@ -1106,8 +1108,8 @@ def test_container_map_checker_catches_drift():
     assert corrupted != current, "fixture mutation was a no-op"
     assert corrupted.strip("\n") != section.strip("\n")
     # Malformed inputs are refused, not corrupted:
-    assert mod._split_claude_md("no map heading here") is None
-    assert mod._split_claude_md(mod.END_MARK + "\nx\n" + mod.BEGIN_MARK) is None
+    assert mod._split_container_map("no map heading here") is None
+    assert mod._split_container_map(mod.END_MARK + "\nx\n" + mod.BEGIN_MARK) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1856,7 +1858,7 @@ _VISION_REQUIRED = [
     ],
     ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.1 The Universal Technician Rule"),
     ("docs/specs/mira-technician-app-dogfood-system.md", "## 1.4 Evidence labels, not refusals"),
-    (".claude/rules/uns-confirmation-gate.md", "never unlocks the right to be helped"),
+    (".agents/rules/02-uns-and-tenant-law.md", "never unlocks the right to be helped"),
     # Codex #6283 r7 F1: both ordered recipes send general help first, independent of the lookup.
     (
         ".claude/skills/uns-location-gate-designer/SKILL.md",
@@ -1876,10 +1878,10 @@ _VISION_FORBIDDEN = [
         "## 1.4 The Notebook grounding rule is NOT relaxed",
     ),
     (
-        ".claude/rules/uns-confirmation-gate.md",
+        ".agents/rules/02-uns-and-tenant-law.md",
         "No confirmed namespace context, no troubleshooting.",
     ),
-    (".claude/rules/uns-confirmation-gate.md", "always confirm before troubleshooting"),
+    (".agents/rules/02-uns-and-tenant-law.md", "always confirm before troubleshooting"),
     (".claude/CLAUDE.md", "MIRA must not begin troubleshooting until"),
     (".claude/CLAUDE.md", "Begin troubleshooting before the UNS gate confirms"),
     (
@@ -2092,13 +2094,13 @@ def test_vision_checker_catches_violations():
     assert any("energized-work" in v for v in vision_violations(gutted.get))
 
     reintroduced = dict(good)
-    reintroduced[".claude/rules/uns-confirmation-gate.md"] += (
+    reintroduced[".agents/rules/02-uns-and-tenant-law.md"] += (
         "No confirmed namespace context, no troubleshooting.\n"
     )
     assert any("reintroduced" in v for v in vision_violations(reintroduced.get))
 
     recased = dict(good)
-    recased[".claude/rules/uns-confirmation-gate.md"] += (
+    recased[".agents/rules/02-uns-and-tenant-law.md"] += (
         "No Confirmed Namespace Context,\n  no TROUBLESHOOTING.\n"
     )
     assert any("reintroduced" in v for v in vision_violations(recased.get))

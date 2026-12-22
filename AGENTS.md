@@ -1,9 +1,9 @@
 # MIRA — Build State
 
-**Version:** v3.4.0 | **Updated:** 2026-12-20
-**One-liner:** AI-powered industrial maintenance diagnostic platform
-**Inference:** `INFERENCE_BACKEND=cloud` → OpenAI → OpenRouter (cascade; Groq/Together deprecated, Anthropic removed PR #610 — see `docs/known-issues.md`) | `local` → Open WebUI → qwen2.5vl:7b
-**Chat path (VPS):** User phone → Open WebUI / Hub → mira-pipeline (:9099) → GSDEngine → OpenAI / OpenRouter
+**Version:** derived from latest `v*` tag (`docs/versioning.md`) | **Updated:** 2026-12-22
+**One-liner:** MIRA = AI assistant for industrial maintenance; FactoryLM = industrial context layer underneath.
+**Inference:** `INFERENCE_BACKEND=cloud` → OpenAI → OpenRouter (live cascade; Groq/Together deprecated, Anthropic removed PR #610 except PrintSynth vision carve-out PR #2661 — see `docs/known-issues.md`) | `local` → Open WebUI → qwen2.5vl:7b
+**Chat path (VPS):** User phone → Open WebUI / Hub → mira-pipeline (:9099) → Supervisor (`shared/engine.py`) → OpenAI / OpenRouter
 
 ---
 
@@ -17,10 +17,12 @@ Follow its **Product convergence operating loop**: the orchestrator Mike designa
 
 `docs/adr/0040-mira-ai-assistant-universal-technician.md` (owner decision 2026-12-01): MIRA is the AI assistant for industrial maintenance; FactoryLM is the industrial layer underneath. Help never waits on setup; missing evidence changes the label, not whether help is given; labels never replace safety checks or justify unsupported critical specifications. Invariants I1–I7 bind every change; narrowing them needs a new owner decision.
 
-## Reuse task guidance & workflow guardrails
+## Canonical Agent Rules (`.agents/rules/`) & Skills
 
-- **Skills:** Before broad exploration, consult `.agents/skills/<name>/SKILL.md`: retrieval regression → `bot-grounding-tests`; retrieval failures → `retrieval-diagnostics`; QA → `qa`; completion → `finish-capability`; handoff/resume → `session-handoff` (`.claude/rules/skill-routing.md`). Guidance adds no action authority.
-- **System-driven guardrails:** `.claude/rules/agent-workflow-guardrails.md` — single source of truth (no split-brain rules; `.agent/rules/` pointer-only if added), explicit verification loop with exact command + result before claiming done, reusable skills/tools over repeated prompts, and non-destructive Draft PRs by default for structural/rule changes.
+Single source of truth for all agents (Codex, Antigravity, Claude via 5-line `CLAUDE.md` shim):
+- **Always-on:** `.agents/rules/01-safety-and-security.md` (destructive floor, secrets/PII/Docker, fieldbus read-only, train-before-deploy) · `.agents/rules/02-uns-and-tenant-law.md` (UNS paths, ADR-0040 gate, direct connections, hybrid `knowledge_entries` scoping) · `.agents/rules/03-session-and-tdd-protocol.md` (multi-session claims/adversarial gate, session discipline, worktrees, workflow guardrails, skill routing, red-before-green TDD) · `.agents/rules/04-evidence-and-engineering.md` (materialized evidence, zero-token spend law, Karpathy principles, debugging, Graphify excluded) · `.agents/rules/05-unified-ui-cutover.md` (shared shell cutover & lifecycle guard, [#3626](https://github.com/Mikecranesync/MIRA/issues/3626)).
+- **Path-scoped:** `.agents/rules/06-frontend-and-ui-style.md` (tokens `--fl-*`, commodity-before-custom) · `.agents/rules/07-backend-python-and-codegraph.md` (Python 3.12/ruff/httpx, fast-path pattern, CodeGraph preflight) · `.agents/rules/08-data-migrations-and-ingest.md` (`mira-hub` migrations, OEM crawler trust, one-pipeline ingest).
+- **Skills:** `.agents/skills/<name>/SKILL.md` (symlinks into `.claude/skills/`; lint via `python3 tools/skills_lint.py`). Consult `bot-grounding-tests`, `retrieval-diagnostics`, `qa`, `finish-capability`, `session-handoff` before broad exploration. Acting skills require manual invocation.
 - **Coding Principles:** `wiki/references/coding-principles.md` | **KANBAN:** `wiki/references/kanban.md`
 
 ---
@@ -28,9 +30,9 @@ Follow its **Product convergence operating loop**: the orchestrator Mike designa
 ## Hard Constraints (PRD §4)
 
 1. **Licenses:** Apache 2.0 or MIT ONLY.
-2. **No cloud except:** Anthropic Codex API + NeonDB (Doppler-managed secrets), plus the narrow governed Together exception in `docs/zta/together-governed-cloud-exception.md` for the FactoryLM AI paid-training workstream only. Also: identity-only Serper manual discovery (manufacturer slug + part/model token + optional catalog number; never chat text, notebook content, serials or PII), capped and authenticated, per `docs/adr/0036-hub-nameplate-vision-and-discovery-egress.md` § "Accepted Serper scope" (owner decision D1, 2026-09-30).
-3. **No:** LangChain, TensorFlow, n8n, or any framework that abstracts the Codex API call.
-4. **Secrets:** All via Doppler (`factorylm/prd`). Never in `.env` files committed to git.
+2. **Cloud egress:** OpenAI + OpenRouter + NeonDB (Doppler-managed secrets), plus the narrow governed Together exception in `docs/zta/together-governed-cloud-exception.md` for the FactoryLM AI paid-training workstream only, and identity-only Serper manual discovery (manufacturer slug + part/model token + optional catalog number; never chat text, notebook content, serials, or PII), capped and authenticated, per `docs/adr/0036-hub-nameplate-vision-and-discovery-egress.md` § "Accepted Serper scope".
+3. **No:** LangChain, TensorFlow, n8n, or any framework that abstracts the LLM API call.
+4. **Secrets:** All via Doppler (`factorylm/{dev,stg,prd}`). Never in `.env` files committed to git. Enable local hooks per clone: `git config core.hooksPath .githooks`.
 5. **Containers:** One per service. `restart: unless-stopped` + healthcheck. Pinned image versions.
 6. **Commits:** Conventional format (`feat/fix/security/docs/refactor/test/chore/BREAKING`).
 
@@ -41,57 +43,41 @@ Follow its **Product convergence operating loop**: the orchestrator Mike designa
 ```
 MIRA/
 ├── mira-core/       # Open WebUI + MCPO proxy + ingest service
-├── mira-bots/       # Telegram, Slack adapters + shared diagnostic engine
+├── mira-bots/       # Telegram, Slack adapters + shared diagnostic engine (shared/engine.py)
 ├── mira-bridge/     # Node-RED orchestration, SQLite WAL shared state
 ├── mira-mcp/        # FastMCP server, NeonDB recall, equipment diagnostic tools
-├── mira-pipeline/   # OpenAI-compat API wrapping GSDEngine — active VPS chat path
+├── mira-pipeline/   # OpenAI-compat API wrapping Supervisor — active VPS chat path
 ├── mira-web/        # PLG funnel — Hono/Bun, Stripe, /cmms landing + Mira AI chat
+├── mira-hub/        # Command Center (app.factorylm.com) — namespace builder, training, approval
 ├── mira-cmms/       # Atlas CMMS — work orders, PM scheduling, asset registry
-├── mira-relay/      # Cloud relay endpoint for Ignition factory→cloud tag streaming (SaaS-only, in saas.yml)
+├── mira-crawler/    # KB ingest + OEM discovery pipeline (UNS builders in ingest/uns.py)
+├── mira-relay/      # Cloud relay for Ignition factory→cloud tag streaming (SaaS-only in saas.yml)
 ├── mira-connect/    # ⚠️ DEFERRED — Modbus/PLC drivers (post-MVP, "Config 4")
-├── wiki/            # LLM-maintained ops wiki (Karpathy pattern) — Obsidian vault
-├── tests/           # 5-regime testing framework (76 offline tests, 39 golden cases)
-├── docs/            # PRD, ADRs, C4 diagrams, runbooks, CHANGELOG, env-vars, known-issues
-├── tools/           # Photo pipeline, Google Drive ingest, migration scripts
-└── plc/             # PLC program files
+├── packages/        # Shared FactoryLM UI shell (factorylm-theme, -interaction, -ui)
+├── simlab/          # Headless simulated factory benchmark (`python -m simlab`)
+├── wiki/            # LLM-maintained ops wiki — read `wiki/hot.md` at start, update at end
+├── tests/           # Regime-based test framework + architecture/lifecycle contracts
+├── docs/            # PRD, ADRs, architecture, runbooks, env-vars, known-issues
+├── tools/           # Hooks, ingest, migration, container-map generator, ops scripts
+└── plc/             # PLC program files (read-only analysis; no customer-shipped writes)
 ```
 
 See local `AGENTS.md` in each module for deep context.
 
 ## Runtime, Containers & Nodes (Canonical Sources)
 
-- **Containers & ports:** `docker-compose.yml` + `docker-compose.saas.yml` (start: `doppler run --project factorylm --config prd -- docker compose up -d`; smoke: `bash install/smoke_test.sh`).
+- **Containers & ports:** `docs/architecture/container-map.md` (generated from `docker-compose.yml` + `docker-compose.saas.yml` via `python3 tools/gen_container_map.py --write`; start: `doppler run --project factorylm --config prd -- docker compose up -d`; smoke: `bash install/smoke_test.sh`).
 - **Cluster nodes & SSH:** `deployment/network.yml` (public template; canonical hostnames/IPs in private `Mikecranesync/factorylm` `CLUSTER.md` & Doppler `SSH_NETWORK_TOPOLOGY`; SSH keys in Doppler `factorylm/prd`).
-- **Env vars:** `docs/env-vars.md` (Doppler `factorylm/prd`) | **Resume:** `wiki/hot.md` | **Offline evals:** `tests/eval/README.md`
+- **Env vars:** `docs/env-vars.md` | **Environments:** `docs/environments.md` | **Resume:** `wiki/hot.md` | **Offline evals:** `tests/eval/README.md`
 
 ---
 
-## Gotchas
+## Gotchas & Key Pointers
 
-- **macOS keychain over SSH** — `docker build`/`doppler` fail on Bravo/Charlie. Workaround: `docker cp` + restart. Bravo fixed with `doppler configure set token-storage file`.
-- **NeonDB SSL from Windows** — `channel_binding` fails. Use macOS hosts instead.
-- **Intent classifier** — defaults to `industrial` for unrecognized queries (biased toward helping); short greetings route to `greeting` only when <20 chars AND contain a greeting word. Fixed 2026-04-15 in #280. Still: test with realistic phrasing before assuming a bounce is a bug.
-- **Competing Telegram pollers** — Only one process per bot token. Check CHARLIE for stale pollers.
-- **Gemini key blocked** — 403 in Doppler. Cascade falls through to Groq/Codex.
-
----
-
-## Pointers
-
-- **Architecture (layer map + dependency rules):** `docs/ARCHITECTURE.md`
-- **Quality score (domain grades):** `docs/QUALITY_SCORE.md`
-- **Harness plan (security/measurement/arch phases):** `docs/superpowers/plans/2026-04-17-harness-engineering-industrial-grade.md`
-- **Release notes:** `docs/CHANGELOG.md`
-- **All env vars:** `docs/env-vars.md`
-- **Known issues / deferred / abandoned:** `docs/known-issues.md`
-- **ADRs:** `docs/adr/`
-- **Ops wiki:** `wiki/` — **Session start: read `wiki/hot.md`. Session end: update it.**
-- **Wiki schema:** `wiki/SCHEMA.md`
-- **Skills:** `.claude/skills/<name>/SKILL.md` (single source); Codex reads the same files through the symlinks in `.agents/skills/` (every skill; the marketing collection is reached through top-level aliases). Skills that act (merge, deploy, spend, write data) are manual-only: `disable-model-invocation: true` for Claude and `agents/openai.yaml` with `allow_implicit_invocation: false` for Codex. Five guidance skills (qa, retrieval-diagnostics, bot-grounding-tests, finish-capability, session-handoff) use automatic task routing in both tools. Guidance adds no action authority; honor existing user authorization and ask only when authorization is missing. `python3 tools/skills_lint.py` checks all of this. The links need a checkout with symlinks enabled (`git config core.symlinks` true, the default on macOS and Linux; on Windows turn on Developer Mode, set it, and re-checkout). With symlinks off they arrive as plain text files and Codex finds none of them
-- **Sprint state:** `.planning/STATE.md`
-- **Active 90-day MVP plan:** `docs/plans/2026-04-19-mira-90-day-mvp.md` — locked 2026-04-19 → 2026-07-19; **read its "Currently in-flight" section + run the 3-command coordination check before claiming any work**
-- **Dev loop (pre-commit + watcher):** `wiki/references/dev-loop.md`
-- **FactoryLM Unified UI Cutover (new UI work goes to the shared shell, not the legacy public/Hub/mobile trees):** `docs/architecture/convergence/UNIFIED_UI_CUTOVER.md` (charter) + `.claude/rules/factorylm-unified-ui-cutover.md` — mission `FACTORYLM-UNIFIED-UI-CUTOVER-001`, coordination issue [#3626](https://github.com/Mikecranesync/MIRA/issues/3626)
+- **Gotchas:** macOS keychain over SSH (`doppler configure set token-storage file` on Bravo); NeonDB SSL `channel_binding` fails on Windows; intent classifier defaults to `industrial` (short greetings `<20` chars only); one Telegram poller per bot token; live cloud cascade is OpenAI → OpenRouter only (Groq/Together/Gemini deprecated/blocked).
+- **Architecture & SDLC:** `docs/ARCHITECTURE.md` · `docs/architecture/FACTORYLM_MIRA_ARCHITECTURE_CONVERGENCE.md` · `docs/architecture/convergence/REGISTRY.yaml` · `docs/architecture/convergence/CAPABILITY_CLOSURE.yaml` · `docs/architecture/mira-sdlc-v1.md` · `docs/QUALITY_SCORE.md` · `docs/known-issues.md` · `docs/adr/`
+- **Ops & Plans:** `wiki/hot.md` · `wiki/SCHEMA.md` · `wiki/references/dev-loop.md` · `.planning/STATE.md` · `docs/plans/2026-04-19-mira-90-day-mvp.md`
+- **Unified UI Cutover:** `docs/architecture/convergence/UNIFIED_UI_CUTOVER.md` + `.agents/rules/05-unified-ui-cutover.md` ([#3626](https://github.com/Mikecranesync/MIRA/issues/3626))
 
 ---
 
@@ -111,12 +97,12 @@ To restore an archived module: `git checkout archive/<branch> -- <module-dir>` t
 
 ---
 
-## PR lifecycle (every agent — Claude, Codex, Cursor)
+## PR lifecycle (every agent — Codex, Antigravity, Claude)
 
-- One PR per slice. Superseding a PR? Close the old one in the same step, with a link to the new one.
-- **Idle PRs are swept** (`docs/architecture/mira-sdlc-v1.md` §1.5): 14 days with no commit, comment or review → `stale` notice; 7 more idle days → closed (branch kept, `gh pr reopen` restores). Label `keep` only for owner-preserved work.
-- Scheduled reports go to one rolling branch/PR per producer, never one PR per run (`tools/eval_fixer_fragment.py --publish` is the reference).
+- One PR per slice. Substantial work uses the exact-head adversarial review gate (`docs/architecture/mira-sdlc-v1.md` §4.3): `GREEN` or `CONVERGED` (zero BLOCKER/HIGH + `[REVIEW-FOLLOWUPS]` issue per MEDIUM) clears review; merge/deploy remain human-gated.
+- **Idle PRs are swept** (`docs/architecture/mira-sdlc-v1.md` §1.5): 14 days idle → `stale`; 7 more days → closed (branch kept). Label `keep` only for owner-preserved work.
+- Scheduled reports go to one rolling branch/PR per producer, never one PR per run (`tools/eval_fixer_fragment.py --publish`).
 
 ## AGENTS.md Maintenance
 
-This file targets **~120 lines** (map, not encyclopedia; compliance drops past ~150). Deep rules belong in `.claude/rules/` (never duplicated across `AGENTS.md`, `CLAUDE.md`, or `.agent/rules/`). Repeated multi-step workflows become reusable scripts/skills rather than extra lines here. Check `wc -l AGENTS.md`.
+This file targets **<= 140 lines** (map, not encyclopedia; enforced by `tests/test_agents_md_portability.py`). Canonical rules live in `.agents/rules/` (never duplicated across `AGENTS.md` and root `CLAUDE.md`, which is a 5-line shim). Check `wc -l AGENTS.md`.

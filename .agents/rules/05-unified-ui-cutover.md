@@ -140,7 +140,7 @@ established, the reviewer reports a BLOCKER.
   not overlap. A second writer waits for the prior claim to be `RELEASED` or
   `COMPLETE`, then rereads the complete repository-wide `[WORK-CLAIM]`
   namespace—issue #3626, every open PR, and any other open issue containing the
-  marker—before starting (`.claude/rules/multi-session-protocol.md`). Serial
+  marker—before starting (`.agents/rules/03-session-and-tdd-protocol.md`). Serial
   merge order does not authorize concurrent authorship.
 
 ## Dynamic-workflow reporting and its proof boundary
@@ -226,7 +226,6 @@ useful evidence but cannot substitute for or self-award the Codex PASS.
 - `docs/architecture/convergence/UNIFIED_UI_CUTOVER.md` — the charter (full doctrine)
 - `docs/architecture/convergence/REGISTRY.yaml` — machine-readable guarded paths
 - `docs/architecture/convergence/CAPABILITY_CLOSURE.yaml` — `unified_ui_shell` record
-- `.claude/rules/multi-session-protocol.md` — claim contract, isolation, adversarial gate
-- `.claude/rules/subagent-worktree-isolation.md` — worktree isolation for dispatched writers
+- `.agents/rules/03-session-and-tdd-protocol.md` — claim contract, isolation, worktree teardown, adversarial gate
 - `docs/runbooks/charlie-codex-claude-peer-review.md` — CHARLIE peer discovery and exact-head Codex packet
 - `tools/ui_surface_lifecycle_guard.py` + `.github/workflows/ui-lifecycle-guard.yml` — the enforcement
