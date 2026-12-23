@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **71** (12 dynamic) |
-| API routes | **220** (90 dynamic) |
+| API routes | **224** (93 dynamic) |
 
 ## Pages (71)
 
@@ -89,7 +89,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (220)
+## API routes (224)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -109,6 +109,7 @@
 | `/api/assets/[id]/agent-status/transition` | dynamic | `api/assets/[id]/agent-status/transition/route.ts` |
 | `/api/assets/[id]/chat` | dynamic | `api/assets/[id]/chat/route.ts` |
 | `/api/assets/[id]/children` | dynamic | `api/assets/[id]/children/route.ts` |
+| `/api/assets/[id]/clips` | dynamic | `api/assets/[id]/clips/route.ts` |
 | `/api/assets/[id]/context` | dynamic | `api/assets/[id]/context/route.ts` |
 | `/api/assets/[id]/documents` | dynamic | `api/assets/[id]/documents/route.ts` |
 | `/api/assets/[id]/enrich` | dynamic | `api/assets/[id]/enrich/route.ts` |
@@ -117,6 +118,7 @@
 | `/api/assets/[id]/machine-memory/stream` | dynamic | `api/assets/[id]/machine-memory/stream/route.ts` |
 | `/api/assets/[id]/notebook` | dynamic | `api/assets/[id]/notebook/route.ts` |
 | `/api/assets/[id]/qr` | dynamic | `api/assets/[id]/qr/route.ts` |
+| `/api/assets/[id]/signal-events` | dynamic | `api/assets/[id]/signal-events/route.ts` |
 | `/api/assets/[id]/signal-history` | dynamic | `api/assets/[id]/signal-history/route.ts` |
 | `/api/assets/[id]/signals` | dynamic | `api/assets/[id]/signals/route.ts` |
 | `/api/assets/[id]/validation-qa` | dynamic | `api/assets/[id]/validation-qa/route.ts` |
@@ -252,6 +254,8 @@
 | `/api/living-sheet/shift-report` | static | `api/living-sheet/shift-report/route.ts` |
 | `/api/manual-harvester` | static | `api/manual-harvester/route.ts` |
 | `/api/me` | static | `api/me/route.ts` |
+| `/api/media/[id]/approve` | dynamic | `api/media/[id]/approve/route.ts` |
+| `/api/media/manifest-check` | static | `api/media/manifest-check/route.ts` |
 | `/api/mira/ask` | static | `api/mira/ask/route.ts` |
 | `/api/mobile/live-update/manifest` | static | `api/mobile/live-update/manifest/route.ts` |
 | `/api/namespace/files/[id]` | dynamic | `api/namespace/files/[id]/route.ts` |
