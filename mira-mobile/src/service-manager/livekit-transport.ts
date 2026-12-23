@@ -1,6 +1,12 @@
 import { Room, RoomEvent, Track } from "livekit-client";
 import type { PlaybackGateState } from "../plugins/service-manager-voice";
+import {
+  LIVEKIT_CLIP_CONTROL_TOPIC,
+  parseClipControlRpc,
+  type ClipControlRpc,
+} from "./clip-protocol";
 
+export { LIVEKIT_CLIP_CONTROL_TOPIC, type ClipControlRpc };
 export const LIVEKIT_VISION_INSPECT_TOPIC = "mira.vision.inspect" as const;
 export const LIVEKIT_VISION_REQUEST_TOPIC = "mira.vision.request" as const;
 export const MAX_INSPECT_FRAME_BYTES = 2 * 1024 * 1024; // 2 MiB
@@ -128,6 +134,7 @@ export interface LiveKitTransportCallbacks {
   readonly onReconnected?: () => void;
   readonly onDisconnected?: (reason?: unknown) => void;
   readonly onVisionRequest?: (event: VisionRequestEvent) => void;
+  readonly onClipControlRpc?: (rpc: ClipControlRpc) => void;
   readonly onError?: (error: Error) => void;
 }
 
@@ -619,7 +626,12 @@ export class LiveKitTransport {
       room,
       RoomEvent.DataReceived,
       (payload?: unknown, _participant?: unknown, _kind?: unknown, topic?: unknown) => {
-        if (topic !== LIVEKIT_VISION_REQUEST_TOPIC) return;
+        if (
+          topic !== LIVEKIT_VISION_REQUEST_TOPIC &&
+          topic !== LIVEKIT_CLIP_CONTROL_TOPIC
+        ) {
+          return;
+        }
         let bytes: Uint8Array | null = null;
         if (payload instanceof Uint8Array) {
           bytes = payload;
@@ -629,7 +641,16 @@ export class LiveKitTransport {
           bytes = new Uint8Array(payload);
         }
         if (!bytes) return;
-        this.callbacks.onVisionRequest?.(parseVisionRequestPayload(bytes));
+        if (topic === LIVEKIT_VISION_REQUEST_TOPIC) {
+          this.callbacks.onVisionRequest?.(parseVisionRequestPayload(bytes));
+          return;
+        }
+        if (topic === LIVEKIT_CLIP_CONTROL_TOPIC) {
+          const rpc = parseClipControlRpc(bytes);
+          if (rpc) {
+            this.callbacks.onClipControlRpc?.(rpc);
+          }
+        }
       },
     );
   }

@@ -352,6 +352,154 @@ pre.osm-mono {
   gap: var(--fl-space-4);
 }
 
+/* ==========================================================================
+   3-Zone Portrait Mobile Synchronized Equipment Clip Stage (Issue 6673)
+   ========================================================================== */
+.osm-clip-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-3);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.osm-clip-stage__top-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+  padding: var(--fl-space-3);
+  background: var(--fl-surface);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius-card);
+}
+
+.osm-clip-stage__asset-handle {
+  font-size: var(--fl-fs-title);
+  font-weight: 700;
+  color: var(--fl-ink);
+}
+
+.osm-clip-stage__source-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: var(--fl-space-1) var(--fl-space-3);
+  border-radius: var(--fl-radius);
+  border: 1px solid var(--fl-accent);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font-family: var(--flm-font-mono);
+  font-size: var(--fl-fs-sm);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.osm-clip-stage__media-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+  width: 100%;
+}
+
+.osm-clip-stage__viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--fl-header);
+  color: var(--fl-header-ink);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius-card);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.osm-clip-stage__video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: var(--fl-header);
+}
+
+.osm-clip-stage__avatar,
+.osm-clip-stage__blocked,
+.osm-clip-stage__empty {
+  width: 100%;
+  height: 100%;
+  padding: var(--fl-space-4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.osm-clip-stage__seek-toast {
+  position: absolute;
+  inset-block-start: var(--fl-space-3);
+  inset-inline-end: var(--fl-space-3);
+  padding: var(--fl-space-1) var(--fl-space-3);
+  border-radius: var(--fl-radius-pill);
+  background: var(--fl-accent);
+  color: var(--flm-on-primary);
+  font-family: var(--flm-font-mono);
+  font-weight: 700;
+  font-size: var(--fl-fs);
+}
+
+.osm-clip-stage__landmark-callout {
+  position: absolute;
+  inset-block-start: var(--fl-space-3);
+  inset-inline-start: var(--fl-space-3);
+  inset-inline-end: var(--fl-space-3);
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border-radius: var(--fl-radius);
+  border: 2px solid var(--flm-safety-border);
+  background: var(--flm-safety-bg);
+  color: var(--flm-safety-fg);
+  font-size: var(--fl-fs-sm);
+}
+
+.osm-clip-stage__captions {
+  position: absolute;
+  inset-block-end: var(--fl-space-2);
+  inset-inline-start: var(--fl-space-3);
+  inset-inline-end: var(--fl-space-3);
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border-radius: var(--fl-radius);
+  background: var(--fl-header);
+  color: var(--fl-header-ink);
+  border: 1px solid var(--fl-line);
+  font-size: var(--fl-fs-sm);
+  text-align: center;
+}
+
+.osm-clip-stage__transport {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fl-space-2);
+  width: 100%;
+}
+
+.osm-workspace .osm-clip-transport-btn,
+.osm-clip-transport-btn {
+  flex: 1 1 6.5rem;
+  min-block-size: 56px;
+  min-height: 56px;
+  min-inline-size: 56px;
+  font-weight: 700;
+}
+
+.osm-clip-stage__findings {
+  margin: 0;
+  padding-inline-start: var(--fl-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-1);
+}
+
 /* Active Call Intelligence Suite (strictly --fl-* / --flm-* tokens, zero hex) */
 .osm-active-header {
   justify-content: space-between;
