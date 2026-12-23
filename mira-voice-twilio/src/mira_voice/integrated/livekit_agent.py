@@ -31,14 +31,35 @@ import os
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Collection, Optional, Protocol, Sequence, runtime_checkable
 
 import httpx
 
+from mira_voice.integrated.anam_avatar import AnamAvatarAdapter
 from mira_voice.integrated.auth import IntegratedAuthContext
+from mira_voice.integrated.clip_controller import (
+    CLIP_CONTROL_TOPIC,
+    ClipRPCController,
+    ClipSourceBadge,
+)
 from mira_voice.integrated.ledger import IntegratedLedger, _jpeg_has_exif_app1
 from mira_voice.integrated.livekit_config import MAX_SPEAKING_FPS, GeminiLiveConfig
 from mira_voice.integrated.livekit_control import CONTROL_SECRET_HEADER, resolve_control_secret
+from mira_voice.integrated.plc_context_governor import (
+    DEFAULT_MAX_TELEMETRY_AGE_S,
+    DEFAULT_POLL_INTERVAL_MS,
+    EquipmentHazardNote,
+    IsolationConfirmation,
+    LogicNote,
+    MediaClipRecord,
+    PLCContextGovernor,
+    PLCEventRecord,
+    PLCSignalSample,
+    PMProcedureSpec,
+    PMStepExecutionRecord,
+    PMStepSpec,
+    TagComponentBinding,
+)
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.integrated.ws_relay import (
     CORRECTION_FENCE_HOLD_MESSAGE,
@@ -785,6 +806,9 @@ class MiraLiveKitAgentSession:
         on_settle: Optional[SettleCallback] = None,
         video_gate: Optional[SelectiveVideoFrameGate] = None,
         livekit_broker: Optional[LiveKitSessionBroker] = None,
+        plc_governor: Optional[PLCContextGovernor] = None,
+        clip_controller: Optional[ClipRPCController] = None,
+        anam_avatar: Optional[AnamAvatarAdapter] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
@@ -802,6 +826,19 @@ class MiraLiveKitAgentSession:
             silent_fps=config.silent_fps,
             clock=clock,
         )
+        self._plc_tools_enabled = any(
+            hook is not None for hook in (plc_governor, clip_controller, anam_avatar)
+        )
+        self._plc_governor = plc_governor or PLCContextGovernor()
+        self._anam_avatar = anam_avatar or AnamAvatarAdapter(config.avatar)
+        if clip_controller is not None:
+            if clip_controller.room is None:
+                clip_controller.bind_room(room)
+            if clip_controller.anam_avatar is None:
+                clip_controller.bind_avatar(self._anam_avatar)
+            self._clip_controller = clip_controller
+        else:
+            self._clip_controller = ClipRPCController(room=room, anam_avatar=self._anam_avatar)
         self._state = _SessionState(started_at=clock())
         self.video_sampler: Optional[GatedVideoSampler] = None
 
@@ -816,6 +853,18 @@ class MiraLiveKitAgentSession:
     @property
     def video_gate(self) -> SelectiveVideoFrameGate:
         return self._video_gate
+
+    @property
+    def plc_governor(self) -> PLCContextGovernor:
+        return self._plc_governor
+
+    @property
+    def clip_controller(self) -> ClipRPCController:
+        return self._clip_controller
+
+    @property
+    def anam_avatar(self) -> AnamAvatarAdapter:
+        return self._anam_avatar
 
     @property
     def is_hold_suppressed(self) -> bool:
@@ -923,6 +972,7 @@ class MiraLiveKitAgentSession:
         """Immediately stop already-playing audio and block new unapproved audio/video."""
         self._state.hold_suppressed = True
         self._video_gate.set_hold_suppressed(True)
+        self._anam_avatar.stop_on_hold(reason="session_hold_suppressed")
         await self._call_interrupt(force=True)
         await self._call_clear_audio()
         self._set_audio_output_enabled(False)
@@ -976,6 +1026,7 @@ class MiraLiveKitAgentSession:
             self._state.hold_suppressed = False
             self._state.max_observed_tier = SafetyTier.NONE
             self._video_gate.set_hold_suppressed(False)
+            self._anam_avatar.clear_hold()
             self._set_audio_output_enabled(True)
             self._set_audio_input_enabled(True)
             return True
@@ -1297,9 +1348,11 @@ class MiraLiveKitAgentSession:
     # NON_BLOCKING Async Tool Declarations & Handlers
     # ------------------------------------------------------------------
 
-    def get_tool_declarations(self) -> list[dict[str, Any]]:
+    def get_tool_declarations(
+        self, *, include_plc_tools: Optional[bool] = None
+    ) -> list[dict[str, Any]]:
         """Return Gemini Live NON_BLOCKING tool declarations with explicit scheduling."""
-        return [
+        decls: list[dict[str, Any]] = [
             {
                 "name": "lookup_oem_citation",
                 "description": (
@@ -1358,6 +1411,69 @@ class MiraLiveKitAgentSession:
                 },
             },
         ]
+        should_include = (
+            self._plc_tools_enabled if include_plc_tools is None else bool(include_plc_tools)
+        )
+        if should_include:
+            decls.extend(
+                [
+                    {
+                        "name": "handle_why_stopped",
+                        "description": (
+                            "Deterministically explain an asset stop from PLC telemetry, "
+                            "bindings, logic graph, unmonitored interlocks, and equipment hazards."
+                        ),
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                    },
+                    {
+                        "name": "handle_show_component_location",
+                        "description": (
+                            "Locate a physical component using verified approved walkthrough "
+                            "footage over mira.clip.control or safe 3-shot capture card fallback."
+                        ),
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                    },
+                    {
+                        "name": "handle_walk_through_pm",
+                        "description": (
+                            "Guide a preventive-maintenance step enforcing exact manual attachment "
+                            "and OSHA 29 CFR 1910.147(d) human isolation / stationary-only gates."
+                        ),
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                    },
+                    {
+                        "name": "handle_seek_clip_relative",
+                        "description": (
+                            "Fast-path interrupt TTS and emit clip.seek_relative on "
+                            "mira.clip.control without waiting for an LLM round-trip."
+                        ),
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_SILENT,
+                    },
+                    {
+                        "name": "handle_which_one_and_mismatch",
+                        "description": (
+                            "Freeze clip on a labeled landmark and halt progression on visual "
+                            "mismatch while keeping camera OFF by default."
+                        ),
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                    },
+                    {
+                        "name": "handle_submit_reviewed_passdown",
+                        "description": (
+                            "Record PM completion enforcing playback != completion and exporting "
+                            "a clean CMMS passdown strictly excluding private_notes."
+                        ),
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                    },
+                ]
+            )
+        return decls
 
     async def lookup_oem_citation(self, query: str) -> dict[str, Any]:
         """NON_BLOCKING OEM citation lookup; verifies hold state and never fabricates."""
@@ -1532,6 +1648,400 @@ class MiraLiveKitAgentSession:
             "status": "requested",
             "topic": VISION_REQUEST_TOPIC,
             "reason": clean_reason,
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+        }
+
+    def _check_tool_safety_gate(
+        self, *, scheduling: str = TOOL_SCHEDULING_WHEN_IDLE
+    ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
+        """Check authoritative ledger hold and correction fence before running a tool."""
+        snap = self._ledger.get_snapshot(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            session_id=self._call.session_id,
+        )
+        active_tier = self._effective_safety_tier(snap)
+        if (
+            str(snap.get("effective_hold") or "NONE") != "NONE"
+            or active_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED
+        ):
+            return (
+                {
+                    "status": "blocked_by_safety_hold",
+                    "hold": str(snap.get("effective_hold") or "SAFETY_CHECK_UNRESOLVED"),
+                    "message": self._hold_message_for_tier(active_tier),
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": scheduling,
+                },
+                snap,
+            )
+        if bool(snap.get("unresolved_correction_fence")):
+            return (
+                {
+                    "status": "blocked_by_correction_fence",
+                    "message": CORRECTION_FENCE_HOLD_MESSAGE,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": scheduling,
+                },
+                snap,
+            )
+        return None, snap
+
+    @staticmethod
+    def _clip_source_badge(source_type: str) -> ClipSourceBadge:
+        norm = str(source_type or "").strip().lower()
+        if norm == "oem_manual_schematic":
+            return ClipSourceBadge.OEM_MANUAL_SCHEMATIC
+        if norm == "live_camera":
+            return ClipSourceBadge.LIVE_CAMERA
+        return ClipSourceBadge.RECORDED_WALKTHROUGH
+
+    async def handle_why_stopped(
+        self,
+        live_state: Sequence[PLCSignalSample],
+        events: Sequence[PLCEventRecord],
+        bindings: Sequence[TagComponentBinding],
+        logic_notes: Sequence[LogicNote],
+        equipment_hazards: Sequence[EquipmentHazardNote],
+        *,
+        now: Optional[float] = None,
+        max_age_s: float = DEFAULT_MAX_TELEMETRY_AGE_S,
+        poll_interval_ms: int = DEFAULT_POLL_INTERVAL_MS,
+        replay_window: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """NON_BLOCKING tool: explain machine stop with polarity, mismatch & blind-spot guards."""
+        blocked, _snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_WHEN_IDLE)
+        if blocked is not None:
+            return blocked
+
+        explanation = self._plc_governor.explain_stop(
+            live_state,
+            events,
+            bindings,
+            logic_notes,
+            equipment_hazards,
+            now=now,
+            max_age_s=max_age_s,
+            poll_interval_ms=poll_interval_ms,
+            replay_window=replay_window,
+        )
+        return {
+            "status": "ok" if explanation.live_claim_allowed else "telemetry_blocked",
+            "live_claim_allowed": explanation.live_claim_allowed,
+            "explanation": explanation.explanation_text,
+            "result": explanation.to_dict(),
+            "camera_enabled": self._video_gate.camera_enabled,
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+        }
+
+    async def handle_show_component_location(
+        self,
+        asset_id: str,
+        component_id: str,
+        clip_catalog: Sequence[MediaClipRecord],
+        *,
+        expected_model_rev: Optional[str] = None,
+        revoked_hashes: Optional[Collection[str]] = None,
+        drawing_ref: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """NON_BLOCKING tool: play verified wide-to-closeup locating clip or 3-shot fallback."""
+        blocked, _snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_WHEN_IDLE)
+        if blocked is not None:
+            return blocked
+
+        loc = self._plc_governor.identify_physical_location(
+            asset_id,
+            component_id,
+            clip_catalog,
+            expected_model_rev=expected_model_rev,
+            revoked_hashes=revoked_hashes,
+            drawing_ref=drawing_ref,
+        )
+
+        revoked_rpcs: list[dict[str, Any]] = []
+        for rev_clip in loc.revoked_clips:
+            revoked_rpcs.append(
+                await self._clip_controller.revoke_clip(
+                    media_id=rev_clip.media_id,
+                    sha256=rev_clip.sha256,
+                    reason="revoked_hash",
+                )
+            )
+
+        played_rpcs: list[dict[str, Any]] = []
+        if loc.found and loc.ordered_clips:
+            for clip in loc.ordered_clips:
+                played_rpcs.append(
+                    await self._clip_controller.play_clip(
+                        media_id=clip.media_id,
+                        version=clip.version,
+                        sha256=clip.sha256,
+                        start_ms=clip.start_ms,
+                        end_ms=clip.end_ms,
+                        source_badge=self._clip_source_badge(clip.source_type),
+                        asset_id=clip.asset_id,
+                        component_id=clip.component_id,
+                        shot_type=clip.shot_type,
+                    )
+                )
+
+        return {
+            "status": "playing" if played_rpcs else "fallback_required",
+            "topic": CLIP_CONTROL_TOPIC,
+            "found": loc.found,
+            "fallback_used": loc.fallback_used,
+            "rpcs": played_rpcs,
+            "revoked_rpcs": revoked_rpcs,
+            "location": loc.to_dict(),
+            "avatar_state": self._anam_avatar.avatar_session_state.value,
+            "camera_enabled": self._video_gate.camera_enabled,
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+        }
+
+    async def handle_walk_through_pm(
+        self,
+        procedure: Optional[PMProcedureSpec],
+        step_index: int,
+        isolation_confirmation: Optional[IsolationConfirmation],
+        *,
+        visual_mismatch_reported: bool = False,
+        clip_catalog: Optional[Sequence[MediaClipRecord]] = None,
+        expected_model_rev: Optional[str] = None,
+        revoked_hashes: Optional[Collection[str]] = None,
+    ) -> dict[str, Any]:
+        """NON_BLOCKING tool: guide a PM step under manual attachment + OSHA 1910.147(d) gates."""
+        blocked, _snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_WHEN_IDLE)
+        if blocked is not None:
+            return blocked
+
+        guidance = self._plc_governor.guide_pm_step(
+            procedure,
+            step_index,
+            isolation_confirmation,
+            visual_mismatch_reported=visual_mismatch_reported,
+        )
+
+        step_rpc: Optional[dict[str, Any]] = None
+        if procedure is not None and guidance.step is not None:
+            step_status = "in_progress" if guidance.allowed else guidance.mode
+            step_rpc = await self._clip_controller.update_procedure_step(
+                procedure_id=procedure.procedure_id,
+                step_id=guidance.step.step_id,
+                step_index=step_index,
+                status=step_status,
+                manual_attachment_ref=procedure.manual_attachment_ref,
+                isolation_mode=guidance.mode,
+                note=guidance.guidance_text,
+            )
+
+        clip_rpc: Optional[dict[str, Any]] = None
+        revoked_rpc: Optional[dict[str, Any]] = None
+        if (
+            guidance.allowed
+            and guidance.step is not None
+            and guidance.step.clip_media_id
+            and procedure is not None
+            and clip_catalog
+        ):
+            match = next(
+                (c for c in clip_catalog if c.media_id == guidance.step.clip_media_id),
+                None,
+            )
+            verdict = self._plc_governor.verify_and_select_clip(
+                match,
+                expected_asset_id=procedure.asset_id,
+                expected_component_id=procedure.component_id,
+                expected_model_rev=expected_model_rev,
+                revoked_hashes=revoked_hashes,
+            )
+            if verdict.requires_revoke_rpc and match is not None:
+                revoked_rpc = await self._clip_controller.revoke_clip(
+                    media_id=match.media_id,
+                    sha256=match.sha256,
+                    reason="revoked_hash",
+                )
+            elif verdict.approved and verdict.clip is not None:
+                clip_rpc = await self._clip_controller.play_clip(
+                    media_id=verdict.clip.media_id,
+                    version=verdict.clip.version,
+                    sha256=verdict.clip.sha256,
+                    start_ms=verdict.clip.start_ms,
+                    end_ms=verdict.clip.end_ms,
+                    source_badge=self._clip_source_badge(verdict.clip.source_type),
+                    asset_id=verdict.clip.asset_id,
+                    component_id=verdict.clip.component_id,
+                    shot_type=verdict.clip.shot_type,
+                )
+
+        return {
+            "status": "ok" if guidance.allowed else "blocked",
+            "allowed": guidance.allowed,
+            "reason": guidance.reason,
+            "mode": guidance.mode,
+            "guidance": guidance.guidance_text,
+            "result": guidance.to_dict(),
+            "step_rpc": step_rpc,
+            "clip_rpc": clip_rpc,
+            "revoked_rpc": revoked_rpc,
+            "camera_enabled": self._video_gate.camera_enabled,
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+        }
+
+    async def handle_seek_clip_relative(
+        self,
+        delta_ms: int = -5000,
+        *,
+        media_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """NON_BLOCKING fast-path tool: interrupt active TTS + emit `clip.seek_relative`."""
+        blocked, _snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_SILENT)
+        if blocked is not None:
+            return blocked
+
+        await self._call_interrupt(force=True)
+        await self._call_clear_audio()
+        rpc = await self._clip_controller.seek_relative(
+            delta_ms=int(delta_ms),
+            media_id=media_id,
+            fast_path=True,
+            interrupt_narration=True,
+        )
+        return {
+            "status": "ok",
+            "topic": CLIP_CONTROL_TOPIC,
+            "delta_ms": int(delta_ms),
+            "interrupted_tts": True,
+            "fast_path": True,
+            "rpc": rpc,
+            "camera_enabled": self._video_gate.camera_enabled,
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_SILENT,
+        }
+
+    async def handle_which_one_and_mismatch(
+        self,
+        *,
+        media_id: str,
+        timestamp_ms: int,
+        landmark_label: str,
+        callout_text: str,
+        component_id: Optional[str] = None,
+        procedure: Optional[PMProcedureSpec] = None,
+        step_index: int = 0,
+        isolation_confirmation: Optional[IsolationConfirmation] = None,
+        visual_mismatch_reported: bool = False,
+    ) -> dict[str, Any]:
+        """NON_BLOCKING tool: freeze landmark & halt on visual mismatch (camera stays OFF)."""
+        blocked, _snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_WHEN_IDLE)
+        if blocked is not None:
+            return blocked
+
+        freeze_rpc = await self._clip_controller.freeze_landmark(
+            media_id=media_id,
+            timestamp_ms=timestamp_ms,
+            landmark_label=landmark_label,
+            callout_text=callout_text,
+            source_badge=ClipSourceBadge.RECORDED_WALKTHROUGH,
+            component_id=component_id,
+        )
+
+        progression_halted = False
+        optional_photo_check_offered = False
+        discrepancy_record: Optional[dict[str, Any]] = None
+        step_rpc: Optional[dict[str, Any]] = None
+        guidance_text = (
+            f"Frozen at {timestamp_ms} ms on landmark {landmark_label!r}: {callout_text}"
+        )
+
+        if visual_mismatch_reported:
+            # Hard-stop progression and strictly keep continuous camera OFF.
+            self._video_gate.set_camera_enabled(False)
+            progression_halted = True
+            optional_photo_check_offered = True
+
+            if procedure is not None:
+                guidance = self._plc_governor.guide_pm_step(
+                    procedure,
+                    step_index,
+                    isolation_confirmation,
+                    visual_mismatch_reported=True,
+                )
+                discrepancy_record = guidance.discrepancy_record
+                guidance_text = guidance.guidance_text
+                if guidance.step is not None:
+                    step_rpc = await self._clip_controller.update_procedure_step(
+                        procedure_id=procedure.procedure_id,
+                        step_id=guidance.step.step_id,
+                        step_index=step_index,
+                        status="halted_mismatch",
+                        manual_attachment_ref=procedure.manual_attachment_ref,
+                        isolation_mode="halted_mismatch",
+                        note=guidance_text,
+                    )
+            else:
+                discrepancy_record = {
+                    "event": "configuration_discrepancy",
+                    "media_id": media_id,
+                    "component_id": component_id,
+                    "landmark_label": landmark_label,
+                    "camera_kept_off": True,
+                    "optional_photo_check_offered": True,
+                }
+                guidance_text = (
+                    f"Halted progression due to visual mismatch on {landmark_label}. "
+                    "Configuration discrepancy logged; camera remains OFF by default. "
+                    "Optional Photo Check is available if you explicitly opt in."
+                )
+
+            await self.record_private_note(
+                f"Configuration discrepancy logged on {component_id or landmark_label} "
+                f"(media={media_id}@{timestamp_ms}ms); PM progression halted, camera kept OFF."
+            )
+
+        return {
+            "status": "halted_mismatch" if progression_halted else "landmark_frozen",
+            "topic": CLIP_CONTROL_TOPIC,
+            "freeze_rpc": freeze_rpc,
+            "step_rpc": step_rpc,
+            "progression_halted": progression_halted,
+            "optional_photo_check_offered": optional_photo_check_offered,
+            "discrepancy_record": discrepancy_record,
+            "camera_enabled": self._video_gate.camera_enabled,
+            "guidance": guidance_text,
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+        }
+
+    async def handle_submit_reviewed_passdown(
+        self,
+        session_records: Sequence[PMStepExecutionRecord],
+        required_steps: Sequence[PMStepSpec],
+        *,
+        playback_only: bool = False,
+        technician_reviewed: bool = False,
+        private_notes: Optional[Sequence[str]] = None,
+    ) -> dict[str, Any]:
+        """NON_BLOCKING tool: enforce playback != completion & exclude private notes from CMMS."""
+        completion = self._plc_governor.record_pm_completion(
+            session_records,
+            required_steps,
+            playback_only=playback_only,
+            technician_reviewed=technician_reviewed,
+            private_notes=private_notes,
+        )
+        return {
+            "status": "submitted" if completion.completed else "refused_incomplete",
+            "completed": completion.completed,
+            "reason": completion.reason,
+            "completion_pct": completion.completion_pct,
+            "incomplete_steps": list(completion.incomplete_steps),
+            "private_notes_excluded_count": completion.private_notes_excluded_count,
+            "cmms_passdown_payload": completion.cmms_passdown_payload,
+            "summary": completion.summary_text,
             "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
             "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
         }
@@ -2083,6 +2593,9 @@ def build_livekit_entrypoint(
     livekit_broker: Optional[LiveKitSessionBroker] = None,
     on_settle: Optional[SettleCallback] = None,
     hold_audio_generator: Optional[HoldAudioGenerator] = None,
+    plc_governor: Optional[PLCContextGovernor] = None,
+    clip_controller: Optional[ClipRPCController] = None,
+    anam_avatar: Optional[AnamAvatarAdapter] = None,
     instructions: str = DEFAULT_AGENT_INSTRUCTIONS,
     _livekit_importer: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> Callable[[Any], Any]:
@@ -2168,6 +2681,9 @@ def build_livekit_entrypoint(
             on_settle=effective_settle,
             video_gate=video_gate,
             livekit_broker=livekit_broker,
+            plc_governor=plc_governor,
+            clip_controller=clip_controller,
+            anam_avatar=anam_avatar,
         )
         orchestrator.video_sampler = gated_video_sampler
 
@@ -2267,6 +2783,8 @@ def build_livekit_entrypoint(
 
         orchestrator.start()
         orchestrator.start_ledger_watchdog()
+        if orchestrator.anam_avatar.enabled:
+            await orchestrator.anam_avatar.start_sdk_session(sdk_session, sdk_room)
         await sdk_session.start(agent=agent, room=sdk_room, room_options=room_options)
         return orchestrator
 

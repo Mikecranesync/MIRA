@@ -16,8 +16,10 @@ Enforces fail-closed invariants for industrial field-service voice + selective v
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Optional
+
+from mira_voice.integrated.anam_avatar import AnamAvatarConfig
 
 ALLOWED_GEMINI_LIVE_MODELS: frozenset[str] = frozenset(
     {"gemini-4-live", "gemini-live-1", "gemini-3.8-live"}
@@ -75,6 +77,7 @@ class GeminiLiveConfig:
     max_duration_seconds: float = DEFAULT_MAX_DURATION_SECONDS
     voice: str = DEFAULT_VOICE
     api_key: Optional[str] = None
+    avatar: AnamAvatarConfig = field(default_factory=AnamAvatarConfig)
 
     def __post_init__(self) -> None:
         # 0. Honest privacy-mode guard (strict_zdr fails closed until SDK + Vertex ZDR support it).
@@ -232,6 +235,7 @@ class GeminiLiveConfig:
         voice = (source.get("MIRA_GEMINI_LIVE_VOICE") or "").strip() or DEFAULT_VOICE
         api_key = (source.get("GEMINI_API_KEY") or source.get("GOOGLE_API_KEY") or "").strip()
         api_key_opt = api_key or None
+        avatar = AnamAvatarConfig.from_env(source)
 
         return cls(
             model=model,
@@ -253,6 +257,7 @@ class GeminiLiveConfig:
             max_duration_seconds=max_duration_seconds,
             voice=voice,
             api_key=api_key_opt,
+            avatar=avatar,
         )
 
     def build_realtime_model_kwargs(
