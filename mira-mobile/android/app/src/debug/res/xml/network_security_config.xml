@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug-only network security config allowing cleartext loopback ONLY for
+     local $0 adb-reverse fixture testing (127.0.0.1 / localhost).
+     Never included in release APKs (src/main/AndroidManifest.xml stays HTTPS-only). -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

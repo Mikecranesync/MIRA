@@ -66,6 +66,7 @@ public class MainActivity extends BridgeActivity {
         // this line BuildConfig.getApiBase() rejects on device and the JS side
         // fails closed (no backend) — it must never guess an environment.
         registerPlugin(BuildConfigPlugin.class);
+        registerPlugin(ServiceManagerVoicePlugin.class);
         super.onCreate(savedInstanceState);
         if (getBridge() == null) return; // no-webview fallback layout
         getBridge()
@@ -177,6 +178,11 @@ public class MainActivity extends BridgeActivity {
      * must keep page state, and reload is strictly the last resort.
      */
     private void probePaint(final WebView wv, final int attempt) {
+        if (shouldSkipPaintProbeForVeil()) {
+            Log.d(TAG, "paint probe skipped: intentional native voice veil visible");
+            probing = false;
+            return;
+        }
         if (recovering || wv.getWidth() < 8 || wv.getHeight() < 8 || getWindow() == null) return;
         final int[] loc = new int[2];
         wv.getLocationInWindow(loc);
@@ -189,6 +195,12 @@ public class MainActivity extends BridgeActivity {
                 src,
                 bmp,
                 result -> {
+                    if (shouldSkipPaintProbeForVeil()) {
+                        Log.d(TAG, "paint probe callback skipped: intentional native voice veil visible");
+                        bmp.recycle();
+                        probing = false;
+                        return;
+                    }
                     if (result != PixelCopy.SUCCESS) {
                         Log.d(TAG, "paint probe unavailable (" + result + "); skipping");
                         bmp.recycle();
@@ -203,7 +215,7 @@ public class MainActivity extends BridgeActivity {
                         return;
                     }
                     probing = true;
-                    if (shouldKickSurface(attempt)) {
+                    if (shouldKickSurface(attempt, shouldSkipPaintProbeForVeil())) {
                         Log.w(TAG, "DOM ok but nothing painted after resume; repaint rung " + attempt);
                         kickSurface(wv, attempt);
                         handler.postDelayed(
@@ -241,8 +253,16 @@ public class MainActivity extends BridgeActivity {
         return Math.max(dr, Math.max(dg, db));
     }
 
+    static boolean shouldSkipPaintProbeForVeil() {
+        return ServiceManagerVoicePlugin.isNativeVeilVisible();
+    }
+
     static boolean shouldKickSurface(int attempt) {
         return attempt >= 0 && attempt < PAINT_KICKS;
+    }
+
+    static boolean shouldKickSurface(int attempt, boolean nativeVeilVisible) {
+        return !nativeVeilVisible && shouldKickSurface(attempt);
     }
 
     /**

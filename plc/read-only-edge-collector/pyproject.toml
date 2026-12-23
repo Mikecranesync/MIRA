@@ -1,0 +1,15 @@
+[project]
+name = "mira-readonly-edge-collector"
+version = "0.1.0"
+description = "MIRA Read-Only Multi-PLC Customer Edge Collector Fallback (outbound HTTPS 443 only)"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.27,<1.0",
+    "PyYAML>=6.0,<7.0",
+]
+
+[project.optional-dependencies]
+modbus = ["pymodbus>=3.8,<4.0"]
+opcua = ["asyncua>=1.1,<2.0"]
+sparkplug = ["paho-mqtt>=2.1,<3.0"]
+test = ["pytest>=8.3"]
