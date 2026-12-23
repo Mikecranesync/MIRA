@@ -209,6 +209,23 @@ export function ServiceManagerWorkspace({
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  const activeClientRef = useRef(activeClient);
+  activeClientRef.current = activeClient;
+
+  const terminationTrackerRef = useRef<{
+    attemptId: string | null;
+    sessionId: string | null;
+    nativeEnded: boolean;
+    serverSettlement: "pending" | "settled" | "uncertain";
+    requiresServerSettlement: boolean;
+  }>({
+    attemptId: null,
+    sessionId: null,
+    nativeEnded: false,
+    serverSettlement: "pending",
+    requiresServerSettlement: false,
+  });
+
   const dispatch = useCallback((action: ServiceManagerAction) => {
     rawDispatch(action);
   }, []);
@@ -465,11 +482,31 @@ export function ServiceManagerWorkspace({
             closeLiveKitPlaybackGate();
             dispatch({ type: "AUDIO_STATUS", status: "reconnecting" });
             break;
-          case "call_ended":
+          case "call_ended": {
+            const cur = stateRef.current;
+            if (evt.attemptId && cur.attemptId && evt.attemptId !== cur.attemptId) {
+              break;
+            }
             closeLiveKitPlaybackGate();
             releaseAllCameraResources();
-            dispatch({ type: "END_CALL", terminationStatus: "settled" });
+            const tracker = terminationTrackerRef.current;
+            tracker.nativeEnded = true;
+            const localAudioDisconnected = liveKitRef.current === null;
+            const requiresServer =
+              tracker.requiresServerSettlement ||
+              Boolean(activeClientRef.current && cur.sessionId);
+            const serverSettled = tracker.serverSettlement === "settled";
+            const serverUncertain =
+              tracker.serverSettlement === "uncertain" || cur.terminationStatus === "uncertain";
+            dispatch({
+              type: "NATIVE_CALL_ENDED",
+              requiresServerSettlement: requiresServer,
+              serverSettled,
+              serverUncertain,
+              localAudioDisconnected,
+            });
             break;
+          }
           case "headset_lost_media_suspended":
             closeLiveKitPlaybackGate();
             dispatch({ type: "HEADSET_LOST" });
@@ -1199,6 +1236,13 @@ export function ServiceManagerWorkspace({
           siteId: sess.siteId,
           assetId: sess.assetId,
         };
+        terminationTrackerRef.current = {
+          attemptId: sessionInfo.attemptId,
+          sessionId: sessionInfo.sessionId,
+          nativeEnded: false,
+          serverSettlement: "pending",
+          requiresServerSettlement: Boolean(activeClient && sessionInfo.sessionId),
+        };
         dispatch({ type: "RESERVATION_BOUND", ...sessionInfo });
 
         if (sess.wsTicket) {
@@ -1490,6 +1534,8 @@ export function ServiceManagerWorkspace({
   const handleEndCall = useCallback(async () => {
     let status: ServiceManagerState["terminationStatus"] = "settled";
     let localAudioDisconnected = true;
+    const tracker = terminationTrackerRef.current;
+    tracker.requiresServerSettlement = Boolean(activeClient && state.sessionId);
     closeFieldSocket();
     const lkRes = await disconnectLiveKit();
     if (!lkRes.ok) {
@@ -1502,6 +1548,7 @@ export function ServiceManagerWorkspace({
           expectedAccountScope: accountScope,
           expectedAttemptId: state.attemptId,
         });
+        tracker.nativeEnded = true;
       } catch (err) {
         // In local-fixture sheet-only mode no native media leg was bound
         if (state.audioStatus === "connected" || state.audioStatus === "reconnecting") {
@@ -1518,9 +1565,15 @@ export function ServiceManagerWorkspace({
     if (activeClient && state.sessionId) {
       try {
         const res = await activeClient.endSession(state.sessionId);
-        if (res.status === "uncertain") status = "uncertain";
+        if (res.status === "uncertain") {
+          status = "uncertain";
+          tracker.serverSettlement = "uncertain";
+        } else {
+          tracker.serverSettlement = "settled";
+        }
       } catch {
         status = "uncertain";
+        tracker.serverSettlement = "uncertain";
       }
     }
     dispatch({
@@ -1848,6 +1901,9 @@ export function ServiceManagerWorkspace({
         canSwitch: boolean;
         terminationStatus: ServiceManagerState["terminationStatus"];
       }> => {
+        const tracker = terminationTrackerRef.current;
+        tracker.requiresServerSettlement = Boolean(activeClient && prior.sessionId);
+
         if (!hadActiveCallOrSession) {
           closeFieldSocket();
           return {
@@ -1874,6 +1930,7 @@ export function ServiceManagerWorkspace({
               expectedAccountScope: accountScope,
               expectedAttemptId: prior.attemptId,
             });
+            tracker.nativeEnded = true;
           } catch (err) {
             const isNoNativeLeg =
               matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") ||
@@ -1901,6 +1958,7 @@ export function ServiceManagerWorkspace({
           try {
             const endRes = await activeClient.endSession(prior.sessionId);
             if (endRes.status === "uncertain") {
+              tracker.serverSettlement = "uncertain";
               dispatch({
                 type: "MARK_TERMINATION_UNCERTAIN",
                 audioDisconnected: true,
@@ -1908,7 +1966,9 @@ export function ServiceManagerWorkspace({
               });
               return { canSwitch: false, terminationStatus: "uncertain" };
             }
+            tracker.serverSettlement = "settled";
           } catch (err) {
+            tracker.serverSettlement = "uncertain";
             dispatch({
               type: "MARK_TERMINATION_UNCERTAIN",
               audioDisconnected: true,

@@ -1609,4 +1609,191 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
     expect(screen.queryByText(/asset-b/i)).toBeNull();
     unmountSrv();
   });
+
+  it("R5-01: native call_ended never prematurely reports settled while server endSession is pending or overwrites uncertain after server returns uncertain", async () => {
+    // Ordering 1: native call_ended fires while server endSession is STILL pending.
+    const hPending = createFakeWorkspaceHarness();
+    let resolveEndSession!: (val: { sessionId: string; status: "settled" | "uncertain" }) => void;
+    hPending.client.endSession = vi.fn(
+      () =>
+        new Promise<{ sessionId: string; status: "settled" | "uncertain" }>((resolve) => {
+          resolveEndSession = resolve;
+        }),
+    );
+
+    const statesPending: Array<ReturnType<typeof createInitialServiceManagerState>> = [];
+    const { unmount: unmountPending } = render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={hPending.plugin}
+        storageBackend={hPending.storage}
+        integratedClient={hPending.client}
+        liveKitRoomFactory={() => hPending.room}
+        onStateChange={(s) => statesPending.push(s)}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(hPending.getHandlers()).not.toBeNull());
+    await hPending.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    // Click End -> plugin.end() emits call_ended immediately while endSession is still pending!
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() => expect(hPending.client.endSession).toHaveBeenCalledTimes(1));
+
+    const midState = statesPending[statesPending.length - 1];
+    expect(midState.terminationStatus).toBe("ending");
+    expect(midState.terminationStatus).not.toBe("settled");
+
+    // Server resolves as uncertain -> final status MUST be uncertain (never settled).
+    await act(async () => {
+      resolveEndSession({ sessionId: "sess-gs10-1", status: "uncertain" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(statesPending[statesPending.length - 1].terminationStatus).toBe("uncertain");
+    });
+    unmountPending();
+
+    // Ordering 2: delayed native call_ended arrives AFTER server already returned uncertain.
+    const hDelayed = createFakeWorkspaceHarness();
+    let capturedVoiceListener: ((evt: {
+      nativeSeq: number;
+      attemptId: string | null;
+      readinessGeneration: number;
+      type: "call_ended";
+      detail?: Readonly<Record<string, unknown>>;
+    }) => void) | null = null;
+    const origAddListener = hDelayed.plugin.addListener.bind(hDelayed.plugin);
+    vi.spyOn(hDelayed.plugin, "addListener").mockImplementation(async (eventName, cb) => {
+      capturedVoiceListener = cb as typeof capturedVoiceListener;
+      return origAddListener(eventName, cb);
+    });
+    // Suppress synchronous call_ended from plugin.end() so we can deliver it AFTER endSession returns uncertain!
+    vi.spyOn(hDelayed.plugin, "end").mockResolvedValueOnce({ status: "settled" } as never);
+    hDelayed.client.endSession = vi.fn(async () => ({
+      sessionId: "sess-gs10-1",
+      status: "uncertain" as const,
+    }));
+
+    const statesDelayed: Array<ReturnType<typeof createInitialServiceManagerState>> = [];
+    const { unmount: unmountDelayed } = render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={hDelayed.plugin}
+        storageBackend={hDelayed.storage}
+        integratedClient={hDelayed.client}
+        liveKitRoomFactory={() => hDelayed.room}
+        onStateChange={(s) => statesDelayed.push(s)}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(hDelayed.getHandlers()).not.toBeNull());
+    await hDelayed.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() => {
+      expect(statesDelayed[statesDelayed.length - 1].terminationStatus).toBe("uncertain");
+    });
+
+    // Now fire delayed native call_ended event -> MUST NOT overwrite uncertain to settled!
+    act(() => {
+      capturedVoiceListener?.({
+        nativeSeq: 999,
+        attemptId: statesDelayed[statesDelayed.length - 1].attemptId,
+        readinessGeneration: 2,
+        type: "call_ended",
+        detail: { reason: "delayed_native_end" },
+      });
+    });
+
+    expect(statesDelayed[statesDelayed.length - 1].terminationStatus).toBe("uncertain");
+    expect(screen.getByTestId("osm-screen-completed").textContent).toContain("uncertain");
+    expect(screen.getByTestId("osm-screen-completed").textContent).not.toContain("settled");
+    unmountDelayed();
+  });
+
+  it("R5-02: undefined rejections on mic-only, room-only, and combined teardown failures still throw and block switching to Job B", async () => {
+    // 1. Unit checks: mic-only, room-only, and combined Promise.reject(undefined)
+    for (const mode of ["mic-only", "room-only", "combined"] as const) {
+      const hUnit = createFakeWorkspaceHarness();
+      const lk = new LiveKitTransport({ roomFactory: () => hUnit.room });
+      await lk.connect({
+        url: "wss://offline.example.test",
+        token: makeThreePartJwt(),
+        roomName: `osm_r5_${mode}`,
+      });
+      if (mode === "mic-only" || mode === "combined") {
+        vi.spyOn(hUnit.room.localParticipant, "setMicrophoneEnabled").mockRejectedValueOnce(
+          undefined,
+        );
+      }
+      if (mode === "room-only" || mode === "combined") {
+        vi.spyOn(hUnit.room, "disconnect").mockRejectedValueOnce(undefined);
+      }
+      await expect(lk.disconnect()).rejects.toThrow("LIVEKIT_TEARDOWN_UNCONFIRMED");
+      expect(lk.isConnected).toBe(true);
+      await expect(lk.disconnect()).resolves.toBeUndefined();
+      expect(lk.isConnected).toBe(false);
+    }
+
+    // 2. Workspace integration: combined undefined rejections on mic + room MUST block Job B
+    //    and report uncertain termination (never settled).
+    const hWs = createFakeWorkspaceHarness();
+    const jobBSnap = makeSnapshot({
+      job: "job-b",
+      session: "",
+      site: "site-b",
+      asset_id: "asset-b",
+      seq: 1,
+    });
+    hWs.client.listJobs = vi.fn(async () => [
+      {
+        jobId: "job-b",
+        sessionId: "sess-b",
+        assetLabel: "Asset B",
+        startedAtIso: "2026-12-22T10:00:00Z",
+        effectiveHold: "NONE" as const,
+        status: "settled" as const,
+      },
+    ]);
+    hWs.client.getJob = vi.fn(async () => jobBSnap);
+
+    const statesWs: Array<ReturnType<typeof createInitialServiceManagerState>> = [];
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={hWs.plugin}
+        storageBackend={hWs.storage}
+        integratedClient={hWs.client}
+        liveKitRoomFactory={() => hWs.room}
+        onStateChange={(s) => statesWs.push(s)}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(hWs.getHandlers()).not.toBeNull());
+    await hWs.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    vi.spyOn(hWs.room.localParticipant, "setMicrophoneEnabled").mockRejectedValueOnce(undefined);
+    vi.spyOn(hWs.room, "disconnect").mockRejectedValueOnce(undefined);
+
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await waitFor(() => expect(screen.getByText("Reopen Job (No Call)")).toBeTruthy());
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+
+    await waitFor(() => {
+      expect(screen.getByText(/local microphone shutdown could not be confirmed/i)).toBeTruthy();
+    });
+    expect(screen.queryByText(/asset-b/i)).toBeNull();
+    expect(screen.getByText(/Audio:\s*connected/i)).toBeTruthy();
+    expect(statesWs[statesWs.length - 1].terminationStatus).toBe("uncertain");
+  });
 });
