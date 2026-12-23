@@ -8,7 +8,7 @@ name: Seed — OEM manuals (garage devices)
 #     python3 tools/seeds/oem-manuals/apply_oem_seed.py
 #
 # CI cannot apply the seed because ubuntu-latest runners can't reach Bravo's
-# Ollama on 192.168.1.11 — embeddings would fail. CI exists to catch broken
+# Ollama on private BRAVO LAN host — embeddings would fail. CI exists to catch broken
 # chunks.jsonl, broken SQL, or applier regressions before merge.
 
 on:

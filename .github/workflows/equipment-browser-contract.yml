@@ -15,6 +15,9 @@ on:
       - '.github/workflows/equipment-browser-contract.yml'
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   database:
     name: Direct equipment HTTP + restricted PostgreSQL (20k)

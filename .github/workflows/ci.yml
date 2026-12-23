@@ -1136,6 +1136,23 @@ jobs:
         # tools/release/scorecard.py — pure stdlib DORA + WIP scorecard generator.
         run: pytest tests/test_release_scorecard.py -v
 
+      - name: Repo anti-bloat CI ratchets (Phase 1 Item 4)
+        # Enforces the 500 KB (512,000 B) tracked-file size cap against
+        # .bloat-size-allowlist.txt, the AGENTS.md <= 140-line budget, and the
+        # CLAUDE.md <= 386-line ratchet. Wired here (inside ci-gate and NOT
+        # gated by `changes`) because Eval Offline is non-blocking and skips
+        # docs/image-only PRs (the exact PRs that add large images or bloat
+        # markdown files).
+        run: pytest tests/test_repo_bloat_guards.py -v
+
+      - name: Strict 4-bucket documentation taxonomy CI ratchet (Phase 3 Item 4)
+        # Enforces the 4-bucket documentation taxonomy (docs/adr/, docs/specs/,
+        # docs/runbooks/, wiki/) against .docs-taxonomy-allowlist.txt so no PR
+        # can introduce new stray root *.md files, stray docs/<file> entries,
+        # or ad-hoc docs/<subdir>/ folders. Wired here (inside ci-gate and NOT
+        # gated by `changes`) so it runs on every PR including docs-only PRs.
+        run: pytest tests/test_docs_taxonomy.py -v
+
   simlab-gate:
     name: SimLab Grader Gate
     runs-on: ubuntu-latest

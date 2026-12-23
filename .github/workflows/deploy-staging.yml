@@ -217,6 +217,17 @@ jobs:
           printf '%s %s\n' "$STAGING_HOST" "$STAGING_HOST_KEY" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
+      - name: Stage optional repo read token
+        env:
+          MIRA_REPO_READ_TOKEN: ${{ secrets.MIRA_REPO_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/mira_repo_read_token"
+          if [ -n "${MIRA_REPO_READ_TOKEN:-}" ]; then
+            umask 077
+            printf '%s' "$MIRA_REPO_READ_TOKEN" > "$RUNNER_TEMP/mira_repo_read_token"
+          fi
+
       - name: Deploy exact authorized staging source
         env:
           APPROVED_RC_SHA: ${{ needs.authorize-target.outputs.approved_rc_sha }}
@@ -226,11 +237,18 @@ jobs:
           STAGING_HOST: ${{ steps.staging_host.outputs.staging_host }}
         run: |
           set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/mira_repo_read_token"' EXIT
           {
             printf 'APPROVED_RC_SHA=%q\n' "$APPROVED_RC_SHA"
             printf 'STAGING_HOST=%q\n' "$STAGING_HOST"
             printf 'SERVICES=%q\n' "$SERVICES"
             printf 'RESET_VOLUMES=%q\n' "$RESET_VOLUMES"
+            if [ -s "$RUNNER_TEMP/mira_repo_read_token" ]; then
+              printf 'MIRA_REPO_READ_TOKEN=%q\n' "$(cat "$RUNNER_TEMP/mira_repo_read_token")"
+              rm -f "$RUNNER_TEMP/mira_repo_read_token"
+            else
+              printf 'MIRA_REPO_READ_TOKEN=\n'
+            fi
             cat <<'ENDSSH'
 
           set -euo pipefail
@@ -273,6 +291,35 @@ jobs:
           PROD_BEFORE="$(prod_snapshot)"
           echo "Co-host safeguards hold: path ok, doppler=stg (prd unreadable), db endpoint '${STG_DB_HOST}' != prod, names/ports free; $(printf '%s\n' "$PROD_BEFORE" | grep -c . ) non-staging container(s) snapshotted"
 
+          # Optional private-repo read auth via ephemeral GIT_ASKPASS (never echoed,
+          # never saved in .git/config or credential helpers; no-op when unset).
+          GIT_ASKPASS_SCRIPT=""
+          cleanup_git_askpass() {
+            if [ -n "${GIT_ASKPASS_SCRIPT:-}" ]; then
+              rm -f "$GIT_ASKPASS_SCRIPT"
+              GIT_ASKPASS_SCRIPT=""
+            fi
+            unset MIRA_REPO_READ_TOKEN GIT_ASKPASS GIT_TERMINAL_PROMPT GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          }
+          trap cleanup_git_askpass EXIT
+          if [ -n "${MIRA_REPO_READ_TOKEN:-}" ]; then
+            GIT_ASKPASS_SCRIPT="$(mktemp /tmp/mira-git-askpass.XXXXXX)"
+            chmod 700 "$GIT_ASKPASS_SCRIPT"
+            printf '%s\n' \
+              '#!/bin/sh' \
+              'case "$1" in' \
+              '  *"https://github.com"*|*"@github.com"*)' \
+              '    case "$1" in' \
+              '      *Username*|*username*) printf "%s\n" "x-access-token" ;;' \
+              '      *Password*|*password*) printf "%s\n" "${MIRA_REPO_READ_TOKEN:-}" ;;' \
+              '      *) printf "\n" ;;' \
+              '    esac ;;' \
+              '  *) printf "\n" ;;' \
+              'esac' > "$GIT_ASKPASS_SCRIPT"
+            export MIRA_REPO_READ_TOKEN GIT_ASKPASS="$GIT_ASKPASS_SCRIPT" GIT_TERMINAL_PROMPT=0
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=""
+          fi
+
           # Staging lives in its own working copy so a force-reset here never
           # touches the production checkout at /opt/mira.
           if [ ! -d "$STG_DIR/.git" ]; then
@@ -291,6 +338,8 @@ jobs:
             echo "Refusing deploy: fetched SHA does not match authorized SHA" >&2
             exit 1
           }
+          git fetch --tags --force origin 2>/dev/null || true
+          cleanup_git_askpass
           git reset --hard "$APPROVED_RC_SHA"
           [ "$(git rev-parse HEAD)" = "$APPROVED_RC_SHA" ] || {
             echo "Refusing deploy: staging checkout did not reach authorized SHA" >&2

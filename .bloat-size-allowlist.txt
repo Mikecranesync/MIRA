@@ -1,0 +1,79 @@
+# Grandfathered git-tracked files exceeding 500 KB (512,000 bytes) — burn down, do not grow.
+#
+# Enforced by tests/test_repo_bloat_guards.py (Phase 1 Item 4 anti-bloat CI ratchet).
+#
+# Rules:
+#   - New tracked files > 512,000 bytes (500 * 1024) FAIL CI unless explicitly allowlisted
+#     here with PR review justification. Prefer compressing assets (WebP/JPEG/optimize)
+#     or hosting large artifacts outside git (object storage / GitHub Releases).
+#   - Grandfathered files below are pinned to their exact baseline byte size (0% headroom)
+#     and FAIL CI if they grow by even 1 byte.
+#   - Deleting an allowlisted file passes CI cleanly (safe for cleanup waves); prune
+#     deleted entries when convenient.
+#
+# Format: <posix_relative_path> <max_bytes>  (sorted lexicographically by path)
+docs/CHANGELOG.md 703982
+docs/assets/mira-social-preview.png 729345
+docs/design-history/2026-04-26-so070-cmms-baseline/live-desktop.png 848128
+docs/design-history/2026-04-26-so070-cmms-baseline/live-mobile.png 1657664
+docs/design-history/2026-04-26-so070-cmms/before-desktop.png 848046
+docs/design-history/2026-04-26-so070-cmms/before-mobile.png 1656508
+docs/design-history/2026-04-26-so100-home/live-mobile.png 650185
+docs/instructions/Conv_Simple_Complete.pdf 989812
+docs/instructions/Conv_Simple_LadderFirst.pdf 642382
+docs/instructions/Conv_Simple_Prog3_Modbus_Polling.pdf 612814
+docs/instructions/Conv_Simple_UDFB_Intro.pdf 767608
+docs/promo-screenshots/2026-05-21_namespace-inline-create_mobile.png 729627
+docs/proofs/2026-10-05-v3-upload-parity-b/parity-phone-03c-viewer-open.png 1413343
+docs/research/2026-06-01-dt-alignment-analysis.pdf 680043
+docs/zta/technician-dataset-v0/candidate_dataset.jsonl 798445
+docs/zta/technician-dataset-v1.1/candidate_dataset.jsonl 845436
+docs/zta/technician-dataset-v1/candidate_dataset.jsonl 802826
+docs/zta/technician-dataset-v2/candidate_dataset.jsonl 8721471
+docs/zta/technician-dataset-v2/candidate_manifest.json 584131
+docs/zta/technician-dataset-v2/generated/s4_paraphrase.jsonl 718751
+docs/zta/technician-unified/compiled_candidates.jsonl 3093418
+evals/results/f06922ac6/product-parity/06-camera.png 782303
+evals/results/f06922ac6/product-parity/07-camera-review.png 635582
+machine-print-pack/examples/cv-101/prints/CV-101_print_set.pdf 543868
+machine-print-pack/examples/cv-101/prints/sheets/E-006_plc_outputs.png 526240
+machine-print-pack/examples/cv-101/prints/sheets/E-009_open_items.png 554453
+marketing/cartoons/compound-interest/panel-1-rejected-wireframe.png 1699777
+marketing/cartoons/compound-interest/panel-1.png 3118515
+marketing/cartoons/compound-interest/panel-2.png 3188492
+marketing/cartoons/compound-interest/panel-3.png 3354235
+marketing/comic-pipeline/reference/ChatGPT Image Apr 24, 2026 at 02_05_37 PM.png 2464743
+marketing/comic-pipeline/reference/ChatGPT Image Apr 24, 2026 at 02_11_45 PM.png 2593916
+marketing/comic-pipeline/reference/ChatGPT Image Apr 24, 2026 at 02_22_55 PM.png 2840830
+marketing/comic-pipeline/reference/ChatGPT Image Apr 24, 2026 at 11_46_35 AM.png 2716098
+marketing/comic-pipeline/reference/ChatGPT Image Apr 24, 2026 at 11_53_02 AM.png 2839480
+marketing/comic-pipeline/reference/ChatGPT Image Apr 24, 2026 at 11_57_50 AM.png 2465252
+marketing/comic-pipeline/reference/ChatGPT Image Apr 24, 2026 at 12_12_29 PM.png 2767014
+mira-bots/benchmarks/corpus/processed/by_category/general.json 953779
+mira-bots/benchmarks/corpus/processed/by_manufacturer/unknown.json 1279688
+mira-bots/benchmarks/corpus/processed/questions.json 1414378
+mira-hub/benchmarks/nameplate/internet-100/results-replay.json 693366
+mira-hub/benchmarks/nameplate/internet-100/results.json 707795
+mira-hub/package-lock.json 598466
+mira-hub/public/onboarding/panel-1.png 3224427
+mira-hub/src/capabilities/__tests__/fixtures/redraft-step-support-corpus.json 585606
+mira-web/src/factorylm-ui/pack-equipment-guides.generated.json 869074
+mira-web/src/factorylm-ui/pack-parameters.generated.json 885827
+plc/ccw/MIRA/Controller/Controller/PrjLibrary.accdb 3330048
+plc/ccw/controller/Controller/PrjLibrary.accdb 4325376
+plc/conv_simple_electrical/review/photos/dc_block_full.jpg 2070347
+plc/conv_simple_electrical/review/photos/gs10_full.jpg 2291404
+plc/conv_simple_electrical/review/photos/mlc_full.jpg 2036696
+plc/conv_simple_electrical/review/photos/panel_full.jpg 2760419
+plc/conv_simple_electrical/sheets/CV-101_print_set.pdf 1494447
+plc/conv_simple_electrical/sheets/E-006_plc_outputs.png 526240
+plc/conv_simple_electrical/sheets/E-009_open_items.png 554453
+plc/ignition-project/images/Conveyor/garage_conveyor.png/garage_conveyor.png 550856
+tests/regime3_nameplate/photos/real/gp_motor_001.jpg 655497
+tests/regime3_nameplate/photos/real/gp_motor_002.jpg 687439
+tests/regime3_nameplate/photos/real/gp_other_001.jpg 4194547
+tests/regime3_nameplate/photos/real/gp_plc_001.jpg 4194547
+tests/regime3_nameplate/photos/real/gp_vfd_001.jpg 1601054
+tests/regime3_nameplate/photos/real/gp_vfd_002.jpg 1903068
+tools/evidence-runoff/results/per_item.jsonl 555733
+wiki/orchestrator/kg/graph.html 2756491

@@ -21,7 +21,7 @@ on:
         default: "10"
         type: string
   schedule:
-    - cron: "17 6 * * *" # daily; cheap, read-only
+    - cron: "17 6 * * 3" # weekly Wednesday 06:17 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
 
 permissions:
   contents: read

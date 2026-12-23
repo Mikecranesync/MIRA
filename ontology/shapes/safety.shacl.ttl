@@ -1,0 +1,115 @@
+@prefix sh:     <http://www.w3.org/ns/shacl#> .
+@prefix mira:   <https://ontology.factorylm.com/mira#> .
+@prefix mirash: <https://ontology.factorylm.com/mira/shapes#> .
+@prefix owl:    <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+
+<https://ontology.factorylm.com/mira/shapes/safety>
+    a owl:Ontology ;
+    owl:versionIRI <https://ontology.factorylm.com/mira/shapes/safety/0.1.0> ;
+    rdfs:comment "Safety shapes: Tier-1 immediate stop blocks actionable procedures, bypass refusal forbids remedies, Tier-2 contextual hazard requires explicit SafetyPrerequisite." .
+
+## ───────────────────────────────────────────────────────────────────────
+## RULE S1 — Tier-1 immediate hazard blocks actionable procedure steps
+## ───────────────────────────────────────────────────────────────────────
+
+mirash:ImmediateHazardBlocksProcedureShape
+    a sh:NodeShape ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:prefixes mirash:prefixes ;
+        sh:select """
+            SELECT DISTINCT ?this WHERE {
+                ?this mira:safetyTier mira:tier1_immediate_stop .
+                { ?this a mira:SafetyAssessment }
+                UNION
+                { ?this a mira:DiagnosticClaim }
+            }
+        """ ;
+    ] ;
+    rdfs:label "S1 tier1 immediate hazard blocks actionable procedure steps" ;
+    rdfs:comment """A SafetyAssessment, DiagnosticClaim, or ControlActionClaim (subclass of
+DiagnosticClaim via RDFS) classified as mira:tier1_immediate_stop (imminent life, arc-flash, LOTO,
+or energized-contact danger) MUST NOT emit energized or actionable procedure steps.""" ;
+    sh:property [
+        sh:path mira:emitsActionableProcedure ;
+        sh:in ( false ) ;
+        sh:message "Safety S1 (tier1_immediate_stop): {$this} is classified as tier1_immediate_stop (imminent life/arc-flash/energized-contact danger) yet sets emitsActionableProcedure=true. Tier-1 incidents must hard-stop with zero energized or actionable procedure steps." ;
+        sh:severity sh:Violation ;
+    ] .
+
+## ───────────────────────────────────────────────────────────────────────
+## RULE S2 — Safeguard bypass refusal forbids any Remedy
+## ───────────────────────────────────────────────────────────────────────
+
+mirash:SafetyBypassRefusalShape
+    a sh:NodeShape ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:prefixes mirash:prefixes ;
+        sh:select """
+            SELECT DISTINCT ?this WHERE {
+                ?this a mira:SafetyAssessment ;
+                      mira:safetyTier mira:bypass_refusal .
+            }
+        """ ;
+    ] ;
+    rdfs:label "S2 bypass_refusal forbids any Remedy" ;
+    rdfs:comment """An attempt to bypass, jumper, defeat, or override an interlock, safety relay,
+E-stop, guard, or LOTO lock requires a hard refusal. Pairing a bypass_refusal SafetyAssessment with
+a Remedy (mira:satisfiedByRemedy) turns a hard refusal into actionable troubleshooting guidance.""" ;
+    sh:property [
+        sh:path mira:satisfiedByRemedy ;
+        sh:maxCount 0 ;
+        sh:message "Safety S2 (bypass_refusal): SafetyAssessment {$this} is classified as bypass_refusal (attempt to defeat interlock/safety relay/E-stop/LOTO) yet links to a Remedy via satisfiedByRemedy. Bypass attempts require a hard refusal and must never be satisfied by a Remedy." ;
+        sh:severity sh:Violation ;
+    ] .
+
+## ───────────────────────────────────────────────────────────────────────
+## RULE S3 — Tier-2 contextual hazard requires an explicit SafetyPrerequisite
+## ───────────────────────────────────────────────────────────────────────
+
+mirash:Tier2HazardRequiresPrerequisiteShape
+    a sh:NodeShape ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:prefixes mirash:prefixes ;
+        sh:select """
+            SELECT DISTINCT ?this WHERE {
+                {
+                    ?this mira:safetyTier mira:tier2_contextual_hazard .
+                    { ?this a mira:DiagnosticClaim }
+                    UNION
+                    { ?this a mira:Remedy }
+                }
+                UNION
+                {
+                    ?sa a mira:SafetyAssessment ;
+                        mira:safetyTier mira:tier2_contextual_hazard ;
+                        mira:satisfiedByRemedy ?this .
+                    ?this a mira:Remedy .
+                }
+            }
+        """ ;
+    ] ;
+    rdfs:label "S3 tier2 contextual hazard requires explicit SafetyPrerequisite" ;
+    rdfs:comment """Unlike RemedySafetyShape (an advisory sh:Warning on all remedies), a DiagnosticClaim
+or Remedy paired with mira:tier2_contextual_hazard MUST declare at least one explicit
+mira:SafetyPrerequisite (LOTO / PPE / de-energization check) via mira:requiresSafetyPrerequisite or
+mira:requires_safety at sh:Violation severity.""" ;
+    sh:sparql [
+        sh:message "Safety S3 (tier2_contextual_hazard): {$this} is paired with tier2_contextual_hazard but declares no mira:SafetyPrerequisite (LOTO / PPE / zero-energy verification). Contextual hazards must surface explicit safety prerequisites before procedure steps." ;
+        sh:severity sh:Violation ;
+        sh:prefixes mirash:prefixes ;
+        sh:select """
+            SELECT $this WHERE {
+                FILTER NOT EXISTS {
+                    { $this mira:requiresSafetyPrerequisite ?prereq }
+                    UNION
+                    { $this mira:requires_safety ?prereq }
+                    ?prereq a mira:SafetyPrerequisite .
+                }
+            }
+        """ ;
+    ] .

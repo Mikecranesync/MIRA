@@ -16,7 +16,7 @@ import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Awaitable, Callable, Optional, Sequence
 
 import httpx
 from fastapi import WebSocket, WebSocketDisconnect
@@ -76,7 +76,14 @@ class IntegratedFieldBroker:
         self._explicit_broadcast_url = control_broadcast_url
         self._explicit_control_secret = control_secret
         self._on_sheet_ack_granted = on_sheet_ack_granted
+        self._on_sheet_ack_session_granted: Optional[Callable[[str], Awaitable[Any]]] = None
         self._clients: dict[str, ConnectedFieldClient] = {}
+
+    def set_on_sheet_ack_granted(
+        self, callback: Optional[Callable[[str], Awaitable[Any]]]
+    ) -> None:
+        """Register async callback invoked with session_id after sheet_ack_granted is sent."""
+        self._on_sheet_ack_session_granted = callback
 
     def _now_ms(self) -> int:
         return int(self._clock().astimezone(timezone.utc).timestamp() * 1000)
@@ -364,22 +371,22 @@ class IntegratedFieldBroker:
                 elif mtype == "sheet_ack":
                     reply = self._process_sheet_ack(client, msg)
                     await websocket.send_json(reply)
-                    if (
-                        reply.get("type") == "sheet_ack_granted"
-                        and self._on_sheet_ack_granted is not None
-                    ):
-                        try:
-                            res = self._on_sheet_ack_granted(
-                                client.tenant_id, client.job_id, client.session_id
-                            )
-                            if inspect.isawaitable(res):
-                                await res
-                        except Exception:
-                            logger.warning(
-                                "on_sheet_ack_granted callback failed for session %s",
-                                client.session_id,
-                                exc_info=True,
-                            )
+                    if reply.get("type") == "sheet_ack_granted":
+                        if self._on_sheet_ack_granted is not None:
+                            try:
+                                res = self._on_sheet_ack_granted(
+                                    client.tenant_id, client.job_id, client.session_id
+                                )
+                                if inspect.isawaitable(res):
+                                    await res
+                            except Exception:
+                                logger.warning(
+                                    "on_sheet_ack_granted callback failed for session %s",
+                                    client.session_id,
+                                    exc_info=True,
+                                )
+                        if self._on_sheet_ack_session_granted is not None:
+                            await self._on_sheet_ack_session_granted(client.session_id)
 
                 elif mtype == "suppression_ack":
                     reply = self._process_suppression_ack(client, msg)

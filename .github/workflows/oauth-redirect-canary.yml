@@ -28,7 +28,7 @@ name: oauth-redirect canary
 
 on:
   schedule:
-    - cron: "17 * * * *"   # hourly at :17 — catch a sign-in break within ~1h, not ~24h
+    - cron: "17 7 * * *"   # daily at 07:17 UTC (CI burn diet: down from hourly 720/mo to 30/mo; also runs on push/dispatch)
   workflow_dispatch: {}     # manual trigger from the Actions tab
   push:
     branches: [main]
@@ -40,6 +40,10 @@ on:
       - "mira-hub/scripts/verify-google-oauth-redirect.ts"
       - "mira-hub/docs/auth/oauth-redirect-uris.md"
       - ".github/workflows/oauth-redirect-canary.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   probe:

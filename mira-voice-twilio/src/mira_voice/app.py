@@ -21,9 +21,11 @@ from mira_voice.integrated.auth import IntegratedDeviceRegistry
 from mira_voice.integrated.budget import IntegratedBudgetConfig, IntegratedBudgetGuard
 from mira_voice.integrated.ledger import IntegratedLedger
 from mira_voice.integrated.livekit_agent import LiveKitSessionBroker
+from mira_voice.integrated.nameplate import NameplateExtractor, OfflineNameplateExtractor
 from mira_voice.integrated.router import IntegratedAppState, create_integrated_router
 from mira_voice.integrated.schema import init_integrated_db
 from mira_voice.integrated.sessions import IntegratedSessionService
+from mira_voice.integrated.voice_commands import ManualEmailSender, OfflineManualEmailSender
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.integrated.ws_relay import IntegratedRelayBroker
 from mira_voice.interfaces import EvidenceProvider, EvidenceRecord, LLMProvider
@@ -129,6 +131,8 @@ def create_app(
     integrated_budget_config: Optional[IntegratedBudgetConfig] = None,
     integrated_clock: Optional[Callable[[], datetime]] = None,
     integrated_allowed_origins: Optional[Sequence[str]] = None,
+    manual_email_sender: Optional[ManualEmailSender] = None,
+    nameplate_extractor: Optional[NameplateExtractor] = None,
 ) -> FastAPI:
     """Create a configured FastAPI app backed by durable SQLite WAL storage."""
     offline_only_mode = _parse_offline_only_env(offline_only)
@@ -253,6 +257,9 @@ def create_app(
         control_broadcast_url="",
         on_sheet_ack_granted=int_livekit_broker.notify_sheet_ack_granted,
     )
+    effective_email_sender: ManualEmailSender = (
+        manual_email_sender if manual_email_sender is not None else OfflineManualEmailSender()
+    )
     int_relay_broker = IntegratedRelayBroker(
         ledger=int_ledger,
         sessions=int_sessions,
@@ -260,8 +267,15 @@ def create_app(
         llm_provider=provider,
         oem_store=effective_oem_store,
         controller=controller,
+        manual_email_sender=effective_email_sender,
         max_duration_seconds=int_budget.config.max_duration_seconds,
         clock=int_clock,
+    )
+    int_broker.set_on_sheet_ack_granted(int_relay_broker.maybe_send_greeting)
+    effective_nameplate_extractor: NameplateExtractor = (
+        nameplate_extractor
+        if nameplate_extractor is not None
+        else OfflineNameplateExtractor()
     )
     integrated_state = IntegratedAppState(
         devices=int_devices,
@@ -272,6 +286,8 @@ def create_app(
         relay_broker=int_relay_broker,
         livekit_broker=int_livekit_broker,
         twilio_auth_token=effective_twilio_token,
+        nameplate_extractor=effective_nameplate_extractor,
+        oem_store=effective_oem_store,
     )
     app.state.integrated = integrated_state
     app.include_router(create_integrated_router(integrated_state))

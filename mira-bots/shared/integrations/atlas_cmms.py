@@ -28,6 +28,7 @@ import os
 
 import httpx
 
+from ..sentry_agent_tracing import get_trace_headers
 from .wo_outbox import enqueue as outbox_enqueue
 
 logger = logging.getLogger("mira-gsd")
@@ -57,6 +58,7 @@ class AtlasCMMSClient:
         h = {"Content-Type": "application/json"}
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
+        h.update(get_trace_headers())
         return h
 
     async def _post_work_order(self, payload: dict) -> dict:

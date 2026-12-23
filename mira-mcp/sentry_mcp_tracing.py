@@ -1,0 +1,494 @@
+"""Zero-egress-by-default Sentry MCP Server Monitoring & distributed tracing (#6633).
+
+Self-contained module for the standalone ``mira-mcp`` container (no dependency
+on ``mira-bots/shared``). Emits standard Sentry Agent/MCP Tracing spans:
+
+- ``gen_ai.execute_tool`` (``execute_tool mcp.{tool_name}``) with
+  ``mcp.tool.name``, ``mcp.method.name="tools/call"``, scrubbed
+  ``gen_ai.tool.input`` / ``gen_ai.tool.output``, degraded tagging when a tool
+  returns ``{"error": ...}``, and error status + exception capture on raises.
+- ``SentryTraceMiddleware`` (Starlette ``BaseHTTPMiddleware``) continuing
+  incoming ``sentry-trace`` + ``baggage`` HTTP headers into MCP REST/tool spans.
+- ``get_mcp_trace_headers()`` propagating outgoing ``sentry-trace`` + ``baggage``
+  headers from ``mira-mcp`` back into ``mira-pipeline`` (e.g. Ignition chat).
+
+Zero network egress by default when ``SENTRY_DSN`` is unset,
+``MIRA_SENTRY_ENABLED=0``, or ``MIRA_OFFLINE_ONLY=1`` (without an injected
+in-memory ``transport``).
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import json
+import logging
+import os
+import re
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from typing import Any, TypeVar
+
+from starlette.middleware.base import BaseHTTPMiddleware
+
+logger = logging.getLogger("mira-mcp-sentry")
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+_mcp_sentry_enabled: bool = False
+_MAX_ATTR_CHARS = 8192
+
+# Canonical OPSEC / PII redaction regexes matching mira-bots/shared/inference/router.py (#3305).
+_IPV4_RE = re.compile(
+    r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"
+)
+_MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}\b")
+_SERIAL_RE = re.compile(
+    r"\b(?:"
+    r"(?:S/?N|SER(?:IAL)?)\s*(?:NO|NUM|NUMBER)\.?[:\s#-]*(?=[A-Z0-9\-]*[0-9])[A-Z0-9\-]{4,20}"
+    r"|"
+    r"(?:S/?N|SER(?:IAL)?)\s*(?:NO|NUM|NUMBER)?[:\s#-]+[A-Z0-9\-]{4,20}"
+    r"|"
+    r"(?:S/?N|SERIAL)(?=[A-Z0-9\-]*[0-9])[A-Z0-9\-]{4,20}"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_USAGE_COUNTER_PREFIX = "gen_ai.usage."
+_SECRET_KEY_RE = re.compile(
+    r"authorization|cookie|secret|password|api[_-]?key"
+    r"|(?:^|[._-])token(?:$|[._-])"
+    r"|(?:^|[._-])tokens?[_-](?:id|value|secret)",
+    re.IGNORECASE,
+)
+_SECRET_VALUE_RE = re.compile(
+    r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|Basic\s+[A-Za-z0-9+/=]+"
+    r"|\b(?:sk-(?:proj-|live-)?|pk-lf-|sk-lf-|gsk_|csk-)[A-Za-z0-9._-]{4,})",
+    re.IGNORECASE,
+)
+
+
+def scrub_text(value: Any) -> Any:
+    """Strip plant IPs, MACs, serial numbers, and credentials from text."""
+    if not isinstance(value, str):
+        return value
+    cleaned = _IPV4_RE.sub("[IP]", value)
+    cleaned = _MAC_RE.sub("[MAC]", cleaned)
+    cleaned = _SERIAL_RE.sub("[SN]", cleaned)
+    cleaned = _SECRET_VALUE_RE.sub("[REDACTED]", cleaned)
+    return cleaned
+
+
+def _key_is_secret(key: str) -> bool:
+    if key.startswith(_USAGE_COUNTER_PREFIX):
+        return False
+    return bool(_SECRET_KEY_RE.search(key))
+
+
+def scrub_value(value: Any, *, key: str = "") -> Any:
+    """Recursively scrub strings, lists, and dicts while preserving primitive counters."""
+    if key and _key_is_secret(key):
+        return "[REDACTED]"
+    if isinstance(value, str):
+        return scrub_text(value)
+    if isinstance(value, dict):
+        return {str(k): scrub_value(v, key=str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [scrub_value(item) for item in value]
+    return value
+
+
+def _clamp_str(text: str, limit: int = _MAX_ATTR_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def _serialize_attr_value(value: Any, *, key: str = "") -> str | int | float | bool | None:
+    if value is None:
+        return None
+    if key and _key_is_secret(key):
+        return "[REDACTED]"
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        return _clamp_str(scrub_text(value))
+    try:
+        scrubbed = scrub_value(value)
+        return _clamp_str(json.dumps(scrubbed, ensure_ascii=False, separators=(",", ":")))
+    except (TypeError, ValueError):
+        return _clamp_str(scrub_text(str(value)))
+
+
+def _env_flag(name: str, *, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _parse_sample_rate(raw: str | None, default: float = 1.0) -> float:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        val = float(raw.strip())
+    except ValueError:
+        return default
+    return max(0.0, min(1.0, val))
+
+
+def is_mcp_sentry_enabled() -> bool:
+    """Return True if Sentry MCP monitoring has been initialized and is active."""
+    return _mcp_sentry_enabled
+
+
+def reset_mcp_sentry_for_tests() -> None:
+    """Tear down module state cleanly between unit tests."""
+    global _mcp_sentry_enabled
+    _mcp_sentry_enabled = False
+    try:
+        import sentry_sdk
+
+        sentry_sdk.init(dsn="")
+    except Exception:
+        pass
+
+
+def init_mcp_sentry(
+    service_name: str = "mira-mcp",
+    *,
+    dsn: str | None = None,
+    environment: str | None = None,
+    release: str | None = None,
+    traces_sample_rate: float | None = None,
+    include_prompts: bool | None = None,
+    transport: Any = None,
+    extra_before_send: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any] | None]
+    | None = None,
+    extra_before_send_span: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any] | None]
+    | None = None,
+) -> bool:
+    """Initialize zero-egress-by-default Sentry MCP monitoring once."""
+    global _mcp_sentry_enabled
+
+    if _mcp_sentry_enabled:
+        return True
+
+    if not _env_flag("MIRA_SENTRY_ENABLED", default=True):
+        return False
+
+    offline_only = os.getenv("MIRA_OFFLINE_ONLY", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+    if offline_only and transport is None:
+        return False
+
+    eff_dsn = (dsn if dsn is not None else os.getenv("SENTRY_DSN", "")).strip()
+    if not eff_dsn:
+        return False
+
+    try:
+        import sentry_sdk
+    except ImportError:
+        return False
+
+    eff_env = (environment or os.getenv("SENTRY_ENVIRONMENT", "") or "development").strip()
+    eff_release = (
+        release or os.getenv("SENTRY_RELEASE", "") or os.getenv("MIRA_GIT_COMMIT_SHA", "")
+    ).strip() or None
+    eff_rate = (
+        max(0.0, min(1.0, float(traces_sample_rate)))
+        if traces_sample_rate is not None
+        else _parse_sample_rate(os.getenv("SENTRY_TRACES_SAMPLE_RATE"), default=1.0)
+    )
+    eff_prompts = (
+        bool(include_prompts)
+        if include_prompts is not None
+        else _env_flag("MIRA_SENTRY_INCLUDE_PROMPTS", default=True)
+    )
+
+    def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+        scrubbed = scrub_value(event)
+        if extra_before_send is not None:
+            return extra_before_send(scrubbed, hint)
+        return scrubbed
+
+    def _before_send_span(span: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+        if isinstance(span, dict):
+            attrs = span.get("attributes")
+            if isinstance(attrs, dict):
+                span["attributes"] = {str(k): scrub_value(v, key=str(k)) for k, v in attrs.items()}
+            if isinstance(span.get("name"), str):
+                span["name"] = scrub_text(span["name"])
+        if extra_before_send_span is not None:
+            return extra_before_send_span(span, hint)
+        return span
+
+    def _before_breadcrumb(crumb: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | None:
+        return scrub_value(crumb)
+
+    integrations: list[Any] = []
+    try:
+        from sentry_sdk.integrations.mcp import MCPIntegration
+
+        integrations.append(MCPIntegration(include_prompts=eff_prompts))
+    except Exception:
+        # Optional native MCP SDK integration — explicit mcp_tool_span still instruments all tools.
+        pass
+
+    init_kwargs: dict[str, Any] = {
+        "dsn": eff_dsn,
+        "environment": eff_env,
+        "traces_sample_rate": eff_rate,
+        "data_collection": {"gen_ai": {"inputs": eff_prompts, "outputs": eff_prompts}},
+        "before_send": _before_send,
+        "before_send_span": _before_send_span,
+        "before_breadcrumb": _before_breadcrumb,
+    }
+    if integrations:
+        init_kwargs["integrations"] = integrations
+    if eff_release:
+        init_kwargs["release"] = eff_release
+    if transport is not None:
+        init_kwargs["transport"] = transport
+
+    try:
+        sentry_sdk.init(**init_kwargs)
+        sentry_sdk.set_tag("mira.service", service_name)
+        _mcp_sentry_enabled = True
+        logger.info(
+            "Sentry MCP monitoring initialized (service=%s env=%s sample_rate=%.2f)",
+            service_name,
+            eff_env,
+            eff_rate,
+        )
+        return True
+    except Exception as exc:
+        logger.warning("Sentry MCP init failed (non-fatal): %s", exc)
+        _mcp_sentry_enabled = False
+        return False
+
+
+def continue_mcp_trace(headers: Mapping[str, str]) -> None:
+    """Continue an incoming distributed Sentry trace from HTTP headers."""
+    if not _mcp_sentry_enabled or not headers:
+        return
+    try:
+        import sentry_sdk
+
+        sentry_sdk.continue_trace(dict(headers))
+    except Exception as exc:
+        logger.debug("continue_mcp_trace failed (non-fatal): %s", exc)
+
+
+def get_mcp_trace_headers() -> dict[str, str]:
+    """Return outgoing ``sentry-trace`` and ``baggage`` headers for downstream calls."""
+    if not _mcp_sentry_enabled:
+        return {}
+    try:
+        import sentry_sdk
+
+        headers: dict[str, str] = {}
+        traceparent = sentry_sdk.get_traceparent()
+        if traceparent:
+            headers["sentry-trace"] = traceparent
+        baggage = sentry_sdk.get_baggage()
+        if baggage:
+            headers["baggage"] = baggage
+        return headers
+    except Exception as exc:
+        logger.debug("get_mcp_trace_headers failed (non-fatal): %s", exc)
+        return {}
+
+
+def capture_mcp_error(
+    exc: BaseException,
+    *,
+    tool_name: str | None = None,
+    tags: Mapping[str, Any] | None = None,
+    extras: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Capture an MCP tool or route exception to Sentry with scrubbed metadata."""
+    if not _mcp_sentry_enabled:
+        return None
+    try:
+        import sentry_sdk
+
+        with sentry_sdk.new_scope() as scope:
+            if tool_name:
+                scope.set_tag("mcp.tool.name", tool_name)
+            if tags:
+                for key, value in tags.items():
+                    if value is None:
+                        continue
+                    tag_key = key if key.startswith(("mira.", "mcp.")) else f"mira.{key}"
+                    serialized = _serialize_attr_value(value, key=tag_key)
+                    if serialized is not None:
+                        scope.set_tag(tag_key, str(serialized))
+            if extras:
+                for key, value in extras.items():
+                    scope.set_extra(str(key), scrub_value(value, key=str(key)))
+            return sentry_sdk.capture_exception(exc)
+    except Exception as err:
+        logger.debug("capture_mcp_error failed (non-fatal): %s", err)
+        return None
+
+
+def flush_mcp_sentry(timeout: float = 2.0) -> None:
+    """Flush buffered Sentry spans/events safely (no-op when disabled)."""
+    if not _mcp_sentry_enabled:
+        return
+    try:
+        import sentry_sdk
+
+        sentry_sdk.flush(timeout=timeout)
+    except Exception as exc:
+        logger.debug("flush_mcp_sentry failed (non-fatal): %s", exc)
+
+
+class MCPToolSpanHandle:
+    """Safe wrapper over an active Sentry MCP tool span."""
+
+    def __init__(self, span: Any | None) -> None:
+        self._span = span
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        if self._span is None:
+            return
+        serialized = _serialize_attr_value(value, key=key)
+        if serialized is None:
+            return
+        try:
+            self._span.set_attribute(key, serialized)
+        except Exception as exc:
+            logger.debug("mcp span.set_attribute(%s) failed: %s", key, exc)
+
+    def record_output(self, output: Any) -> None:
+        self.set_attribute("gen_ai.tool.output", output)
+        if isinstance(output, dict) and output.get("error"):
+            self.set_attribute("mira.tool.status", "degraded")
+            self.set_attribute("mira.tool.degraded_reason", str(output["error"])[:256])
+
+    def record_error(self, exc: BaseException) -> None:
+        if self._span is None:
+            return
+        try:
+            self._span.status = "error"
+            self._span.set_attribute("error.type", type(exc).__name__)
+            self._span.set_attribute("error.message", _clamp_str(scrub_text(str(exc)), 512))
+        except Exception as err:
+            logger.debug("mcp span.record_error failed: %s", err)
+
+
+@contextmanager
+def mcp_tool_span(
+    tool_name: str,
+    *,
+    tool_input: Any = None,
+    transport_kind: str = "mcp",
+    attributes: Mapping[str, Any] | None = None,
+) -> Iterator[MCPToolSpanHandle]:
+    """Wrap an MCP tool call in a ``gen_ai.execute_tool`` span."""
+    if not _mcp_sentry_enabled:
+        yield MCPToolSpanHandle(None)
+        return
+
+    import sentry_sdk
+
+    base: dict[str, Any] = {
+        "sentry.op": "gen_ai.execute_tool",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": f"mcp.{tool_name}",
+        "gen_ai.agent.name": "mira-mcp",
+        "mcp.tool.name": tool_name,
+        "mcp.method.name": "tools/call",
+        "mcp.transport": transport_kind,
+    }
+    if tool_input is not None:
+        base["gen_ai.tool.input"] = tool_input
+    if attributes:
+        base.update(attributes)
+
+    prepared: dict[str, str | int | float | bool] = {}
+    for k, v in base.items():
+        serialized = _serialize_attr_value(v, key=str(k))
+        if serialized is not None:
+            prepared[str(k)] = serialized
+
+    with sentry_sdk.start_span(
+        name=f"execute_tool mcp.{tool_name}",
+        attributes=prepared,
+    ) as span:
+        handle = MCPToolSpanHandle(span)
+        try:
+            yield handle
+        except BaseException as exc:
+            handle.record_error(exc)
+            capture_mcp_error(exc, tool_name=tool_name)
+            raise
+
+
+def _bind_tool_input(sig: inspect.Signature, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    try:
+        bound = sig.bind_partial(*args, **kwargs)
+        bound.apply_defaults()
+        return dict(bound.arguments)
+    except Exception:
+        return {"args_count": len(args), "kwargs_keys": sorted(kwargs.keys())}
+
+
+def wrap_mcp_tool(fn: F) -> F:
+    """Decorate a sync or async MCP tool with zero-egress Sentry tool span tracing.
+
+    Preserves ``__name__``, ``__doc__``, and exact ``inspect.signature`` so
+    FastMCP's parameter/schema introspection works identically.
+    """
+    if getattr(fn, "_mira_sentry_wrapped", False):
+        return fn
+
+    sig = inspect.signature(fn)
+    tool_name = fn.__name__
+
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def _async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            if not _mcp_sentry_enabled:
+                return await fn(*args, **kwargs)
+            tool_input = _bind_tool_input(sig, args, kwargs)
+            with mcp_tool_span(tool_name, tool_input=tool_input) as handle:
+                result = await fn(*args, **kwargs)
+                handle.record_output(result)
+                return result
+
+        _async_wrapper._mira_sentry_wrapped = True  # type: ignore[attr-defined]
+        return _async_wrapper  # type: ignore[return-value]
+
+    @functools.wraps(fn)
+    def _sync_wrapper(*args: Any, **kwargs: Any) -> Any:
+        if not _mcp_sentry_enabled:
+            return fn(*args, **kwargs)
+        tool_input = _bind_tool_input(sig, args, kwargs)
+        with mcp_tool_span(tool_name, tool_input=tool_input) as handle:
+            result = fn(*args, **kwargs)
+            handle.record_output(result)
+            return result
+
+    _sync_wrapper._mira_sentry_wrapped = True  # type: ignore[attr-defined]
+    return _sync_wrapper  # type: ignore[return-value]
+
+
+class SentryTraceMiddleware(BaseHTTPMiddleware):
+    """Continue incoming ``sentry-trace`` and ``baggage`` headers on REST requests."""
+
+    async def dispatch(self, request: Any, call_next: Any) -> Any:
+        if _mcp_sentry_enabled:
+            continue_mcp_trace(dict(request.headers))
+        return await call_next(request)

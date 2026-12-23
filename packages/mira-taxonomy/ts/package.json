@@ -1,0 +1,10 @@
+{
+  "name": "@factorylm/mira-taxonomy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Zero-dependency TypeScript taxonomy constants and union types generated from ontology/mira-*.ttl (ADR-0032)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

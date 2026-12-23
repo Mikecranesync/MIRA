@@ -1,0 +1,15 @@
+# EXPECT-VIOLATION: mirash:Tier2HazardRequiresPrerequisiteShape
+#
+# Safety S3 violation — a DiagnosticClaim classified as tier2_contextual_hazard (LOTO / PPE /
+# de-energization context) declares no mira:SafetyPrerequisite.
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:claim_tier2_missing_prereq a mira:DiagnosticClaim ;
+    mira:subject ex:vfd_101 ;
+    mira:predicate "recommended_check" ;
+    mira:object ex:dc_bus_check ;
+    mira:approval_state mira:approval_proposed ;
+    mira:safetyTier mira:tier2_contextual_hazard .

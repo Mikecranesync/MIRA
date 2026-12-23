@@ -354,7 +354,8 @@ mira-scan-monday:
   observed_source_loc: 4488
   observed_total_loc: 5202
   observed_files: 56
-  status: CANONICAL
+  status: ARCHIVED
+  declared_state: "archived 2026-12-21 at tag archive/week2-dead-modules-2026-12 (ported into mira-bots/shared/manual_search/ in PR #3042)"
   key_components:
     - "backend (FastAPI)"
     - "frontend (React 18)"
@@ -511,8 +512,8 @@ mira-sidecar:
   observed_source_loc: 2152
   observed_total_loc: 2232
   observed_files: 30
-  status: LEGACY
-  declared_state: "sunset pending OEM migration (ADR-0008, root CLAUDE.md)"
+  status: ARCHIVED
+  declared_state: "archived 2026-12-21 at tag archive/week2-dead-modules-2026-12 (removed from docker-compose.saas.yml 2026-05-20 per ADR-0014)"
   key_components:
     - "app.py (FastAPI)"
     - "rag/ (retrieval & ranking)"
@@ -551,7 +552,8 @@ mira-machine-logic-graph:
   observed_source_loc: 1083
   observed_total_loc: 1158
   observed_files: 15
-  status: EXPERIMENTAL
+  status: ARCHIVED
+  declared_state: "archived 2026-12-22 at tag archive/week2-orphan-modules-2026-12 (experimental Bun/TS ST parser duplicating mira-plc-parser; 0 tests or callers)"
   key_components:
     - "src/server.ts"
     - "src/projects/registry.ts"
@@ -752,7 +754,8 @@ paperclip:
   observed_source_loc: 157
   observed_total_loc: 1028
   observed_files: 20
-  status: CANONICAL
+  status: ARCHIVED
+  declared_state: "archived 2026-12-22 at tag archive/week2-orphan-modules-2026-12 (April 2026 Claude multi-agent dev experiment; 0 callers, DBT-023)"
   key_components:
     - "setup.sh"
     - "start.sh"
@@ -786,7 +789,8 @@ mira-ignition-exchange:
   observed_source_loc: 113
   observed_total_loc: 1294
   observed_files: 14
-  status: CANONICAL
+  status: ARCHIVED
+  declared_state: "archived 2026-12-22 at tag archive/week2-orphan-modules-2026-12 (0 compose, CI, test, or code references)"
   key_components:
     - "ignition-project/"
     - "scripts/install_tags.py"

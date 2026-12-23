@@ -238,3 +238,58 @@ mira:invalidated_by a owl:ObjectProperty ; rdfs:label "invalidated_by" ; owl:inv
 mira:exposed_as_current a owl:DatatypeProperty ; rdfs:label "exposed_as_current" ; rdfs:domain mira:Assertion ; rdfs:range xsd:boolean ;
     rdfs:comment "True when a surface renders this assertion as PRESENT-TENSE fact. A superseded/invalidated assertion may be shown as history, but never with exposed_as_current true." ;
     mira:grounded_in "Hub/Ask MIRA answer rendering: verified edges are read as current state" ; mira:term_status "proposed" .
+
+##  Voice / audio provenance  ##########################################
+#  Grounded in mira-bots/telegram/voice_transcription.py (OpenAI /v1/audio/transcriptions,
+#  Ogg Opus duration bounding). A VoiceTranscript is machine speech-to-text evidence — it must
+#  carry its transcription activity, model, and raw-audio source hash, and cannot by itself
+#  promote a DiagnosticClaim or PhysicalStateClaim to approval_state=verified without human sign-off.
+
+mira:VoiceTranscript a owl:Class ; rdfs:subClassOf mira:Evidence ;
+    rdfs:label "Voice transcript" ;
+    rdfs:comment "Speech-to-text output transcribed from an incoming technician voice note (Telegram Ogg Opus audio). Machine-transcribed evidence — never equivalent to a human approval by itself." ;
+    mira:grounded_in "mira-bots/telegram/voice_transcription.py::transcribe_voice()" ;
+    mira:term_status "proposed" .
+
+mira:AudioTranscriptionActivity a owl:Class ; rdfs:subClassOf mira:ExtractionActivity ;
+    rdfs:label "Audio transcription activity" ;
+    rdfs:comment "One speech-to-text transcription run against an Ogg Opus audio payload (OpenAI /v1/audio/transcriptions, bounded by granule duration and minimum bitrate floor)." ;
+    mira:grounded_in "mira-bots/telegram/voice_transcription.py::transcribe_voice() & OPENAI_TRANSCRIPTION_URL" ;
+    mira:maps_to "W3C PROV-O prov:Activity (mapped, not imported)" ;
+    mira:term_status "proposed" .
+
+mira:generatedBy a owl:ObjectProperty ;
+    rdfs:label "generatedBy" ;
+    rdfs:domain mira:Evidence ; rdfs:range mira:ExtractionActivity ;
+    rdfs:comment "Links an Evidence artifact (such as a VoiceTranscript) to the ExtractionActivity that produced it. Range is the superclass ExtractionActivity so VoiceTranscriptProvenanceShape can enforce AudioTranscriptionActivity without RDFS range inference bypassing the check. No inverse is modeled: provenance is read forward from the evidence artifact to its generating run, not backward from an activity to every artifact." ;
+    mira:grounded_in "mira-bots/telegram/voice_transcription.py::transcribe_voice(); ai_suggestions extraction lineage" ;
+    mira:maps_to "W3C PROV-O prov:wasGeneratedBy (mapped, not imported)" ;
+    mira:term_status "proposed" .
+
+mira:transcribeModel a owl:DatatypeProperty ;
+    rdfs:label "transcribeModel" ;
+    rdfs:range xsd:string ;
+    rdfs:comment "Speech-to-text model identifier that generated the transcript (e.g. 'gpt-4o-mini-transcribe', OPENAI_TRANSCRIBE_MODEL)." ;
+    mira:grounded_in "mira-bots/telegram/voice_transcription.py::DEFAULT_TRANSCRIBE_MODEL & OPENAI_TRANSCRIBE_MODEL" ;
+    mira:term_status "proposed" .
+
+mira:audioDurationSeconds a owl:DatatypeProperty ;
+    rdfs:label "audioDurationSeconds" ;
+    rdfs:range xsd:decimal ;
+    rdfs:comment "Bounded playable duration of the source audio stream in seconds, computed from the Ogg Opus granule position and minimum bitrate floor (never trusted from caller metadata)." ;
+    mira:grounded_in "mira-bots/telegram/voice_transcription.py::_ogg_opus_seconds() & _bounded_seconds()" ;
+    mira:term_status "proposed" .
+
+mira:sourceHash a owl:DatatypeProperty ;
+    rdfs:label "sourceHash" ;
+    rdfs:domain mira:VoiceTranscript ; rdfs:range xsd:string ;
+    rdfs:comment "Content digest of the exact raw audio bytes (e.g. sha256 of the Ogg Opus payload) that produced this VoiceTranscript, preventing anonymous or unattributed transcripts. Kept distinct from mira:source_hash (domain mira:SourceDocument) so RDFS inference does not type a VoiceTranscript as a SourceDocument." ;
+    mira:grounded_in "mira-bots/telegram/voice_transcription.py::transcribe_voice(audio_bytes)" ;
+    mira:term_status "proposed" .
+
+mira:transcriptConfidence a owl:DatatypeProperty ;
+    rdfs:label "transcriptConfidence" ;
+    rdfs:domain mira:VoiceTranscript ; rdfs:range xsd:decimal ;
+    rdfs:comment "Optional speech-to-text confidence score in [0.0, 1.0] for a VoiceTranscript." ;
+    mira:grounded_in "mira-bots/telegram/voice_transcription.py::transcribe_voice() STT output confidence" ;
+    mira:term_status "proposed" .
