@@ -1,7 +1,7 @@
 {
   "basePath": "/hub",
   "counts": {
-    "pages": 71,
+    "pages": 72,
     "apiRoutes": 224
   },
   "pages": [
@@ -41,6 +41,7 @@
     "/m/[assetTag]",
     "/machine/[assetTag]",
     "/magic",
+    "/media/review",
     "/more",
     "/namespace",
     "/onboarding",

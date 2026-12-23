@@ -10,10 +10,10 @@
 
 | Surface | Count |
 |---|---|
-| Pages | **71** (12 dynamic) |
+| Pages | **72** (12 dynamic) |
 | API routes | **224** (93 dynamic) |
 
-## Pages (71)
+## Pages (72)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -53,6 +53,7 @@
 | `/m/[assetTag]` | dynamic | `m/[assetTag]/page.tsx` |
 | `/machine/[assetTag]` | dynamic | `machine/[assetTag]/page.tsx` |
 | `/magic` | static | `magic/page.tsx` |
+| `/media/review` | static | `(hub)/media/review/page.tsx` |
 | `/more` | static | `(hub)/more/page.tsx` |
 | `/namespace` | static | `(hub)/namespace/page.tsx` |
 | `/onboarding` | static | `(hub)/onboarding/page.tsx` |
