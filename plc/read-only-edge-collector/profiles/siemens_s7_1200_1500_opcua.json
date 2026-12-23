@@ -1,0 +1,79 @@
+{
+  "profile_id": "siemens-s7-1200-1500-opcua-readonly-v1",
+  "tenant_id": "00000000-0000-0000-0000-000000000401",
+  "asset_id": "CONV-S7-01",
+  "uns_path": "enterprise.plant_b.assembly.zone_3.conveyor_s7_01",
+  "source_system": "plc_bridge",
+  "source_connection_id": "siemens-s7-onboard-opcua",
+  "protocol": "opcua_readonly",
+  "poll_interval_ms": 500,
+  "heartbeat_s": 5.0,
+  "max_outbox_age_s": 10.0,
+  "relay_url": "https://app.factorylm.com/api/v1/tags/ingest",
+  "operations": [
+    "read",
+    "browse"
+  ],
+  "endpoint": {
+    "endpoint_url": "opc.tcp://10.30.8.25:4840",
+    "opcua_server": "Siemens S7-1200 (FW >= v4.4) / S7-1500 Onboard OPC UA Server",
+    "server_interface": "MIRA_RO_Interface",
+    "security_policy": "Basic256Sha256",
+    "security_mode": "SignAndEncrypt"
+  },
+  "equipment_metadata": {
+    "plc_vendor": "Siemens",
+    "plc_family": "S7-1200 / S7-1500",
+    "firmware_min": "S7-1200 >= v4.4 / S7-1500 >= v2.0",
+    "server_interface_access": "ReadOnly"
+  },
+  "safety_notes": [
+    "READ-ONLY: Configure TIA Portal OPC UA Server Interface 'MIRA_RO_Interface' with AccessLevel=ReadOnly for every exposed DB tag. Zero Write/Method nodes exposed or called.",
+    "Verify physical sensor polarity before asserting blocked/clear state on Infeed_PhotoEye."
+  ],
+  "approved_tags": [
+    {
+      "tag_path": "s7_zone3/MIRA_RO_Interface/Infeed_PhotoEye",
+      "address": "ns=3;s=\"MIRA_RO_Interface\".\"Infeed_PhotoEye\"",
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": false,
+      "description": "Zone 3 infeed photo-eye exposed via TIA Portal read-only OPC UA server interface",
+      "metadata": {
+        "component_id": "PE-S7-01"
+      }
+    },
+    {
+      "tag_path": "s7_zone3/MIRA_RO_Interface/Motor_Running",
+      "address": "ns=3;s=\"MIRA_RO_Interface\".\"Motor_Running\"",
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": true,
+      "description": "SINAMICS drive running status bit",
+      "metadata": {
+        "component_id": "VFD-S7-01"
+      }
+    },
+    {
+      "tag_path": "s7_zone3/MIRA_RO_Interface/Drive_Fault_Word",
+      "address": "ns=3;s=\"MIRA_RO_Interface\".\"Drive_Fault_Word\"",
+      "value_type": "int",
+      "access_mode": "read_only",
+      "description": "Active SINAMICS drive fault word",
+      "metadata": {
+        "component_id": "VFD-S7-01"
+      }
+    },
+    {
+      "tag_path": "s7_zone3/MIRA_RO_Interface/Motor_Current_A",
+      "address": "ns=3;s=\"MIRA_RO_Interface\".\"Motor_Current_A\"",
+      "value_type": "float",
+      "access_mode": "read_only",
+      "description": "Motor output current in amps",
+      "metadata": {
+        "component_id": "VFD-S7-01",
+        "units": "A"
+      }
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 {
   "basePath": "/hub",
   "counts": {
-    "pages": 71,
-    "apiRoutes": 220
+    "pages": 72,
+    "apiRoutes": 225
   },
   "pages": [
     "/admin",
@@ -41,6 +41,7 @@
     "/m/[assetTag]",
     "/machine/[assetTag]",
     "/magic",
+    "/media/review",
     "/more",
     "/namespace",
     "/onboarding",
@@ -94,6 +95,7 @@
     "/api/assets/[id]/agent-status/transition",
     "/api/assets/[id]/chat",
     "/api/assets/[id]/children",
+    "/api/assets/[id]/clips",
     "/api/assets/[id]/context",
     "/api/assets/[id]/documents",
     "/api/assets/[id]/enrich",
@@ -102,6 +104,7 @@
     "/api/assets/[id]/machine-memory/stream",
     "/api/assets/[id]/notebook",
     "/api/assets/[id]/qr",
+    "/api/assets/[id]/signal-events",
     "/api/assets/[id]/signal-history",
     "/api/assets/[id]/signals",
     "/api/assets/[id]/validation-qa",
@@ -237,6 +240,8 @@
     "/api/living-sheet/shift-report",
     "/api/manual-harvester",
     "/api/me",
+    "/api/media/[id]/approve",
+    "/api/media/manifest-check",
     "/api/mira/ask",
     "/api/mobile/live-update/manifest",
     "/api/namespace/files/[id]",
@@ -293,6 +298,7 @@
     "/api/visual/sessions",
     "/api/visual/sessions/[id]",
     "/api/visual/sessions/[id]/evidence",
+    "/api/voice/[...path]",
     "/api/wizard/[step]",
     "/api/work-orders",
     "/api/work-orders/[id]",

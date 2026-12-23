@@ -38,6 +38,7 @@ def _reset_sentry_state(monkeypatch: pytest.MonkeyPatch) -> Any:
         "SENTRY_TRACES_SAMPLE_RATE",
         "MIRA_SENTRY_ENABLED",
         "MIRA_SENTRY_INCLUDE_PROMPTS",
+        "MIRA_SENTRY_METADATA_ONLY",
         "MIRA_OFFLINE_ONLY",
         "MIRA_GIT_COMMIT_SHA",
     ):
@@ -122,6 +123,7 @@ def test_real_sentry_sdk_captures_full_agent_span_hierarchy_and_conversation(
     assert (
         sat.init_sentry(
             "mira-pipeline",
+            metadata_only=False,
             transport=transport,
             extra_before_send_span=lambda span, _hint: (captured_spans.append(dict(span)), span)[1],
         )
@@ -247,6 +249,7 @@ def test_pii_and_plant_opsec_scrubbing_preserves_service_and_token_counters(
     assert (
         sat.init_sentry(
             "mira-supervisor",
+            metadata_only=False,
             transport=_RealDummyTransport(),
             extra_before_send=lambda event, _hint: (captured_events.append(dict(event)), event)[1],
             extra_before_send_span=lambda span, _hint: (captured_spans.append(dict(span)), span)[1],
