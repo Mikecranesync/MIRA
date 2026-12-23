@@ -134,9 +134,7 @@ class LiveKitRoomAdapter(Protocol):
     @property
     def room_name(self) -> str: ...
 
-    async def publish_data(
-        self, topic: str, payload: bytes, *, reliable: bool = True
-    ) -> None: ...
+    async def publish_data(self, topic: str, payload: bytes, *, reliable: bool = True) -> None: ...
 
     async def disconnect(self, reason: str = "normal") -> None: ...
 
@@ -388,9 +386,7 @@ class SelectiveVideoFrameGate:
                 rejected=True,
                 size_bytes=size,
             )
-        pixel_err = validate_jpeg_pixels_nonblank(
-            raw, require_decode=self._require_nonblank_decode
-        )
+        pixel_err = validate_jpeg_pixels_nonblank(raw, require_decode=self._require_nonblank_decode)
         if pixel_err is not None:
             self.rejected_frames += 1
             return VideoFrameDecision(
@@ -678,9 +674,7 @@ class LiveKitSessionBroker:
     def active_attempt_ids(self) -> list[str]:
         return list(self._sessions.keys())
 
-    async def _dispatch_session_coro(
-        self, session: MiraLiveKitAgentSession, coro: Any
-    ) -> Any:
+    async def _dispatch_session_coro(self, session: MiraLiveKitAgentSession, coro: Any) -> Any:
         target_loop = session._state.loop
         try:
             current_loop = asyncio.get_running_loop()
@@ -757,6 +751,7 @@ class LiveKitSessionBroker:
                 and session.call.session_id == session_id
             ):
                 try:
+
                     async def _check_reopen(s: MiraLiveKitAgentSession = session) -> bool:
                         return s.on_hold_cleared_and_acknowledged()
 
@@ -809,6 +804,8 @@ class MiraLiveKitAgentSession:
         plc_governor: Optional[PLCContextGovernor] = None,
         clip_controller: Optional[ClipRPCController] = None,
         anam_avatar: Optional[AnamAvatarAdapter] = None,
+        clip_catalog_provider: Optional[Callable[[str, str], Sequence[MediaClipRecord]]] = None,
+        revoked_hashes_provider: Optional[Callable[[], Collection[str]]] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
@@ -821,13 +818,16 @@ class MiraLiveKitAgentSession:
         self._on_settle = on_settle
         self._livekit_broker = livekit_broker
         self._clock = clock
+        self._clip_catalog_provider = clip_catalog_provider
+        self._revoked_hashes_provider = revoked_hashes_provider
         self._video_gate = video_gate or SelectiveVideoFrameGate(
             speaking_fps=config.speaking_fps,
             silent_fps=config.silent_fps,
             clock=clock,
         )
         self._plc_tools_enabled = any(
-            hook is not None for hook in (plc_governor, clip_controller, anam_avatar)
+            hook is not None
+            for hook in (plc_governor, clip_controller, anam_avatar, clip_catalog_provider)
         )
         self._plc_governor = plc_governor or PLCContextGovernor()
         self._anam_avatar = anam_avatar or AnamAvatarAdapter(config.avatar)
@@ -1017,12 +1017,7 @@ class MiraLiveKitAgentSession:
         has_ack = self._field_broker.has_valid_sheet_ack(
             session_id=self._call.session_id, snap=snap
         )
-        if (
-            effective_hold == "NONE"
-            and lease_state == "none"
-            and not unresolved_fence
-            and has_ack
-        ):
+        if effective_hold == "NONE" and lease_state == "none" and not unresolved_fence and has_ack:
             self._state.hold_suppressed = False
             self._state.max_observed_tier = SafetyTier.NONE
             self._video_gate.set_hold_suppressed(False)
@@ -1166,8 +1161,7 @@ class MiraLiveKitAgentSession:
         # ALWAYS preempts immediately, even on partial frames.
         is_terminal = l1.observed_tier >= SafetyTier.HAZARD_TERMINAL
         is_block_or_tier3 = (
-            l1.guard_action == "BLOCK"
-            or l1.observed_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED
+            l1.guard_action == "BLOCK" or l1.observed_tier >= SafetyTier.HAZARD_ISOLATION_REQUIRED
         )
         if is_terminal or is_block_or_tier3:
             effective_tier = SafetyTier(max(int(prior_tier), int(l1.observed_tier)))
@@ -1227,9 +1221,7 @@ class MiraLiveKitAgentSession:
             if not self.on_hold_cleared_and_acknowledged():
                 if bool(snap.get("unresolved_correction_fence")):
                     await self._interrupt_and_silence()
-                    await self._safe_say(
-                        CORRECTION_FENCE_HOLD_MESSAGE, allow_interruptions=False
-                    )
+                    await self._safe_say(CORRECTION_FENCE_HOLD_MESSAGE, allow_interruptions=False)
                     return TurnGateResult(
                         allowed=False,
                         action="correction_fence_hold",
@@ -1275,9 +1267,7 @@ class MiraLiveKitAgentSession:
             )
 
         # 4. `sheet_ack` readiness gate (exact parity with ws_relay.py).
-        if not self._field_broker.has_valid_sheet_ack(
-            session_id=self._call.session_id, snap=snap
-        ):
+        if not self._field_broker.has_valid_sheet_ack(session_id=self._call.session_id, snap=snap):
             await self._interrupt_and_silence()
             await self._safe_say(SHEET_WAIT_HOLD_MESSAGE, allow_interruptions=True)
             return TurnGateResult(
@@ -1434,6 +1424,28 @@ class MiraLiveKitAgentSession:
                         ),
                         "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                         "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "asset_id": {
+                                    "type": "string",
+                                    "description": "Verified asset ID (e.g. CV-101).",
+                                },
+                                "component_id": {
+                                    "type": "string",
+                                    "description": "Physical component ID (e.g. PE-2).",
+                                },
+                                "expected_model_rev": {
+                                    "type": "string",
+                                    "description": "Optional expected model/revision.",
+                                },
+                                "drawing_ref": {
+                                    "type": "string",
+                                    "description": "Optional drawing reference.",
+                                },
+                            },
+                            "required": ["asset_id", "component_id"],
+                        },
                     },
                     {
                         "name": "handle_walk_through_pm",
@@ -1740,7 +1752,7 @@ class MiraLiveKitAgentSession:
         self,
         asset_id: str,
         component_id: str,
-        clip_catalog: Sequence[MediaClipRecord],
+        clip_catalog: Optional[Sequence[MediaClipRecord]] = None,
         *,
         expected_model_rev: Optional[str] = None,
         revoked_hashes: Optional[Collection[str]] = None,
@@ -1751,12 +1763,24 @@ class MiraLiveKitAgentSession:
         if blocked is not None:
             return blocked
 
+        resolved_catalog: Sequence[MediaClipRecord]
+        if clip_catalog is not None:
+            resolved_catalog = clip_catalog
+        elif self._clip_catalog_provider is not None:
+            resolved_catalog = list(self._clip_catalog_provider(asset_id, component_id))
+        else:
+            resolved_catalog = ()
+
+        resolved_revoked: Optional[Collection[str]] = revoked_hashes
+        if resolved_revoked is None and self._revoked_hashes_provider is not None:
+            resolved_revoked = set(self._revoked_hashes_provider())
+
         loc = self._plc_governor.identify_physical_location(
             asset_id,
             component_id,
-            clip_catalog,
+            resolved_catalog,
             expected_model_rev=expected_model_rev,
-            revoked_hashes=revoked_hashes,
+            revoked_hashes=resolved_revoked,
             drawing_ref=drawing_ref,
         )
 
@@ -2100,10 +2124,7 @@ class MiraLiveKitAgentSession:
             self._state.loop = asyncio.get_running_loop()
         except RuntimeError:
             pass
-        if (
-            self._state.ledger_watchdog_task is None
-            or self._state.ledger_watchdog_task.done()
-        ):
+        if self._state.ledger_watchdog_task is None or self._state.ledger_watchdog_task.done():
             self._state.ledger_watchdog_task = asyncio.create_task(
                 self._run_ledger_watchdog(max(0.01, float(poll_interval_s)))
             )
@@ -2125,9 +2146,7 @@ class MiraLiveKitAgentSession:
                     lease_state = str(snap.get("lease_state") or "none")
                     unresolved_fence = bool(snap.get("unresolved_correction_fence"))
                     must_suppress = (
-                        effective_hold != "NONE"
-                        or lease_state != "none"
-                        or unresolved_fence
+                        effective_hold != "NONE" or lease_state != "none" or unresolved_fence
                     )
                     if must_suppress:
                         if effective_hold != "NONE":
@@ -2159,9 +2178,7 @@ class MiraLiveKitAgentSession:
             await asyncio.sleep(self._config.max_duration_seconds)
             if self._state.closed:
                 return
-            await self._interrupt_and_speak(
-                MAX_DURATION_REACHED_MESSAGE, allow_interruptions=False
-            )
+            await self._interrupt_and_speak(MAX_DURATION_REACHED_MESSAGE, allow_interruptions=False)
             await self.close(end_reason="max_duration_reached")
         except asyncio.CancelledError:
             return
@@ -2434,9 +2451,7 @@ class _SDKRoomAdapter:
     def room_name(self) -> str:
         return str(getattr(self._room, "name", "") or "")
 
-    async def publish_data(
-        self, topic: str, payload: bytes, *, reliable: bool = True
-    ) -> None:
+    async def publish_data(self, topic: str, payload: bytes, *, reliable: bool = True) -> None:
         participant = getattr(self._room, "local_participant", None)
         if participant is None:
             return
@@ -2596,6 +2611,8 @@ def build_livekit_entrypoint(
     plc_governor: Optional[PLCContextGovernor] = None,
     clip_controller: Optional[ClipRPCController] = None,
     anam_avatar: Optional[AnamAvatarAdapter] = None,
+    clip_catalog_provider: Optional[Callable[[str, str], Sequence[MediaClipRecord]]] = None,
+    revoked_hashes_provider: Optional[Callable[[], Collection[str]]] = None,
     instructions: str = DEFAULT_AGENT_INSTRUCTIONS,
     _livekit_importer: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> Callable[[Any], Any]:
@@ -2684,6 +2701,8 @@ def build_livekit_entrypoint(
             plc_governor=plc_governor,
             clip_controller=clip_controller,
             anam_avatar=anam_avatar,
+            clip_catalog_provider=clip_catalog_provider,
+            revoked_hashes_provider=revoked_hashes_provider,
         )
         orchestrator.video_sampler = gated_video_sampler
 
@@ -2707,10 +2726,70 @@ def build_livekit_entrypoint(
             """Request an EXIF-free Tap-to-Inspect JPEG photo from the mobile client."""
             return await orchestrator.request_visual_inspection(reason)
 
+        registered_tools: list[Any] = [
+            lookup_oem_citation,
+            record_private_note,
+            request_visual_inspection,
+        ]
+        if orchestrator._plc_tools_enabled:
+
+            @function_tool()
+            async def handle_show_component_location(
+                asset_id: str,
+                component_id: str,
+                expected_model_rev: Optional[str] = None,
+                drawing_ref: Optional[str] = None,
+            ) -> dict[str, Any]:
+                """Locate a component using verified clips over mira.clip.control."""
+                return await orchestrator.handle_show_component_location(
+                    asset_id=asset_id,
+                    component_id=component_id,
+                    expected_model_rev=expected_model_rev,
+                    drawing_ref=drawing_ref,
+                )
+
+            @function_tool()
+            async def handle_seek_clip_relative(
+                delta_ms: int = -5000,
+                media_id: Optional[str] = None,
+            ) -> dict[str, Any]:
+                """Interrupt TTS and seek the equipment clip over mira.clip.control."""
+                return await orchestrator.handle_seek_clip_relative(
+                    delta_ms=delta_ms,
+                    media_id=media_id,
+                )
+
+            @function_tool()
+            async def handle_which_one_and_mismatch(
+                media_id: str,
+                timestamp_ms: int,
+                landmark_label: str,
+                callout_text: str,
+                component_id: Optional[str] = None,
+                visual_mismatch_reported: bool = False,
+            ) -> dict[str, Any]:
+                """Freeze a clip on a landmark or halt on visual mismatch."""
+                return await orchestrator.handle_which_one_and_mismatch(
+                    media_id=media_id,
+                    timestamp_ms=timestamp_ms,
+                    landmark_label=landmark_label,
+                    callout_text=callout_text,
+                    component_id=component_id,
+                    visual_mismatch_reported=visual_mismatch_reported,
+                )
+
+            registered_tools.extend(
+                [
+                    handle_show_component_location,
+                    handle_seek_clip_relative,
+                    handle_which_one_and_mismatch,
+                ]
+            )
+
         agent_cls = sdk["Agent"]
         agent = agent_cls(
             instructions=instructions,
-            tools=[lookup_oem_citation, record_private_note, request_visual_inspection],
+            tools=registered_tools,
         )
 
         room_options_cls = sdk["RoomOptions"]

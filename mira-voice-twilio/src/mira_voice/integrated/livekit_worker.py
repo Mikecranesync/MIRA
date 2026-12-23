@@ -16,10 +16,12 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Union
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union
 
 from mira_voice.db import init_db
+from mira_voice.integrated.anam_avatar import AnamAvatarAdapter
 from mira_voice.integrated.budget import IntegratedBudgetConfig, IntegratedBudgetGuard
+from mira_voice.integrated.clip_controller import ClipRPCController
 from mira_voice.integrated.ledger import IntegratedLedger
 from mira_voice.integrated.livekit_agent import (
     DEFAULT_AGENT_INSTRUCTIONS,
@@ -28,6 +30,7 @@ from mira_voice.integrated.livekit_agent import (
 )
 from mira_voice.integrated.livekit_config import GeminiLiveConfig
 from mira_voice.integrated.livekit_control import LiveKitControlServer, resolve_control_secret
+from mira_voice.integrated.plc_context_governor import MediaClipRecord, PLCContextGovernor
 from mira_voice.integrated.schema import init_integrated_db
 from mira_voice.integrated.sessions import IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
@@ -39,6 +42,11 @@ def build_worker_components(
     db_path: Optional[Union[str, Path]] = None,
     env: Optional[Mapping[str, str]] = None,
     instructions: str = DEFAULT_AGENT_INSTRUCTIONS,
+    plc_governor: Optional[PLCContextGovernor] = None,
+    clip_controller: Optional[ClipRPCController] = None,
+    anam_avatar: Optional[AnamAvatarAdapter] = None,
+    clip_catalog_provider: Optional[Callable[[str, str], Sequence[MediaClipRecord]]] = None,
+    revoked_hashes_provider: Optional[Callable[[], Collection[str]]] = None,
     _livekit_importer: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Assemble integrated DB + LiveKit worker entrypoint without opening network sockets."""
@@ -98,6 +106,11 @@ def build_worker_components(
         sessions=sessions,
         livekit_broker=livekit_broker,
         on_settle=sessions.settle_livekit_disconnect,
+        plc_governor=plc_governor,
+        clip_controller=clip_controller,
+        anam_avatar=anam_avatar,
+        clip_catalog_provider=clip_catalog_provider,
+        revoked_hashes_provider=revoked_hashes_provider,
         instructions=instructions,
         _livekit_importer=_livekit_importer,
     )
