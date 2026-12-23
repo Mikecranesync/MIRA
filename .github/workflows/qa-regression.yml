@@ -21,8 +21,8 @@ name: MIRA QA Regression
 
 on:
   schedule:
-    # Every 2 hours, on the hour. Cron is in UTC.
-    - cron: "0 */2 * * *"
+    # Twice weekly (Mon & Thu 12:00 UTC; CI burn diet: down from every 2h 360/mo to ~8.6/mo).
+    - cron: "0 12 * * 1,4"
   workflow_dispatch:
     inputs:
       open_issue:

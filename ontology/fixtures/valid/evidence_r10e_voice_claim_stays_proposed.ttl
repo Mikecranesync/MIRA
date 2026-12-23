@@ -1,0 +1,28 @@
+# PROTECTS: mirash:VoiceTranscriptStaysProposedShape
+#
+# R10e satisfied — a PhysicalStateClaim whose sole evidence is a VoiceTranscript remains at
+# approval_state=proposed until a human Technician explicitly confirms or corroborates it.
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:stt_agent a mira:SoftwareAgent .
+
+ex:stt_run_2 a mira:AudioTranscriptionActivity ;
+    mira:tool_version "openai-gpt-4o-mini-transcribe-2026" .
+
+ex:voice_note_2 a mira:VoiceTranscript ;
+    mira:generatedBy ex:stt_run_2 ;
+    mira:transcribeModel "gpt-4o-mini-transcribe" ;
+    mira:sourceHash "sha256:4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a" ;
+    mira:audioDurationSeconds 8.5 ;
+    mira:transcriptConfidence 0.91 .
+
+ex:claim_motor_stopped_voice a mira:PhysicalStateClaim ;
+    mira:subject ex:mtr_101 ;
+    mira:predicate "run_state" ;
+    mira:object ex:stopped_state ;
+    mira:approval_state mira:approval_proposed ;
+    mira:supported_by ex:voice_note_2 ;
+    mira:proposed_by ex:stt_agent .

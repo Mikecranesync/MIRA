@@ -117,7 +117,7 @@ components:
     required: true
     contract: mira-turn/v1
     expected:
-      version_code: 16
+      version_code: 17
       version_name: "1.2.0"
       release_sha: f02595267de33c02793214fec7178f02aa2e7a82
     probe:

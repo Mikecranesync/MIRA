@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Container-map generator (convergence CU-02, drift finding D-2).
 
-Regenerates the root CLAUDE.md "## Container Map" section from the compose
-files, so the map is a machine-validated fact (convergence doctrine §11)
-instead of hand-maintained prose that silently goes stale.
+Regenerates the `## Container Map` section in `docs/architecture/container-map.md`
+from the compose files, so the map is a machine-validated fact (convergence
+doctrine §11) instead of hand-maintained prose that silently goes stale.
 
 Sources of truth
 ----------------
@@ -18,8 +18,8 @@ drift finding to record, not something this script silently repairs.
 Modes
 -----
     python3 tools/gen_container_map.py            # print the generated section
-    python3 tools/gen_container_map.py --write    # rewrite CLAUDE.md in place
-    python3 tools/gen_container_map.py --check    # exit 1 if CLAUDE.md differs
+    python3 tools/gen_container_map.py --write    # rewrite docs/architecture/container-map.md in place
+    python3 tools/gen_container_map.py --check    # exit 1 if docs/architecture/container-map.md differs
 
 --check is the drift lock: it fails whenever the committed map disagrees with
 the compose files. CU-06 wires it into tests/test_architecture.py as the
@@ -42,7 +42,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-CLAUDE_MD = "CLAUDE.md"
+CONTAINER_MAP_MD = "docs/architecture/container-map.md"
 ROOT_COMPOSE = "docker-compose.yml"
 DEV_OVERLAY = "docker-compose.override.yml"
 PROD_COMPOSE = "docker-compose.saas.yml"
@@ -179,14 +179,17 @@ def generate_section() -> str:
     )
 
 
-def _split_claude_md(text: str) -> tuple[str, str, str] | None:
+def _split_container_map(text: str) -> tuple[str, str, str] | None:
     """Return (before, current_section, after) for the generated block, or the
     legacy '## Container Map' table if the markers are not yet present."""
     if BEGIN_MARK in text and END_MARK in text:
         start = text.index(BEGIN_MARK)
         end = text.index(END_MARK) + len(END_MARK)
         if end <= start:  # malformed marker order — refuse rather than corrupt on --write
-            print(f"ERROR: container-map markers out of order in {CLAUDE_MD}", file=sys.stderr)
+            print(
+                f"ERROR: container-map markers out of order in {CONTAINER_MAP_MD}",
+                file=sys.stderr,
+            )
             return None
         return text[:start], text[start:end], text[end:]
     heading = "## Container Map"
@@ -199,13 +202,16 @@ def _split_claude_md(text: str) -> tuple[str, str, str] | None:
     return text[: start + 1], text[start + 1 : next_heading].strip("\n") + "\n", text[next_heading:]
 
 
+_split_claude_md = _split_container_map
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to cp1252; '→' needs utf-8
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="rewrite CLAUDE.md in place")
-    mode.add_argument("--check", action="store_true", help="exit 1 if CLAUDE.md is stale")
+    mode.add_argument("--write", action="store_true", help=f"rewrite {CONTAINER_MAP_MD} in place")
+    mode.add_argument("--check", action="store_true", help=f"exit 1 if {CONTAINER_MAP_MD} is stale")
     args = parser.parse_args()
 
     try:
@@ -217,20 +223,23 @@ def main() -> int:
         print(section)
         return 0
 
-    claude_path = REPO_ROOT / CLAUDE_MD
-    text = claude_path.read_text(encoding="utf-8")
-    parts = _split_claude_md(text)
+    target_path = REPO_ROOT / CONTAINER_MAP_MD
+    text = target_path.read_text(encoding="utf-8")
+    parts = _split_container_map(text)
     if parts is None:
-        print(f"ERROR: no '## Container Map' section or markers in {CLAUDE_MD}", file=sys.stderr)
+        print(
+            f"ERROR: no '## Container Map' section or markers in {CONTAINER_MAP_MD}",
+            file=sys.stderr,
+        )
         return 1
     before, current, after = parts
 
     if args.check:
         if current.strip("\n") == section.strip("\n"):
-            print("container-map: CLAUDE.md matches compose files")
+            print(f"container-map: {CONTAINER_MAP_MD} matches compose files")
             return 0
         print(
-            "container-map DRIFT: CLAUDE.md disagrees with the compose files — "
+            f"container-map DRIFT: {CONTAINER_MAP_MD} disagrees with the compose files — "
             "run `python3 tools/gen_container_map.py --write`",
             file=sys.stderr,
         )
@@ -240,8 +249,8 @@ def main() -> int:
         new_text = before + section + after
     else:  # first run: replace the legacy hand-written table with the marked block
         new_text = before + "\n" + section + "\n" + after
-    claude_path.write_text(new_text, encoding="utf-8", newline="\n")
-    print(f"container-map: wrote generated section to {CLAUDE_MD}")
+    target_path.write_text(new_text, encoding="utf-8", newline="\n")
+    print(f"container-map: wrote generated section to {CONTAINER_MAP_MD}")
     return 0
 
 

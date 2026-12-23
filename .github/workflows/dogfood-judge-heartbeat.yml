@@ -12,8 +12,12 @@ name: Dogfood Judge Heartbeat
 
 on:
   schedule:
-    - cron: "30 */6 * * *" # every 6h at :30 UTC
+    - cron: "30 13 * * *" # daily at 13:30 UTC (CI burn diet: down from every 6h 120/mo to 30/mo)
   workflow_dispatch:
+
+concurrency:
+  group: dogfood-judge-heartbeat
+  cancel-in-progress: false
 
 permissions:
   issues: read

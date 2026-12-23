@@ -35,7 +35,7 @@ vi.mock("@/lib/workspace-files", () => ({ attachFileToTargetsTx: vi.fn(async () 
 vi.mock("@/capabilities/manual-acquisition", () => ({ acquireManualForIdentity: vi.fn() }));
 
 import { mentionsSerialLabel, partCodes, unambiguousPartNumber } from "../photo-part-lookup";
-import { extractCandidateIdentity, isSafeCandidateSearchIdentity, makerFromText } from "../candidate-identity";
+import { exactManualIdentity, extractCandidateIdentity, isSafeCandidateSearchIdentity, makerFromText } from "../candidate-identity";
 import { namesOnlyThisMachine } from "../identity-proposal";
 import { acquisitionDeclineText, acquisitionEnabled, fencedWriter } from "../notebook-manual-acquisition";
 
@@ -174,5 +174,43 @@ describe("plain copy: searching, found, or failed — never 'turned off until yo
     expect(t).toMatch(/found the official documentation for the AUTOMATIONDIRECT GS11N-20P2/);
     expect(t).toMatch(/added it to this notebook's Sources/);
     expect(t).not.toMatch(/turn it on/);
+  });
+});
+
+describe("real-world industrial nameplates with 2D codes, contact markings, and factory stamps", () => {
+  const FESTO_OBS =
+    'A dirty gray metal surface fills the frame with a rectangular label plate near the upper center-right. The label shows a large blue "FESTO" logo and black text including "DNC-125-100-PPV-A", "163501", "01-2022:43", "p.max. 1 MPa", "Festo SE & Co. KG", "Made in Hungary", "D98K1", and "9G670P". A small square 2D code is printed at the lower right of the label.';
+  const SIEMENS_OBS =
+    'Gray Siemens SIRIUS electrical module in the center of the frame. The front shows printed text and symbols including "SIEMENS", "SIRIUS", "DC 24V", "31E", "3RH2131-2UB40", and a yellow sticker reading "=2.STL+07" on the first line and "-Q57.4" on the second line. Two square QR-code labels are visible on the front.';
+
+  it("extracts and authorizes Festo DNC-125-100-PPV-A despite 2D code and short lot/factory stamps", () => {
+    expect(extractCandidateIdentity(FESTO_OBS, "Can you find me the manual")).toEqual({
+      manufacturer: "FESTO",
+      part: "DNC-125-100-PPV-A",
+    });
+    expect(isSafeCandidateSearchIdentity(FESTO_OBS, "Can you find me the manual", "DNC-125-100-PPV-A", "FESTO")).toBe(true);
+    expect(exactManualIdentity(FESTO_OBS, "Can you find me the manual")).toEqual({
+      manufacturer: "FESTO",
+      model: "DNC-125-100-PPV-A",
+    });
+  });
+
+  it("extracts and authorizes Siemens SIRIUS 3RH2131-2UB40 despite 31E contact code and panel sticker", () => {
+    expect(extractCandidateIdentity(SIEMENS_OBS, "Can you find me the manual for this?")).toEqual({
+      manufacturer: "SIEMENS",
+      part: "3RH2131-2UB40",
+    });
+    expect(isSafeCandidateSearchIdentity(SIEMENS_OBS, "Can you find me the manual for this?", "3RH2131-2UB40", "SIEMENS")).toBe(true);
+    expect(exactManualIdentity(SIEMENS_OBS, "Can you find me the manual for this?")).toEqual({
+      manufacturer: "SIEMENS",
+      model: "3RH2131-2UB40",
+    });
+  });
+
+  it("control: competing real models in photo or typed text still fail closed", () => {
+    expect(isSafeCandidateSearchIdentity(`${FESTO_OBS} Next to PF525.`, "", "DNC-125-100-PPV-A", "FESTO")).toBe(false);
+    expect(isSafeCandidateSearchIdentity(`${SIEMENS_OBS} Adjacent to S7-1200.`, "", "3RH2131-2UB40", "SIEMENS")).toBe(false);
+    expect(isSafeCandidateSearchIdentity(SIEMENS_OBS, "or maybe FX3U?", "3RH2131-2UB40", "SIEMENS")).toBe(false);
+    expect(isSafeCandidateSearchIdentity(`${FESTO_OBS} S/N: 99887766`, "", "DNC-125-100-PPV-A", "FESTO")).toBe(false);
   });
 });

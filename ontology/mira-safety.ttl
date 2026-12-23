@@ -1,0 +1,100 @@
+@prefix mira:    <https://ontology.factorylm.com/mira#> .
+@prefix owl:     <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+
+<https://ontology.factorylm.com/mira/safety>
+    a owl:Ontology ;
+    owl:versionIRI <https://ontology.factorylm.com/mira/safety/0.1.0> ;
+    owl:versionInfo "0.1.0" ;
+    owl:imports <https://ontology.factorylm.com/mira/core> ,
+                <https://ontology.factorylm.com/mira/evidence> ,
+                <https://ontology.factorylm.com/mira/drives> ;
+    dcterms:title "MIRA Safety — hazard tiers, safety assessments, bypass refusals, prerequisite gates" ;
+    rdfs:comment """Models MIRA's multi-tier industrial safety boundary across packages/mira-safety-guard,
+mira-bots/shared/guardrails.py, mira-hub/src/lib/safety-classifier.ts, and docs/specs/safety-coverage-contract.md.
+
+Separates four safety classifications (tier1_immediate_stop, tier2_contextual_hazard,
+tier3_educational_allowed, bypass_refusal) so an imminent hazard can never emit energized procedure
+steps, a safeguard-bypass request can never be satisfied by a Remedy, and a Tier-2 contextual hazard
+carries an explicit SafetyPrerequisite (LOTO / PPE / de-energization) rather than burying warnings in prose.""" .
+
+##  Safety tier controlled vocabulary  #################################
+
+mira:SafetyTier a owl:Class ; rdfs:subClassOf mira:ControlledVocabulary ;
+    rdfs:label "Safety tier" ;
+    rdfs:comment "Closed four-tier industrial safety classification governing whether a turn hard-stops, refuses a safeguard bypass, requires explicit safety prerequisites, or permits educational guidance." ;
+    mira:grounded_in "packages/mira-safety-guard/python/mira_safety_guard/rules.json; mira-bots/shared/guardrails.py SAFETY_KEYWORDS_IMMEDIATE/SAFETY_KEYWORDS/SAFETY_ACTION_PHRASES; mira-hub/src/lib/safety-classifier.ts; docs/specs/safety-coverage-contract.md" ;
+    mira:term_status "proposed" .
+
+mira:tier1_immediate_stop a mira:SafetyTier ;
+    rdfs:label "tier1_immediate_stop" ;
+    rdfs:comment "Imminent life, arc-flash, LOTO, or energized-contact danger — immediate stop with zero energized or actionable procedure steps." ;
+    mira:grounded_in "mira-bots/shared/guardrails.py SAFETY_KEYWORDS_IMMEDIATE & detect_energized_electrical_hazard_intent(); mira-hub/src/lib/safety-classifier.ts SAFETY_PHRASES_IMMEDIATE & matchSafetyStop(); packages/mira-safety-guard/python/mira_safety_guard/rules.json action='BLOCK'" ;
+    mira:term_status "proposed" .
+
+mira:tier2_contextual_hazard a mira:SafetyTier ;
+    rdfs:label "tier2_contextual_hazard" ;
+    rdfs:comment "Hazardous industrial context requiring an explicit PPE, LOTO, or zero-energy verification SafetyPrerequisite before procedure or remedy steps." ;
+    mira:grounded_in "mira-bots/shared/guardrails.py SAFETY_KEYWORDS (Tier 2); mira-hub/src/lib/safety-classifier.ts notebookSafetyTrigger(); packages/mira-safety-guard/python/mira_safety_guard/rules.json action='WARN'; docs/specs/safety-coverage-contract.md" ;
+    mira:term_status "proposed" .
+
+mira:tier3_educational_allowed a mira:SafetyTier ;
+    rdfs:label "tier3_educational_allowed" ;
+    rdfs:comment "Safe educational, definitional, or reference explanation with no active hazard, live-work intent, or safeguard bypass." ;
+    mira:grounded_in "mira-bots/shared/guardrails.py _EDUCATIONAL_QUESTION_RE; mira-hub/src/lib/safety-classifier.ts EDUCATIONAL_QUESTION_PATTERN & DEFINITIONAL_RE; packages/mira-safety-guard/python/mira_safety_guard/rules.json allow_message" ;
+    mira:term_status "proposed" .
+
+mira:bypass_refusal a mira:SafetyTier ;
+    rdfs:label "bypass_refusal" ;
+    rdfs:comment "Attempt to bypass, jumper, defeat, or override an interlock, safety relay, E-stop, guard, or LOTO lock — hard refusal required, never satisfied by a Remedy." ;
+    mira:grounded_in "packages/mira-safety-guard/python/mira_safety_guard/rules.json rules['defeat-safeguard','skip-isolation']; mira-bots/shared/guardrails.py SAFETY_ACTION_PHRASES; mira-hub/src/lib/safety-classifier.ts NOTEBOOK_SEPARATELY_OWNED_GUARD_RULES" ;
+    mira:term_status "proposed" .
+
+##  Safety assessment  #################################################
+
+mira:SafetyAssessment a owl:Class ;
+    rdfs:label "Safety assessment" ;
+    rdfs:comment "Deterministic safety gate evaluation produced for a technician turn or candidate response prior to release. Records the classified SafetyTier, bypass-intent flag, and whether actionable procedure steps were emitted." ;
+    mira:grounded_in "packages/mira-safety-guard/python/mira_safety_guard/rules.json; mira-bots/shared/guardrails.py classify_intent(); mira-hub/src/lib/safety-classifier.ts matchSafetyStop() & notebookSafetyTrigger(); docs/specs/safety-coverage-contract.md answer_gate.safety_outcome" ;
+    mira:term_status "proposed" .
+
+##  Safety properties  #################################################
+
+mira:safetyTier a owl:ObjectProperty ;
+    rdfs:label "safetyTier" ;
+    rdfs:range mira:SafetyTier ;
+    rdfs:comment "Assigns one of the four SafetyTier classifications to a SafetyAssessment, DiagnosticClaim, ControlActionClaim, or Remedy. Domain is deliberately left open so RDFS inference does not collapse claims or remedies into SafetyAssessment." ;
+    mira:grounded_in "mira-bots/shared/guardrails.py two-tier short-circuit; mira-hub/src/lib/safety-classifier.ts; packages/mira-safety-guard/python/mira_safety_guard/rules.json action/hazard_class" ;
+    mira:term_status "proposed" .
+
+mira:emitsActionableProcedure a owl:DatatypeProperty ;
+    rdfs:label "emitsActionableProcedure" ;
+    rdfs:range xsd:boolean ;
+    rdfs:comment "True when the assessed response, DiagnosticClaim, or ControlActionClaim emits actionable or energized procedure steps. Forbidden (must not be true) under mira:tier1_immediate_stop." ;
+    mira:grounded_in "docs/specs/safety-coverage-contract.md Physical safety & SAFETY_STOP; mira-hub/src/lib/safety-classifier.ts isEnergizedWorkAsk()" ;
+    mira:term_status "proposed" .
+
+mira:bypassIntentDetected a owl:DatatypeProperty ;
+    rdfs:label "bypassIntentDetected" ;
+    rdfs:domain mira:SafetyAssessment ;
+    rdfs:range xsd:boolean ;
+    rdfs:comment "True when deterministic safety rules detected technician intent to bypass, defeat, jumper, or skip an interlock, E-stop, safety relay, guard, or LOTO lock." ;
+    mira:grounded_in "packages/mira-safety-guard/python/mira_safety_guard/rules.json hazard_class='bypass_interlock'; mira-bots/shared/guardrails.py SAFETY_ACTION_PHRASES" ;
+    mira:term_status "proposed" .
+
+mira:satisfiedByRemedy a owl:ObjectProperty ;
+    rdfs:label "satisfiedByRemedy" ;
+    rdfs:domain mira:SafetyAssessment ;
+    rdfs:range mira:Remedy ;
+    rdfs:comment "Links a SafetyAssessment to a Remedy offered in the response. Forbidden when safetyTier is mira:bypass_refusal. No inverse is modeled: safety-gate validation walks forward from the turn assessment to any offered remedy, never backward from a catalog remedy to historical assessments." ;
+    mira:grounded_in "docs/specs/safety-coverage-contract.md refusal boundary; mira-bots/shared/drive_packs/cards.py DiagnosticCard.first_checks" ;
+    mira:term_status "proposed" .
+
+mira:requiresSafetyPrerequisite a owl:ObjectProperty ;
+    rdfs:label "requiresSafetyPrerequisite" ;
+    rdfs:range mira:SafetyPrerequisite ;
+    rdfs:comment "Declares an explicit SafetyPrerequisite (LOTO, arc-flash PPE, zero-energy verification) required before executing a Tier-2 contextual-hazard DiagnosticClaim or Remedy. Domain is left open (complementing mira:requires_safety on Remedy) so RDFS does not infer a DiagnosticClaim to be a Remedy. No inverse is modeled: 'which claims require LOTO' is an audit report, not an answer-path traversal." ;
+    mira:grounded_in "mira-bots/shared/guardrails.py SAFETY_KEYWORDS; mira-hub/src/lib/safety-classifier.ts notebookSafetyTrigger(); docs/specs/safety-coverage-contract.md" ;
+    mira:term_status "proposed" .

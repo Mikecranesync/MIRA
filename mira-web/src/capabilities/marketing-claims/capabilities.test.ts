@@ -105,7 +105,18 @@ describe("generated artifacts stay in lockstep with capabilities.json", () => {
     const committedRobots = readFileSync(join(PUBLIC, "robots.txt"), "utf-8");
     const canonicalRobots = readFileSync(join(marketingNextSite, "robots.txt"), "utf-8");
 
-    expect(committedFull).toBe(canonicalFull);
+    const normalizePartnerDocUrls = (text: string) =>
+      text
+        .replaceAll(
+          "https://github.com/Mikecranesync/MIRA/blob/main/docs/developer/",
+          "https://factorylm.com/docs/",
+        )
+        .replaceAll(
+          "https://github.com/Mikecranesync/MIRA/blob/main/docs/partners/",
+          "https://factorylm.com/docs/",
+        );
+
+    expect(committedFull).toBe(normalizePartnerDocUrls(canonicalFull));
     expect(committedRobots).toBe(canonicalRobots);
     for (const body of [committedSummary, committedFull]) {
       expect(body).toContain("general industrial maintenance AI assistant");
@@ -113,6 +124,7 @@ describe("generated artifacts stay in lockstep with capabilities.json", () => {
       expect(body).not.toContain("factorylm.com/cmms");
       expect(body).not.toMatch(/\$\d/);
       expect(body).not.toContain("mira_offline_packs.db");
+      expect(body).not.toContain("github.com/Mikecranesync/MIRA");
     }
     expect(committedSummary).not.toContain("approved offline OEM pack SQLite databases");
   });

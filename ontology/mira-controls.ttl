@@ -39,11 +39,11 @@ mira:LogicElement a owl:Class ;
     mira:term_status "canonical" .
 
 ##  Signals  ###########################################################
-#  Phase-0 finding: MIRA has NO signal-class vocabulary anywhere in code. The distinctions below
-#  are IMPLICIT in three unrelated places (drive-pack cmd_word vs status_bits vs fault_codes;
-#  Sparkplug SparkplugTopic.is_command; the PLC parser's flat `urn:mira:type:signal`). Every
-#  subclass here is therefore term_status "proposed" — this module is where the vocabulary is
-#  DEFINED for the first time, not where an existing one is mirrored. See ADR-0032 §Finding F3.
+#  ADR-0032 §Finding F3 (promoted proposed -> canonical in Phase 3): the six signal classes below
+#  unify distinctions previously implicit in drive-pack cmd_word/status_bits/fault_codes, Sparkplug
+#  SparkplugTopic.is_command, and PLC parser flat `urn:mira:type:signal`. They are now canonical
+#  ontology classes projected deterministically into `packages/mira-taxonomy/` (Python `SignalClass`
+#  and TypeScript `SIGNAL_CLASSES`) by `tools/generate_ontology_enums.py`.
 
 mira:Signal a owl:Class ;
     rdfs:label "Signal" ;
@@ -54,35 +54,35 @@ mira:Signal a owl:Class ;
 mira:CommandSignal a owl:Class ; rdfs:subClassOf mira:Signal ;
     rdfs:label "Command signal" ;
     rdfs:comment "An INTENT written toward the process. Observing a command tells you what was ASKED, never what HAPPENED. See shapes/controls.shacl.ttl CommandNotFeedbackShape." ;
-    mira:grounded_in "drive_packs/schema.py LiveDecode.cmd_word; mira-relay/mqtt_ingest/codecs/sparkplug_b.py SparkplugTopic.is_command (NCMD/DCMD)" ;
-    mira:term_status "proposed" .
+    mira:grounded_in "drive_packs/schema.py LiveDecode.cmd_word; mira-relay/mqtt_ingest/codecs/sparkplug_b.py SparkplugTopic.is_command (NCMD/DCMD); packages/mira-taxonomy SignalClass.COMMAND_SIGNAL" ;
+    mira:term_status "canonical" .
 
 mira:FeedbackSignal a owl:Class ; rdfs:subClassOf mira:Signal ;
     rdfs:label "Feedback signal" ;
     rdfs:comment "A measured/reported ACTUAL state originating at the device. The only evidence class that can confirm a commanded state occurred." ;
-    mira:grounded_in "drive_packs/schema.py LiveDecode.status_bits" ;
-    mira:term_status "proposed" .
+    mira:grounded_in "drive_packs/schema.py LiveDecode.status_bits; packages/mira-taxonomy SignalClass.FEEDBACK_SIGNAL" ;
+    mira:term_status "canonical" .
 
 mira:StatusSignal a owl:Class ; rdfs:subClassOf mira:FeedbackSignal ;
     rdfs:label "Status signal" ;
-    mira:grounded_in "drive_packs/schema.py LiveDecode.status_bits" ;
-    mira:term_status "proposed" .
+    mira:grounded_in "drive_packs/schema.py LiveDecode.status_bits; packages/mira-taxonomy SignalClass.STATUS_SIGNAL" ;
+    mira:term_status "canonical" .
 
 mira:AlarmSignal a owl:Class ; rdfs:subClassOf mira:FeedbackSignal ;
     rdfs:label "Alarm signal" ;
-    mira:grounded_in "i3x/relationships.ts CANONICAL_PAIRS[alarm_for, has_alarm]" ;
-    mira:term_status "proposed" .
+    mira:grounded_in "i3x/relationships.ts CANONICAL_PAIRS[alarm_for, has_alarm]; packages/mira-taxonomy SignalClass.ALARM_SIGNAL" ;
+    mira:term_status "canonical" .
 
 mira:FaultSignal a owl:Class ; rdfs:subClassOf mira:FeedbackSignal ;
     rdfs:label "Fault signal" ;
-    mira:grounded_in "drive_packs/schema.py LiveDecode.fault_codes" ;
-    mira:term_status "proposed" .
+    mira:grounded_in "drive_packs/schema.py LiveDecode.fault_codes; packages/mira-taxonomy SignalClass.FAULT_SIGNAL" ;
+    mira:term_status "canonical" .
 
 mira:MeasurementSignal a owl:Class ; rdfs:subClassOf mira:FeedbackSignal ;
     rdfs:label "Measurement signal" ;
     rdfs:comment "A signal carrying an ENGINEERING quantity (volts, amps, Hz). Requires a quantity kind and unit — a bare bool can never be one. See shapes BooleanNotQuantityShape." ;
-    mira:grounded_in "drive_packs/schema.py RegisterEntry(datapoint, unit, scaling); Envelope dc_bus/current/frequency" ;
-    mira:term_status "proposed" .
+    mira:grounded_in "drive_packs/schema.py RegisterEntry(datapoint, unit, scaling); Envelope dc_bus/current/frequency; packages/mira-taxonomy SignalClass.MEASUREMENT_SIGNAL" ;
+    mira:term_status "canonical" .
 
 ##  Registers and parameters  ##########################################
 

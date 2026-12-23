@@ -39,8 +39,12 @@ on:
           - staging
           - prod
   schedule:
-    # Daily 06:00 UTC — catch accumulated drift before it bites a deploy.
-    - cron: '0 6 * * *'
+    # Twice weekly Mon/Thu 06:00 UTC (CI burn diet: down from daily 30/mo to ~8.6/mo; also hard-gated on every deploy-vps).
+    - cron: '0 6 * * 1,4'
+
+concurrency:
+  group: migration-drift-check
+  cancel-in-progress: false
 
 permissions:
   contents: read

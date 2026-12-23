@@ -7,5 +7,5 @@ export function signInLinkFailure(status: number): string {
 }
 /** Keep returning sign-in neutral; the signup gateway owns the current offer. */
 export function CreateAccountLink() {
-    return <Link href="/signup" className="text-blue-400 hover:text-blue-300 font-medium">Create account</Link>;
+    return <Link href="/signup" className="text-[#FF8A45] hover:text-[#FF6B1A] font-semibold transition-colors">Create account</Link>;
 }
