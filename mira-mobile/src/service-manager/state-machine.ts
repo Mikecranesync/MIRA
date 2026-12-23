@@ -104,6 +104,7 @@ export interface TranscriptTurn {
   readonly turnId: string;
   readonly sessionId?: string;
   readonly jobId?: string;
+  readonly assetEpoch?: number;
   readonly speaker: "technician" | "mira";
   readonly text: string;
   readonly final: boolean;
@@ -113,16 +114,23 @@ export interface TranscriptTurn {
 
 export interface PhotoAnalysisResult {
   readonly jobId: string;
+  readonly sessionId?: string;
+  readonly assetEpoch?: number;
   readonly attachmentId: string;
   readonly vendor?: string;
   readonly model?: string;
   readonly faultCode?: string;
   readonly citations: readonly ManualCitation[];
   readonly spoken: boolean;
+  readonly conflict?: boolean;
+  readonly reconciliationRequired?: boolean;
   readonly ts: string;
 }
 
 export interface VoiceCommandNotice {
+  readonly jobId?: string;
+  readonly sessionId?: string;
+  readonly assetEpoch?: number;
   readonly command: "end_call" | "set_audio_route" | "email_manual";
   readonly route?: AudioEndpoint;
   readonly status: "executed" | "queued_offline" | "sent" | "no_citation";
@@ -429,6 +437,66 @@ export function createInitialServiceManagerState(
   };
 }
 
+const EQUIPMENT_FAMILY_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(?:durapulse\s*)?gs10(?:-[a-z0-9]+)?\b/i, "gs10"],
+  [/\b(?:durapulse\s*)?gs20(?:x)?(?:-[a-z0-9]+)?\b/i, "gs20"],
+  [/\b(?:durapulse\s*)?gs30(?:-[a-z0-9]+)?\b/i, "gs30"],
+  [/\b(?:allen[-\s]*bradley\s*)?(?:power\s*flex|pf)[-\s]*525\b/i, "powerflex_525"],
+  [/\b(?:allen[-\s]*bradley\s*)?(?:power\s*flex|pf)[-\s]*755\b/i, "powerflex_755"],
+  [/\b(?:siemens\s*)?(?:sinamics\s*)?g120c?\b/i, "sinamics_g120"],
+  [/\b(?:abb\s*)?acs[-\s]*150\b/i, "abb_acs150"],
+  [/\b(?:abb\s*)?acs[-\s]*580\b/i, "abb_acs580"],
+  [/\b(?:schneider\s*)?(?:altivar\s*|atv)[-\s]*320\b/i, "altivar_320"],
+  [/\b(?:yaskawa\s*)?(?:ga500|v1000)\b/i, "yaskawa_vfd"],
+];
+
+export function canonicalEquipmentFamily(label: string | null | undefined): string | null {
+  const clean = (label ?? "").trim();
+  if (!clean) return null;
+  for (const [pat, family] of EQUIPMENT_FAMILY_PATTERNS) {
+    if (pat.test(clean)) return family;
+  }
+  const norm = clean.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (!norm || norm === "unspecifiedequipment" || norm === "unknown" || norm === "none") {
+    return null;
+  }
+  return norm;
+}
+
+function getActiveEquipmentFamily(state: ServiceManagerState): string | null {
+  const draftFam = canonicalEquipmentFamily(state.passdownDraft?.equipmentModel);
+  if (draftFam) return draftFam;
+  for (const c of state.activeCitations) {
+    const f = canonicalEquipmentFamily(c.model);
+    if (f) return f;
+  }
+  for (const c of state.citations) {
+    const f = canonicalEquipmentFamily(c.model);
+    if (f) return f;
+  }
+  return null;
+}
+
+function filterCompatibleCitations(
+  state: ServiceManagerState,
+  incoming: readonly ManualCitation[],
+): readonly ManualCitation[] {
+  if (incoming.length === 0) return incoming;
+  const activeFam = getActiveEquipmentFamily(state);
+  return incoming.filter((cit) => {
+    if (state.assetEpoch > 0 && cit.assetEpoch > 0 && cit.assetEpoch !== state.assetEpoch) {
+      return false;
+    }
+    if (activeFam) {
+      const citFam = canonicalEquipmentFamily(cit.model);
+      if (citFam && citFam !== activeFam) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
 export function mergeDedupeCitations(
   existing: readonly ManualCitation[],
   incoming: readonly ManualCitation[],
@@ -479,6 +547,7 @@ export type ServiceManagerAction =
       readonly text: string;
       readonly sessionId?: string;
       readonly jobId?: string;
+      readonly assetEpoch?: number;
       readonly ts?: string;
     }
   | { readonly type: "APPEND_TRANSCRIPT_TURN"; readonly turn: TranscriptTurn }
@@ -744,46 +813,105 @@ export function serviceManagerReducer(
               : state.screen,
       };
 
-    case "RECEIVE_GREETING_READY":
+    case "RECEIVE_GREETING_READY": {
+      if (
+        (action.jobId && state.jobId && action.jobId !== state.jobId) ||
+        (action.sessionId && state.sessionId && action.sessionId !== state.sessionId) ||
+        (typeof action.assetEpoch === "number" &&
+          state.assetEpoch > 0 &&
+          action.assetEpoch !== state.assetEpoch)
+      ) {
+        return state;
+      }
       return {
         ...state,
         isRinging: false,
         greetingReady: true,
         greetingText: action.text || state.greetingText,
       };
+    }
 
     case "APPEND_TRANSCRIPT_TURN": {
+      if (
+        (action.turn.jobId && state.jobId && action.turn.jobId !== state.jobId) ||
+        (action.turn.sessionId && state.sessionId && action.turn.sessionId !== state.sessionId) ||
+        (typeof action.turn.assetEpoch === "number" &&
+          state.assetEpoch > 0 &&
+          action.turn.assetEpoch !== state.assetEpoch)
+      ) {
+        return state;
+      }
       const existingIdx = state.transcriptTurns.findIndex((t) => t.turnId === action.turn.turnId);
       const nextTurns =
         existingIdx >= 0
           ? state.transcriptTurns.map((t, i) => (i === existingIdx ? action.turn : t))
           : [...state.transcriptTurns, action.turn];
+      const compatibleCitations = filterCompatibleCitations(state, action.turn.citations);
       const nextActiveCitations = mergeDedupeCitations(
         state.activeCitations,
-        action.turn.citations,
+        compatibleCitations,
       );
       return {
         ...state,
         transcriptTurns: nextTurns,
         activeCitations: nextActiveCitations,
-        citations: mergeDedupeCitations(state.citations, action.turn.citations),
+        citations: mergeDedupeCitations(state.citations, compatibleCitations),
       };
     }
 
     case "RECEIVE_PHOTO_ANALYSIS": {
+      if (
+        (action.analysis.jobId && state.jobId && action.analysis.jobId !== state.jobId) ||
+        (action.analysis.sessionId &&
+          state.sessionId &&
+          action.analysis.sessionId !== state.sessionId) ||
+        (typeof action.analysis.assetEpoch === "number" &&
+          state.assetEpoch > 0 &&
+          action.analysis.assetEpoch !== state.assetEpoch)
+      ) {
+        return state;
+      }
+      if (action.analysis.conflict === true || action.analysis.reconciliationRequired === true) {
+        return state;
+      }
+      const activeFamily = getActiveEquipmentFamily(state);
+      const incomingModelFamily = canonicalEquipmentFamily(action.analysis.model);
+      if (activeFamily && incomingModelFamily && incomingModelFamily !== activeFamily) {
+        // Never accept or merge conflicting-equipment photo analysis into an active job.
+        return state;
+      }
+      const compatibleCitations = filterCompatibleCitations(state, action.analysis.citations);
+      if (
+        action.analysis.citations.length > 0 &&
+        compatibleCitations.length !== action.analysis.citations.length
+      ) {
+        // Incoming photo analysis carried incompatible equipment or stale-epoch citations -> reject.
+        return state;
+      }
       const nextActiveCitations = mergeDedupeCitations(
         state.activeCitations,
-        action.analysis.citations,
+        compatibleCitations,
       );
       return {
         ...state,
         lastPhotoAnalysis: action.analysis,
         activeCitations: nextActiveCitations,
-        citations: mergeDedupeCitations(state.citations, action.analysis.citations),
+        citations: mergeDedupeCitations(state.citations, compatibleCitations),
       };
     }
 
     case "RECEIVE_VOICE_COMMAND": {
+      if (
+        (action.notice.jobId && state.jobId && action.notice.jobId !== state.jobId) ||
+        (action.notice.sessionId &&
+          state.sessionId &&
+          action.notice.sessionId !== state.sessionId) ||
+        (typeof action.notice.assetEpoch === "number" &&
+          state.assetEpoch > 0 &&
+          action.notice.assetEpoch !== state.assetEpoch)
+      ) {
+        return state;
+      }
       const nextEndpoint =
         action.notice.command === "set_audio_route" && action.notice.route
           ? action.notice.route

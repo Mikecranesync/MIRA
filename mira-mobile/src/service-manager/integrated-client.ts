@@ -309,6 +309,9 @@ export interface UploadAttachmentResponse {
   readonly isPrivate: boolean;
   readonly extracted?: ExtractedPhotoMetadata | null;
   readonly citations?: readonly ManualCitation[];
+  readonly assetEpoch?: number;
+  readonly equipmentConflict?: boolean;
+  readonly reconciliationRequired?: boolean;
 }
 
 export interface ReserveLeaseResponse {
@@ -329,6 +332,7 @@ export interface SheetAckGrantedEvent {
 export interface GreetingReadyEvent {
   readonly sessionId: string;
   readonly jobId: string;
+  readonly assetEpoch?: number;
   readonly text: string;
   readonly ts: string;
 }
@@ -1350,6 +1354,12 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       isPrivate: data.is_private !== false,
       extracted,
       citations,
+      assetEpoch:
+        typeof data.asset_epoch === "number" && Number.isFinite(data.asset_epoch)
+          ? data.asset_epoch
+          : undefined,
+      equipmentConflict: data.equipment_conflict === true,
+      reconciliationRequired: data.reconciliation_required === true,
     };
   }
 
@@ -1647,6 +1657,10 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
           handlers.onGreetingReady?.({
             sessionId: String(msg.session_id ?? ""),
             jobId: String(msg.job_id ?? ""),
+            assetEpoch:
+              typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                ? msg.asset_epoch
+                : undefined,
             text: String(msg.text ?? ""),
             ts: String(msg.ts ?? new Date().toISOString()),
           });
@@ -1659,6 +1673,10 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
             turnId: String(msg.turn_id ?? `turn_${Date.now()}`),
             sessionId: typeof msg.session_id === "string" ? msg.session_id : undefined,
             jobId: typeof msg.job_id === "string" ? msg.job_id : undefined,
+            assetEpoch:
+              typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                ? msg.asset_epoch
+                : undefined,
             speaker,
             text: String(msg.text ?? ""),
             final: msg.final !== false,
@@ -1701,6 +1719,13 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
                       ? "Manual email queued for delivery."
                       : "No verified OEM citation available to email.";
             handlers.onVoiceCommand?.({
+              jobId: typeof msg.job_id === "string" && msg.job_id ? msg.job_id : undefined,
+              sessionId:
+                typeof msg.session_id === "string" && msg.session_id ? msg.session_id : undefined,
+              assetEpoch:
+                typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                  ? msg.asset_epoch
+                  : undefined,
               command: cmdRaw,
               route,
               status,
@@ -1715,6 +1740,12 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
           const citationsRaw = Array.isArray(msg.citations) ? msg.citations : [];
           handlers.onPhotoAnalysis?.({
             jobId: String(msg.job_id ?? ""),
+            sessionId:
+              typeof msg.session_id === "string" && msg.session_id ? msg.session_id : undefined,
+            assetEpoch:
+              typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                ? msg.asset_epoch
+                : undefined,
             attachmentId: String(msg.attachment_id ?? ""),
             vendor: typeof msg.vendor === "string" && msg.vendor ? msg.vendor : undefined,
             model: typeof msg.model === "string" && msg.model ? msg.model : undefined,
@@ -1724,6 +1755,8 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
               .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
               .map(normalizeCitation),
             spoken: Boolean(msg.spoken),
+            conflict: msg.conflict === true,
+            reconciliationRequired: msg.reconciliation_required === true,
             ts: String(msg.ts ?? new Date().toISOString()),
           });
         }

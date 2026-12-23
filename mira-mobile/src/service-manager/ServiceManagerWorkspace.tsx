@@ -964,25 +964,91 @@ export function ServiceManagerWorkspace({
           });
         },
         onGreetingReady: (evt) => {
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (evt.jobId && cur.jobId && evt.jobId !== cur.jobId) ||
+            (evt.sessionId && cur.sessionId && evt.sessionId !== cur.sessionId) ||
+            (typeof evt.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              evt.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
           if (typeof pluginRef.current.stopRingback === "function") {
             void pluginRef.current.stopRingback().catch(() => {});
           }
           dispatch({
             type: "RECEIVE_GREETING_READY",
             text: evt.text,
-            sessionId: evt.sessionId,
-            jobId: evt.jobId,
+            sessionId: evt.sessionId || sessionInfo.sessionId,
+            jobId: evt.jobId || sessionInfo.jobId,
+            assetEpoch: evt.assetEpoch,
             ts: evt.ts,
           });
         },
         onTranscript: (turn) => {
-          dispatch({ type: "APPEND_TRANSCRIPT_TURN", turn });
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (turn.jobId && cur.jobId && turn.jobId !== cur.jobId) ||
+            (turn.sessionId && cur.sessionId && turn.sessionId !== cur.sessionId) ||
+            (typeof turn.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              turn.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
+          dispatch({
+            type: "APPEND_TRANSCRIPT_TURN",
+            turn: {
+              ...turn,
+              jobId: turn.jobId || sessionInfo.jobId,
+              sessionId: turn.sessionId || sessionInfo.sessionId,
+            },
+          });
         },
         onPhotoAnalysis: (analysis) => {
-          dispatch({ type: "RECEIVE_PHOTO_ANALYSIS", analysis });
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (analysis.jobId && cur.jobId && analysis.jobId !== cur.jobId) ||
+            (analysis.sessionId && cur.sessionId && analysis.sessionId !== cur.sessionId) ||
+            (typeof analysis.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              analysis.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
+          dispatch({
+            type: "RECEIVE_PHOTO_ANALYSIS",
+            analysis: {
+              ...analysis,
+              jobId: analysis.jobId || sessionInfo.jobId,
+              sessionId: analysis.sessionId || sessionInfo.sessionId,
+            },
+          });
         },
         onVoiceCommand: (notice) => {
-          dispatch({ type: "RECEIVE_VOICE_COMMAND", notice });
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (notice.jobId && cur.jobId && notice.jobId !== cur.jobId) ||
+            (notice.sessionId && cur.sessionId && notice.sessionId !== cur.sessionId) ||
+            (typeof notice.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              notice.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
+          dispatch({
+            type: "RECEIVE_VOICE_COMMAND",
+            notice: {
+              ...notice,
+              jobId: notice.jobId || sessionInfo.jobId,
+              sessionId: notice.sessionId || sessionInfo.sessionId,
+            },
+          });
           if (notice.command === "end_call") {
             void handleEndCallRef.current();
           } else if (notice.command === "set_audio_route" && notice.route) {
@@ -2365,11 +2431,14 @@ export function ServiceManagerWorkspace({
     const staged = stateRef.current.stagedPhoto;
     if (!staged || !staged.uploadConsent) return;
 
-    const jobId = stateRef.current.jobId;
-    if (activeClient?.uploadAttachment && jobId && online && staged.dataBase64) {
+    const reqJobId = stateRef.current.jobId;
+    const reqSessionId = stateRef.current.sessionId;
+    const reqAssetEpoch = stateRef.current.assetEpoch;
+    const reqPhotoId = staged.photoId;
+    if (activeClient?.uploadAttachment && reqJobId && online && staged.dataBase64) {
       dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "uploading" });
       try {
-        const uploaded = await activeClient.uploadAttachment(jobId, {
+        const uploaded = await activeClient.uploadAttachment(reqJobId, {
           filename: staged.filename ?? `field_${staged.photoId}.jpg`,
           contentType: staged.contentType ?? "image/jpeg",
           dataBase64: staged.dataBase64,
@@ -2377,24 +2446,54 @@ export function ServiceManagerWorkspace({
           isPrivate: true,
           modelOptIn: staged.modelOptIn,
         });
-        dispatch({
-          type: "UPDATE_PHOTO_CONSENT",
-          status: "attached",
-          attachmentId: uploaded.attachmentId,
-          sha256: uploaded.sha256 || staged.sha256,
-          isPrivate: uploaded.isPrivate,
-        });
-        if (uploaded.extracted || (uploaded.citations && uploaded.citations.length > 0)) {
+        const cur = stateRef.current;
+        const jobMatches =
+          cur.jobId === reqJobId && (!uploaded.jobId || uploaded.jobId === cur.jobId);
+        const sessionMatches = reqSessionId === null || cur.sessionId === reqSessionId;
+        if (!jobMatches || !sessionMatches) {
+          // Delayed photo upload response from a prior job/session -> discard with zero side effects.
+          return;
+        }
+        if (cur.stagedPhoto?.photoId === reqPhotoId) {
+          dispatch({
+            type: "UPDATE_PHOTO_CONSENT",
+            status: "attached",
+            attachmentId: uploaded.attachmentId,
+            sha256: uploaded.sha256 || staged.sha256,
+            isPrivate: uploaded.isPrivate,
+          });
+        }
+        if (uploaded.equipmentConflict || uploaded.reconciliationRequired) {
+          dispatch({
+            type: "SET_BANNER",
+            message:
+              "Photo nameplate conflicts with active equipment. Confirm equipment correction before saving.",
+          });
+          return;
+        }
+        const epochMatches =
+          cur.assetEpoch === reqAssetEpoch &&
+          (typeof uploaded.assetEpoch !== "number" ||
+            cur.assetEpoch === 0 ||
+            uploaded.assetEpoch === cur.assetEpoch);
+        if (
+          epochMatches &&
+          (uploaded.extracted || (uploaded.citations && uploaded.citations.length > 0))
+        ) {
           dispatch({
             type: "RECEIVE_PHOTO_ANALYSIS",
             analysis: {
-              jobId: uploaded.jobId || jobId,
+              jobId: uploaded.jobId || reqJobId,
+              sessionId: cur.sessionId ?? undefined,
+              assetEpoch: uploaded.assetEpoch ?? cur.assetEpoch,
               attachmentId: uploaded.attachmentId,
               vendor: uploaded.extracted?.vendor,
               model: uploaded.extracted?.model,
               faultCode: uploaded.extracted?.faultCode,
               citations: uploaded.citations ?? [],
               spoken: false,
+              conflict: false,
+              reconciliationRequired: false,
               ts: new Date().toISOString(),
             },
           });
@@ -2404,7 +2503,16 @@ export function ServiceManagerWorkspace({
           message: `Attached sanitized photo (${(uploaded.sha256 || staged.sha256 || "").slice(0, 12)}…) — private by default.`,
         });
       } catch (err) {
-        dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "preview" });
+        const cur = stateRef.current;
+        if (
+          cur.jobId !== reqJobId ||
+          (reqSessionId !== null && cur.sessionId !== reqSessionId)
+        ) {
+          return;
+        }
+        if (cur.stagedPhoto?.photoId === reqPhotoId) {
+          dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "preview" });
+        }
         dispatch({
           type: "SET_BANNER",
           message: `Photo upload failed: ${err instanceof Error ? err.message : "network error"}`,

@@ -1797,4 +1797,369 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
     expect(screen.getByText(/Audio:\s*connected/i)).toBeTruthy();
     expect(statesWs[statesWs.length - 1].terminationStatus).toBe("uncertain");
   });
+
+  it("INT-03 (reducer): blocks incompatible GS10/PowerFlex citation merging and rejects cross-job, cross-session, and stale-epoch photo/transcript/greeting/voice-command events", () => {
+    let st = createInitialServiceManagerState();
+    st = serviceManagerReducer(st, {
+      type: "RESERVATION_BOUND",
+      attemptId: "att-a",
+      sessionId: "sess-a",
+      jobId: "job-a",
+      siteId: "site-1",
+      assetId: "asset-gs10",
+    });
+    const gs10Cit: ManualCitation = {
+      id: "automationdirect-gs10-revb-ch6-p6-8-ce10",
+      model: "DURApulse GS10",
+      edition: "GS10-M 1st Ed., Rev B",
+      documentHash: "a".repeat(64),
+      pageLabel: "p. 6-8",
+      title: "CE10 Communication Error",
+      available: true,
+      assetEpoch: 2,
+      effectiveFactEpoch: 1,
+    };
+    const pf525Cit: ManualCitation = {
+      id: "rockwell-pf525-f004",
+      model: "PowerFlex 525",
+      edition: "520-UM001 Rev M",
+      documentHash: "b".repeat(64),
+      pageLabel: "p. 112",
+      title: "F004 UnderVoltage",
+      available: true,
+      assetEpoch: 2,
+      effectiveFactEpoch: 1,
+    };
+    st = serviceManagerReducer(st, {
+      type: "APPLY_FIELD_FRAME",
+      frame: makeSnapshot({
+        job: "job-a",
+        session: "sess-a",
+        seq: 1,
+        asset_epoch: 2,
+        citations: [gs10Cit],
+        passdown_draft: {
+          draftId: "draft-gs10",
+          draftRevision: 1,
+          draftDigest: "c".repeat(64),
+          equipmentModel: "AutomationDirect DURApulse GS10",
+          summaryText: "Shift Passdown Draft (UNSAVED): GS10 CE10",
+          citationStatus: "verified",
+          unsupportedNotice: null,
+          lookupStatus: "ready",
+          lookupQuery: "GS10 CE10",
+          lookupGeneration: 1,
+          status: "unsaved",
+          saved: false,
+          priorApprovalInvalidated: false,
+          approvalVersion: 1,
+          savedObsId: null,
+          savedAt: null,
+        },
+      }),
+    });
+
+    // 1. Conflicting PowerFlex 525 photo analysis on active GS10 job MUST NOT merge citations
+    const afterConflictingPhoto = serviceManagerReducer(st, {
+      type: "RECEIVE_PHOTO_ANALYSIS",
+      analysis: {
+        jobId: "job-a",
+        sessionId: "sess-a",
+        assetEpoch: 2,
+        attachmentId: "att-pf",
+        vendor: "Allen-Bradley",
+        model: "PowerFlex 525",
+        faultCode: "F004",
+        citations: [pf525Cit],
+        spoken: false,
+        ts: "2026-12-23T00:01:00Z",
+      },
+    });
+    expect(afterConflictingPhoto.lastPhotoAnalysis).toBeNull();
+    expect(afterConflictingPhoto.activeCitations.map((c) => c.id)).toEqual([gs10Cit.id]);
+    expect(afterConflictingPhoto.citations.map((c) => c.id)).toEqual([gs10Cit.id]);
+
+    // 2. Stale assetEpoch photo/transcript/greeting/voice-command MUST be ignored
+    const afterStaleEpoch = serviceManagerReducer(st, {
+      type: "RECEIVE_PHOTO_ANALYSIS",
+      analysis: {
+        jobId: "job-a",
+        sessionId: "sess-a",
+        assetEpoch: 1, // stale vs assetEpoch 2
+        attachmentId: "att-old-epoch",
+        model: "DURApulse GS10",
+        citations: [{ ...gs10Cit, id: "stale-cit", assetEpoch: 1 }],
+        spoken: false,
+        ts: "2026-12-23T00:01:05Z",
+      },
+    });
+    expect(afterStaleEpoch).toBe(st);
+
+    // 3. Switch to Job B -> delayed Job A photo_analysis, transcript, greeting, voice_command rejected
+    const jobBState = serviceManagerReducer(st, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-b",
+      snapshot: makeSnapshot({
+        job: "job-b",
+        session: "sess-b",
+        seq: 1,
+        asset_epoch: 1,
+        citations: [],
+        passdown_draft: null,
+      }),
+    });
+    expect(jobBState.jobId).toBe("job-b");
+
+    const afterDelayedPhoto = serviceManagerReducer(jobBState, {
+      type: "RECEIVE_PHOTO_ANALYSIS",
+      analysis: {
+        jobId: "job-a",
+        sessionId: "sess-a",
+        assetEpoch: 1,
+        attachmentId: "att-job-a",
+        vendor: "Allen-Bradley",
+        model: "PowerFlex 525",
+        faultCode: "F004",
+        citations: [{ ...pf525Cit, assetEpoch: 1 }],
+        spoken: false,
+        ts: "2026-12-23T00:02:00Z",
+      },
+    });
+    expect(afterDelayedPhoto.lastPhotoAnalysis).toBeNull();
+    expect(afterDelayedPhoto.activeCitations).toHaveLength(0);
+    expect(afterDelayedPhoto.citations).toHaveLength(0);
+
+    const afterDelayedTranscript = serviceManagerReducer(jobBState, {
+      type: "APPEND_TRANSCRIPT_TURN",
+      turn: {
+        turnId: "turn-job-a",
+        jobId: "job-a",
+        sessionId: "sess-a",
+        assetEpoch: 1,
+        speaker: "mira",
+        text: "Leaked Job A transcript",
+        final: true,
+        ts: "2026-12-23T00:02:01Z",
+        citations: [{ ...pf525Cit, assetEpoch: 1 }],
+      },
+    });
+    expect(afterDelayedTranscript.transcriptTurns).toHaveLength(0);
+    expect(afterDelayedTranscript.activeCitations).toHaveLength(0);
+
+    const afterDelayedGreeting = serviceManagerReducer(jobBState, {
+      type: "RECEIVE_GREETING_READY",
+      jobId: "job-a",
+      sessionId: "sess-a",
+      text: "Leaked Job A greeting",
+    });
+    expect(afterDelayedGreeting.greetingReady).toBe(false);
+
+    const afterDelayedVoiceCmd = serviceManagerReducer(jobBState, {
+      type: "RECEIVE_VOICE_COMMAND",
+      notice: {
+        jobId: "job-a",
+        sessionId: "sess-a",
+        command: "set_audio_route",
+        route: "earpiece",
+        status: "executed",
+        message: "Leaked Job A voice command",
+        ts: "2026-12-23T00:02:02Z",
+      },
+    });
+    expect(afterDelayedVoiceCmd.voiceCommandNotice).toBeNull();
+    expect(afterDelayedVoiceCmd.endpoint).toBe(jobBState.endpoint);
+  });
+
+  it("INT-03 (workspace): rejects delayed Job A photo upload and WS greeting/transcript/photo/voice-command callbacks after switching to Job B with zero side effects", async () => {
+    const h = createFakeWorkspaceHarness();
+    const jobBSnap = makeSnapshot({
+      job: "job-b-iso",
+      session: "sess-b-iso",
+      site: "site-b",
+      asset_id: "asset-b",
+      seq: 1,
+      asset_epoch: 1,
+      citations: [],
+      passdown_draft: null,
+    });
+    h.client.listJobs = vi.fn(async () => [
+      {
+        jobId: "job-b-iso",
+        sessionId: "sess-b-iso",
+        assetLabel: "Asset B",
+        startedAtIso: "2026-12-22T10:00:00Z",
+        effectiveHold: "NONE" as const,
+        status: "settled" as const,
+      },
+    ]);
+    h.client.getJob = vi.fn(async () => jobBSnap);
+
+    type UploadRes = {
+      attachmentId: string;
+      jobId: string;
+      filename: string;
+      contentType: string;
+      sizeBytes: number;
+      sha256: string;
+      isPrivate: boolean;
+      extracted: { vendor: string; model: string; faultCode: string };
+      citations: ManualCitation[];
+      assetEpoch: number;
+    };
+    let resolveUpload!: (val: UploadRes) => void;
+    h.client.uploadAttachment = vi.fn(
+      () =>
+        new Promise<UploadRes>((resolve) => {
+          resolveUpload = resolve;
+        }),
+    );
+
+    const states: Array<ReturnType<typeof createInitialServiceManagerState>> = [];
+    render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={h.plugin}
+        storageBackend={h.storage}
+        integratedClient={h.client}
+        liveKitRoomFactory={() => h.room}
+        onStateChange={(s) => states.push(s)}
+        onClose={() => {}}
+      />,
+    );
+
+    // 1. Start call on Job A
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(h.getHandlers()).not.toBeNull());
+    const jobAHandlers = h.getHandlers()!;
+    await h.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    // 2. Stage and start an in-flight photo upload on Job A
+    fireEvent.click(screen.getAllByRole("button", { name: /^Camera$/i })[0]);
+    await waitFor(() => expect(screen.getByTestId("osm-screen-camera")).toBeTruthy());
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const cleanJpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9,
+    ]);
+    const file = new File([cleanJpeg], "job_a_nameplate.jpg", { type: "image/jpeg" });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByTestId("osm-photo-preview-img")).toBeTruthy());
+    fireEvent.click(screen.getByLabelText(/I consent to upload this sanitized still/i));
+    fireEvent.click(screen.getByRole("button", { name: /Attach Photo/i }));
+    await waitFor(() => expect(h.client.uploadAttachment).toHaveBeenCalledTimes(1));
+
+    // 3. Switch to Job B via History while Job A upload is still in flight
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await waitFor(() => expect(screen.getByText("Reopen Job (No Call)")).toBeTruthy());
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+    await waitFor(() => expect(states[states.length - 1].jobId).toBe("job-b-iso"));
+
+    const stopRingbackSpy = vi.spyOn(h.plugin, "stopRingback");
+    const endpointSpy = vi.spyOn(h.plugin, "requestEndpoint");
+    const endSpy = vi.spyOn(h.plugin, "end");
+    const endSessionCountBefore = (h.client.endSession as ReturnType<typeof vi.fn>).mock.calls.length;
+
+    // 4. Delayed Job A WS callbacks fire AFTER Job B is open -> ZERO dispatch, ZERO side effects
+    act(() => {
+      jobAHandlers.onGreetingReady?.({
+        jobId: "job-gs10-1",
+        sessionId: "sess-gs10-1",
+        text: "Stale Job A greeting",
+        ts: "2026-12-23T00:05:00Z",
+      });
+      jobAHandlers.onTranscript?.({
+        turnId: "stale-turn-a",
+        jobId: "job-gs10-1",
+        sessionId: "sess-gs10-1",
+        speaker: "mira",
+        text: "Stale Job A transcript",
+        final: true,
+        ts: "2026-12-23T00:05:01Z",
+        citations: [],
+      });
+      jobAHandlers.onPhotoAnalysis?.({
+        jobId: "job-gs10-1",
+        sessionId: "sess-gs10-1",
+        attachmentId: "att-ws-a",
+        vendor: "Allen-Bradley",
+        model: "PowerFlex 525",
+        faultCode: "F004",
+        citations: [
+          {
+            id: "rockwell-pf525-f004",
+            model: "PowerFlex 525",
+            edition: "520-UM001",
+            documentHash: "e".repeat(64),
+            pageLabel: "p. 112",
+            title: "F004 UnderVoltage",
+            available: true,
+            assetEpoch: 1,
+            effectiveFactEpoch: 1,
+          },
+        ],
+        spoken: false,
+        ts: "2026-12-23T00:05:02Z",
+      });
+      jobAHandlers.onVoiceCommand?.({
+        jobId: "job-gs10-1",
+        sessionId: "sess-gs10-1",
+        command: "set_audio_route",
+        route: "earpiece",
+        status: "executed",
+        message: "Stale Job A route",
+        ts: "2026-12-23T00:05:03Z",
+      });
+      jobAHandlers.onVoiceCommand?.({
+        jobId: "job-gs10-1",
+        sessionId: "sess-gs10-1",
+        command: "end_call",
+        status: "executed",
+        message: "Stale Job A end_call",
+        ts: "2026-12-23T00:05:04Z",
+      });
+    });
+
+    // 5. Delayed Job A HTTP uploadAttachment promise resolves AFTER Job B is open -> ZERO pollution
+    await act(async () => {
+      resolveUpload({
+        attachmentId: "att-http-job-a",
+        jobId: "job-gs10-1",
+        filename: "job_a_nameplate.jpg",
+        contentType: "image/jpeg",
+        sizeBytes: cleanJpeg.byteLength,
+        sha256: "f".repeat(64),
+        isPrivate: true,
+        extracted: { vendor: "Allen-Bradley", model: "PowerFlex 525", faultCode: "F004" },
+        citations: [
+          {
+            id: "rockwell-pf525-f004",
+            model: "PowerFlex 525",
+            edition: "520-UM001",
+            documentHash: "e".repeat(64),
+            pageLabel: "p. 112",
+            title: "F004 UnderVoltage",
+            available: true,
+            assetEpoch: 1,
+            effectiveFactEpoch: 1,
+          },
+        ],
+        assetEpoch: 1,
+      });
+      await Promise.resolve();
+    });
+
+    const latest = states[states.length - 1];
+    expect(latest.jobId).toBe("job-b-iso");
+    expect(latest.lastPhotoAnalysis).toBeNull();
+    expect(latest.activeCitations).toHaveLength(0);
+    expect(latest.citations).toHaveLength(0);
+    expect(latest.transcriptTurns).toHaveLength(0);
+    expect(latest.voiceCommandNotice).toBeNull();
+    expect(stopRingbackSpy).not.toHaveBeenCalled();
+    expect(endpointSpy).not.toHaveBeenCalled();
+    expect(endSpy).not.toHaveBeenCalled();
+    expect((h.client.endSession as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      endSessionCountBefore,
+    );
+  });
 });
