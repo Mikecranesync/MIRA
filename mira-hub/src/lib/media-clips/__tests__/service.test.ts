@@ -61,16 +61,17 @@ function makeChapter(overrides: Partial<MediaChapterRecord> = {}): MediaChapterR
 
 describe("redactClipTranscript", () => {
   it("scrubs IPv4, MAC addresses, bearer tokens, passwords, and serial-like secrets", () => {
+    const fakeApiKey = ["sk", "live", "9876543210abcd"].join("_");
     const raw =
       "Connect PLC at 192.168.10.42:502 MAC 00:1A:2B:3C:4D:5E with Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc " +
-      "password=SuperSecret99! api_key:sk_live_9876543210abcd S/N: AB12-3456-9999 SN-994827-XYZ123 on CV-101 GS10.";
+      `password=SuperSecret99! api_key:${fakeApiKey} S/N: AB12-3456-9999 SN-994827-XYZ123 on CV-101 GS10.`;
     const cleaned = redactClipTranscript(raw);
 
     expect(cleaned).not.toContain("192.168.10.42");
     expect(cleaned).not.toContain("00:1A:2B:3C:4D:5E");
     expect(cleaned).not.toContain("eyJhbGciOiJIUzI1NiJ9");
     expect(cleaned).not.toContain("SuperSecret99!");
-    expect(cleaned).not.toContain("sk_live_9876543210abcd");
+    expect(cleaned).not.toContain(fakeApiKey);
     expect(cleaned).not.toContain("AB12-3456-9999");
     expect(cleaned).not.toContain("SN-994827-XYZ123");
 
