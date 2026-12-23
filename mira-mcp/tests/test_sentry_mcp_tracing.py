@@ -55,6 +55,7 @@ def _reset_mcp_sentry(monkeypatch: pytest.MonkeyPatch) -> Any:
         "SENTRY_TRACES_SAMPLE_RATE",
         "MIRA_SENTRY_ENABLED",
         "MIRA_SENTRY_INCLUDE_PROMPTS",
+        "MIRA_SENTRY_METADATA_ONLY",
         "MIRA_OFFLINE_ONLY",
         "MIRA_GIT_COMMIT_SHA",
     ):
@@ -65,6 +66,8 @@ def _reset_mcp_sentry(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def _init_in_memory_mcp_sentry(
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    metadata_only: bool | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Any]]:
     import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
     import sentry_sdk
@@ -89,6 +92,7 @@ def _init_in_memory_mcp_sentry(
 
     ok = smt.init_mcp_sentry(
         "mira-mcp",
+        metadata_only=metadata_only,
         transport=_CapturingTransport(),
         extra_before_send=lambda ev, _h: (captured_events.append(ev), ev)[1],
         extra_before_send_span=lambda sp, _h: (captured_spans.append(sp), sp)[1],
@@ -125,7 +129,9 @@ async def test_tool_registrar_emits_gen_ai_tool_spans_and_preserves_signature(
     import mcp_profile  # type: ignore[import-not-found]
     import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
 
-    captured_spans, _events, attempted = _init_in_memory_mcp_sentry(monkeypatch)
+    captured_spans, _events, attempted = _init_in_memory_mcp_sentry(
+        monkeypatch, metadata_only=False
+    )
 
     registered: list[str] = []
 
@@ -196,7 +202,9 @@ def test_mcp_tool_error_dict_marks_degraded_and_exception_captures_event(
 ) -> None:
     import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
 
-    captured_spans, captured_events, attempted = _init_in_memory_mcp_sentry(monkeypatch)
+    captured_spans, captured_events, attempted = _init_in_memory_mcp_sentry(
+        monkeypatch, metadata_only=False
+    )
 
     @smt.wrap_mcp_tool
     def kg_root_cause_chain(tenant_id: str, fault_entity_id: str) -> dict[str, Any]:

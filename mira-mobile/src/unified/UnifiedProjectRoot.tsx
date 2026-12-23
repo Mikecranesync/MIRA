@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { ProjectItem } from "@factorylm/interaction";
 import "@factorylm/ui/shell.css";
 import "./unified-project-root.css";
@@ -25,19 +26,23 @@ export interface UnifiedProjectRootProps {
   readonly onOpenThread: (item: ProjectItem) => void;
   readonly onNewChat: () => void;
   readonly onBack: () => void;
+  readonly headerActions?: ReactNode;
 }
 
-export function UnifiedProjectRoot({ title, threads, onOpenThread, onNewChat, onBack }: UnifiedProjectRootProps) {
+export function UnifiedProjectRoot({ title, threads, onOpenThread, onNewChat, onBack, headerActions }: UnifiedProjectRootProps) {
   return (
     <div className="unified-root unified-project-root" data-testid="unified-project-root">
       <header className="unified-project-root__header">
         <button type="button" className="unified-project-root__back" onClick={onBack}>
           <span aria-hidden="true">←</span> Back
         </button>
-        <div>
+        <div className="unified-project-root__title">
           <p className="fl-card__label">FactoryLM</p>
           <h1>{title}</h1>
         </div>
+        {headerActions ? (
+          <div className="unified-project-root__header-actions">{headerActions}</div>
+        ) : null}
       </header>
       <main className="unified-project-root__content">
         {/* "+ New chat", not "New chat": a draft thread's own row title is

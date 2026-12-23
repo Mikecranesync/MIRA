@@ -1,0 +1,400 @@
+"""Offline wire-level TDD tests for mira-mcp Sentry allowlist & scope isolation (#6667).
+
+Exercises DEFAULT mode (``MIRA_SENTRY_METADATA_ONLY`` unset -> defaults to True,
+NO ``metadata_only`` override), with outbound sockets hard-blocked, inspecting
+exact ``envelope.serialize()`` wire payloads emitted by real ``sentry-sdk>=3.0.0``:
+
+1. Zero synthetic canary leaks (tool I/O, work orders, plant assets, IPs, MACs,
+   serials, credentials, raw degraded/exception text, local variables).
+2. Zero disallowed span attribute keys on the wire (including ``server.address``,
+   ``process.command_args``, ``process.runtime.*``, ``thread.*``,
+   ``gen_ai.tool.input``, ``gen_ai.tool.output``, ``mira.equipment_id``,
+   ``error.message``), while preserving allowlisted MCP metadata and clamping
+   ``mira.tool.degraded_reason``.
+3. Error events strip ``extra``, ``breadcrumbs``, ``request``,
+   ``contexts.runtime``, ``server_name``, frame ``vars``, and disallowed tags,
+   and replace free-text exception values with ``"[REDACTED_METADATA_ONLY]"``
+   while preserving exception ``type`` and allowlisted tags.
+4. ``isolated_mcp_trace_scope()`` and ``SentryTraceMiddleware`` isolate
+   sequential requests so req 2 (without ``sentry-trace``) gets a distinct
+   ``trace_id`` and ``parent_span_id is None``.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+_MCP_ROOT = Path(__file__).resolve().parents[1]
+if str(_MCP_ROOT) not in sys.path:
+    sys.path.insert(0, str(_MCP_ROOT))
+
+
+def _install_socket_blocker(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    attempted: list[Any] = []
+
+    def _blocked_connect(self: Any, address: Any) -> None:
+        attempted.append(address)
+        raise AssertionError(f"Unexpected outbound socket connect attempted: {address!r}")
+
+    monkeypatch.setattr(socket.socket, "connect", _blocked_connect)
+    return attempted
+
+
+@pytest.fixture(autouse=True)
+def _reset_mcp_sentry(monkeypatch: pytest.MonkeyPatch) -> Any:
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+
+    smt.reset_mcp_sentry_for_tests()
+    for key in (
+        "SENTRY_DSN",
+        "SENTRY_ENVIRONMENT",
+        "SENTRY_RELEASE",
+        "SENTRY_TRACES_SAMPLE_RATE",
+        "MIRA_SENTRY_ENABLED",
+        "MIRA_SENTRY_INCLUDE_PROMPTS",
+        "MIRA_SENTRY_METADATA_ONLY",
+        "MIRA_OFFLINE_ONLY",
+        "MIRA_GIT_COMMIT_SHA",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    yield
+    smt.reset_mcp_sentry_for_tests()
+
+
+def _init_default_mcp_wire_sentry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[bytes], list[Any]]:
+    """Initialize MCP Sentry in DEFAULT mode (no metadata_only override)."""
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+
+    attempted = _install_socket_blocker(monkeypatch)
+    wire_envelopes: list[bytes] = []
+
+    class _WireCapturingTransport(sentry_sdk.transport.Transport):
+        def capture_envelope(self, envelope: Any) -> None:
+            wire_envelopes.append(envelope.serialize())
+
+        def flush(self, timeout: float = 2.0, callback: Any = None) -> None:
+            del timeout, callback
+
+    monkeypatch.setenv("SENTRY_DSN", "https://public@example.ingest.sentry.io/6667")
+    monkeypatch.setenv("SENTRY_ENVIRONMENT", "production")
+    monkeypatch.setenv("MIRA_GIT_COMMIT_SHA", "cafef00d")
+
+    assert smt.init_mcp_sentry("mira-mcp", transport=_WireCapturingTransport()) is True
+    return wire_envelopes, attempted
+
+
+def _parse_wire_envelopes(
+    wire_envelopes: list[bytes],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    spans: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    chunks: list[str] = []
+
+    for raw_bytes in wire_envelopes:
+        text = raw_bytes.decode("utf-8", errors="replace")
+        chunks.append(text)
+        lines = [line for line in text.splitlines() if line.strip()]
+        idx = 1
+        while idx + 1 < len(lines):
+            item_header = json.loads(lines[idx])
+            item_body = json.loads(lines[idx + 1])
+            item_type = item_header.get("type")
+            if item_type == "span" and isinstance(item_body.get("items"), list):
+                spans.extend(item_body["items"])
+            elif item_type == "event":
+                events.append(item_body)
+            idx += 2
+
+    return spans, events, "\n".join(chunks)
+
+
+def _attr_val(span: dict[str, Any], key: str) -> Any:
+    raw = (span.get("attributes") or {}).get(key)
+    if isinstance(raw, dict) and "value" in raw:
+        return raw["value"]
+    return raw
+
+
+def test_default_mcp_metadata_only_blocks_canaries_and_disallowed_keys_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+
+    client = sentry_sdk.get_client()
+    assert client.options["data_collection"]["gen_ai"] == {"inputs": False, "outputs": False}
+
+    canaries = [
+        "CANARY_MCP_WO_TITLE_9911",
+        "CANARY_MCP_ASSET_PRESS_08",
+        "CANARY_MCP_TOOL_OUTPUT_SECRET",
+        "CANARY_MCP_DEGRADED_ERR_TEXT",
+        "CANARY_MCP_RAISED_ERR_TEXT",
+        "CANARY_MCP_LOCAL_SECRET",
+        "CANARY_MCP_BREADCRUMB",
+        "CANARY_MCP_EXTRA_PAYLOAD",
+        "CANARY_MCP_TENANT_PLANT9",
+        "10.88.77.66",
+        "AA:BB:CC:11:22:33",
+        "S/N MCP987654",
+        "sk-live-mcpcanarysecret888",
+    ]
+
+    sentry_sdk.add_breadcrumb(category="mcp", message="CANARY_MCP_BREADCRUMB")
+
+    @smt.wrap_mcp_tool
+    def cmms_create_work_order(title: str, asset_id: str) -> dict[str, Any]:
+        return {
+            "id": 701,
+            "title": title,
+            "asset_id": asset_id,
+            "notes": "CANARY_MCP_TOOL_OUTPUT_SECRET sk-live-mcpcanarysecret888",
+        }
+
+    @smt.wrap_mcp_tool
+    def kg_lookup(asset_id: str) -> dict[str, Any]:
+        del asset_id
+        return {"error": "CANARY_MCP_DEGRADED_ERR_TEXT on 10.88.77.66"}
+
+    @smt.wrap_mcp_tool
+    def get_equipment_status(equipment_id: str) -> dict[str, Any]:
+        local_var = "CANARY_MCP_LOCAL_SECRET"
+        raise RuntimeError(
+            f"CANARY_MCP_RAISED_ERR_TEXT {equipment_id} ({local_var}) AA:BB:CC:11:22:33"
+        )
+
+    res = cmms_create_work_order(
+        "CANARY_MCP_WO_TITLE_9911 S/N MCP987654", "CANARY_MCP_ASSET_PRESS_08"
+    )
+    assert res["id"] == 701
+
+    degraded = kg_lookup("CANARY_MCP_ASSET_PRESS_08")
+    assert "error" in degraded
+
+    with pytest.raises(RuntimeError, match="CANARY_MCP_RAISED_ERR_TEXT"):
+        get_equipment_status("CANARY_MCP_ASSET_PRESS_08")
+
+    # Also test capture_mcp_error with disallowed tags + extras
+    smt.capture_mcp_error(
+        ValueError("CANARY_MCP_RAISED_ERR_TEXT"),
+        tool_name="manual_tool",
+        tags={
+            "equipment_id": "CANARY_MCP_ASSET_PRESS_08",
+            "tenant_id": "CANARY_MCP_TENANT_PLANT9",
+            "safety_tier": "CAUTION",
+        },
+        extras={"payload": "CANARY_MCP_EXTRA_PAYLOAD"},
+    )
+
+    smt.flush_mcp_sentry()
+    assert attempted == []
+
+    wire_spans, wire_events, full_wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert len(wire_spans) == 3
+    assert len(wire_events) == 2
+
+    # 1. Zero synthetic canary leaks anywhere in serialized wire envelopes
+    for canary in canaries:
+        assert canary not in full_wire_text, f"Canary leaked onto MCP wire: {canary}"
+
+    # 2. Zero disallowed span keys on the wire
+    forbidden_keys = {
+        "server.address",
+        "process.command_args",
+        "process.runtime.name",
+        "process.runtime.version",
+        "thread.id",
+        "thread.name",
+        "gen_ai.input.messages",
+        "gen_ai.output.messages",
+        "gen_ai.tool.input",
+        "gen_ai.tool.output",
+        "mira.equipment_id",
+        "mira.tenant_id",
+        "error.message",
+    }
+    for sp in wire_spans:
+        attr_keys = set((sp.get("attributes") or {}).keys())
+        disallowed = attr_keys - smt.ALLOWED_SPAN_ATTR_KEYS
+        assert disallowed == set(), f"Disallowed MCP span keys on wire: {disallowed}"
+        assert attr_keys.isdisjoint(forbidden_keys)
+
+    # 3. Allowlisted operational metadata + clamped degraded_reason preserved
+    by_name = {sp["name"]: sp for sp in wire_spans}
+    assert _attr_val(by_name["execute_tool mcp.cmms_create_work_order"], "mcp.tool.name") == (
+        "cmms_create_work_order"
+    )
+    assert _attr_val(by_name["execute_tool mcp.kg_lookup"], "mira.tool.status") == "degraded"
+    assert (
+        _attr_val(by_name["execute_tool mcp.kg_lookup"], "mira.tool.degraded_reason")
+        == "tool_error_code"
+    )
+    assert (
+        _attr_val(by_name["execute_tool mcp.get_equipment_status"], "error.type") == "RuntimeError"
+    )
+
+    # 4. Error events scrubbed and sensitive containers stripped
+    for ev in wire_events:
+        assert "extra" not in ev
+        assert "breadcrumbs" not in ev
+        assert "request" not in ev
+        assert "server_name" not in ev
+        assert "runtime" not in (ev.get("contexts") or {})
+        exc_values = (ev.get("exception") or {}).get("values") or []
+        assert len(exc_values) == 1
+        assert exc_values[0]["type"] in ("RuntimeError", "ValueError")
+        assert exc_values[0]["value"] == "[REDACTED_METADATA_ONLY]"
+        for frame in (exc_values[0].get("stacktrace") or {}).get("frames") or []:
+            assert "vars" not in frame
+        ev_tags = ev.get("tags") or {}
+        assert ev_tags.get("mira.service") == "mira-mcp"
+        assert "mira.equipment_id" not in ev_tags
+        assert "mira.tenant_id" not in ev_tags
+
+
+@pytest.mark.asyncio
+async def test_sentry_trace_middleware_isolates_sequential_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two sequential requests through SentryTraceMiddleware (req 1 with sentry-trace,
+    req 2 without) must produce distinct trace_ids and req 2 must have parent_span_id is None."""
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    from starlette.applications import Starlette
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+
+    incoming_trace_id = "fedcba9876543210fedcba9876543210"
+    incoming_parent_span = "0123456789abcdef"
+
+    # Part A: direct SentryTraceMiddleware.dispatch (no outer Starlette ASGI span)
+    middleware = smt.SentryTraceMiddleware(app=lambda *_a, **_kw: None)
+    call_counter = 0
+
+    async def _call_next_direct(request: Any) -> str:
+        nonlocal call_counter
+        del request
+        call_counter += 1
+        scenario = f"direct_req{call_counter}"
+        with smt.mcp_tool_span("direct_tool", attributes={"demo.scenario": scenario}):
+            pass
+        return "ok"
+
+    await middleware.dispatch(
+        SimpleNamespace(
+            headers={
+                "sentry-trace": f"{incoming_trace_id}-{incoming_parent_span}-1",
+                "baggage": f"sentry-trace_id={incoming_trace_id},sentry-sampled=true",
+            }
+        ),
+        _call_next_direct,
+    )
+    await middleware.dispatch(
+        SimpleNamespace(headers={}),
+        _call_next_direct,
+    )
+
+    # Part B: full Starlette ASGI app with SentryTraceMiddleware
+    asgi_counter = 0
+
+    @smt.wrap_mcp_tool
+    def list_active_faults(tag: str = "") -> dict[str, Any]:
+        del tag
+        return {"active_faults": []}
+
+    async def _route(request: Any) -> JSONResponse:
+        nonlocal asgi_counter
+        del request
+        asgi_counter += 1
+        scenario = f"asgi_req{asgi_counter}"
+        with smt.mcp_tool_span("asgi_tool", attributes={"demo.scenario": scenario}):
+            list_active_faults(scenario)
+        return JSONResponse({"ok": True})
+
+    app = Starlette(routes=[Route("/api/faults/active", _route)])
+    app.add_middleware(smt.SentryTraceMiddleware)
+
+    async def _invoke_asgi(headers: list[tuple[bytes, bytes]]) -> int:
+        statuses: list[int] = []
+
+        async def _receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def _send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                statuses.append(message["status"])
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/faults/active",
+            "raw_path": b"/api/faults/active",
+            "query_string": b"",
+            "headers": headers,
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 8001),
+        }
+        await app(scope, _receive, _send)
+        return statuses[0]
+
+    assert (
+        await _invoke_asgi(
+            [
+                (b"sentry-trace", f"{incoming_trace_id}-{incoming_parent_span}-1".encode()),
+                (
+                    b"baggage",
+                    f"sentry-trace_id={incoming_trace_id},sentry-sampled=true".encode(),
+                ),
+            ]
+        )
+        == 200
+    )
+    assert await _invoke_asgi([]) == 200
+
+    smt.flush_mcp_sentry()
+    assert attempted == []
+
+    wire_spans, _events, _wire_text = _parse_wire_envelopes(wire_envelopes)
+    by_scenario = {
+        _attr_val(sp, "demo.scenario"): sp
+        for sp in wire_spans
+        if _attr_val(sp, "demo.scenario") is not None
+    }
+
+    # Direct dispatch isolation
+    d1 = by_scenario["direct_req1"]
+    d2 = by_scenario["direct_req2"]
+    assert d1["trace_id"] == incoming_trace_id
+    assert d1["parent_span_id"] == incoming_parent_span
+    assert d2["trace_id"] != incoming_trace_id
+    assert d2.get("parent_span_id") is None
+
+    # Full Starlette ASGI isolation
+    a1 = by_scenario["asgi_req1"]
+    a2 = by_scenario["asgi_req2"]
+    assert a1["trace_id"] == incoming_trace_id
+    assert a2["trace_id"] != incoming_trace_id
+    assert a2["trace_id"] != d2["trace_id"]
+
+    # Root span of asgi_req2 has parent_span_id is None
+    by_id = {sp["span_id"]: sp for sp in wire_spans if "span_id" in sp}
+    root_a2 = a2
+    while root_a2.get("parent_span_id") in by_id:
+        root_a2 = by_id[root_a2["parent_span_id"]]
+    assert root_a2.get("parent_span_id") is None

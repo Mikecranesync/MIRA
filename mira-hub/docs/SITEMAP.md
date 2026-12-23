@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **71** (12 dynamic) |
-| API routes | **220** (90 dynamic) |
+| API routes | **221** (91 dynamic) |
 
 ## Pages (71)
 
@@ -89,7 +89,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (220)
+## API routes (221)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -308,6 +308,7 @@
 | `/api/visual/sessions` | static | `api/visual/sessions/route.ts` |
 | `/api/visual/sessions/[id]` | dynamic | `api/visual/sessions/[id]/route.ts` |
 | `/api/visual/sessions/[id]/evidence` | dynamic | `api/visual/sessions/[id]/evidence/route.ts` |
+| `/api/voice/[...path]` | dynamic | `api/voice/[...path]/route.ts` |
 | `/api/wizard/[step]` | dynamic | `api/wizard/[step]/route.ts` |
 | `/api/work-orders` | static | `api/work-orders/route.ts` |
 | `/api/work-orders/[id]` | dynamic | `api/work-orders/[id]/route.ts` |
