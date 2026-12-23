@@ -123,6 +123,7 @@ from .sentry_agent_tracing import (
     AgentSpanHandle,
     agent_span,
     capture_agent_error,
+    get_trace_headers,
     set_conversation_context,
     tool_span,
 )
@@ -2102,6 +2103,7 @@ class Supervisor:
         headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             headers["Authorization"] = f"Bearer {self.mcp_api_key}"
+        headers.update(get_trace_headers())
         body = {
             "image_b64": photo_b64,
             "tenant_id": self.tenant_id or "",
@@ -5114,6 +5116,7 @@ class Supervisor:
         mcp_headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             mcp_headers["Authorization"] = f"Bearer {self.mcp_api_key}"
+        mcp_headers.update(get_trace_headers())
 
         mcp_payload = {
             "tenant_id": resolved_tenant,
@@ -7450,6 +7453,7 @@ class Supervisor:
         headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             headers["Authorization"] = f"Bearer {self.mcp_api_key}"
+        headers.update(get_trace_headers())
         body = {
             "tenant_id": self.tenant_id or "",
             "parent_equipment_id": target,

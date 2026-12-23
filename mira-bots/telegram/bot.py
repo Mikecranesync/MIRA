@@ -61,6 +61,7 @@ from shared.photo_handler import (
 )
 from shared.sentry_agent_tracing import (
     capture_agent_error,
+    get_trace_headers,
     init_sentry,
     set_conversation_context,
 )
@@ -2436,6 +2437,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Query live equipment status directly from MCP (no LLM)."""
+    _bind_telegram_sentry_context(update, input_kind="command")
     equipment_id = context.args[0] if context.args else ""
     url = f"{MCP_BASE_URL}/api/equipment"
     if equipment_id:
@@ -2443,6 +2445,7 @@ async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     headers = {}
     if MCP_REST_API_KEY:
         headers["Authorization"] = f"Bearer {MCP_REST_API_KEY}"
+    headers.update(get_trace_headers())
     try:
         async with typing_action(context, update.effective_chat.id):
             async with httpx.AsyncClient(timeout=10) as client:
@@ -2471,14 +2474,17 @@ async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("\n".join(lines))
     except Exception as e:
         logger.error("Equipment command error: %s", e)
+        capture_agent_error(e, tags={"channel": "telegram", "stage": "equipment_command"})
         await update.message.reply_text(f"MIRA error: {e}")
 
 
 async def faults_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Query active faults directly from MCP (no LLM)."""
+    _bind_telegram_sentry_context(update, input_kind="command")
     headers = {}
     if MCP_REST_API_KEY:
         headers["Authorization"] = f"Bearer {MCP_REST_API_KEY}"
+    headers.update(get_trace_headers())
     try:
         async with typing_action(context, update.effective_chat.id):
             async with httpx.AsyncClient(timeout=10) as client:
@@ -2496,6 +2502,7 @@ async def faults_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("\n".join(lines))
     except Exception as e:
         logger.error("Faults command error: %s", e)
+        capture_agent_error(e, tags={"channel": "telegram", "stage": "faults_command"})
         await update.message.reply_text(f"MIRA error: {e}")
 
 
