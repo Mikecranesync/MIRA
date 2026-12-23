@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>CV-101 | Ask MIRA • Design preview</title>
+<style>
+body {margin:0 auto;max-width:1220px;padding:clamp(4px,1vw,20px);background:#0b1016;color:#b1c1d2;font:14px/1.4 "Segoe UI",Arial,sans-serif}
+body>p {margin:4px 4px 12px} body>p strong {color:#83ebcf}
+i[aria-hidden] {font-style:normal} i[aria-hidden]:empty {display:none}
+</style>
+</head>
+<body>
+<p><strong>Design preview</strong> &nbsp; Simulated replay · Scripted answers · No PLC, camera or microphone connected</p>
+<div id="cv101-mira-open" class="cv-demo open">
+  <header class="stationBar">
+    <div class="machineTitle"><span>CV-101</span><strong>Garage Conveyor</strong></div>
+    <button class="ask cursor-interaction" type="button" aria-expanded="true" aria-controls="cv101-voice-panel">
+      <span class="faceDot"></span><span class="askLabel">Close MIRA</span><i aria-hidden="true"></i>
+    </button>
+  </header>
+  <div class="desk">
+    <div class="monitor">
+      <div class="switchRow">
+        <nav aria-label="Machine views">
+          <button type="button" data-page="station" aria-pressed="false">PMC Station</button>
+          <button type="button" data-page="belt" aria-pressed="true">Conveyor</button>
+          <button type="button" data-page="trend" aria-pressed="false">Trends</button>
+        </nav>
+        <span class="replay"><i aria-hidden="true">↶</i>Demo replay</span>
+      </div>
+      <div class="signals">
+        <span class="stopped"><i></i>Stopped</span>
+        <span>0.0 Hz</span><span>0.0 A</span><span>Dir. off</span>
+        <span class="ok"><i></i>Comm OK</span>
+      </div>
+      <div class="glass" data-view="belt">
+        <img src="belt.webp" alt="The repository's green garage conveyor graphic with the discharge end on the right">
+        <div class="eyeBeam"></div>
+        <button type="button" class="eye" data-question="eye" aria-label="Ask MIRA about the PE-01 display"><span><i></i>PE-01 <b>Clear</b></span></button>
+        <button type="button" class="drive" data-question="drive" aria-label="Ask MIRA about the GS10 drive">
+          <strong><i aria-hidden="true">ϟ</i>Motor / VFD</strong>
+          <span>Frequency<b>0.0 Hz</b></span><span>Current<b>0.0 A</b></span>
+        </button>
+        <button type="button" class="pedestal" data-page="station" aria-label="View PMC Station">
+          <span class="pBox"><b>PMC Station</b><span><i></i><i></i><i></i></span><em></em></span><span class="pLeg"></span>
+        </button>
+      </div>
+      <div class="station" data-view="station" hidden>
+        <div class="panelTitle">PMC STATION</div>
+        <div class="lights"><div><i></i>Amber</div><div><i></i>Safety</div><div><i></i>Green</div><div><i></i>Drive</div><div><i></i>Red</div></div>
+        <div class="switches"><div><i></i>Start · I-04</div><div><i></i>Selector off</div><div><i></i>E-stop</div></div>
+        <div class="plateFoot">Micro820 · Indicator replay only</div>
+      </div>
+      <div class="trend" data-view="trend" hidden>
+        <div class="trendHead"><b>GS10 output frequency</b><span>Last 10 s</span></div>
+        <div class="plot" role="img" aria-label="Simulated drive at 30 hertz. Stop command at six seconds ago. Output reaches zero four seconds ago.">
+          <div class="chartGrid"><span>30 Hz</span><span>15 Hz</span><span>0 Hz</span></div>
+          <div class="ramp">
+            <div class="stopMark"><b>Stop command</b></div>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M0 0 H40 L60 100 H100" fill="none" stroke="currentColor" stroke-width="3"/></svg>
+          </div>
+        </div>
+        <div class="scale"><span>−10 s</span><span>−8 s</span><span>−6 s</span><span>−4 s</span><span>−2 s</span><span>Now</span></div>
+        <div class="historyList"><span>−6 s</span><b>Drive command changed to Stop</b><span>−4 s</span><b>Output reached 0 Hz</b></div>
+      </div>
+      <div class="instrument">
+        <div class="instrumentTop"><strong>GS10 drive telemetry</strong><span>Read only</span></div>
+        <div class="values">
+          <div><small>Cmd / actual</small><b>0.0 / 0.0 <em>Hz</em></b></div>
+          <div><small>DC bus</small><b>323 <em>V</em></b></div>
+          <div><small>Command</small><b>Stop</b></div>
+          <div><small>Drive fault</small><b class="healthy">None</b></div>
+        </div>
+      </div>
+      <div class="bottomLine"><span>Micro820</span><span>GS10 VFD</span><span>Simulated data</span></div>
+    </div>
+    <aside id="cv101-voice-panel" aria-label="MIRA sample conversation">
+      <div class="portrait">
+        <div class="headBadge">MIRA<span>AI avatar</span></div>
+        <button type="button" class="end" aria-label="Close MIRA"><i aria-hidden="true">×</i></button>
+        <div class="listening"><i aria-hidden="true"></i>Camera off</div>
+      </div>
+      <div class="conversation">
+        <div class="exchange" aria-live="polite">
+          <div class="question" hidden></div>
+          <div class="says"><span class="voiceMark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>MIRA <span>·</span> CV-101
+            <button class="speak" type="button" aria-label="Read reply aloud" hidden><i aria-hidden="true">♪</i></button>
+          </div>
+          <div class="reply">Hey Mike, I’m looking at a replay of CV-101. Want to see what changed?</div>
+        </div>
+        <div class="prompts" aria-label="Sample questions">
+          <button type="button" data-question="stop">Why did you stop?<i aria-hidden="true">↗</i></button>
+          <button type="button" data-question="eye">Show me the photoeye.<i aria-hidden="true">↗</i></button>
+          <button type="button" data-question="trend">What changed?<i aria-hidden="true">↗</i></button>
+        </div>
+        <form class="askForm">
+          <input type="text" maxlength="145" placeholder="Ask about this replay…" aria-label="Ask about this replay" autocomplete="off">
+          <button type="submit" aria-label="Send question"><i aria-hidden="true">↑</i></button>
+        </form>
+      </div>
+    </aside>
+  </div>
+</div>
+<style>
+#cv101-mira-open {
+  --back:#10141a; --surface:#19212a; --edge:#34404e; --white:#eef3f9;
+  --hint:#acbbcb; --green:#60e49c; --blue:#499bff; --aqua:#83ebcf;
+  --portrait:url("mira.webp");
+  background:var(--back); color:var(--white); font:14px/1.4 "Segoe UI",Arial,sans-serif;
+  color-scheme:dark; container-type:inline-size; border-radius:14px;
+}
+#cv101-mira-open * {box-sizing:border-box}
+#cv101-mira-open [hidden] {display:none!important}
+#cv101-mira-open :is(button,input) {
+  background:none; color:inherit; border:0; padding:0; margin:0; font:inherit; letter-spacing:inherit;
+}
+#cv101-mira-open button {display:flex; align-items:center; justify-content:center; gap:7px; -webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#cv101-mira-open button:active {filter:brightness(.84)}
+#cv101-mira-open button:focus-visible {outline:3px solid #feb84c; outline-offset:2px}
+#cv101-mira-open button:hover {filter:brightness(1.15)}
+#cv101-mira-open :is(.stationBar,.machineTitle,.switchRow,nav,.signals,.replay,.signals span,.drive strong,.instrumentTop,.bottomLine,.trendHead,.says,.askForm,.listening,.headBadge) {display:flex; align-items:center}
+#cv101-mira-open .stationBar {justify-content:space-between;gap:10px;padding:13px 18px;border-bottom:1px solid var(--edge)}
+#cv101-mira-open .machineTitle {gap:12px}
+#cv101-mira-open .machineTitle span {color:#94bffc;border:1px solid #37587f;font:600 13px monospace;padding:5px 9px;border-radius:6px}
+#cv101-mira-open .machineTitle strong {font-size:clamp(17px,2.1cqw,22px);letter-spacing:.03em;text-transform:uppercase}
+#cv101-mira-open .ask {background:#1865dd; border:1px solid #438afb;box-shadow:0 2px 14px #1464fa33;padding:5px 16px 5px 6px;border-radius:26px;color:white;font-weight:700;font-size:15px;min-height:46px;gap:10px}
+#cv101-mira-open .ask[aria-expanded=true] {background:#183343;border-color:#34768b;color:#a2efdf}
+#cv101-mira-open .ask svg {width:20px;height:20px}
+#cv101-mira-open .faceDot {background:var(--portrait) 50% 31%/138% auto;width:34px;height:34px;border-radius:50%;box-shadow:0 0 0 1px #ffffff75}
+#cv101-mira-open .desk {display:grid;grid-template-columns:minmax(0,1fr)}
+#cv101-mira-open.open .desk {grid-template-columns:minmax(0,1fr) clamp(284px,32cqw,345px)}
+#cv101-mira-open .monitor {padding:0 17px 12px;min-width:0;container-type:inline-size}
+#cv101-mira-open .switchRow {justify-content:space-between;gap:8px}
+#cv101-mira-open nav {gap:20px}
+#cv101-mira-open nav button {text-transform:uppercase;font-size:12px;font-weight:700;color:var(--hint);border-bottom:3px solid transparent;min-height:46px;letter-spacing:.035em}
+#cv101-mira-open nav button[aria-pressed=true] {border-color:var(--green);color:white}
+#cv101-mira-open .replay {color:#ffd086;gap:5px;font-size:12px}
+#cv101-mira-open .replay svg {width:14px}
+#cv101-mira-open .signals {margin:10px 0; padding:9px 12px;gap:clamp(9px,3cqw,28px);background:var(--surface);border:1px solid var(--edge);border-radius:8px;font:600 14px ui-monospace,monospace;white-space:nowrap}
+#cv101-mira-open .signals span {gap:7px}
+#cv101-mira-open .signals :is(.stopped,.ok),#cv101-mira-open .eye span {font:700 12px "Segoe UI",Arial,sans-serif;letter-spacing:.05em;text-transform:uppercase}
+#cv101-mira-open .signals .stopped {padding:6px 11px;background:#333e49;border-radius:17px}
+#cv101-mira-open .signals .ok {color:var(--green);margin-left:auto}
+#cv101-mira-open :is(.signals,.eye) i {display:inline-block;background:currentColor;width:7px;height:7px;border-radius:50%}
+#cv101-mira-open .glass {position:relative;isolation:isolate;border-radius:9px;overflow:hidden;background:#f7f7f7}
+#cv101-mira-open .glass img {width:100%;height:auto;display:block}
+#cv101-mira-open .eyeBeam {position:absolute;width:16.4%;height:1.7%;background:#27ce5c;box-shadow:0 0 10px #26cd5f;left:72.2%;top:50%;transform:rotate(-18deg);transform-origin:left;border:1px solid #a8ffb8;border-radius:7px}
+#cv101-mira-open .eye {position:absolute;right:6%;top:11%;min-height:44px;z-index:1}
+#cv101-mira-open .eye span {display:flex;gap:7px;align-items:center;background:#14241e;color:#acf4c5;border:1px solid #257242;padding:7px 12px;border-radius:28px}
+#cv101-mira-open .eye b {color:#65f79c}
+#cv101-mira-open .drive {position:absolute;bottom:20%;left:2%;background:#101820ef;color:white;border-radius:8px;box-shadow:0 4px 14px #151b2738;flex-direction:column;align-items:stretch;gap:4px;font-size:12px;min-width:clamp(150px,27%,204px);padding:8px 12px 10px}
+#cv101-mira-open .drive strong {font-size:12px;text-transform:uppercase;letter-spacing:.06em;gap:6px;color:#8ceca4;border-bottom:1px solid #405247;padding-bottom:6px}
+#cv101-mira-open .drive span {display:flex;justify-content:space-between;gap:8px;color:var(--hint)}
+#cv101-mira-open .drive b {font:600 14px monospace;color:white}
+#cv101-mira-open .pedestal {position:absolute;right:5%;bottom:3%;display:grid;justify-items:center;gap:0}
+#cv101-mira-open .pBox {display:grid;gap:6px;background:#232c35;border:2px solid #697481;color:#e1e8ef;padding:5px 10px;border-radius:7px;box-shadow:0 3px 9px #232a3144;justify-items:center}
+#cv101-mira-open .pBox b {font-size:11px;text-transform:uppercase}
+#cv101-mira-open .pBox span {display:flex;gap:12px}
+#cv101-mira-open .pBox i,#cv101-mira-open .pBox em {width:11px;height:11px;background:#4ce278;border-radius:50%;box-shadow:0 0 0 1px #121a23}
+#cv101-mira-open .pBox i:nth-child(2) {background:#ecae35}
+#cv101-mira-open .pBox i:last-child {background:#fb554b}
+#cv101-mira-open .pBox em {width:16px;height:16px;background:#e03c3c;border:3px solid #8d2b2b}
+#cv101-mira-open .pLeg {height:clamp(14px,3cqw,32px);width:10px;background:#626c77;position:relative}
+#cv101-mira-open .pLeg:after {content:"";width:48px;position:absolute;height:5px;background:#626c77;bottom:0;left:-19px;border-radius:2px}
+#cv101-mira-open[data-mark=eye] .eye span,#cv101-mira-open[data-mark=drive] .drive,#cv101-mira-open[data-mark=trend] .trend {box-shadow:0 0 0 3px #328afe,0 0 0 7px #368ffc38}
+#cv101-mira-open[data-mark=eye] .eyeBeam {background:#2280ff;box-shadow:0 0 0 4px #1876fc40,0 0 14px #1d76ff;border-color:#9acdff}
+#cv101-mira-open .instrument {margin-top:11px;background:var(--surface);border:1px solid var(--edge);border-radius:8px;padding:10px 13px 12px}
+#cv101-mira-open .instrumentTop {justify-content:space-between;font-size:11px;letter-spacing:.09em;color:var(--hint);text-transform:uppercase}
+#cv101-mira-open .values {display:grid;grid-template-columns:1.3fr 1fr 1fr 1fr;margin-top:10px;gap:5px}
+#cv101-mira-open .values div {border-left:1px solid var(--edge);padding-left:clamp(6px,2cqw,22px);display:grid;gap:4px}
+#cv101-mira-open .values div:first-child {border:0;padding-left:0}
+#cv101-mira-open .values small {font-size:12px;color:var(--hint)}
+#cv101-mira-open .values b {font:600 clamp(14px,2.7cqw,19px) ui-monospace,monospace}
+#cv101-mira-open .values em {font:normal 12px "Segoe UI",sans-serif;color:var(--hint)}
+#cv101-mira-open .healthy {color:var(--green)}
+#cv101-mira-open .bottomLine {justify-content:center;gap:10px;font-size:12px;color:var(--hint);margin-top:12px}
+#cv101-mira-open .bottomLine span+span:before {content:"·";margin-right:10px}
+#cv101-mira-open .station,#cv101-mira-open .trend {border-radius:9px;aspect-ratio:1362 / 763;display:flex;flex-direction:column;justify-content:space-around;gap:12px;padding:18px}
+#cv101-mira-open .station {background:#dbcfb5;color:#22231d;font-size:12px;text-align:center}
+#cv101-mira-open .panelTitle {font-size:17px;font-weight:700;letter-spacing:.07em}
+#cv101-mira-open .lights,#cv101-mira-open .switches {display:flex;justify-content:space-around}
+#cv101-mira-open :is(.lights,.switches) div {display:grid;justify-items:center;gap:9px;align-items:center}
+#cv101-mira-open .lights i,#cv101-mira-open .switches i {width:clamp(28px,8cqw,82px);aspect-ratio:1;border-radius:50%;background:#56420e;border:4px solid #a0988b;box-shadow:inset 0 3px 10px #0004}
+#cv101-mira-open .lights div:nth-child(2) i {background:#f7f5ed}
+#cv101-mira-open .lights div:nth-child(3) i {background:#3ed660}
+#cv101-mira-open .lights div:nth-child(4) i {background:#337af4}
+#cv101-mira-open .lights div:nth-child(5) i {background:#431b15}
+#cv101-mira-open .switches div:first-child i {background:#123828}
+#cv101-mira-open .switches div:nth-child(2) i {background:#1c2026;position:relative}
+#cv101-mira-open .switches div:nth-child(2) i:after {content:"";position:absolute;top:12%;left:47%;background:white;width:6%;height:60%}
+#cv101-mira-open .switches div:last-child i {background:#e53c38;border:6px solid #891e1d;transform:scale(1.25)}
+#cv101-mira-open .trend {background:#16212d;color:var(--white);gap:16px}
+#cv101-mira-open .trendHead,#cv101-mira-open .scale {display:flex;justify-content:space-between}
+#cv101-mira-open .trendHead span,#cv101-mira-open .scale,#cv101-mira-open .chartGrid {font-size:12px;color:var(--hint)}
+#cv101-mira-open .plot {position:relative;margin:25px 10px 0 0;flex:1;min-height:70px}
+#cv101-mira-open .chartGrid {position:absolute;inset:-8px 0;display:flex;flex-direction:column;justify-content:space-between}
+#cv101-mira-open .chartGrid span {display:flex;align-items:center}
+#cv101-mira-open .chartGrid span:after {content:"";height:1px;background:#344453;flex:1;margin-left:10px}
+#cv101-mira-open .ramp {position:absolute;inset:0 0 0 46px}
+#cv101-mira-open .ramp svg {height:100%;width:100%;display:block;overflow:visible;color:var(--aqua)}
+#cv101-mira-open .stopMark {position:absolute;border-left:1px solid #ffbd72;height:100%;left:40%}
+#cv101-mira-open .stopMark b {position:absolute;top:-24px;transform:translateX(-50%);white-space:nowrap;color:#ffd086;font-size:12px}
+#cv101-mira-open .scale {margin:0 0 0 34px}
+#cv101-mira-open .historyList {font-size:13px;display:grid;grid-template-columns:auto 1fr;gap:5px 12px}
+#cv101-mira-open .historyList span {color:#ffcd83}
+#cv101-mira-open .historyList b {font-weight:400}
+#cv101-mira-open aside {background:#141d27;display:flex;flex-direction:column;min-width:0;border:1px solid #406983;border-radius:16px;box-shadow:0 9px 24px #020c1c6b;margin:12px 12px 12px 0;position:relative;z-index:2}
+#cv101-mira-open aside .portrait {border-radius:15px 15px 0 0}
+#cv101-mira-open .portrait {position:relative;flex:1;min-height:224px;background:linear-gradient(0deg,#0c1723c9,transparent 26%),var(--portrait) center 32% / cover}
+#cv101-mira-open .headBadge,#cv101-mira-open .listening {background:#0d1828db;color:#edf8ff;position:absolute;left:12px;gap:6px;border-radius:8px;font-size:12px;padding:5px 9px}
+#cv101-mira-open .headBadge {top:13px;font-weight:700;letter-spacing:.05em}
+#cv101-mira-open .headBadge span {font-weight:400;letter-spacing:0;color:#c8d8e9}
+#cv101-mira-open .listening {bottom:8px;background:none}
+#cv101-mira-open .end {position:absolute;top:6px;right:7px;border-radius:50%;width:44px;height:44px;background:#101822d9}
+#cv101-mira-open .end svg {width:20px;height:20px}
+#cv101-mira-open .conversation {display:grid;gap:13px;padding:12px 15px 15px}
+#cv101-mira-open .question {color:#b5cdeb;font-size:13px;padding:0 0 5px;overflow-wrap:anywhere}
+#cv101-mira-open .says {font:700 12px "Segoe UI",Arial,sans-serif;letter-spacing:.045em;color:var(--aqua);gap:7px;min-height:24px}
+#cv101-mira-open .voiceMark {display:flex;align-items:center;gap:2px;height:15px}
+#cv101-mira-open .voiceMark i {background:currentColor;height:5px;border-radius:3px;width:2px}
+#cv101-mira-open .voiceMark i:nth-child(2n) {height:11px}
+#cv101-mira-open .voiceMark i:nth-child(3) {height:16px}
+#cv101-mira-open .speak {margin-left:auto;width:40px;height:34px;border-radius:8px;color:#cde6f7;background:#25323f}
+#cv101-mira-open .speak[aria-pressed=true] {background:var(--blue);color:#081421}
+#cv101-mira-open .reply {font-size:15px;line-height:1.42;color:#f1f6fb;margin-top:5px}
+#cv101-mira-open .prompts {display:grid;gap:6px}
+#cv101-mira-open .prompts button {background:#202e3d;justify-content:space-between;text-align:left;border:1px solid #34475a;padding:9px 11px;min-height:39px;border-radius:8px;font-size:13px;color:#e2edff}
+#cv101-mira-open .prompts button[aria-pressed=true] {border-color:#478aea;background:#1e3a5c}
+#cv101-mira-open .prompts svg {color:#92b8e4}
+#cv101-mira-open .askForm {padding:5px 5px 5px 11px;background:#0f161f;border:1px solid #3b4d60;border-radius:24px;gap:4px}
+#cv101-mira-open .askForm input {flex:1;min-width:0;font-size:16px;color:var(--white)}
+#cv101-mira-open .askForm input::placeholder {color:#9fb2c2;font-size:14px}
+#cv101-mira-open .askForm button {border-radius:50%;width:34px;height:34px;background:#246bdd;color:white}
+@container (max-width: 514px) {
+  #cv101-mira-open nav {gap:13px}
+  #cv101-mira-open nav button {font-size:11px;letter-spacing:0}
+  #cv101-mira-open .replay {font-size:11px}
+  #cv101-mira-open .replay svg {display:none}
+  #cv101-mira-open .signals {font-size:12px;gap:9px;padding:8px}
+  #cv101-mira-open .signals .stopped,#cv101-mira-open .signals .ok {font-size:11px;letter-spacing:0;gap:4px}
+  #cv101-mira-open .signals .stopped {padding:5px 7px}
+  #cv101-mira-open .eye {right:3%;top:5%}
+  #cv101-mira-open .eye span {padding:5px 8px;font-size:11px}
+  #cv101-mira-open .drive {min-width:unset;bottom:7%;padding:7px 9px;min-height:44px}
+  #cv101-mira-open .drive strong {font-size:11px;border:0;padding:0}
+  #cv101-mira-open .drive span {display:none}
+  #cv101-mira-open .pedestal {bottom:5%;right:3%}
+  #cv101-mira-open .pBox {padding:5px 6px;gap:3px}
+  #cv101-mira-open .pBox b {font-size:11px}
+  #cv101-mira-open .pBox i {width:8px;height:8px}
+  #cv101-mira-open .pBox em {width:11px;height:11px}
+  #cv101-mira-open .pLeg {display:none}
+  #cv101-mira-open .instrument {padding:10px}
+  #cv101-mira-open .values {grid-template-columns:1.25fr .8fr .9fr .8fr;gap:2px}
+  #cv101-mira-open .values b {font-size:13px}
+  #cv101-mira-open .values small,#cv101-mira-open .values em {font-size:11px}
+  #cv101-mira-open .station,#cv101-mira-open .trend {aspect-ratio:auto;padding:14px 10px}
+  #cv101-mira-open .station {gap:20px}
+}
+@container (max-width: 365px) {
+  #cv101-mira-open .signals span:nth-child(4) {display:none}
+  #cv101-mira-open nav {gap:8px}
+  #cv101-mira-open .bottomLine {font-size:11px;gap:5px}
+  #cv101-mira-open .bottomLine span+span:before {margin-right:5px}
+  #cv101-mira-open .values {grid-template-columns:1.25fr 1fr;gap:10px}
+  #cv101-mira-open .values div:nth-child(3) {border:0;padding:0}
+}
+@container (max-width: 805px) {
+  #cv101-mira-open.open .desk {grid-template-columns:1fr}
+  #cv101-mira-open aside {margin:0 9px 9px;border-color:#476f88;box-shadow:0 -4px 16px #01070b47;--face-width:clamp(110px,36cqw,188px);--face-height:clamp(142px,45cqw,226px)}
+  #cv101-mira-open.open .monitor .instrument,#cv101-mira-open.open .monitor .bottomLine {display:none}
+  #cv101-mira-open aside {position:relative;padding:12px}
+  #cv101-mira-open aside .portrait {position:absolute;top:12px;left:12px;width:var(--face-width);height:var(--face-height);border-radius:9px;min-height:0;background:var(--portrait) 50% 30% / cover}
+  #cv101-mira-open .conversation {padding:0;gap:10px}
+  #cv101-mira-open .exchange {padding-left:calc(var(--face-width) + 12px);min-height:var(--face-height);display:flex;flex-direction:column;justify-content:center}
+  #cv101-mira-open .question {padding-bottom:3px}
+  #cv101-mira-open .reply {font-size:14px;margin-top:3px}
+  #cv101-mira-open .prompts {grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #cv101-mira-open .prompts button {justify-content:center;text-align:center;padding:6px;font-size:13px}
+  #cv101-mira-open .prompts svg,#cv101-mira-open .headBadge,#cv101-mira-open .end {display:none}
+  #cv101-mira-open .listening {bottom:0;left:0;width:100%;justify-content:center;background:#0c1723c9;border-radius:0 0 8px 8px;font-size:11px;padding:4px}
+  #cv101-mira-open .listening svg {width:12px}
+}
+@container (max-width: 554px) {
+  #cv101-mira-open .stationBar {padding:10px 12px}
+  #cv101-mira-open .machineTitle {flex-direction:column;align-items:flex-start;gap:0}
+  #cv101-mira-open .machineTitle span {padding:0;border:0;color:#9fc6fb;font:600 12px monospace}
+  #cv101-mira-open .machineTitle strong {font-size:16px;letter-spacing:0;text-transform:none}
+  #cv101-mira-open .ask {font-size:14px;padding:4px 10px 4px 5px;gap:6px}
+  #cv101-mira-open .ask svg {width:17px}
+  #cv101-mira-open .monitor {padding:0 10px 10px}
+  #cv101-mira-open .signals {margin:3px 0 8px}
+}
+@container (max-width: 355px) {
+  #cv101-mira-open .ask svg,#cv101-mira-open .listening svg {display:none}
+  #cv101-mira-open .says {font-size:11px;gap:4px;letter-spacing:0}
+  #cv101-mira-open .voiceMark {display:none}
+  #cv101-mira-open .prompts button {font-size:12px}
+}
+@media (pointer:coarse) {
+  #cv101-mira-open .prompts button,#cv101-mira-open .speak {min-height:44px}
+  #cv101-mira-open .askForm button {width:44px;height:44px}
+}
+</style>
+<script>
+(function(){
+ const root = document.getElementById("cv101-mira-open");
+ const get = selector => root.querySelector(selector);
+ const each = (selector, fn) => root.querySelectorAll(selector).forEach(fn);
+ const drawer = get("aside");
+ const ask = get(".ask");
+ const question = get(".question");
+ const reply = get(".reply");
+ const speak = get(".speak");
+ const input = get("input");
+ const topics = {
+   stop: ["Why did you stop?", "In this replay, my drive got a Stop command. Two seconds later its output reached zero hertz. I can’t see what sent the command.", "belt", "drive"],
+   drive: ["What’s the drive showing?", "My GS10 shows zero hertz and zero amps. There’s no drive fault in this replay. These readings can’t verify isolation.", "belt", "drive"],
+   eye: ["Show me the photoeye.", "See the blue line across my discharge end? That’s PE-01 on this screen. It reads clear. The physical sensor tag still needs confirmation.", "belt", "eye"],
+   trend: ["What changed?", "I was at 30 hertz. The Stop command came first, then the frequency dropped to zero. You can see both events here.", "trend", "trend"],
+   station: ["Show me the station.", "Here’s my PMC Station. It shows the indicators and selector from the replay. I can’t operate them.", "station",""],
+   pm: ["Walk me through the PM.", "I don’t have a verified clip or an approved procedure for this sensor. I can show you the HMI label while we confirm the part.", "belt","eye"],
+   match: ["Mine looks different.", "Let’s pause here. PE-01 is the screen label. I can’t confirm which device you’re looking at. What does its tag say?", "belt","eye"],
+   control: ["Can you run it?", "I can explain the readings. I have no connection to the machine controls.", "", ""],
+   other: ["", "This preview covers the stop, the drive readings and the photoeye. Which one should we look at?", "", ""]
+ };
+ function page(name) {
+   each("[data-view]", el => el.hidden = el.dataset.view !== name);
+   each("nav button", el => el.setAttribute("aria-pressed", String(el.dataset.page === name)));
+   root.dataset.mark = "";
+ }
+ function silence(){
+   if (speak.getAttribute("aria-pressed")==="true") window.speechSynthesis.cancel();
+   speak.setAttribute("aria-pressed","false");
+ }
+ function show(open) {
+   silence();
+   drawer.hidden = !open;
+   root.classList.toggle("open",open);
+   root.dataset.mark = "";
+   ask.setAttribute("aria-expanded",String(open));
+   get(".askLabel").textContent=open?"Close MIRA":"Ask MIRA";
+   input.value="";
+   question.hidden = true;
+   reply.textContent="Hey Mike, I’m looking at a replay of CV-101. Want to see what changed?";
+   each(".prompts button", el=>el.setAttribute("aria-pressed","false"));
+   if(!open) ask.focus({preventScroll:true});
+ }
+ function answer(key,words){
+   if (drawer.hidden) show(true);
+   silence();
+   const [prompt,response,view,mark] = topics[key];
+   if(view) page(view);
+   root.dataset.mark=mark;
+   question.textContent="You · "+(words || prompt);
+   question.hidden=false;
+   reply.textContent=response;
+   each(".prompts button", el=>el.setAttribute("aria-pressed",String(el.dataset.question===key)));
+ }
+ function intent(s){
+   if(/different|wrong|mismatch|not mine|doesn’t match|doesn't match/.test(s)) return "match";
+   if(/start it|start the|reset|bypass|turn on|run it|restart|stop the|start up|switch on|force/.test(s)) return "control";
+   if(/procedure|walk|video|inspect|maintenance|pm\b|clip/.test(s)) return "pm";
+   if(/eye|sensor|beam|pe.?01|pe.?101|input|di.?05/.test(s))return "eye";
+   if(/change|before|trend|history|earlier|last|when|back up/.test(s))return "trend";
+   if(/station|selector|lights|lamp|pmc/.test(s))return "station";
+   if(/stop|why|halt|what happened/.test(s))return "stop";
+   if(/drive|gs.?10|running|amp|speed|vfd|frequency|fault|hertz|motor|status|volt/.test(s))return "drive";
+   return "other";
+ }
+ each("button", el=>el.classList.add("cursor-interaction"));
+ show(window.location.hash === "#open");
+ ask.addEventListener("click",()=>show(drawer.hidden));
+ get(".end").addEventListener("click",()=>show(false));
+ each("[data-page]",el=>el.addEventListener("click",()=>page(el.dataset.page)));
+ each("[data-question]",el=>el.addEventListener("click",()=>answer(el.dataset.question)));
+ get("form").addEventListener("submit",e=>{
+   e.preventDefault();
+   const words=input.value.trim();
+   if(!words)return;
+   answer(intent(words.toLowerCase()),words);
+   input.value="";
+ });
+ root.addEventListener("keydown",e=>{
+   if(e.key==="Escape"&&!drawer.hidden)show(false);
+ });
+ if("speechSynthesis" in window && "SpeechSynthesisUtterance" in window){
+   const localVoice=()=>window.speechSynthesis.getVoices().find(v=>v.localService && v.lang.startsWith("en"));
+   const checkVoice=()=>{speak.hidden=!localVoice()};
+   checkVoice();
+   window.speechSynthesis.addEventListener("voiceschanged",checkVoice);
+   speak.addEventListener("click",()=>{
+     if(speak.getAttribute("aria-pressed")==="true")return silence();
+     const voice=localVoice();
+     if(!voice)return;
+     const line=new SpeechSynthesisUtterance(reply.textContent);
+     line.voice=voice;
+     line.onend=line.onerror=()=>speak.setAttribute("aria-pressed","false");
+     speak.setAttribute("aria-pressed","true");
+     window.speechSynthesis.speak(line);
+   });
+   window.addEventListener("pagehide",silence);
+ }
+})();
+</script>
+
+</body>
+</html>
