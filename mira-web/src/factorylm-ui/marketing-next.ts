@@ -66,21 +66,52 @@ function withProofVideoSlots(html: string): string {
   const end = hero < 0 ? -1 : html.indexOf("</section>", hero);
   if (end < 0) return html;
   const boundary = end + "</section>".length;
+  const quickstart = `${PRODUCTION_HUB_ORIGIN}/quickstart`;
   const slots = `
-<section class="section tight" aria-label="Field demonstrations" data-proof-videos>
-  <div class="wrap" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:var(--fl-workspace-space-4)">
-    <figure class="card" data-proof-video="bare-hand-belt" style="margin:0">
-      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
-      <figcaption>Bare-Hand Belt Test</figcaption>
-    </figure>
-    <figure class="card" data-proof-video="airplane-mode" style="margin:0">
-      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
-      <figcaption>Airplane Mode Test</figcaption>
-    </figure>
-    <figure class="card" data-proof-video="shift-passdown" style="margin:0">
-      <div aria-hidden="true" style="aspect-ratio:16/9;background:var(--fl-workspace-bg);border:1px solid var(--fl-workspace-line);border-radius:var(--fl-workspace-radius-card);margin-bottom:var(--fl-workspace-space-3)"></div>
-      <figcaption>2 AM Shift Passdown</figcaption>
-    </figure>
+<section class="section tight proof-strip" aria-label="Field demonstrations" data-proof-videos>
+  <div class="wrap">
+    <div class="proof-head">
+      <div>
+        <p class="eyebrow">Real MIRA captures · Try live without signing in</p>
+        <h2 class="proof-strip-title">Built for the floor, tested against real faults.</h2>
+      </div>
+      <a class="btn btn-ghost btn-sm" href="${quickstart}">Try live sandbox →</a>
+    </div>
+    <div class="proof-grid">
+      <figure class="card proof-card" data-proof-video="bare-hand-belt">
+        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Live capture · Fault lookup</span><span class="proof-tag">MIRA</span></div>
+        <div class="proof-frame">
+          <img class="proof-shot proof-shot--center" src="/factorylm-next-assets/assets/proof-fault-diagnosis.webp" alt="MIRA Diagnostic prompt showing a Line 3 PowerFlex 753 fault code F-012 question with voice and attachment tools" width="1280" height="733" loading="lazy">
+        </div>
+        <div class="proof-body">
+          <figcaption>Bare-Hand Belt Test</figcaption>
+          <p class="proof-desc">Ask by fault code or voice right beside the machine. MIRA opens a focused diagnostic thread for the exact drive on the line.</p>
+          <a class="proof-link" href="${quickstart}">Try live in MIRA →</a>
+        </div>
+      </figure>
+      <figure class="card proof-card" data-proof-video="airplane-mode">
+        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Live capture · Grounding guard</span><span class="proof-tag">MIRA</span></div>
+        <div class="proof-frame">
+          <img class="proof-shot" src="/factorylm-next-assets/assets/proof-offline-safety.webp" alt="MIRA Diagnostic explicitly disclosing when equipment documentation is not loaded instead of guessing" width="1280" height="733" loading="lazy">
+        </div>
+        <div class="proof-body">
+          <figcaption>Airplane Mode Test</figcaption>
+          <p class="proof-desc">When a manual isn’t loaded or connectivity drops, MIRA tells you clearly what is and isn’t grounded instead of guessing.</p>
+          <a class="proof-link" href="${quickstart}">Try live in MIRA →</a>
+        </div>
+      </figure>
+      <figure class="card proof-card" data-proof-video="shift-passdown">
+        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Live capture · Shift handoff</span><span class="proof-tag">MIRA</span></div>
+        <div class="proof-frame">
+          <img class="proof-shot" src="/factorylm-next-assets/assets/proof-shift-passdown.webp" alt="MIRA Diagnostic multi-turn fault triage and high-priority on-call shift handoff conversation" width="1280" height="733" loading="lazy">
+        </div>
+        <div class="proof-body">
+          <figcaption>2 AM Shift Passdown</figcaption>
+          <p class="proof-desc">Capture fault context, parameter checks, and priority handoff notes in one thread so the incoming shift starts with answers.</p>
+          <a class="proof-link" href="${quickstart}">Try live in MIRA →</a>
+        </div>
+      </figure>
+    </div>
   </div>
 </section>`;
   return html.slice(0, boundary) + slots + html.slice(boundary);
@@ -233,6 +264,7 @@ const HUB = PRODUCTION_HUB_ORIGIN.replace(/[.]/g, "\\.");
 const CTA_RULES: ReadonlyArray<[pattern: RegExp, cta: string]> = [
   [new RegExp(`^${HUB}/signup/?(?:[?#].*)?$`), "start_free"],
   [new RegExp(`^${HUB}/login/?(?:[?#].*)?$`), "sign_in"],
+  [new RegExp(`^${HUB}/quickstart/?(?:[?#].*)?$`), "try_live_sandbox"],
   [/^\/demo\/?(?:[?#].*)?$/, "request_demo"],
   [/^https:\/\/calendly\.com\//i, "book_demo_calendly"],
   [/^\/api\/checkout\/session\/?(?:[?#].*)?$/, "start_team_checkout"],
@@ -322,7 +354,8 @@ export function createFactorylmMarketingRouter() {
       const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
       const body = instrumentMarketingHtml(rawHtml)
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
-        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"));
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"))
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/quickstart", hubUrl("/quickstart"));
       const headers: Record<string, string> = {
         "Content-Type": "text/html; charset=utf-8",
         "Content-Length": String(Buffer.byteLength(body)),
@@ -408,7 +441,8 @@ export function createFactorylmMarketingRouter() {
       const source = bytes.toString("utf8");
       body = instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
-        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"));
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"))
+        .replaceAll(PRODUCTION_HUB_ORIGIN + "/quickstart", hubUrl("/quickstart"));
     }
     const headers = {
       "Content-Type": MIME[file.split(".").at(-1)!] ?? "application/octet-stream",
