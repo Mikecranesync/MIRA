@@ -11,7 +11,7 @@ anyio[trio]==4.15.1
 # 2.1 defaults PostgreSQL URLs to psycopg 3; these services use psycopg2.
 sqlalchemy>=2.1.6,<2.2
 psycopg2-binary>=2.9.12
-pdfplumber==0.11.10
+pdfplumber==0.11.11
 beautifulsoup4>=4.14.3
 apify-client>=3.0.2
 pyyaml>=6.0.3
