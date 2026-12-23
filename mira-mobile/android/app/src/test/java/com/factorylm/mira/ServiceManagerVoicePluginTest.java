@@ -270,6 +270,16 @@ public class ServiceManagerVoicePluginTest {
             super(bridge, serviceController, audioRouteController, clock);
         }
 
+        TestableVoicePlugin(
+            TwilioVoiceBridge bridge,
+            CallServiceController serviceController,
+            AudioRouteController audioRouteController,
+            Clock clock,
+            RingbackToneController ringbackToneController
+        ) {
+            super(bridge, serviceController, audioRouteController, clock, ringbackToneController);
+        }
+
         @Override
         protected void notifyListeners(String eventName, JSObject data) {
             eventNames.add(eventName);
@@ -602,10 +612,11 @@ public class ServiceManagerVoicePluginTest {
         });
         assertEquals("INVALID_AUDIO_ROUTE", invalidReject[1]);
 
-        assertEquals(3, appliedRoutes.size());
+        assertEquals(4, appliedRoutes.size());
         assertEquals("speaker", appliedRoutes.get(0));
-        assertEquals("bluetooth", appliedRoutes.get(1));
-        assertEquals("earpiece", appliedRoutes.get(2));
+        assertEquals("speaker", appliedRoutes.get(1));
+        assertEquals("bluetooth", appliedRoutes.get(2));
+        assertEquals("earpiece", appliedRoutes.get(3));
         assertTrue(plugin.hasVoiceEventType("endpoint_changed"));
 
         // End call resets audio route cleanly
@@ -955,6 +966,430 @@ public class ServiceManagerVoicePluginTest {
     }
 
     @Test
+    public void slice1CameraCaptureGraceWindowPreventsBlackVeilAndKeepsCallLiveOnResume() throws Exception {
+        ServiceManagerVoicePlugin.setNativeVeilVisibleForTest(false);
+        MutableClock clock = new MutableClock(100_000L, 1_790_000_000_000L);
+        RecordingCallHandle callHandle = new RecordingCallHandle();
+        TwilioVoiceBridge fakeBridge = (ctx, token, params, listener) -> callHandle;
+        ServiceManagerVoicePlugin.CallServiceController noopService =
+            new ServiceManagerVoicePlugin.CallServiceController() {
+                @Override
+                public void start(android.content.Context context, String attemptId, String jobId) {}
+
+                @Override
+                public void stop(android.content.Context context) {}
+            };
+        AudioRouteController noopAudio = new AudioRouteController() {
+            @Override
+            public boolean applyRoute(android.content.Context context, String route) {
+                return true;
+            }
+
+            @Override
+            public void reset(android.content.Context context) {}
+        };
+
+        TestableVoicePlugin plugin = new TestableVoicePlugin(fakeBridge, noopService, noopAudio, clock);
+
+        final JSObject[] connRes = new JSObject[1];
+        plugin.connect(
+            new PluginCall(
+                null,
+                "ServiceManagerVoice",
+                "cb-cam-conn",
+                "connect",
+                buildConnectPayload("op-cam-1", "att-cam-1", "job-cam-1", FAKE_REAL_JWT)
+            ) {
+                @Override
+                public void resolve(JSObject data) {
+                    connRes[0] = data;
+                }
+            }
+        );
+        long genAfterConnect = connRes[0].getLong("readinessGeneration");
+        assertTrue("Native veil must be visible during connecting before confirmRenderedFrame", plugin.isVeilOverlayVisible());
+        assertTrue("Static native veil accessor must report visible", ServiceManagerVoicePlugin.isNativeVeilVisible());
+
+        // Open gate with decoupled audio (3000ms) and display (5000ms) durations
+        JSObject openPayload = buildOpenGatePayload("att-cam-1", genAfterConnect, 1L);
+        openPayload.put("audioGateDurationMs", 3_000L);
+        openPayload.put("displayGateDurationMs", 5_000L);
+        final JSObject[] gateRes = new JSObject[1];
+        plugin.setPlaybackGate(new PluginCall(null, "ServiceManagerVoice", "cb-cam-gate", "setPlaybackGate", openPayload) {
+            @Override
+            public void resolve(JSObject data) {
+                gateRes[0] = data;
+            }
+        });
+        assertEquals(103_000L, gateRes[0].getLong("audioDeadlineMonoMs"));
+        assertEquals(105_000L, gateRes[0].getLong("displayDeadlineMonoMs"));
+
+        // Confirm rendered frame -> lifts native veil
+        JSObject confirmPayload = buildOpenGatePayload("att-cam-1", genAfterConnect, 1L);
+        final JSObject[] confirmRes = new JSObject[1];
+        plugin.confirmRenderedFrame(new PluginCall(null, "ServiceManagerVoice", "cb-cam-confirm", "confirmRenderedFrame", confirmPayload) {
+            @Override
+            public void resolve(JSObject data) {
+                confirmRes[0] = data;
+            }
+        });
+        assertTrue(Boolean.TRUE.equals(confirmRes[0].getBool("confirmed")));
+        assertFalse("Native veil must be cleared after confirmRenderedFrame", plugin.isVeilOverlayVisible());
+        assertFalse("Static native veil accessor must be false after confirmRenderedFrame", ServiceManagerVoicePlugin.isNativeVeilVisible());
+
+        // Begin camera capture with grace window (also test clamping on out-of-range values)
+        JSObject clampLow = new JSObject();
+        clampLow.put("graceMs", 1_000L);
+        final JSObject[] lowRes = new JSObject[1];
+        plugin.beginCameraCapture(new PluginCall(null, "ServiceManagerVoice", "cb-cam-low", "beginCameraCapture", clampLow) {
+            @Override
+            public void resolve(JSObject data) {
+                lowRes[0] = data;
+            }
+        });
+        assertEquals(5_000L, lowRes[0].getLong("graceMs"));
+
+        JSObject clampHigh = new JSObject();
+        clampHigh.put("graceMs", 120_000L);
+        final JSObject[] highRes = new JSObject[1];
+        plugin.beginCameraCapture(new PluginCall(null, "ServiceManagerVoice", "cb-cam-high", "beginCameraCapture", clampHigh) {
+            @Override
+            public void resolve(JSObject data) {
+                highRes[0] = data;
+            }
+        });
+        assertEquals(60_000L, highRes[0].getLong("graceMs"));
+
+        // Default 30_000ms grace window
+        final JSObject[] beginRes = new JSObject[1];
+        plugin.beginCameraCapture(new PluginCall(null, "ServiceManagerVoice", "cb-cam-begin", "beginCameraCapture", new JSObject()) {
+            @Override
+            public void resolve(JSObject data) {
+                beginRes[0] = data;
+            }
+        });
+        assertTrue(Boolean.TRUE.equals(beginRes[0].getBool("active")));
+        assertEquals(30_000L, beginRes[0].getLong("graceMs"));
+
+        plugin.eventNames.clear();
+        plugin.eventPayloads.clear();
+
+        // Pause for camera intent (within grace window): NO native veil, NO mute, NO readiness_suppressed
+        clock.monoMs += 2_000L;
+        plugin.handleOnPause();
+        assertFalse("Camera grace window must NOT raise #FF101317 native veil on pause", plugin.isVeilOverlayVisible());
+        assertFalse("Camera grace window must NOT gate-mute on pause", callHandle.isMuted());
+        assertFalse("Camera grace window must NOT emit readiness_suppressed on pause", plugin.hasVoiceEventType("readiness_suppressed"));
+
+        // Resume after 8 seconds of taking nameplate photo (still < 30s grace window): call stays live & visible
+        clock.monoMs += 8_000L;
+        plugin.handleOnResume();
+        assertFalse("Camera grace window must keep native veil cleared on resume", plugin.isVeilOverlayVisible());
+        assertFalse("Camera grace window must keep call unmuted on resume", callHandle.isMuted());
+        assertFalse("Camera grace window must NOT emit readiness_suppressed on resume", plugin.hasVoiceEventType("readiness_suppressed"));
+
+        // End camera capture cleanly
+        final JSObject[] endCamRes = new JSObject[1];
+        plugin.endCameraCapture(new PluginCall(null, "ServiceManagerVoice", "cb-cam-end", "endCameraCapture", new JSObject()) {
+            @Override
+            public void resolve(JSObject data) {
+                endCamRes[0] = data;
+            }
+        });
+        assertFalse(Boolean.TRUE.equals(endCamRes[0].getBool("active")));
+    }
+
+    @Test
+    public void slice1NonCameraQuickPauseResumeClearsNativeVeilBeforeDisplayDeadlineAndExpiredGraceSuppresses() throws Exception {
+        ServiceManagerVoicePlugin.setNativeVeilVisibleForTest(false);
+        MutableClock clock = new MutableClock(200_000L, 1_790_000_000_000L);
+        RecordingCallHandle callHandle = new RecordingCallHandle();
+        TwilioVoiceBridge fakeBridge = (ctx, token, params, listener) -> callHandle;
+        ServiceManagerVoicePlugin.CallServiceController noopService =
+            new ServiceManagerVoicePlugin.CallServiceController() {
+                @Override
+                public void start(android.content.Context context, String attemptId, String jobId) {}
+
+                @Override
+                public void stop(android.content.Context context) {}
+            };
+        AudioRouteController noopAudio = new AudioRouteController() {
+            @Override
+            public boolean applyRoute(android.content.Context context, String route) {
+                return true;
+            }
+
+            @Override
+            public void reset(android.content.Context context) {}
+        };
+
+        TestableVoicePlugin plugin = new TestableVoicePlugin(fakeBridge, noopService, noopAudio, clock);
+
+        final JSObject[] connRes = new JSObject[1];
+        plugin.connect(
+            new PluginCall(
+                null,
+                "ServiceManagerVoice",
+                "cb-nc-conn",
+                "connect",
+                buildConnectPayload("op-nc-1", "att-nc-1", "job-nc-1", FAKE_REAL_JWT)
+            ) {
+                @Override
+                public void resolve(JSObject data) {
+                    connRes[0] = data;
+                }
+            }
+        );
+        long gen = connRes[0].getLong("readinessGeneration");
+
+        // Legacy gateDurationMs=3000 must NOT clamp displayDeadline to 3000ms (decoupled 5000ms display default)
+        JSObject openPayload = buildOpenGatePayload("att-nc-1", gen, 1L);
+        openPayload.put("gateDurationMs", 3_000L);
+        final JSObject[] gateRes = new JSObject[1];
+        plugin.setPlaybackGate(new PluginCall(null, "ServiceManagerVoice", "cb-nc-gate", "setPlaybackGate", openPayload) {
+            @Override
+            public void resolve(JSObject data) {
+                gateRes[0] = data;
+            }
+        });
+        assertEquals(203_000L, gateRes[0].getLong("audioDeadlineMonoMs"));
+        assertEquals(205_000L, gateRes[0].getLong("displayDeadlineMonoMs"));
+
+        JSObject confirmPayload = buildOpenGatePayload("att-nc-1", gen, 1L);
+        plugin.confirmRenderedFrame(new PluginCall(null, "ServiceManagerVoice", "cb-nc-confirm", "confirmRenderedFrame", confirmPayload) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertFalse(plugin.isVeilOverlayVisible());
+
+        // Non-camera quick pause raises native veil, then resume BEFORE displayDeadline MUST clear it!
+        clock.monoMs = 201_000L;
+        plugin.handleOnPause();
+        assertTrue("Non-camera pause must raise native veil", plugin.isVeilOverlayVisible());
+
+        clock.monoMs = 202_000L; // < 205_000 displayDeadline and !veilRaised
+        plugin.handleOnResume();
+        assertFalse("Non-camera quick resume before displayDeadline must clear #FF101317 overlay", plugin.isVeilOverlayVisible());
+        assertFalse("Call must remain unmuted on quick resume before deadline", callHandle.isMuted());
+
+        // If camera grace window expires (>30s), resume MUST fail-closed (suppress + gate-mute + veil)
+        plugin.beginCameraCapture(new PluginCall(null, "ServiceManagerVoice", "cb-nc-cam", "beginCameraCapture", new JSObject()) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        plugin.eventNames.clear();
+        plugin.eventPayloads.clear();
+        clock.monoMs += 31_000L;
+        plugin.handleOnResume();
+        assertTrue("Expired camera grace window must raise native veil on resume", plugin.isVeilOverlayVisible());
+        assertTrue("Expired camera grace window must gate-mute on resume", callHandle.isMuted());
+        assertTrue("Expired camera grace window must emit readiness_suppressed", plugin.hasVoiceEventType("readiness_suppressed"));
+    }
+
+    private static final class RecordingRingbackController implements ServiceManagerVoicePlugin.RingbackToneController {
+        int starts = 0;
+        int stops = 0;
+        boolean playing = false;
+
+        @Override
+        public void start() {
+            starts++;
+            playing = true;
+        }
+
+        @Override
+        public void stop() {
+            stops++;
+            playing = false;
+        }
+    }
+
+    @Test
+    public void slice2RingbackStartsOnConnectAndRingingAndStopsOnConnectedEndCancelFailureAndDestroy() throws Exception {
+        final TwilioVoiceBridge.CallEventListener[] listenerRef = new TwilioVoiceBridge.CallEventListener[1];
+        final RecordingCallHandle callHandle = new RecordingCallHandle();
+        TwilioVoiceBridge fakeBridge = (ctx, token, params, listener) -> {
+            listenerRef[0] = listener;
+            return callHandle;
+        };
+        ServiceManagerVoicePlugin.CallServiceController noopService =
+            new ServiceManagerVoicePlugin.CallServiceController() {
+                @Override
+                public void start(android.content.Context context, String attemptId, String jobId) {}
+
+                @Override
+                public void stop(android.content.Context context) {}
+            };
+        AudioRouteController noopAudio = new AudioRouteController() {
+            @Override
+            public boolean applyRoute(android.content.Context context, String route) {
+                return true;
+            }
+
+            @Override
+            public void reset(android.content.Context context) {}
+        };
+        RecordingRingbackController ringback = new RecordingRingbackController();
+        TestableVoicePlugin plugin = new TestableVoicePlugin(fakeBridge, noopService, noopAudio, null, ringback);
+
+        // 1. connect() starts ringback immediately; onRinging() emits voiceEvent("call_ringing"); onConnected() stops ringback
+        plugin.connect(new PluginCall(null, "ServiceManagerVoice", "cb-rb-1", "connect", buildConnectPayload("op-rb-1", "att-rb-1", "job-rb-1", FAKE_REAL_JWT)) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertTrue("Ringback must start on connect()", ringback.playing);
+        assertTrue(ringback.starts >= 1);
+
+        listenerRef[0].onRinging(callHandle);
+        assertTrue("onRinging must emit callRinging named event", plugin.eventNames.contains("callRinging"));
+        assertTrue("onRinging must emit voiceEvent call_ringing", plugin.hasVoiceEventType("call_ringing"));
+        assertTrue("Ringback remains playing while ringing", ringback.playing);
+
+        listenerRef[0].onConnected(callHandle);
+        assertFalse("onConnected must unconditionally stop ringback", ringback.playing);
+
+        // 2. JS stopRingback() stops ringback explicitly
+        ringback.start();
+        final JSObject[] stopRes = new JSObject[1];
+        plugin.stopRingback(new PluginCall(null, "ServiceManagerVoice", "cb-rb-stop", "stopRingback", new JSObject()) {
+            @Override
+            public void resolve(JSObject data) {
+                stopRes[0] = data;
+            }
+        });
+        assertFalse("stopRingback() must stop ringback", ringback.playing);
+        assertTrue(Boolean.TRUE.equals(stopRes[0].getBool("stopped")));
+
+        // 3. end() stops ringback
+        ringback.start();
+        JSObject scope = new JSObject();
+        scope.put("tenantId", "tenant-1");
+        scope.put("userId", "user-1");
+        JSObject endPayload = new JSObject();
+        endPayload.put("expectedAccountScope", scope);
+        endPayload.put("expectedAttemptId", "att-rb-1");
+        plugin.end(new PluginCall(null, "ServiceManagerVoice", "cb-rb-end", "end", endPayload) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertFalse("end() must stop ringback", ringback.playing);
+
+        // 4. cancelAttempt() stops ringback
+        plugin.connect(new PluginCall(null, "ServiceManagerVoice", "cb-rb-2", "connect", buildConnectPayload("op-rb-2", "att-rb-2", "job-rb-2", FAKE_REAL_JWT)) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertTrue(ringback.playing);
+        JSObject cancelPayload = new JSObject();
+        cancelPayload.put("operationKey", "op-rb-2");
+        plugin.cancelAttempt(new PluginCall(null, "ServiceManagerVoice", "cb-rb-cancel", "cancelAttempt", cancelPayload) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertFalse("cancelAttempt() must stop ringback", ringback.playing);
+
+        // 5. onConnectFailure() stops ringback
+        plugin.connect(new PluginCall(null, "ServiceManagerVoice", "cb-rb-3", "connect", buildConnectPayload("op-rb-3", "att-rb-3", "job-rb-3", FAKE_REAL_JWT)) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertTrue(ringback.playing);
+        listenerRef[0].onConnectFailure(callHandle, 31005, "failed");
+        assertFalse("onConnectFailure() must stop ringback", ringback.playing);
+
+        // 6. onDisconnected() stops ringback
+        plugin.connect(new PluginCall(null, "ServiceManagerVoice", "cb-rb-4", "connect", buildConnectPayload("op-rb-4", "att-rb-4", "job-rb-4", FAKE_REAL_JWT)) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertTrue(ringback.playing);
+        listenerRef[0].onDisconnected(callHandle, 0, null);
+        assertFalse("onDisconnected() must stop ringback", ringback.playing);
+
+        // 7. handleOnDestroy() unconditionally stops ringback
+        plugin.connect(new PluginCall(null, "ServiceManagerVoice", "cb-rb-5", "connect", buildConnectPayload("op-rb-5", "att-rb-5", "job-rb-5", FAKE_REAL_JWT)) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+        assertTrue(ringback.playing);
+        plugin.handleOnDestroy();
+        assertFalse("handleOnDestroy() must stop ringback", ringback.playing);
+    }
+
+    @Test
+    public void slice2ConnectDefaultsToSpeakerphoneSupportsPreferredEndpointAndResetsEndpointOnTeardown() throws Exception {
+        final RecordingCallHandle callHandle = new RecordingCallHandle();
+        final List<String> appliedRoutes = new ArrayList<>();
+        TwilioVoiceBridge fakeBridge = (ctx, token, params, listener) -> callHandle;
+        ServiceManagerVoicePlugin.CallServiceController noopService =
+            new ServiceManagerVoicePlugin.CallServiceController() {
+                @Override
+                public void start(android.content.Context context, String attemptId, String jobId) {}
+
+                @Override
+                public void stop(android.content.Context context) {}
+            };
+        AudioRouteController fakeAudio = new AudioRouteController() {
+            @Override
+            public boolean applyRoute(android.content.Context context, String route) {
+                appliedRoutes.add(route);
+                return true;
+            }
+
+            @Override
+            public void reset(android.content.Context context) {}
+        };
+        RecordingRingbackController ringback = new RecordingRingbackController();
+        TestableVoicePlugin plugin = new TestableVoicePlugin(fakeBridge, noopService, fakeAudio, null, ringback);
+
+        // Default connect() without preferredEndpoint -> speakerphone
+        final JSObject[] conn1 = new JSObject[1];
+        plugin.connect(new PluginCall(null, "ServiceManagerVoice", "cb-sp-1", "connect", buildConnectPayload("op-sp-1", "att-sp-1", "job-sp-1", FAKE_REAL_JWT)) {
+            @Override
+            public void resolve(JSObject data) {
+                conn1[0] = data;
+            }
+        });
+        assertEquals("speaker", conn1[0].getString("endpoint"));
+        assertEquals(1, appliedRoutes.size());
+        assertEquals("speaker", appliedRoutes.get(0));
+
+        // Switch to earpiece during call, then end() -> teardownActiveCallLeg must reset endpoint cleanly back to default
+        JSObject scope = new JSObject();
+        scope.put("tenantId", "tenant-1");
+        scope.put("userId", "user-1");
+        JSObject toEarpiece = new JSObject();
+        toEarpiece.put("expectedAccountScope", scope);
+        toEarpiece.put("expectedAttemptId", "att-sp-1");
+        toEarpiece.put("endpoint", "earpiece");
+        plugin.requestEndpoint(new PluginCall(null, "ServiceManagerVoice", "cb-sp-ear", "requestEndpoint", toEarpiece) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+
+        JSObject endPayload = new JSObject();
+        endPayload.put("expectedAccountScope", scope);
+        endPayload.put("expectedAttemptId", "att-sp-1");
+        plugin.end(new PluginCall(null, "ServiceManagerVoice", "cb-sp-end", "end", endPayload) {
+            @Override
+            public void resolve(JSObject data) {}
+        });
+
+        // Next connect with explicit preferredEndpoint="bluetooth" honors override
+        JSObject btConnect = buildConnectPayload("op-sp-2", "att-sp-2", "job-sp-2", FAKE_REAL_JWT);
+        btConnect.put("preferredEndpoint", "bluetooth");
+        final JSObject[] conn2 = new JSObject[1];
+        plugin.connect(new PluginCall(null, "ServiceManagerVoice", "cb-sp-2", "connect", btConnect) {
+            @Override
+            public void resolve(JSObject data) {
+                conn2[0] = data;
+            }
+        });
+        assertEquals("bluetooth", conn2[0].getString("endpoint"));
+        assertEquals("bluetooth", appliedRoutes.get(appliedRoutes.size() - 1));
+    }
+
+    @Test
     public void connectWithLiveKitTransportNeverInvokesTwilioAndRetainsCallServiceAudioRouteGateAndEndCall() throws Exception {
         MutableClock clock = new MutableClock(20_000L, 1_790_000_000_000L);
         final int[] twilioConnectCalls = { 0 };
@@ -1062,8 +1497,9 @@ public class ServiceManagerVoicePluginTest {
             }
         });
         assertEquals("speaker", epRes[0].getString("endpoint"));
-        assertEquals(1, appliedRoutes.size());
+        assertEquals(2, appliedRoutes.size());
         assertEquals("speaker", appliedRoutes.get(0));
+        assertEquals("speaker", appliedRoutes.get(1));
 
         // setMuted works cleanly without touching Twilio
         JSObject mutePayload = new JSObject();

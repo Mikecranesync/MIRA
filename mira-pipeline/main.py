@@ -36,6 +36,13 @@ from feedback_sync import run_loop as feedback_sync_loop
 from memory import ConversationMemory
 from qr_bridge import build_clear_cookie_header, process_pending_scan
 from shared.engine import Supervisor
+from shared.sentry_agent_tracing import (
+    capture_agent_error,
+    continue_trace,
+    flush_sentry,
+    init_sentry,
+    set_conversation_context,
+)
 from shared.telemetry import flush as _telemetry_flush
 from shared.telemetry import span as _telemetry_span
 from shared.telemetry import trace as _telemetry_trace
@@ -272,6 +279,8 @@ memory: ConversationMemory | None = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global engine, memory
+    _ver = _app_version()
+    init_sentry("mira-pipeline", release=_ver if _ver != "unknown" else None)
     engine = Supervisor(
         db_path=DB_PATH,
         openwebui_url=OPENWEBUI_URL,
@@ -291,9 +300,11 @@ async def lifespan(app: FastAPI):
     sync_thread.start()
     # Start PM midnight scheduler — fires daily at UTC midnight, creates WOs for due PMs
     from shared.pm_scheduler import run_midnight_scheduler
+
     asyncio.create_task(run_midnight_scheduler())
-    logger.info("MIRA Pipeline started — version=%s db=%s", _app_version(), DB_PATH)
+    logger.info("MIRA Pipeline started — version=%s db=%s", _ver, DB_PATH)
     yield
+    flush_sentry()
     engine = None
     memory = None
 
@@ -659,6 +670,12 @@ async def chat_completions(request: Request, req: ChatCompletionRequest):
         )
 
     t0 = time.monotonic()
+    continue_trace(dict(request.headers))
+    set_conversation_context(
+        conversation_id=f"openwebui:{chat_id}",
+        user_id=f"owui:{chat_id}",
+        tags={"channel": "openwebui", "has_photo": bool(photo_b64)},
+    )
     _trace = _telemetry_trace(
         "chat_completion",
         user_id=chat_id,
@@ -683,6 +700,11 @@ async def chat_completions(request: Request, req: ChatCompletionRequest):
                 )
     except Exception as e:
         logger.error("ENGINE_ERROR chat_id=%s: %s", chat_id, e)
+        capture_agent_error(
+            e,
+            tags={"channel": "openwebui", "stage": "chat_completions"},
+            extras={"chat_id": chat_id},
+        )
         reply = "MIRA encountered an error processing your request. Please try again."
     latency_ms = int((time.monotonic() - t0) * 1000)
     _trace.update(output={"reply_preview": reply[:200], "latency_ms": latency_ms})

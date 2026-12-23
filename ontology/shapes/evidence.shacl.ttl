@@ -196,3 +196,89 @@ mirash:AssertionShape
         sh:path mira:confidence ; sh:maxCount 1 ; sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ;
         sh:message "Assertion {$this} has a confidence outside [0,1]." ; sh:severity sh:Violation ;
     ] .
+
+## ───────────────────────────────────────────────────────────────────────
+## RULE 9c — Voice / audio transcript provenance
+## ───────────────────────────────────────────────────────────────────────
+
+mirash:VoiceTranscriptProvenanceShape
+    a sh:NodeShape ;
+    sh:targetClass mira:VoiceTranscript ;
+    rdfs:label "R9c voice transcript needs transcription activity, model, and source hash" ;
+    rdfs:comment """Every VoiceTranscript (mira-bots/telegram/voice_transcription.py) must trace to
+its generating AudioTranscriptionActivity via mira:generatedBy, record its STT mira:transcribeModel,
+and carry a non-empty mira:sourceHash over the raw audio bytes. Anonymous unattributed transcripts
+are forbidden.""" ;
+    sh:property [
+        sh:path mira:generatedBy ;
+        sh:minCount 1 ;
+        sh:class mira:AudioTranscriptionActivity ;
+        sh:message "R9c voice provenance: VoiceTranscript {$this} does not link to a mira:AudioTranscriptionActivity via mira:generatedBy." ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path mira:transcribeModel ;
+        sh:minCount 1 ;
+        sh:datatype xsd:string ;
+        sh:minLength 1 ;
+        sh:message "R9c voice provenance: VoiceTranscript {$this} declares no non-empty mira:transcribeModel (e.g. gpt-4o-mini-transcribe)." ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path mira:sourceHash ;
+        sh:minCount 1 ;
+        sh:datatype xsd:string ;
+        sh:minLength 1 ;
+        sh:message "R9c voice provenance: VoiceTranscript {$this} carries no non-empty mira:sourceHash over the raw audio bytes. Anonymous unattributed transcripts are forbidden." ;
+        sh:severity sh:Violation ;
+    ] ;
+    sh:property [
+        sh:path mira:transcriptConfidence ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0.0 ;
+        sh:maxInclusive 1.0 ;
+        sh:message "R9c voice provenance: VoiceTranscript {$this} has transcriptConfidence outside [0,1]." ;
+        sh:severity sh:Violation ;
+    ] .
+
+## ───────────────────────────────────────────────────────────────────────
+## RULE 10e — Voice-only claims stay proposed without technician approval
+## ───────────────────────────────────────────────────────────────────────
+
+mirash:VoiceTranscriptStaysProposedShape
+    a sh:NodeShape ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:prefixes mirash:prefixes ;
+        sh:select """
+            SELECT DISTINCT ?this WHERE {
+                ?this a mira:DiagnosticClaim ;
+                      mira:supported_by ?vt .
+                ?vt a mira:VoiceTranscript .
+            }
+        """ ;
+    ] ;
+    rdfs:label "R10e voice-only claim stays proposed without human approval" ;
+    rdfs:comment """Extends R10c (MachineVerifiedIsNotApprovedShape) to speech-to-text audio: any
+DiagnosticClaim or PhysicalStateClaim (subclass of DiagnosticClaim via RDFS) whose sole evidence is
+a VoiceTranscript cannot hold approval_state=verified without explicit Technician approval.""" ;
+    sh:sparql [
+        sh:message "R10e voice≠approved: claim {$this} relies solely on VoiceTranscript evidence with no approving Technician yet holds approval_state=verified. Machine speech-to-text output stays proposed until a human confirms or corroborates the claim." ;
+        sh:severity sh:Violation ;
+        sh:prefixes mirash:prefixes ;
+        sh:select """
+            SELECT $this WHERE {
+                $this mira:approval_state mira:approval_verified .
+                $this mira:supported_by ?vt .
+                ?vt a mira:VoiceTranscript .
+                FILTER NOT EXISTS {
+                    $this mira:supported_by ?otherEv .
+                    FILTER NOT EXISTS { ?otherEv a mira:VoiceTranscript }
+                }
+                FILTER NOT EXISTS {
+                    $this mira:approved_by ?tech .
+                    ?tech a mira:Technician .
+                }
+            }
+        """ ;
+    ] .

@@ -1,0 +1,11 @@
+# EXPECT-VIOLATION: mirash:VoiceTranscriptProvenanceShape
+#
+# R9c violation — an anonymous VoiceTranscript that omits its AudioTranscriptionActivity
+# (mira:generatedBy), STT transcribeModel, and raw-audio sourceHash.
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:voice_note_anonymous a mira:VoiceTranscript ;
+    mira:audioDurationSeconds 6.0 .

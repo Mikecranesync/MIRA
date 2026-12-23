@@ -15,3 +15,5 @@ psycopg2-binary>=2.9
 
 # SSE streaming
 sse-starlette>=2.0
+# Zero-egress-by-default Sentry Agent Tracing (#6629, MIT license; inert without SENTRY_DSN).
+sentry-sdk>=3.0.0,<4.0

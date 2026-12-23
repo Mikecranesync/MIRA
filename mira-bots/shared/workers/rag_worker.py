@@ -22,6 +22,7 @@ from ..agentic_retrieval import (
 from ..guardrails import rewrite_question, vendor_name_from_text, vendor_support_url
 from ..inference.router import InferenceRouter
 from ..langfuse_setup import trace_rag_query
+from ..sentry_agent_tracing import tool_span
 from ..uns_resolver import canonical_model, canonical_vendor, product_families_in
 
 # CRA-11 / Unit 2 — citation infrastructure.
@@ -744,289 +745,326 @@ class RAGWorker:
         }
 
         async with trace_rag_query(message, metadata=metadata) as spans:
-            # Stage 1: Embed query → NeonDB recall (visual for photos, text for text)
+            # Stage 1 & 2 wrapped in a Sentry gen_ai.execute_tool span that closes
+            # BEFORE Stage 3 LLM generation so execute_tool and chat remain siblings
+            # under invoke_agent in Sentry's AI Agents Dashboard.
             rewritten = message
             neon_chunks: list[dict] = []
-            async with spans.embed_query(message):
-                if effective_tenant:
-                    if photo_b64 and self._ingest_url:
-                        neon_chunks = await self._visual_search(photo_b64, message)
-                    else:
-                        embed_query = message
-                        if photo_b64 and state.get("asset_identified"):
-                            embed_query = f"{state['asset_identified']} {message}"
-
-                        # Clean recall query (#1766). The engine stashes a trimmed
-                        # question+status string on state for direct-connection
-                        # surfaces (the /ask kiosk) whose `message` is a large static
-                        # context card. When set, it drives BOTH the embedding and the
-                        # lexical streams (BM25 / fault-code / product-name). When NOT
-                        # set (chat / photo surfaces), fall back to embed_query — which
-                        # is the bare message for text chat and the asset-enriched
-                        # "{asset} {message}" for photo queries. Falling back to the
-                        # raw `message` here would silently drop the photo asset
-                        # context from the embedding (regressed test_photo_query_
-                        # embeds_with_asset_context); embed_query keeps it.
-                        recall_query = state.get("retrieval_query") or embed_query
-
-                        # Triage-relaxed cosine floor (#2207): pass the same
-                        # relaxed threshold the quality gate uses so 0.45–0.70
-                        # chunks actually reach retrieval on medium/low triage.
-                        _recall_min_sim = _triage_relaxed_min_sim(state)
-                        # Product-rerank fallback for stranger uploads (#2211):
-                        # feed the resolved model so novel equipment (not in the
-                        # curated product regex) still gets the product stream.
-                        _product_hint = ((state.get("context") or {}).get("uns_context") or {}).get(
-                            "model"
-                        )
-
-                        sub_queries: list[str] = [embed_query]
-                        if is_decompose_enabled():
-                            try:
-                                sub_queries = await decompose_query(embed_query)
-                            except Exception as exc:
-                                logger.warning("DECOMPOSE_CALL_FAILED %s", exc)
-                                sub_queries = [embed_query]
-
-                        if len(sub_queries) > 1:
-                            # Embed each sub-query; still call recall_knowledge
-                            # when embedding fails so BM25/fault streams run.
-                            per_sub: list[list[dict]] = []
-                            for sq in sub_queries:
-                                sq_emb = await self._embed_ollama(sq)
-                                per_sub.append(
-                                    _neon_recall.recall_knowledge(
-                                        sq_emb,
-                                        effective_tenant,
-                                        query_text=sq,
-                                        min_similarity=_recall_min_sim,
-                                        product_hint=_product_hint,
-                                    )
-                                )
-                            neon_chunks = merge_subquery_results(per_sub, limit=6)
-                            logger.info(
-                                "DECOMPOSE_RECALL n_subq=%d n_chunks=%d",
-                                len(sub_queries),
-                                len(neon_chunks),
-                            )
+            with tool_span(
+                "rag_oem_retrieval",
+                agent_name="mira-supervisor",
+                tool_input={
+                    "query": message[:300],
+                    "has_photo": bool(photo_b64),
+                    "asset": state.get("asset_identified") or "",
+                },
+                description="Hybrid vector + BM25 + fault-code OEM manual retrieval and reranking",
+                attributes={
+                    "mira.rag.tenant_present": bool(effective_tenant),
+                    "mira.fsm_state": state.get("state"),
+                },
+            ) as rag_span:
+                # Stage 1: Embed query → NeonDB recall (visual for photos, text for text)
+                async with spans.embed_query(message):
+                    if effective_tenant:
+                        if photo_b64 and self._ingest_url:
+                            neon_chunks = await self._visual_search(photo_b64, message)
                         else:
-                            # Embed the CLEAN recall_query, not the enriched blob
-                            # (#1766 follow-up). Prod RAG_STAGE_TIMING showed the
-                            # embed of the ~2760-char /ask MACHINE_CONTEXT card was
-                            # 3-5s on CPU Ollama — the dominant latency after the
-                            # recall fix. On the /ask kiosk recall_query is the
-                            # trimmed question+status (~200 chars) → embed drops to
-                            # <1s, and the vector is question-focused rather than
-                            # blurred by the static card. On chat/photo surfaces the
-                            # kiosk key isn't set, so recall_query == embed_query:
-                            # bare message for text chat (unchanged), asset-enriched
-                            # for photo (asset context preserved in the embedding).
-                            _t_emb = time.monotonic()
-                            embedding = await self._embed_ollama(recall_query)
-                            _embed_ms = int((time.monotonic() - _t_emb) * 1000)
-                            # Call recall_knowledge unconditionally — it now
-                            # falls through to lexical streams when embedding
-                            # is None (Ollama sidecar down). Pre-fix this gate
-                            # short-circuited BM25 and produced NO_KB_COVERAGE
-                            # despite KB rows being lexically retrievable.
-                            _t_rec = time.monotonic()
-                            neon_chunks = _neon_recall.recall_knowledge(
-                                embedding,
-                                effective_tenant,
-                                query_text=recall_query,
-                                min_similarity=_recall_min_sim,
-                                product_hint=_product_hint,
-                            )
-                            _recall_ms = int((time.monotonic() - _t_rec) * 1000)
-                            logger.info(
-                                "RAG_STAGE_TIMING embed_ms=%d recall_ms=%d embed_chars=%d "
-                                "recall_chars=%d n_chunks=%d",
-                                _embed_ms,
-                                _recall_ms,
-                                len(recall_query),
-                                len(recall_query),
-                                len(neon_chunks),
-                            )
+                            embed_query = message
+                            if photo_b64 and state.get("asset_identified"):
+                                embed_query = f"{state['asset_identified']} {message}"
 
-                        if is_self_eval_enabled() and neon_chunks:
-                            try:
-                                eq_ctx = state.get("asset_identified") or None
-                                is_rel, score, reformulated = await evaluate_retrieval(
-                                    embed_query,
-                                    neon_chunks,
-                                    equipment_context=eq_ctx,
-                                )
-                                logger.info(
-                                    "RAG_SELF_EVAL score=%.2f relevant=%s reformulated=%s",
-                                    score,
-                                    is_rel,
-                                    bool(reformulated),
-                                )
-                                if not is_rel and reformulated:
-                                    retry_emb = await self._embed_ollama(reformulated)
-                                    if retry_emb:
-                                        retry_chunks = _neon_recall.recall_knowledge(
-                                            retry_emb,
+                            # Clean recall query (#1766). The engine stashes a trimmed
+                            # question+status string on state for direct-connection
+                            # surfaces (the /ask kiosk) whose `message` is a large static
+                            # context card. When set, it drives BOTH the embedding and the
+                            # lexical streams (BM25 / fault-code / product-name). When NOT
+                            # set (chat / photo surfaces), fall back to embed_query — which
+                            # is the bare message for text chat and the asset-enriched
+                            # "{asset} {message}" for photo queries. Falling back to the
+                            # raw `message` here would silently drop the photo asset
+                            # context from the embedding (regressed test_photo_query_
+                            # embeds_with_asset_context); embed_query keeps it.
+                            recall_query = state.get("retrieval_query") or embed_query
+
+                            # Triage-relaxed cosine floor (#2207): pass the same
+                            # relaxed threshold the quality gate uses so 0.45–0.70
+                            # chunks actually reach retrieval on medium/low triage.
+                            _recall_min_sim = _triage_relaxed_min_sim(state)
+                            # Product-rerank fallback for stranger uploads (#2211):
+                            # feed the resolved model so novel equipment (not in the
+                            # curated product regex) still gets the product stream.
+                            _product_hint = (
+                                (state.get("context") or {}).get("uns_context") or {}
+                            ).get("model")
+
+                            sub_queries: list[str] = [embed_query]
+                            if is_decompose_enabled():
+                                try:
+                                    sub_queries = await decompose_query(embed_query)
+                                except Exception as exc:
+                                    logger.warning("DECOMPOSE_CALL_FAILED %s", exc)
+                                    sub_queries = [embed_query]
+
+                            if len(sub_queries) > 1:
+                                # Embed each sub-query; still call recall_knowledge
+                                # when embedding fails so BM25/fault streams run.
+                                per_sub: list[list[dict]] = []
+                                for sq in sub_queries:
+                                    sq_emb = await self._embed_ollama(sq)
+                                    per_sub.append(
+                                        _neon_recall.recall_knowledge(
+                                            sq_emb,
                                             effective_tenant,
-                                            query_text=reformulated,
+                                            query_text=sq,
                                             min_similarity=_recall_min_sim,
                                             product_hint=_product_hint,
                                         )
-                                        if retry_chunks:
-                                            logger.info(
-                                                "RAG_SELF_EVAL_RETRY n_chunks=%d query=%r",
-                                                len(retry_chunks),
-                                                reformulated[:80],
+                                    )
+                                neon_chunks = merge_subquery_results(per_sub, limit=6)
+                                logger.info(
+                                    "DECOMPOSE_RECALL n_subq=%d n_chunks=%d",
+                                    len(sub_queries),
+                                    len(neon_chunks),
+                                )
+                            else:
+                                # Embed the CLEAN recall_query, not the enriched blob
+                                # (#1766 follow-up). Prod RAG_STAGE_TIMING showed the
+                                # embed of the ~2760-char /ask MACHINE_CONTEXT card was
+                                # 3-5s on CPU Ollama — the dominant latency after the
+                                # recall fix. On the /ask kiosk recall_query is the
+                                # trimmed question+status (~200 chars) → embed drops to
+                                # <1s, and the vector is question-focused rather than
+                                # blurred by the static card. On chat/photo surfaces the
+                                # kiosk key isn't set, so recall_query == embed_query:
+                                # bare message for text chat (unchanged), asset-enriched
+                                # for photo (asset context preserved in the embedding).
+                                _t_emb = time.monotonic()
+                                embedding = await self._embed_ollama(recall_query)
+                                _embed_ms = int((time.monotonic() - _t_emb) * 1000)
+                                # Call recall_knowledge unconditionally — it now
+                                # falls through to lexical streams when embedding
+                                # is None (Ollama sidecar down). Pre-fix this gate
+                                # short-circuited BM25 and produced NO_KB_COVERAGE
+                                # despite KB rows being lexically retrievable.
+                                _t_rec = time.monotonic()
+                                neon_chunks = _neon_recall.recall_knowledge(
+                                    embedding,
+                                    effective_tenant,
+                                    query_text=recall_query,
+                                    min_similarity=_recall_min_sim,
+                                    product_hint=_product_hint,
+                                )
+                                _recall_ms = int((time.monotonic() - _t_rec) * 1000)
+                                logger.info(
+                                    "RAG_STAGE_TIMING embed_ms=%d recall_ms=%d embed_chars=%d "
+                                    "recall_chars=%d n_chunks=%d",
+                                    _embed_ms,
+                                    _recall_ms,
+                                    len(recall_query),
+                                    len(recall_query),
+                                    len(neon_chunks),
+                                )
+
+                            if is_self_eval_enabled() and neon_chunks:
+                                try:
+                                    eq_ctx = state.get("asset_identified") or None
+                                    is_rel, score, reformulated = await evaluate_retrieval(
+                                        embed_query,
+                                        neon_chunks,
+                                        equipment_context=eq_ctx,
+                                    )
+                                    logger.info(
+                                        "RAG_SELF_EVAL score=%.2f relevant=%s reformulated=%s",
+                                        score,
+                                        is_rel,
+                                        bool(reformulated),
+                                    )
+                                    if not is_rel and reformulated:
+                                        retry_emb = await self._embed_ollama(reformulated)
+                                        if retry_emb:
+                                            retry_chunks = _neon_recall.recall_knowledge(
+                                                retry_emb,
+                                                effective_tenant,
+                                                query_text=reformulated,
+                                                min_similarity=_recall_min_sim,
+                                                product_hint=_product_hint,
                                             )
-                                            neon_chunks = retry_chunks
-                            except Exception as exc:
-                                logger.warning("SELF_EVAL_CALL_FAILED %s", exc)
+                                            if retry_chunks:
+                                                logger.info(
+                                                    "RAG_SELF_EVAL_RETRY n_chunks=%d query=%r",
+                                                    len(retry_chunks),
+                                                    reformulated[:80],
+                                                )
+                                                neon_chunks = retry_chunks
+                                except Exception as exc:
+                                    logger.warning("SELF_EVAL_CALL_FAILED %s", exc)
 
-            # Extract chunk texts for reranking / telemetry
-            chunk_texts = [c["content"] for c in neon_chunks]
+                # Extract chunk texts for reranking / telemetry
+                chunk_texts = [c["content"] for c in neon_chunks]
 
-            # Quality gate: only use retrieval when top chunk is genuinely relevant.
-            #
-            # The `similarity` field is comparable across rows ONLY when the chunk
-            # came from the vector stream — BM25 surfaces ts_rank_cd, ILIKE uses
-            # a hardcoded 0.5, and structured fault matches hardcode 0.95. So we
-            # restrict the cosine threshold to vector-only chunks and trust any
-            # chunk that came from a non-vector stream (those streams each apply
-            # their own hard relevance filter: tsquery match, model_number ILIKE,
-            # fault-code substring). This was the GS11 demo regression — meta-
-            # textual questions retrieved valid BM25/product chunks whose merged
-            # `similarity` was below the cosine threshold and were suppressed.
-            _triage_conf = (state.get("context") or {}).get("triage_result", {}).get("confidence")
-            # Same triage-relaxed floor passed to recall_knowledge above (#2207);
-            # None → the default 0.70 the gate has always used.
-            _min_sim = _triage_relaxed_min_sim(state)
-            if _min_sim is None:
-                _min_sim = 0.70
-
-            def _streams_of(c: dict) -> set[str]:
-                return set(c.get("retrieval_streams") or [])
-
-            _has_non_vector = any(_streams_of(c) - {"vector"} for c in neon_chunks)
-            _vector_only_chunks = [c for c in neon_chunks if _streams_of(c) <= {"vector"}]
-            _vector_top = max((c.get("similarity", 0) for c in _vector_only_chunks), default=0)
-            _top_score = max((c.get("similarity", 0) for c in neon_chunks), default=0)
-
-            if neon_chunks and not _has_non_vector and _vector_top < _min_sim:
-                logger.info(
-                    "RAG_QUALITY_GATE vector_top=%.3f min=%.2f triage=%s — suppressed "
-                    "(no non-vector evidence)",
-                    _vector_top,
-                    _min_sim,
-                    _triage_conf or "none",
+                # Quality gate: only use retrieval when top chunk is genuinely relevant.
+                #
+                # The `similarity` field is comparable across rows ONLY when the chunk
+                # came from the vector stream — BM25 surfaces ts_rank_cd, ILIKE uses
+                # a hardcoded 0.5, and structured fault matches hardcode 0.95. So we
+                # restrict the cosine threshold to vector-only chunks and trust any
+                # chunk that came from a non-vector stream (those streams each apply
+                # their own hard relevance filter: tsquery match, model_number ILIKE,
+                # fault-code substring). This was the GS11 demo regression — meta-
+                # textual questions retrieved valid BM25/product chunks whose merged
+                # `similarity` was below the cosine threshold and were suppressed.
+                _triage_conf = (
+                    (state.get("context") or {}).get("triage_result", {}).get("confidence")
                 )
-                chunk_texts = []
-                neon_chunks = []
-            elif neon_chunks:
-                logger.info(
-                    "RAG_QUALITY_GATE top_score=%.3f vector_top=%.3f min=%.2f "
-                    "non_vector=%s n_chunks=%d — kept",
-                    _top_score,
-                    _vector_top,
-                    _min_sim,
-                    _has_non_vector,
-                    len(neon_chunks),
-                )
+                # Same triage-relaxed floor passed to recall_knowledge above (#2207);
+                # None → the default 0.70 the gate has always used.
+                _min_sim = _triage_relaxed_min_sim(state)
+                if _min_sim is None:
+                    _min_sim = 0.70
 
-            # Cross-vendor filter: drop chunks whose manufacturer doesn't match the
-            # identified vendor.  Chunks with no manufacturer tag are kept (they may be
-            # generic content like fault code tables or application notes).
-            # Falls back to the old all-or-nothing suppress if no per-chunk filtering
-            # yields results. Vendor is read from state["context"]["uns_context"]
-            # (populated by the UNS resolver at the top of Supervisor.process_full).
-            if chunk_texts and not photo_b64:
-                query_vendor = _confident_query_vendor(state)
-                if query_vendor:
-                    filtered_chunks = [
-                        c
-                        for c in neon_chunks
-                        if chunk_matches_vendor(c.get("manufacturer"), query_vendor)
-                    ]
-                    if filtered_chunks:
-                        dropped = len(neon_chunks) - len(filtered_chunks)
+                def _streams_of(c: dict) -> set[str]:
+                    return set(c.get("retrieval_streams") or [])
+
+                _has_non_vector = any(_streams_of(c) - {"vector"} for c in neon_chunks)
+                _vector_only_chunks = [c for c in neon_chunks if _streams_of(c) <= {"vector"}]
+                _vector_top = max((c.get("similarity", 0) for c in _vector_only_chunks), default=0)
+                _top_score = max((c.get("similarity", 0) for c in neon_chunks), default=0)
+
+                if neon_chunks and not _has_non_vector and _vector_top < _min_sim:
+                    logger.info(
+                        "RAG_QUALITY_GATE vector_top=%.3f min=%.2f triage=%s — suppressed "
+                        "(no non-vector evidence)",
+                        _vector_top,
+                        _min_sim,
+                        _triage_conf or "none",
+                    )
+                    chunk_texts = []
+                    neon_chunks = []
+                elif neon_chunks:
+                    logger.info(
+                        "RAG_QUALITY_GATE top_score=%.3f vector_top=%.3f min=%.2f "
+                        "non_vector=%s n_chunks=%d — kept",
+                        _top_score,
+                        _vector_top,
+                        _min_sim,
+                        _has_non_vector,
+                        len(neon_chunks),
+                    )
+
+                # Cross-vendor filter: drop chunks whose manufacturer doesn't match the
+                # identified vendor.  Chunks with no manufacturer tag are kept (they may be
+                # generic content like fault code tables or application notes).
+                # Falls back to the old all-or-nothing suppress if no per-chunk filtering
+                # yields results. Vendor is read from state["context"]["uns_context"]
+                # (populated by the UNS resolver at the top of Supervisor.process_full).
+                if chunk_texts and not photo_b64:
+                    query_vendor = _confident_query_vendor(state)
+                    if query_vendor:
+                        filtered_chunks = [
+                            c
+                            for c in neon_chunks
+                            if chunk_matches_vendor(c.get("manufacturer"), query_vendor)
+                        ]
+                        if filtered_chunks:
+                            dropped = len(neon_chunks) - len(filtered_chunks)
+                            if dropped:
+                                logger.info(
+                                    "CROSS_VENDOR_FILTER vendor=%r — dropped %d mismatched "
+                                    "chunk(s), kept %d",
+                                    query_vendor,
+                                    dropped,
+                                    len(filtered_chunks),
+                                )
+                            neon_chunks = filtered_chunks
+                            chunk_texts = [c["content"] for c in neon_chunks]
+                        else:
+                            # No chunks survived filtering — full suppress so honesty fires
+                            logger.info(
+                                "CROSS_VENDOR_CONTAMINATION vendor=%r — %d chunk(s) fully "
+                                "suppressed (no match), honesty directive will fire",
+                                query_vendor,
+                                len(chunk_texts),
+                            )
+                            chunk_texts = []
+                            neon_chunks = []
+
+                # Model applicability: family, not exact model, decides (see
+                # evidence_applicability). A provably different family is dropped;
+                # everything else is kept and labelled. Photo turns are left alone,
+                # as the vendor filter above leaves them. When nothing survives, the
+                # honesty directive fires exactly as for a full vendor suppress.
+                if chunk_texts and not photo_b64:
+                    asked = _scoped_query_model(state)
+                    if asked:
+                        scoped = []
+                        for c in neon_chunks:
+                            scope = evidence_applicability(c.get("model_number"), *asked)
+                            if scope is not None:
+                                scoped.append({**c, "evidence_applicability": scope})
+                        dropped = len(neon_chunks) - len(scoped)
                         if dropped:
                             logger.info(
-                                "CROSS_VENDOR_FILTER vendor=%r — dropped %d mismatched "
-                                "chunk(s), kept %d",
-                                query_vendor,
+                                "MODEL_FAMILY_FILTER model=%r — dropped %d chunk(s) from a "
+                                "different product family, kept %d",
+                                asked[0],
                                 dropped,
-                                len(filtered_chunks),
+                                len(scoped),
                             )
-                        neon_chunks = filtered_chunks
+                        neon_chunks = scoped
                         chunk_texts = [c["content"] for c in neon_chunks]
-                    else:
-                        # No chunks survived filtering — full suppress so honesty fires
-                        logger.info(
-                            "CROSS_VENDOR_CONTAMINATION vendor=%r — %d chunk(s) fully "
-                            "suppressed (no match), honesty directive will fire",
-                            query_vendor,
-                            len(chunk_texts),
-                        )
-                        chunk_texts = []
-                        neon_chunks = []
 
-            # Model applicability: family, not exact model, decides (see
-            # evidence_applicability). A provably different family is dropped;
-            # everything else is kept and labelled. Photo turns are left alone,
-            # as the vendor filter above leaves them. When nothing survives, the
-            # honesty directive fires exactly as for a full vendor suppress.
-            if chunk_texts and not photo_b64:
-                asked = _scoped_query_model(state)
-                if asked:
-                    scoped = []
-                    for c in neon_chunks:
-                        scope = evidence_applicability(c.get("model_number"), *asked)
-                        if scope is not None:
-                            scoped.append({**c, "evidence_applicability": scope})
-                    dropped = len(neon_chunks) - len(scoped)
-                    if dropped:
-                        logger.info(
-                            "MODEL_FAMILY_FILTER model=%r — dropped %d chunk(s) from a "
-                            "different product family, kept %d",
-                            asked[0],
-                            dropped,
-                            len(scoped),
-                        )
-                    neon_chunks = scoped
-                    chunk_texts = [c["content"] for c in neon_chunks]
+                self._last_sources = chunk_texts
+                self._last_distances = [c.get("similarity", 0.0) for c in neon_chunks]
+                # Snapshot before any await so concurrent sessions can't overwrite
+                # this call's metadata (fixes #1082 Nemotron rerank race). These
+                # pre-await locals are the ONLY safe source for the state stash
+                # below — reading self._last_* after the rerank await would re-race
+                # (#1704). ``local_sources`` keeps the pre-rerank texts _is_grounded
+                # has always used.
+                local_sources = list(chunk_texts)
+                local_neon_chunks = list(neon_chunks)
+                self._last_neon_chunks = local_neon_chunks
+                local_kb_status = self._compute_kb_status(neon_chunks, bool(chunk_texts))
+                self._kb_status = local_kb_status
 
-            self._last_sources = chunk_texts
-            self._last_distances = [c.get("similarity", 0.0) for c in neon_chunks]
-            # Snapshot before any await so concurrent sessions can't overwrite
-            # this call's metadata (fixes #1082 Nemotron rerank race). These
-            # pre-await locals are the ONLY safe source for the state stash
-            # below — reading self._last_* after the rerank await would re-race
-            # (#1704). ``local_sources`` keeps the pre-rerank texts _is_grounded
-            # has always used.
-            local_sources = list(chunk_texts)
-            local_neon_chunks = list(neon_chunks)
-            self._last_neon_chunks = local_neon_chunks
-            local_kb_status = self._compute_kb_status(neon_chunks, bool(chunk_texts))
-            self._kb_status = local_kb_status
+                async with spans.vector_search(
+                    rewritten, self._last_sources[:5], self._last_distances[:5]
+                ):
+                    pass
+                async with spans.context_compose(
+                    self._last_sources[:5], "\n".join(self._last_sources[:3])
+                ):
+                    pass
 
-            async with spans.vector_search(
-                rewritten, self._last_sources[:5], self._last_distances[:5]
-            ):
-                pass
-            async with spans.context_compose(
-                self._last_sources[:5], "\n".join(self._last_sources[:3])
-            ):
-                pass
+                # Stage 2: Nemotron rerank NeonDB chunks (before LLM call)
+                rerank_query = rewritten
+                if photo_b64 and state.get("asset_identified"):
+                    rerank_query = f"{state['asset_identified']} {rewritten}"
 
-            # Stage 2: Nemotron rerank NeonDB chunks (before LLM call)
-            rerank_query = rewritten
-            if photo_b64 and state.get("asset_identified"):
-                rerank_query = f"{state['asset_identified']} {rewritten}"
+                if self.nemotron and self.nemotron.enabled and chunk_texts:
+                    reranked = await self.nemotron.rerank(rerank_query, chunk_texts)
+                    top_chunks = [r["text"] for r in reranked if r["score"] > 0]
+                    if top_chunks:
+                        chunk_texts = top_chunks
 
-            if self.nemotron and self.nemotron.enabled and chunk_texts:
-                reranked = await self.nemotron.rerank(rerank_query, chunk_texts)
-                top_chunks = [r["text"] for r in reranked if r["score"] > 0]
-                if top_chunks:
-                    chunk_texts = top_chunks
+                rag_span.set_attribute("mira.rag.chunk_count", len(chunk_texts))
+                rag_span.set_attribute(
+                    "mira.rag.kb_status", local_kb_status.get("status", "uncovered")
+                )
+                rag_span.set_attribute("mira.rag.top_similarity", round(float(_top_score), 4))
+                rag_span.record_output(
+                    {
+                        "chunk_count": len(chunk_texts),
+                        "kb_status": local_kb_status.get("status", "uncovered"),
+                        "citations": [
+                            c.get("source") or c.get("title") or ""
+                            for c in local_kb_status.get("citations", [])
+                        ],
+                    }
+                )
+                if retrieval_attempted and not chunk_texts:
+                    rag_span.record_degraded("no_kb_coverage")
 
             # Stage 3: Build prompt with (reranked) chunks → call LLM
             if chunk_texts:

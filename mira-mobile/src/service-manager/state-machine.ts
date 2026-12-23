@@ -75,6 +75,37 @@ export interface ManualCitation {
   readonly effectiveFactEpoch: number;
 }
 
+export interface TranscriptTurn {
+  readonly turnId: string;
+  readonly sessionId?: string;
+  readonly jobId?: string;
+  readonly speaker: "technician" | "mira";
+  readonly text: string;
+  readonly final: boolean;
+  readonly ts: string;
+  readonly citations: readonly ManualCitation[];
+}
+
+export interface PhotoAnalysisResult {
+  readonly jobId: string;
+  readonly attachmentId: string;
+  readonly vendor?: string;
+  readonly model?: string;
+  readonly faultCode?: string;
+  readonly citations: readonly ManualCitation[];
+  readonly spoken: boolean;
+  readonly ts: string;
+}
+
+export interface VoiceCommandNotice {
+  readonly command: "end_call" | "set_audio_route" | "email_manual";
+  readonly route?: AudioEndpoint;
+  readonly status: "executed" | "queued_offline" | "sent" | "no_citation";
+  readonly citation?: ManualCitation | null;
+  readonly message: string;
+  readonly ts: string;
+}
+
 export interface StagedPhotoCapture {
   readonly photoId: string;
   readonly previewDataUrl: string;
@@ -165,10 +196,14 @@ export interface ServiceManagerState {
   readonly audioStatus:
     | "disconnected"
     | "connecting"
+    | "ringing"
     | "connected"
     | "suspended_headset_loss"
     | "reconnecting"
     | "unavailable_no_sdk";
+  readonly isRinging: boolean;
+  readonly greetingReady: boolean;
+  readonly greetingText: string | null;
   readonly sheetStatus: "disconnected" | "restoring" | "live" | "stale" | "reconnecting";
   readonly micPermission: "unknown" | "granted" | "denied" | "prompt" | "unavailable";
   readonly transportNotice: string | null;
@@ -199,6 +234,12 @@ export interface ServiceManagerState {
   readonly isolatedSurface: IsolatedVeilSurface;
   readonly reconciliationRequired: boolean;
   readonly unnotifiedPeerWarning: string | null;
+
+  // Live Active Call Intelligence Suite (Slice 3)
+  readonly transcriptTurns: readonly TranscriptTurn[];
+  readonly activeCitations: readonly ManualCitation[];
+  readonly lastPhotoAnalysis: PhotoAnalysisResult | null;
+  readonly voiceCommandNotice: VoiceCommandNotice | null;
 
   // Evidence, manuals, camera, reports & history
   readonly observations: readonly FieldObservation[];
@@ -282,6 +323,9 @@ export function createInitialServiceManagerState(
     terminationStatus: "unknown",
 
     audioStatus: "disconnected",
+    isRinging: false,
+    greetingReady: false,
+    greetingText: null,
     sheetStatus: "disconnected",
     micPermission: "unknown",
     transportNotice: null,
@@ -311,6 +355,11 @@ export function createInitialServiceManagerState(
     reconciliationRequired: false,
     unnotifiedPeerWarning: null,
 
+    transcriptTurns: [],
+    activeCitations: [],
+    lastPhotoAnalysis: null,
+    voiceCommandNotice: null,
+
     observations: [],
     citations: [],
     activeCitationId: null,
@@ -321,6 +370,35 @@ export function createInitialServiceManagerState(
     history: [],
     statusBanner: null,
   };
+}
+
+export function mergeDedupeCitations(
+  existing: readonly ManualCitation[],
+  incoming: readonly ManualCitation[],
+): readonly ManualCitation[] {
+  if (incoming.length === 0) return existing;
+  const result: ManualCitation[] = [...existing];
+  const indexById = new Map<string, number>();
+  for (let i = 0; i < result.length; i += 1) {
+    indexById.set(result[i].id, i);
+  }
+  for (const cit of incoming) {
+    const idx = indexById.get(cit.id);
+    if (idx === undefined) {
+      indexById.set(cit.id, result.length);
+      result.push(cit);
+    } else {
+      const prev = result[idx];
+      result[idx] = {
+        ...prev,
+        ...cit,
+        fileUrl: cit.fileUrl ?? prev.fileUrl,
+        excerpt: cit.excerpt ?? prev.excerpt,
+        pageNumber: cit.pageNumber ?? prev.pageNumber,
+      };
+    }
+  }
+  return result;
 }
 
 export type ServiceManagerAction =
@@ -337,7 +415,18 @@ export type ServiceManagerAction =
       readonly siteId: string;
       readonly assetId: string;
     }
+  | { readonly type: "CALL_RINGING" }
   | { readonly type: "MEDIA_CONNECTED"; readonly connectedAtMs: number }
+  | {
+      readonly type: "RECEIVE_GREETING_READY";
+      readonly text: string;
+      readonly sessionId?: string;
+      readonly jobId?: string;
+      readonly ts?: string;
+    }
+  | { readonly type: "APPEND_TRANSCRIPT_TURN"; readonly turn: TranscriptTurn }
+  | { readonly type: "RECEIVE_PHOTO_ANALYSIS"; readonly analysis: PhotoAnalysisResult }
+  | { readonly type: "RECEIVE_VOICE_COMMAND"; readonly notice: VoiceCommandNotice }
   | { readonly type: "CONNECT_FAILED"; readonly reason: string; readonly keepSheetLive?: boolean }
   | { readonly type: "SET_MIC_PERMISSION"; readonly state: ServiceManagerState["micPermission"] }
   | { readonly type: "SET_TRANSPORT_NOTICE"; readonly notice: string | null }
@@ -491,6 +580,13 @@ export function serviceManagerReducer(
         activeOperationKey: action.operationKey,
         callPhase: "connecting",
         audioStatus: "connecting",
+        isRinging: false,
+        greetingReady: false,
+        greetingText: null,
+        transcriptTurns: [],
+        activeCitations: [],
+        lastPhotoAnalysis: null,
+        voiceCommandNotice: null,
         sheetStatus: "restoring",
         connectingElapsedSec: 0,
         show15sRecoveryOptions: false,
@@ -521,11 +617,19 @@ export function serviceManagerReducer(
         assetId: action.assetId,
       };
 
+    case "CALL_RINGING":
+      return {
+        ...state,
+        isRinging: true,
+        audioStatus: "ringing",
+      };
+
     case "MEDIA_CONNECTED":
       return {
         ...state,
         callPhase: "connected",
         audioStatus: "connected",
+        isRinging: false,
         mediaConnectedAtMs: action.connectedAtMs,
         screen:
           isBlockingSafetyHold(state.effectiveHold)
@@ -535,6 +639,57 @@ export function serviceManagerReducer(
               : state.screen,
       };
 
+    case "RECEIVE_GREETING_READY":
+      return {
+        ...state,
+        isRinging: false,
+        greetingReady: true,
+        greetingText: action.text || state.greetingText,
+      };
+
+    case "APPEND_TRANSCRIPT_TURN": {
+      const existingIdx = state.transcriptTurns.findIndex((t) => t.turnId === action.turn.turnId);
+      const nextTurns =
+        existingIdx >= 0
+          ? state.transcriptTurns.map((t, i) => (i === existingIdx ? action.turn : t))
+          : [...state.transcriptTurns, action.turn];
+      const nextActiveCitations = mergeDedupeCitations(
+        state.activeCitations,
+        action.turn.citations,
+      );
+      return {
+        ...state,
+        transcriptTurns: nextTurns,
+        activeCitations: nextActiveCitations,
+        citations: mergeDedupeCitations(state.citations, action.turn.citations),
+      };
+    }
+
+    case "RECEIVE_PHOTO_ANALYSIS": {
+      const nextActiveCitations = mergeDedupeCitations(
+        state.activeCitations,
+        action.analysis.citations,
+      );
+      return {
+        ...state,
+        lastPhotoAnalysis: action.analysis,
+        activeCitations: nextActiveCitations,
+        citations: mergeDedupeCitations(state.citations, action.analysis.citations),
+      };
+    }
+
+    case "RECEIVE_VOICE_COMMAND": {
+      const nextEndpoint =
+        action.notice.command === "set_audio_route" && action.notice.route
+          ? action.notice.route
+          : state.endpoint;
+      return {
+        ...state,
+        endpoint: nextEndpoint,
+        voiceCommandNotice: action.notice,
+      };
+    }
+
     case "CONNECT_FAILED":
       if (action.keepSheetLive) {
         // Real HTTP/WS Field Sheet is live against local fixture backend,
@@ -543,6 +698,8 @@ export function serviceManagerReducer(
           ...state,
           callPhase: "idle",
           audioStatus: "unavailable_no_sdk",
+          isRinging: false,
+          greetingReady: false,
           mediaConnectedAtMs: null,
           connectingElapsedSec: 0,
           show15sRecoveryOptions: false,
@@ -560,6 +717,8 @@ export function serviceManagerReducer(
         activeOperationKey: null,
         callPhase: "idle",
         audioStatus: "disconnected",
+        isRinging: false,
+        greetingReady: false,
         sheetStatus: "disconnected",
         connectingElapsedSec: 0,
         show15sRecoveryOptions: false,
@@ -582,6 +741,9 @@ export function serviceManagerReducer(
         attemptId: null,
         callPhase: "idle",
         audioStatus: "disconnected",
+        isRinging: false,
+        greetingReady: false,
+        greetingText: null,
         sheetStatus: "disconnected",
         connectingElapsedSec: 0,
         show15sRecoveryOptions: false,
@@ -722,6 +884,13 @@ export function serviceManagerReducer(
             })
           : { shiftReport: state.shiftReport, managementReport: state.managementReport };
 
+      const nextCitations = f.citations ?? state.citations;
+      const nextActiveCitations = assetChanged
+        ? (f.citations ?? [])
+        : f.citations
+          ? mergeDedupeCitations(state.activeCitations, f.citations)
+          : state.activeCitations;
+
       return {
         ...state,
         ...previewReset,
@@ -764,7 +933,8 @@ export function serviceManagerReducer(
         stagedPhoto: isBlockingSafetyHold(nextEffectiveHold) ? null : state.stagedPhoto,
         activeCitationId: assetChanged ? null : state.activeCitationId,
         observations: f.observations ?? state.observations,
-        citations: f.citations ?? state.citations,
+        citations: nextCitations,
+        activeCitations: nextActiveCitations,
         screen: nextScreen,
       };
     }
@@ -890,6 +1060,8 @@ export function serviceManagerReducer(
         activeOperationKey: null,
         callPhase: "completed",
         audioStatus: "disconnected",
+        isRinging: false,
+        greetingReady: false,
         terminationStatus: action.terminationStatus,
         screen: "completed",
         // Keep veil raised for procedural guidance; non-procedural post-call surface remains accessible
@@ -1081,6 +1253,7 @@ export function serviceManagerReducer(
         factEpoch: f.fact_epoch,
         observations: f.observations ?? [],
         citations: f.citations ?? [],
+        activeCitations: f.citations ?? [],
         activeCitationId: null,
         stagedPhoto: null,
         shiftReport: {

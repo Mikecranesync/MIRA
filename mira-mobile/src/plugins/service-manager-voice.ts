@@ -115,6 +115,7 @@ export interface ConnectOptions {
   readonly expectedAccountGeneration: number;
   readonly attempt: VoiceAttemptDescriptor;
   readonly grant: VoiceGrant;
+  readonly preferredEndpoint?: AudioEndpoint;
 }
 
 export interface ConnectResult {
@@ -123,6 +124,7 @@ export interface ConnectResult {
   readonly accountGeneration: number;
   readonly readinessGeneration: number;
   readonly state: "connecting" | "connected";
+  readonly endpoint?: AudioEndpoint;
 }
 
 export interface CancelAttemptResult {
@@ -160,6 +162,8 @@ export interface SetPlaybackGateOptions {
   readonly renewalSeq: number;
   readonly audioDeadlineMonoMs: number;
   readonly displayDeadlineMonoMs: number;
+  readonly audioGateDurationMs?: number;
+  readonly displayGateDurationMs?: number;
   readonly gateDurationMs?: number;
   readonly gateUntilEpochMs?: number;
   readonly tenantId: string;
@@ -253,6 +257,7 @@ export interface ServiceManagerNativeEvent {
   readonly readinessGeneration: number;
   readonly type:
     | "call_connecting"
+    | "call_ringing"
     | "call_connected"
     | "call_reconnecting"
     | "call_ended"
@@ -304,6 +309,13 @@ export interface ServiceManagerVoicePlugin {
   requestMicrophonePermission?(): Promise<{
     readonly state: "granted" | "denied" | "prompt" | "unavailable";
   }>;
+  beginCameraCapture?(options?: { readonly graceMs?: number }): Promise<{
+    readonly active: boolean;
+    readonly graceMs: number;
+    readonly graceUntilMonoMs: number;
+  }>;
+  endCameraCapture?(): Promise<{ readonly active: boolean }>;
+  stopRingback?(): Promise<{ readonly stopped: boolean }>;
 }
 
 const ServiceManagerVoice = registerPlugin<ServiceManagerVoicePlugin>("ServiceManagerVoice", {

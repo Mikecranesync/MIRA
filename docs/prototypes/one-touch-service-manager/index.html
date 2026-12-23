@@ -1,0 +1,1055 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>FactoryLM One-Touch Service Manager — Interactive UX Prototype</title>
+    <style>
+      /* FactoryLM Canonical Design Tokens — flat, muted-normal + color-for-state.
+       * Zero hardcoded hex colors outside :root. */
+      :root {
+        --fl-bg: #f3f4f6;
+        --fl-surface: #ffffff;
+        --fl-header: #111827;
+        --fl-header-ink: #ffffff;
+        --fl-header-muted: #9ca3af;
+        --fl-ink: #1f2937;
+        --fl-muted: #6b7280;
+        --fl-line: #e5e7eb;
+        --fl-line-strong: #d1d5db;
+        --fl-accent: #4f46e5;
+        --fl-accent-hover: #4338ca;
+        --fl-accent-tint: #eef2ff;
+        --fl-accent-ink: #3730a3;
+        --fl-ok: #16a34a;
+        --fl-ok-bg: #f0fdf4;
+        --fl-ok-ink: #15803d;
+        --fl-warn: #d97706;
+        --fl-warn-bg: #fffbeb;
+        --fl-fault: #dc2626;
+        --fl-fault-bg: #fef2f2;
+        --fl-off: #9ca3af;
+        --fl-font: "Segoe UI", system-ui, -apple-system, sans-serif;
+        --fl-mono: Consolas, "SF Mono", ui-monospace, monospace;
+        --fl-radius: 12px;
+        --fl-radius-sm: 8px;
+        --fl-radius-pill: 999px;
+        --fl-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+        --fl-shadow-frame: 0 12px 36px rgba(17, 24, 39, 0.16);
+      }
+
+      *, *::before, *::after { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: var(--fl-font);
+        background: var(--fl-bg);
+        color: var(--fl-ink);
+        line-height: 1.45;
+      }
+
+      /* Outer prototype workbench shell (desktop shows phone frame + screen jump sidebar) */
+      .proto-shell {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 16px;
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 16px;
+        align-items: start;
+      }
+      @media (min-width: 900px) {
+        .proto-shell {
+          grid-template-columns: 300px minmax(360px, 430px) 1fr;
+          padding: 24px;
+        }
+      }
+
+      .proto-panel {
+        background: var(--fl-surface);
+        border: 1px solid var(--fl-line);
+        border-radius: var(--fl-radius);
+        padding: 14px;
+        box-shadow: var(--fl-shadow);
+      }
+      .proto-panel h2 {
+        margin: 0 0 6px;
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--fl-muted);
+      }
+      .proto-banner {
+        background: var(--fl-accent-tint);
+        border: 1px solid var(--fl-accent);
+        color: var(--fl-accent-ink);
+        border-radius: var(--fl-radius-sm);
+        padding: 8px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 10px;
+      }
+      .jump-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+      @media (min-width: 900px) {
+        .jump-list { grid-template-columns: 1fr; }
+      }
+      .jump-btn {
+        text-align: left;
+        padding: 8px 10px;
+        border: 1px solid var(--fl-line);
+        border-radius: var(--fl-radius-sm);
+        background: var(--fl-surface);
+        color: var(--fl-ink);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        min-height: 40px;
+      }
+      .jump-btn[aria-current="page"] {
+        background: var(--fl-accent-tint);
+        border-color: var(--fl-accent);
+        color: var(--fl-accent-ink);
+      }
+
+      /* Phone viewport frame (390x844 target) */
+      .phone-frame {
+        width: 100%;
+        max-width: 430px;
+        margin: 0 auto;
+        background: var(--fl-bg);
+        border: 2px solid var(--fl-header);
+        border-radius: 28px;
+        overflow: hidden;
+        box-shadow: var(--fl-shadow-frame);
+        display: flex;
+        flex-direction: column;
+        height: min(844px, 94dvh);
+      }
+
+      /* Top App Header */
+      .app-header {
+        background: var(--fl-header);
+        color: var(--fl-header-ink);
+        padding: 12px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .app-header-title {
+        font-size: 16px;
+        font-weight: 700;
+        margin: 0;
+      }
+      .app-header-sub {
+        font-size: 12px;
+        color: var(--fl-header-muted);
+      }
+
+      /* Persistent Live Call Bar (keeps audio active across Field Sheet / Manual / Camera) */
+      .call-bar {
+        background: var(--fl-ok);
+        color: var(--fl-header-ink);
+        padding: 10px 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .call-bar[data-state="warn"] { background: var(--fl-warn); }
+      .call-bar[data-state="fault"] { background: var(--fl-fault); }
+      .call-bar-actions { display: flex; gap: 6px; }
+      .call-bar-btn {
+        border: 1px solid var(--fl-header-ink);
+        background: transparent;
+        color: var(--fl-header-ink);
+        border-radius: var(--fl-radius-pill);
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 700;
+        min-height: 32px;
+        cursor: pointer;
+      }
+
+      /* Screen body */
+      .phone-body {
+        flex: 1;
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        overflow-y: auto;
+      }
+
+      /* Cards, Pills, Buttons (gloved >= 48px touch targets) */
+      .card {
+        background: var(--fl-surface);
+        border: 1px solid var(--fl-line);
+        border-radius: var(--fl-radius);
+        padding: 14px;
+        box-shadow: var(--fl-shadow);
+      }
+      .card-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      .card-title { margin: 0; font-size: 16px; font-weight: 700; }
+      .muted { color: var(--fl-muted); font-size: 13px; margin: 0; }
+      .mono { font-family: var(--fl-mono); }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 10px;
+        border-radius: var(--fl-radius-pill);
+        font-size: 12px;
+        font-weight: 700;
+        border: 1px solid var(--fl-line-strong);
+        background: var(--fl-bg);
+        color: var(--fl-muted);
+        white-space: nowrap;
+      }
+      .pill[data-state="ok"] { background: var(--fl-ok-bg); border-color: var(--fl-ok); color: var(--fl-ok-ink); }
+      .pill[data-state="warn"] { background: var(--fl-warn-bg); border-color: var(--fl-warn); color: var(--fl-warn); }
+      .pill[data-state="fault"] { background: var(--fl-fault-bg); border-color: var(--fl-fault); color: var(--fl-fault); }
+      .pill[data-state="accent"] { background: var(--fl-accent-tint); border-color: var(--fl-accent); color: var(--fl-accent-ink); }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        min-height: 48px;
+        padding: 10px 14px;
+        border-radius: var(--fl-radius-sm);
+        border: 1px solid var(--fl-line-strong);
+        background: var(--fl-surface);
+        color: var(--fl-ink);
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        width: 100%;
+      }
+      .btn.call-hero {
+        min-height: 60px;
+        font-size: 16px;
+        background: var(--fl-accent);
+        border-color: var(--fl-accent);
+        color: var(--fl-header-ink);
+        border-radius: var(--fl-radius);
+      }
+      .btn.call-hero:hover { background: var(--fl-accent-hover); }
+      .btn.primary {
+        background: var(--fl-accent);
+        border-color: var(--fl-accent);
+        color: var(--fl-header-ink);
+      }
+      .btn.ok {
+        background: var(--fl-ok-bg);
+        border-color: var(--fl-ok);
+        color: var(--fl-ok-ink);
+      }
+      .btn.danger {
+        background: var(--fl-fault);
+        border-color: var(--fl-fault);
+        color: var(--fl-header-ink);
+      }
+      .btn.danger-outline {
+        background: var(--fl-surface);
+        border-color: var(--fl-fault);
+        color: var(--fl-fault);
+      }
+      .btn.active-toggle {
+        background: var(--fl-accent-tint);
+        border-color: var(--fl-accent);
+        color: var(--fl-accent-ink);
+      }
+      .btn-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .btn-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+
+      .safety-box {
+        background: var(--fl-fault-bg);
+        border: 2px solid var(--fl-fault);
+        border-left: 6px solid var(--fl-fault);
+        border-radius: var(--fl-radius);
+        padding: 12px 14px;
+      }
+      .safety-box strong { color: var(--fl-fault); font-size: 16px; display: block; margin-bottom: 4px; }
+
+      .warn-box {
+        background: var(--fl-warn-bg);
+        border: 1px solid var(--fl-warn);
+        border-left: 5px solid var(--fl-warn);
+        border-radius: var(--fl-radius-sm);
+        padding: 10px 12px;
+        font-size: 13px;
+      }
+
+      .field-group { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+      .field-label { font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--fl-muted); }
+      .input, .select {
+        min-height: 46px;
+        padding: 8px 12px;
+        border: 1px solid var(--fl-line-strong);
+        border-radius: var(--fl-radius-sm);
+        font-size: 15px;
+        font-family: var(--fl-font);
+        background: var(--fl-surface);
+        color: var(--fl-ink);
+        width: 100%;
+      }
+      .input:disabled, .select:disabled { background: var(--fl-bg); color: var(--fl-muted); }
+
+      .wave-box {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 46px;
+        margin: 8px 0;
+      }
+      .wave-bar {
+        width: 6px;
+        border-radius: 4px;
+        background: var(--fl-ok);
+        height: 18px;
+      }
+      .wave-bar:nth-child(2), .wave-bar:nth-child(5) { height: 34px; }
+      .wave-bar:nth-child(3) { height: 42px; }
+      .wave-bar:nth-child(4) { height: 26px; }
+
+      .note-item {
+        padding: 10px 12px;
+        border: 1px solid var(--fl-line);
+        border-radius: var(--fl-radius-sm);
+        background: var(--fl-bg);
+        margin-bottom: 8px;
+        font-size: 14px;
+      }
+      .note-tag { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--fl-muted); display: block; }
+
+      .pdf-page {
+        border: 1px solid var(--fl-line-strong);
+        border-radius: var(--fl-radius-sm);
+        background: var(--fl-surface);
+        padding: 12px;
+        font-size: 13px;
+      }
+      .pdf-highlight {
+        background: var(--fl-warn-bg);
+        border: 1px solid var(--fl-warn);
+        border-radius: var(--fl-radius-sm);
+        padding: 8px 10px;
+        margin-top: 8px;
+      }
+
+      .camera-finder {
+        background: var(--fl-header);
+        color: var(--fl-header-ink);
+        border-radius: var(--fl-radius-sm);
+        padding: 28px 16px;
+        text-align: center;
+        border: 2px dashed var(--fl-ok);
+      }
+
+      .toast {
+        background: var(--fl-header);
+        color: var(--fl-header-ink);
+        padding: 10px 14px;
+        border-radius: var(--fl-radius-sm);
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .bottom-nav {
+        background: var(--fl-surface);
+        border-top: 1px solid var(--fl-line);
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        padding: 6px 4px;
+      }
+      .nav-tab {
+        border: none;
+        background: transparent;
+        color: var(--fl-muted);
+        font-size: 12px;
+        font-weight: 700;
+        min-height: 44px;
+        cursor: pointer;
+      }
+      .nav-tab[aria-current="page"] { color: var(--fl-accent); }
+      .hidden { display: none !important; }
+      #safety-status { background:#890e18; color:white; font-weight:700; padding:12px; }
+      #safety-status:empty { display:none; }
+      .note-item, .card, .call-bar { overflow-wrap:anywhere; }
+      button:disabled { opacity:.55; cursor:default; }
+    </style>
+  </head>
+  <body>
+    <div class="proto-shell">
+      <!-- Left: Screen Jump Navigator -->
+      <aside class="proto-panel" aria-label="Prototype Screen Navigator">
+        <div class="proto-banner">SIMULATED UX PROTOTYPE · $0.00 · NO LIVE CALLS</div>
+        <h2>12 Technician Screens</h2>
+        <div id="jump-list" class="jump-list"></div>
+      </aside>
+
+      <!-- Center: Mobile Phone Frame -->
+      <div class="phone-frame" role="application" aria-label="FactoryLM Mobile Prototype">
+        <header class="app-header">
+          <div>
+            <h1 class="app-header-title">FactoryLM</h1>
+            <div id="header-sub" class="app-header-sub">Line 2 · Ready</div>
+          </div>
+          <span id="header-pill" class="pill" data-state="ok">Integrated MIRA</span>
+        </header>
+
+        <!-- Persistent Call Bar when call is active or reconnecting -->
+        <div id="call-bar" class="call-bar hidden" data-state="ok" role="status">
+          <span id="call-bar-text">Live · MIRA Service Manager · 01:14</span>
+          <div class="call-bar-actions">
+            <button type="button" class="call-bar-btn" id="bar-mute-btn">Mute</button>
+            <button type="button" class="call-bar-btn" id="bar-call-btn">Call</button>
+            <button type="button" class="call-bar-btn" id="bar-end-btn">End</button>
+          </div>
+        </div>
+
+        <div id="safety-status" role="alert"></div>
+        <main id="phone-body" class="phone-body"></main>
+
+        <nav class="bottom-nav" aria-label="App Navigation">
+          <button type="button" class="nav-tab" data-go="home">Home</button>
+          <button type="button" class="nav-tab" data-go="field-sheet">Field Sheet</button>
+          <button type="button" class="nav-tab" data-go="history">History</button>
+          <button type="button" class="nav-tab" data-go="config">Settings</button>
+        </nav>
+      </div>
+
+      <!-- Right: Live Event / State Inspector -->
+      <aside class="proto-panel" aria-label="Simulated Event Log">
+        <h2>Simulated Session State</h2>
+        <p class="muted" style="margin-bottom: 10px;">
+          Click through the phone on the left — or jump to any screen — to test one-touch calling,
+          manual sync, mid-call camera, safety hold persistence, reconnect fallback, and shift vs.
+          management report privacy.
+        </p>
+        <div id="sim-state-box" class="note-item mono" style="font-size: 12px;"></div>
+        <h2 style="margin-top: 12px;">Quick Scenarios</h2>
+        <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 6px;">
+          <button type="button" class="btn" id="scn-start">1. One-Touch Call Happy Path</button>
+          <button type="button" class="btn danger-outline" id="scn-safety">2. Trigger Emergency Safety Hold</button>
+          <button type="button" class="btn" id="scn-drop">3. Simulate Wi-Fi Drop (Reconnect)</button>
+          <button type="button" class="btn" id="scn-admin">4. Toggle Admin-Locked Destination</button>
+        </div>
+      </aside>
+    </div>
+
+    <script>
+      (() => {
+        "use strict";
+
+        const SCREENS = [
+          { id: "home", label: "1. Home + Call Button" },
+          { id: "config", label: "2. Service Manager Config" },
+          { id: "connecting", label: "3. Connecting" },
+          { id: "active-call", label: "4. Active Voice Call" },
+          { id: "field-sheet", label: "5. Live Field Sheet" },
+          { id: "manual", label: "6. Manual & Diagram" },
+          { id: "camera", label: "7. Camera / Photo" },
+          { id: "safety", label: "8. Safety Intervention" },
+          { id: "reconnecting", label: "9. Reconnecting" },
+          { id: "completed", label: "10. Call Completed" },
+          { id: "report-review", label: "11. Report Review" },
+          { id: "history", label: "12. Session History" },
+        ];
+
+        const state = {
+          screen: "home",
+          callActive: false,
+          reconnecting: false,
+          muted: false,
+          audioRoute: "bluetooth", // bluetooth | speaker | earpiece
+          callSeconds: 74,
+          safetyHold: readHold(),
+          restoring: true,
+          revision: 1,
+          check: "Ready",
+          preview: null,
+          equipmentConfirmed: "ABB · ACS150 · F0001",
+          photoSent: false,
+          notesConfirmed: false,
+          shiftShared: false,
+          mgmtApproved: false,
+          toast: "",
+          config: {
+            displayName: "MIRA Service Manager",
+            mode: "integrated_mira", // integrated_mira | conventional_phone
+            phoneNumber: "+15550190010",
+            secondaryContact: "+15550190199",
+            secondaryLabel: "Plant Control Room",
+            audioPref: "auto_bluetooth",
+            adminLocked: false,
+            plantDefault: "Plant A — Line 2 Default",
+          },
+          notes: [
+            { tag: "Call Note", text: "Private demo note · Line 2 handoff.", priv: true },
+            { tag: "Equipment Check", text: "Sample incident · ABB ACS150 · F0001.", priv: false },
+          ],
+          history: [
+            { id: "JOB-402", equip: "ABB ACS150 · F0001", when: "Today 05:18 AM", status: "Demo", safety: false },
+            { id: "JOB-398", equip: "Siemens G120 · F07801", when: "Yesterday 02:40 PM", status: "Shared with Shift", safety: false },
+            { id: "JOB-391", equip: "Allen-Bradley PF525 · F007", when: "Dec 17", status: "Mgmt Approved", safety: false },
+          ],
+        };
+
+        const elJump = document.getElementById("jump-list");
+        const elBody = document.getElementById("phone-body");
+        const elCallBar = document.getElementById("call-bar");
+        const elCallBarText = document.getElementById("call-bar-text");
+        const elHeaderSub = document.getElementById("header-sub");
+        const elHeaderPill = document.getElementById("header-pill");
+        const elSimState = document.getElementById("sim-state-box");
+
+        function fmtTime(s) {
+          const m = String(Math.floor(s / 60)).padStart(2, "0");
+          const sec = String(s % 60).padStart(2, "0");
+          return `${m}:${sec}`;
+        }
+
+        function validE164(v) {
+          return /^\+[1-9]\d{7,14}$/.test(String(v || "").replace(/[\s().-]/g, ""));
+        }
+
+        function readHold() {
+          try {
+            return localStorage.getItem("demo.hold.402") === "active";
+          } catch {
+            return true;
+          }
+        }
+
+        function escapeText(value) {
+          const node = document.createElement("span");
+          node.textContent = value;
+          return node.innerHTML.replaceAll('"', "&quot;");
+        }
+
+        function changed() {
+          state.revision++;
+          state.notesConfirmed = false;
+          state.shiftShared = false;
+          state.mgmtApproved = false;
+          state.preview = null;
+        }
+
+        function setToast(msg) {
+          state.toast = msg;
+          render();
+        }
+
+        function go(id) {
+          if (state.screen === "report-review" && id !== state.screen) state.preview = null;
+          state.screen = id;
+          state.toast = "";
+          if (id === "connecting" || id === "reconnecting") state.restoring = true;
+          if (id === "active-call") {
+            state.callActive = true;
+            state.reconnecting = false;
+          } else if (id === "reconnecting") {
+            state.callActive = true;
+            state.reconnecting = true;
+          } else if (id === "completed") {
+            state.callActive = false;
+            state.reconnecting = false;
+          } else if (id === "safety") {
+            if (!state.safetyHold) changed();
+            state.safetyHold = true;
+            try {
+              localStorage.setItem("demo.hold.402", "active");
+            } catch {
+              state.toast = "Storage unavailable. Hold active.";
+            }
+          }
+          render();
+        }
+
+        function renderHeaderAndChrome() {
+          state.history[0].safety = state.safetyHold;
+          elHeaderSub.textContent = state.config.plantDefault;
+          if (state.config.mode === "integrated_mira") {
+            elHeaderPill.textContent = "Integrated MIRA";
+            elHeaderPill.setAttribute("data-state", "ok");
+          } else {
+            elHeaderPill.textContent = "Phone Dialer";
+            elHeaderPill.setAttribute("data-state", "accent");
+          }
+
+          if (state.callActive && state.screen !== "active-call" && state.screen !== "connecting") {
+            elCallBar.classList.remove("hidden");
+            elCallBar.setAttribute("data-state", state.safetyHold ? "fault" : state.reconnecting ? "warn" : "ok");
+            elCallBarText.textContent = state.reconnecting
+              ? "Reconnecting audio…"
+              : `Live · ${escapeText(state.config.displayName)} · ${fmtTime(state.callSeconds)}${state.muted ? " · MUTED" : ""}`;
+            document.getElementById("bar-mute-btn").textContent = state.muted ? "Unmute" : "Mute";
+          } else {
+            elCallBar.classList.add("hidden");
+          }
+
+          // Update Jump List
+          elJump.textContent = "";
+          for (const s of SCREENS) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "jump-btn";
+            b.textContent = s.label;
+            if (state.screen === s.id) b.setAttribute("aria-current", "page");
+            b.addEventListener("click", () => go(s.id));
+            elJump.appendChild(b);
+          }
+
+          document.querySelectorAll(".nav-tab").forEach((t) => {
+            if (t.getAttribute("data-go") === state.screen) t.setAttribute("aria-current", "page");
+            else t.removeAttribute("aria-current");
+          });
+
+          elSimState.textContent =
+            `screen: ${state.screen}\n` +
+            `mode: ${state.config.mode}\n` +
+            `callActive: ${state.callActive} | reconnecting: ${state.reconnecting}\n` +
+            `audioRoute: ${state.audioRoute} | muted: ${state.muted}\n` +
+            `safetyHold: ${state.safetyHold} (never clears on drop)\n` +
+            `notesConfirmed: ${state.notesConfirmed} | shiftShared: ${state.shiftShared} | mgmtApproved: ${state.mgmtApproved}\n` +
+            `adminLocked: ${state.config.adminLocked}`;
+        }
+
+        function render() {
+          renderHeaderAndChrome();
+          const restricted = state.safetyHold || state.restoring;
+          document.getElementById("safety-status").textContent = state.safetyHold
+            ? "EMERGENCY HOLD · Stop work. Follow site emergency procedures."
+            : state.restoring ? "Restoring safety state · Guidance paused" : "";
+          let html = state.toast ? `<div class="toast" role="status">${state.toast}</div>` : "";
+
+          if (state.screen === "home") {
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Need Hands-Free Help?</h2>
+                    <p class="muted">Talk &amp; view manuals on this same phone. Demo only · Use fictional data.</p>
+                  </div>
+                  <span class="pill" data-state="ok">Demo</span>
+                </div>
+                <button type="button" class="btn call-hero" id="btn-one-touch-call">
+                  📞 Call ${escapeText(state.config.displayName)}
+                </button>
+                <p class="muted" style="margin-top:8px;">
+                  Mode: <strong>${state.config.mode === "integrated_mira" ? "Integrated MIRA (Auto Field Sheet)" : "Conventional Phone (" + state.config.phoneNumber + ")"}</strong>
+                </p>
+              </section>
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Active Equipment Context</h2>
+                  <span class="pill" data-state="accent">Optional</span>
+                </div>
+                <p style="margin:0 0 8px;font-weight:700;">${state.equipmentConfirmed}</p>
+                <p class="muted" style="margin-bottom:10px;">Line 2 Main Conveyor · Passed automatically if authorized, never required to ask for help.</p>
+                <div class="btn-row">
+                  <button type="button" class="btn" data-nav="field-sheet">Open Field Sheet</button>
+                  <button type="button" class="btn" data-nav="config">Configure Button</button>
+                </div>
+              </section>`;
+          } else if (state.screen === "config") {
+            const locked = state.config.adminLocked;
+            const phoneOk = validE164(state.config.phoneNumber);
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">Service Manager Settings</h2>
+                    <p class="muted">${state.config.plantDefault}</p>
+                  </div>
+                  <span class="pill" data-state="${locked ? "warn" : "ok"}">${locked ? "Admin Locked" : "Editable"}</span>
+                </div>
+                ${locked ? `<div class="warn-box" style="margin-bottom:10px;">Destination is managed by your plant administrator. Contact your supervisor to change it.</div>` : ""}
+                <div class="field-group">
+                  <label class="field-label" for="cfg-name">Display Name</label>
+                  <input id="cfg-name" class="input" value="${escapeText(state.config.displayName)}" ${locked ? "disabled" : ""}/>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="cfg-mode">Calling Mode</label>
+                  <select id="cfg-mode" class="select" ${locked ? "disabled" : ""}>
+                    <option value="integrated_mira" ${state.config.mode === "integrated_mira" ? "selected" : ""}>Integrated MIRA (Same-Phone VoIP + Auto Sheet)</option>
+                    <option value="conventional_phone" ${state.config.mode === "conventional_phone" ? "selected" : ""}>Conventional Phone (Native Android Dialer)</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="cfg-phone">Telephone Number (International E.164)</label>
+                  <input id="cfg-phone" class="input mono" value="${state.config.phoneNumber}" placeholder="+15550190010" ${locked ? "disabled" : ""}/>
+                  ${phoneOk ? "" : `<span style="color:var(--fl-fault);font-size:12px;font-weight:700;">Enter a valid international E.164 number (e.g., +15550190010).</span>`}
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="cfg-sec">Secondary Contact (${state.config.secondaryLabel})</label>
+                  <input id="cfg-sec" class="input mono" value="${state.config.secondaryContact}" ${locked ? "disabled" : ""}/>
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="cfg-audio">Audio Routing Preference</label>
+                  <select id="cfg-audio" class="select">
+                    <option value="auto_bluetooth" ${state.config.audioPref === "auto_bluetooth" ? "selected" : ""}>Bluetooth · Pause on loss</option>
+                    <option value="speaker" ${state.config.audioPref === "speaker" ? "selected" : ""}>Speaker · Confirm per call</option>
+                    <option value="earpiece" ${state.config.audioPref === "earpiece" ? "selected" : ""}>Phone Earpiece</option>
+                  </select>
+                </div>
+                <div class="btn-row" style="margin-top:8px;">
+                  <label style="grid-column:1/-1">Simulate a connection check
+                    <select class="input" id="check-result">
+                      ${["Unsupported APK", "Offline", "Authentication expired", "Microphone denied", "Ready"].map(v =>
+                        `<option ${state.check === v ? "selected" : ""}>${v}</option>`).join("")}
+                    </select>
+                  </label>
+                  <button type="button" class="btn ok" id="btn-conn-check">Run simulation</button>
+                  <button type="button" class="btn primary" id="btn-save-cfg">Save Settings</button>
+                </div>
+              </section>`;
+          } else if (state.screen === "connecting") {
+            html += `
+              <section class="card" style="text-align:center;padding:24px 16px;">
+                <span class="pill" data-state="warn">Connecting — Not Live Yet</span>
+                <h2 class="card-title" style="margin-top:12px;font-size:20px;">${escapeText(state.config.displayName)}</h2>
+                <p class="muted" style="margin:6px 0 16px;">Creating authenticated session &amp; binding live Field Sheet…</p>
+                <div class="note-item" style="text-align:left;">
+                  <span class="note-tag">Step 1</span> ✓ Authenticated maintenance session created (zero 6-digit code)
+                </div>
+                <div class="note-item" style="text-align:left;">
+                  <span class="note-tag">Step 2</span> ⏳ Connecting secure VoIP audio (${state.audioRoute})…
+                </div>
+                <div class="btn-row" style="margin-top:14px;">
+                  <button type="button" class="btn primary" data-nav="active-call">Simulate Connected</button>
+                  <button type="button" class="btn danger-outline" data-nav="home">Cancel</button>
+                </div>
+              </section>`;
+          } else if (state.screen === "active-call") {
+            html += `
+              <section class="card" style="text-align:center;">
+                <span class="pill" data-state="ok">Live Voice · ${fmtTime(state.callSeconds)}</span>
+                <h2 class="card-title" style="margin-top:8px;font-size:19px;">${escapeText(state.config.displayName)}</h2>
+                <p class="muted">Audio: <strong>${state.audioRoute.toUpperCase()}</strong> ${state.muted ? "· MUTED" : ""}</p>
+                <div class="wave-box" aria-hidden="true">
+                  <div class="wave-bar"></div><div class="wave-bar"></div><div class="wave-bar"></div>
+                  <div class="wave-bar"></div><div class="wave-bar"></div>
+                </div>
+                <div class="note-item" style="text-align:left;">
+                  <span class="note-tag">MIRA Just Said</span>
+                  ${restricted ? "Guidance paused." : "A sample manual page is available."}
+                </div>
+                <div class="btn-row-3" style="margin-top:10px;">
+                  <button type="button" class="btn ${state.muted ? "active-toggle" : ""}" id="btn-mute">${state.muted ? "🔇 Muted" : "🎙 Mute"}</button>
+                  <button type="button" class="btn ${state.audioRoute === "speaker" ? "active-toggle" : ""}" id="btn-spk">🔊 Speaker</button>
+                  <button type="button" class="btn ${state.audioRoute === "bluetooth" ? "active-toggle" : ""}" id="btn-bt">🎧 BT</button>
+                </div>
+                <div class="btn-row-3" style="margin-top:8px;">
+                  <button type="button" class="btn" data-nav="manual">📄 Manual p.130</button>
+                  <button type="button" class="btn" data-nav="camera">📷 Photo</button>
+                  <button type="button" class="btn" data-nav="field-sheet">📋 Sheet</button>
+                </div>
+                <button type="button" class="btn danger" style="margin-top:12px;min-height:56px;" data-nav="completed">
+                  End Call
+                </button>
+              </section>`;
+          } else if (state.screen === "field-sheet") {
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Confirmed Equipment</h2>
+                  <span class="pill" data-state="accent">Demo</span>
+                </div>
+                <div style="font-size:19px;font-weight:700;">${state.equipmentConfirmed}</div>
+                <p class="muted">Line 2 Main Conveyor</p>
+              </section>
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Manual · Demo</h2>
+                </div>
+                <button type="button" class="btn primary" data-nav="manual" ${restricted ? "disabled" : ""}>Open sample page 130</button>
+              </section>
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Field Notes &amp; Passdown</h2>
+                  <span class="pill" data-state="ok">Private / Shift</span>
+                </div>
+                ${state.notes.map((n) => `<div class="note-item"><span class="note-tag">${n.tag}</span>${escapeText(n.text)}</div>`).join("")}
+                <div class="btn-row" style="margin-top:8px;">
+                  <label style="grid-column:1/-1">Demo technician · ABB ACS150 · Private
+                    <textarea class="input" style="width:100%" id="observation" maxlength="500" placeholder="What did you observe?"></textarea>
+                  </label>
+                  <button type="button" class="btn" id="btn-quick-note">Add observation</button>
+                  <button type="button" class="btn primary" data-nav="report-review">Review &amp; Share</button>
+                </div>
+              </section>`;
+          } else if (state.screen === "manual") {
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <div>
+                    <h2 class="card-title">ABB ACS150 User's Manual</h2>
+                    <p class="muted mono">3AFE68576032 · Rev D · Page 130</p>
+                  </div>
+                  <span class="pill" data-state="ok">Sample</span>
+                </div>
+                <div class="pdf-page">
+                  <strong>Fault Tracing Table — Overcurrent</strong>
+                  <div class="pdf-highlight">
+                    <strong>F0001 — OVERCURRENT (FAULT)</strong><br/>
+                    Sample layout only. Source page requires validation.
+                  </div>
+                </div>
+                <div class="btn-row" style="margin-top:10px;">
+                  <button type="button" class="btn" data-nav="field-sheet">Back to Sheet</button>
+                  <button type="button" class="btn" data-nav="camera">📷 Snap Nameplate</button>
+                </div>
+              </section>`;
+          } else if (state.screen === "camera") {
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Mid-Call Photo Capture</h2>
+                  <span class="pill" data-state="ok">Simulated camera</span>
+                </div>
+                <div class="camera-finder">
+                  <div style="font-size:28px;margin-bottom:6px;">📷</div>
+                  <strong>Frame Nameplate or Panel Fault</strong>
+                  <p class="muted" style="color:var(--fl-header-muted);margin-top:4px;">Demo image only · No upload or AI processing.</p>
+                </div>
+                <button type="button" class="btn primary" style="margin-top:10px;" id="btn-send-photo" ${restricted ? "disabled" : ""}>
+                  ${state.photoSent ? "✓ Demo photo queued" : "Consent to simulated private upload"}
+                </button>
+                <button type="button" class="btn" style="margin-top:8px;" data-nav="field-sheet">Return to Field Sheet</button>
+              </section>`;
+          } else if (state.screen === "safety") {
+            html += `
+              <div class="safety-box" role="alert">
+                <strong>EMERGENCY SAFETY HOLD — DO NOT RESTART</strong>
+                <p style="margin:6px 0;font-size:14px;">Possible electrical/thermal hazard reported. Step back and follow site Lockout/Tagout (LOTO) and physical isolation procedures.</p>
+                <span class="pill" data-state="fault">Zero Verbal Unlock · Persists Across Reconnect</span>
+              </div>
+              <section class="card">
+                <p>Contact authorized site personnel. This incident remains on hold.</p>
+                <button type="button" class="btn danger" style="margin-top:8px;" id="btn-call-secondary">
+                  📞 Call ${state.config.secondaryLabel} (${state.config.secondaryContact})
+                </button>
+                <button type="button" class="btn" style="margin-top:8px;" data-nav="field-sheet">View Locked Field Sheet</button>
+              </section>`;
+          } else if (state.screen === "reconnecting") {
+            html += `
+              <section class="card" style="text-align:center;">
+                <span class="pill" data-state="warn">Weak Plant Wi-Fi · Reconnecting</span>
+                <h2 class="card-title" style="margin-top:10px;">Reconnecting Secure Audio…</h2>
+                <p class="muted" style="margin:6px 0 12px;">
+                  Check pending notes after recovery. FactoryLM will
+                  <strong>never</strong> silently place a second paid call.
+                </p>
+                <button type="button" class="btn primary" data-nav="active-call">Simulate Audio Recovered</button>
+                <button type="button" class="btn" style="margin-top:8px;" id="btn-fallback-tel">
+                  📞 Switch to Regular Phone Call (Carrier Voice)
+                </button>
+              </section>`;
+          } else if (state.screen === "completed") {
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Call Completed</h2>
+                  <span class="pill" data-state="ok">${fmtTime(state.callSeconds)}</span>
+                </div>
+                <p class="muted" style="margin-bottom:10px;">Equipment: <strong>${state.equipmentConfirmed}</strong> · Demo notes reset on reload.</p>
+                <button type="button" class="btn primary" data-nav="report-review">Review &amp; Confirm Passdown</button>
+                <button type="button" class="btn" style="margin-top:8px;" data-nav="connecting">Resume / Call Back</button>
+              </section>`;
+          } else if (state.screen === "report-review") {
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Technician Report Review</h2>
+                  <span class="pill" data-state="accent">Your Sheet</span>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+                  <span class="pill" data-state="${state.notesConfirmed ? "ok" : "warn"}">1. ${state.notesConfirmed ? "Confirmed" : "Draft"}</span>
+                  <span class="pill" data-state="${state.shiftShared ? "ok" : "off"}">2. Shift: ${state.shiftShared ? "Shared" : "Private"}</span>
+                  <span class="pill" data-state="${state.mgmtApproved ? "ok" : "off"}">3. Mgmt: ${state.mgmtApproved ? "Approved" : "Private"}</span>
+                </div>
+                <h3>Passdown · Revision ${state.revision}</h3>
+                ${state.notes.map(n => `<div class="note-item">${n.priv ? "Private · " : "Shift · "}${n.tag}<br>${escapeText(n.text)}</div>`).join("")}
+                <button class="btn primary" id="btn-confirm-notes" ${restricted ? "disabled" : ""}>Confirm revision ${state.revision}</button>
+                <p>Next shift receives only entries marked Shift.</p>
+                <button class="btn" id="btn-share-shift" ${!state.notesConfirmed || restricted ? "disabled" : ""}>Share with next shift</button>
+                <button class="btn" id="btn-revoke-shift">Revoke shift</button>
+                <button class="btn" id="preview" ${!state.notesConfirmed || restricted ? "disabled" : ""}>Preview management report</button>
+                ${state.preview === state.revision ? `
+                  <div class="note-item" id="report">Management · Revision ${state.revision}<br>
+                    ${state.notes.filter(n => !n.priv).map(n => escapeText(n.text)).join("<br>")}
+                  </div>
+                  <button class="btn primary" id="btn-approve-mgmt" ${restricted ? "disabled" : ""}>Approve this management report</button>` : ""}
+                <button class="btn" id="btn-revoke-mgmt">Revoke management</button>
+              </section>`;
+          } else if (state.screen === "history") {
+            html += `
+              <section class="card">
+                <div class="card-head">
+                  <h2 class="card-title">Session History</h2>
+                  <span class="pill" data-state="accent">${state.history.length} Jobs</span>
+                </div>
+                ${state.history.map((h) => `
+                  <div class="note-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <div>
+                      <span class="note-tag">${h.id} · ${h.when}</span>
+                      <strong>${h.equip}</strong>
+                    </div>
+                    <span class="pill" data-state="${h.safety ? "fault" : "ok"}">${h.safety ? "HOLD" : h.status}</span>
+                  </div>`).join("")}
+                <button type="button" class="btn primary" data-nav="field-sheet">Reopen Latest Field Sheet</button>
+              </section>`;
+          }
+
+          if (restricted && state.screen === "manual") {
+            html = '<section class="card">Manual paused. <button class="btn" data-nav="field-sheet">Field Sheet</button></section>';
+          }
+          if (state.restoring) {
+            html = '<button class="btn" id="restore">Simulate authenticated snapshot</button>' + html;
+          }
+          elBody.innerHTML = html;
+          elBody.scrollTop = 0;
+          document.getElementById("restore")?.addEventListener("click", () => {
+            state.restoring = false;
+            render();
+          });
+          wireDynamicHandlers();
+        }
+
+        function wireDynamicHandlers() {
+          elBody.querySelectorAll("[data-nav]").forEach((el) => {
+            el.addEventListener("click", () => go(el.getAttribute("data-nav")));
+          });
+
+          const callBtn = document.getElementById("btn-one-touch-call");
+          if (callBtn) {
+            callBtn.addEventListener("click", () => {
+              if (state.callActive) return go(state.reconnecting ? "reconnecting" : "active-call");
+              if (state.config.mode === "conventional_phone") {
+                setToast(`Opening Android Dialer for ${state.config.phoneNumber} ($0.00 Twilio)`);
+              } else if (state.check !== "Ready") {
+                setToast(`Demo · ${state.check}. Choose a scenario in Settings or use the dialer.`);
+              } else {
+                go("connecting");
+              }
+            });
+          }
+
+          const saveCfg = document.getElementById("btn-save-cfg");
+          if (saveCfg) {
+            saveCfg.addEventListener("click", () => {
+              if (!state.config.adminLocked) {
+                if (!["cfg-phone", "cfg-sec"].every(id => validE164(document.getElementById(id).value))) {
+                  return setToast("Use international numbers beginning with + and a country code.");
+                }
+                state.config.displayName = document.getElementById("cfg-name").value.trim() || "MIRA Service Manager";
+                state.config.mode = document.getElementById("cfg-mode").value;
+                state.config.phoneNumber = document.getElementById("cfg-phone").value.replace(/[\s().-]/g, "");
+                state.config.secondaryContact = document.getElementById("cfg-sec").value.replace(/[\s().-]/g, "");
+              }
+              state.config.audioPref = document.getElementById("cfg-audio").value;
+              setToast("Demo settings updated until reload.");
+            });
+          }
+
+          const connCheck = document.getElementById("btn-conn-check");
+          if (connCheck) {
+            connCheck.addEventListener("click", () => {
+              state.check = document.getElementById("check-result").value;
+              setToast(`Simulation · ${state.check}`);
+            });
+          }
+
+          const muteBtn = document.getElementById("btn-mute");
+          if (muteBtn) muteBtn.addEventListener("click", () => { state.muted = !state.muted; render(); });
+
+          const spkBtn = document.getElementById("btn-spk");
+          if (spkBtn) spkBtn.addEventListener("click", () => { state.audioRoute = "speaker"; setToast("Audio routed to Speakerphone"); });
+
+          const btBtn = document.getElementById("btn-bt");
+          if (btBtn) btBtn.addEventListener("click", () => { state.audioRoute = "bluetooth"; setToast("Audio routed to Bluetooth Headset"); });
+
+          const quickNote = document.getElementById("btn-quick-note");
+          if (quickNote) {
+            quickNote.addEventListener("click", () => {
+              const text = document.getElementById("observation").value.trim();
+              if (!text) return document.getElementById("observation").focus();
+              state.notes.push({
+                tag: `Demo technician · ABB ACS150 · ${new Date().toISOString()} · Reported · Private`,
+                text, priv: true
+              });
+              changed();
+              setToast("Demo only · Observation pending, no verification.");
+            });
+          }
+
+          const sendPhoto = document.getElementById("btn-send-photo");
+          if (sendPhoto) {
+            sendPhoto.addEventListener("click", () => {
+              state.photoSent = true;
+              changed();
+              setToast("Demo photo pending · No equipment confirmation.");
+            });
+          }
+
+          const callSec = document.getElementById("btn-call-secondary");
+          if (callSec) callSec.addEventListener("click", () => setToast(`Opening Android Dialer for ${state.config.secondaryLabel}`));
+
+          const fbTel = document.getElementById("btn-fallback-tel");
+          if (fbTel) fbTel.addEventListener("click", () => setToast("Demo dialer · Check whether the original call is still active."));
+
+          const cNotes = document.getElementById("btn-confirm-notes");
+          if (cNotes) cNotes.addEventListener("click", () => { state.notesConfirmed = true; setToast("Passdown confirmed."); });
+
+          const sShift = document.getElementById("btn-share-shift");
+          if (sShift) sShift.addEventListener("click", () => { state.shiftShared = true; setToast("Shared with Next Shift (private from management)."); });
+
+          const rShift = document.getElementById("btn-revoke-shift");
+          if (rShift) rShift.addEventListener("click", () => { state.shiftShared = false; setToast("Shift access revoked."); });
+
+          document.getElementById("preview")?.addEventListener("click", () => {
+            state.preview = state.revision;
+            render();
+          });
+          const aMgmt = document.getElementById("btn-approve-mgmt");
+          if (aMgmt) aMgmt.addEventListener("click", () => { state.mgmtApproved = true; setToast("Management summary approved (private notes excluded)."); });
+
+          const rMgmt = document.getElementById("btn-revoke-mgmt");
+          if (rMgmt) rMgmt.addEventListener("click", () => { state.preview = null; state.mgmtApproved = false; setToast("Management access revoked."); });
+        }
+
+        // Static chrome handlers
+        document.querySelectorAll(".nav-tab").forEach((t) => {
+          t.addEventListener("click", () => go(t.getAttribute("data-go")));
+        });
+        document.getElementById("bar-mute-btn").addEventListener("click", () => { state.muted = !state.muted; render(); });
+        document.getElementById("bar-call-btn").addEventListener("click", () => go("active-call"));
+        document.getElementById("bar-end-btn").addEventListener("click", () => go("completed"));
+
+        document.getElementById("scn-start").addEventListener("click", () => { state.check = "Ready"; go("connecting"); });
+        document.getElementById("scn-safety").addEventListener("click", () => { state.callActive = true; go("safety"); });
+        document.getElementById("scn-drop").addEventListener("click", () => { state.callActive = true; state.reconnecting = true; go("reconnecting"); });
+        document.getElementById("scn-admin").addEventListener("click", () => { state.config.adminLocked = !state.config.adminLocked; go("config"); });
+
+        render();
+      })();
+    </script>
+  </body>
+</html>
