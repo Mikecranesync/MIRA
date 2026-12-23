@@ -5,12 +5,47 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mira-safety-guard"
 version = "0.1.0"
-description = "Deterministic text screening for industrial maintenance hazards"
+description = "Deterministic pre-model safety screening for industrial maintenance hazards (OSHA 1910.147 / NFPA 70E / NFPA 54)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [
+  { name = "FactoryLM / CraneSync", email = "mike@cranesync.com" },
+]
+keywords = [
+  "industrial-safety",
+  "maintenance",
+  "loto",
+  "osha-1910-147",
+  "nfpa-70e",
+  "nfpa-54",
+  "guardrails",
+  "llm-safety",
+  "deterministic",
+  "factorylm",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Manufacturing",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering",
+  "Topic :: Security",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Typing :: Typed",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://factorylm.com"
+Repository = "https://github.com/Mikecranesync/MIRA"
+Issues = "https://github.com/Mikecranesync/MIRA/issues"
 
 [tool.setuptools]
 package-dir = { "" = "python" }
