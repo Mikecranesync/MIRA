@@ -27,9 +27,6 @@ on:
   # The scorer / budget unit tests moved to stranger-walk-unit.yml (2026-11-01): they run on PRs
   # there, whether or not this paid workflow is enabled. Nothing here runs on pull_request.
 
-concurrency:
-  group: stranger-walk
-  cancel-in-progress: false
 
 permissions:
   contents: read
