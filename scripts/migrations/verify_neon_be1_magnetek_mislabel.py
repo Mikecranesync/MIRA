@@ -257,7 +257,8 @@ def _apply_forward_sqlite(conn: sqlite3.Connection) -> dict[str, int]:
         """
         SELECT id, manufacturer, model_number, metadata
           FROM knowledge_entries
-         WHERE lower(coalesce(source_url, '')) LIKE ?
+         WHERE is_private = false
+           AND lower(coalesce(source_url, '')) LIKE ?
            AND (
              lower(trim(coalesce(manufacturer, ''))) IN ('automationdirect', 'automation direct', '')
              OR lower(coalesce(model_number, '')) LIKE '%drives%g%vg%4%'
@@ -360,7 +361,8 @@ def _apply_rollback_sqlite(conn: sqlite3.Connection) -> dict[str, int]:
         """
         SELECT id, metadata
           FROM knowledge_entries
-         WHERE lower(coalesce(source_url, '')) LIKE ?
+         WHERE is_private = false
+           AND lower(coalesce(source_url, '')) LIKE ?
         """,
         (f"%{TARGET_SOURCE_SUBSTR}%",),
     ).fetchall()
@@ -611,7 +613,7 @@ def run_sqlite_simulation() -> AuditReport:
         str(gs10_untouched),
     )
     flex_untouched = conn.execute(
-        "SELECT manufacturer, model_number FROM knowledge_entries WHERE id = 'ke-flex'"
+        "SELECT manufacturer, model_number FROM knowledge_entries WHERE is_private = false AND id = 'ke-flex'"
     ).fetchone()
     report.record(
         "sim.unrelated_flex_untouched",
@@ -642,7 +644,7 @@ def run_sqlite_simulation() -> AuditReport:
         json.dumps(rb1),
     )
     ke_restored = conn.execute(
-        "SELECT manufacturer, model_number, metadata FROM knowledge_entries WHERE id = 'ke-be1'"
+        "SELECT manufacturer, model_number, metadata FROM knowledge_entries WHERE is_private = false AND id = 'ke-be1'"
     ).fetchone()
     restored_meta = json.loads(ke_restored[2])
     report.record(
@@ -714,7 +716,8 @@ def _snapshot_postgres(cur: Any) -> dict[str, Any]:
                 """
                 SELECT manufacturer, model_number, COUNT(*)
                   FROM knowledge_entries
-                 WHERE lower(coalesce(source_url, '')) LIKE %s
+                 WHERE is_private = false
+                   AND lower(coalesce(source_url, '')) LIKE %s
                  GROUP BY 1, 2 ORDER BY 1, 2
                 """,
                 (f"%{TARGET_SOURCE_SUBSTR}%",),
