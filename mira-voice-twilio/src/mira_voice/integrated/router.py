@@ -788,65 +788,108 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
 
             formatted_citations: list[dict[str, Any]] = []
             extracted_payload: Optional[dict[str, Any]] = None
+            equipment_conflict = False
+            reconciliation_required = False
+            correction_candidate: Optional[dict[str, Any]] = None
             if analysis is not None and analysis.has_equipment_or_fault:
                 extracted_payload = analysis.to_dict()
                 pre_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
                 matched_cits = resolve_nameplate_citations(state.oem_store, analysis)
-                formatted_citations = [
-                    _format_citation_for_field(
-                        c,
-                        asset_epoch=int(pre_snap["asset_epoch"]),
-                        fact_epoch=int(pre_snap["fact_epoch"]),
-                    )
-                    for c in matched_cits
-                ]
                 resolved_fault = matched_cits[0].fault_code if matched_cits else analysis.fault_code
-                state.ledger.update_extracted_equipment(
+                update_res = state.ledger.update_extracted_equipment(
                     tenant_id=auth.tenant_id,
                     job_id=job_id,
                     vendor=analysis.vendor,
                     model=analysis.model,
                     fault_code=resolved_fault,
                 )
-                if formatted_citations:
-                    state.ledger.upsert_job_citations(
+                equipment_conflict = bool(update_res.get("equipment_conflict"))
+                reconciliation_required = bool(update_res.get("reconciliation_required"))
+                correction_candidate = update_res.get("correction_candidate")
+
+                if equipment_conflict:
+                    # Conflicting nameplate photo opened a pending equipment-correction fence,
+                    # bumped asset_epoch, and invalidated obsolete passdown draft & citations.
+                    # Never persist or broadcast unconfirmed citations or proactive advice!
+                    formatted_citations = []
+                    job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                    await state.field_broker.broadcast_to_job(
                         tenant_id=auth.tenant_id,
                         job_id=job_id,
-                        citations=formatted_citations,
+                        message=job_snap,
                     )
-
-                job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
-                await state.field_broker.broadcast_to_job(
-                    tenant_id=auth.tenant_id,
-                    job_id=job_id,
-                    message=job_snap,
-                )
-
-                photo_analysis_event: dict[str, Any] = {
-                    "type": "photo_analysis",
-                    "job_id": job_id,
-                    "attachment_id": att["attachment_id"],
-                    "vendor": analysis.vendor,
-                    "model": analysis.model,
-                    "fault_code": resolved_fault,
-                    "citations": formatted_citations,
-                    "spoken": False,
-                    "ts": att["created_at"],
-                }
-                if state.relay_broker is not None:
-                    await state.relay_broker.inject_photo_context(
-                        tenant_id=auth.tenant_id,
-                        job_id=job_id,
-                        analysis=analysis,
-                        citations=formatted_citations,
-                        photo_analysis_event=photo_analysis_event,
-                    )
-                else:
+                    photo_analysis_event: dict[str, Any] = {
+                        "type": "photo_analysis",
+                        "job_id": job_id,
+                        "session_id": job_snap.get("session"),
+                        "asset_epoch": int(job_snap["asset_epoch"]),
+                        "attachment_id": att["attachment_id"],
+                        "vendor": analysis.vendor,
+                        "model": analysis.model,
+                        "fault_code": resolved_fault,
+                        "citations": [],
+                        "spoken": False,
+                        "conflict": True,
+                        "reconciliation_required": True,
+                        "ts": att["created_at"],
+                    }
                     await state.field_broker.broadcast_to_job(
                         tenant_id=auth.tenant_id,
                         job_id=job_id,
                         message=photo_analysis_event,
                     )
+                else:
+                    formatted_citations = [
+                        _format_citation_for_field(
+                            c,
+                            asset_epoch=int(pre_snap["asset_epoch"]),
+                            fact_epoch=int(pre_snap["fact_epoch"]),
+                        )
+                        for c in matched_cits
+                    ]
+                    if formatted_citations:
+                        state.ledger.upsert_job_citations(
+                            tenant_id=auth.tenant_id,
+                            job_id=job_id,
+                            citations=formatted_citations,
+                        )
+
+                    job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                    await state.field_broker.broadcast_to_job(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        message=job_snap,
+                    )
+
+                    photo_analysis_event = {
+                        "type": "photo_analysis",
+                        "job_id": job_id,
+                        "session_id": job_snap.get("session"),
+                        "asset_epoch": int(job_snap["asset_epoch"]),
+                        "attachment_id": att["attachment_id"],
+                        "vendor": analysis.vendor,
+                        "model": analysis.model,
+                        "fault_code": resolved_fault,
+                        "citations": formatted_citations,
+                        "spoken": False,
+                        "conflict": False,
+                        "reconciliation_required": False,
+                        "ts": att["created_at"],
+                    }
+                    if state.relay_broker is not None:
+                        await state.relay_broker.inject_photo_context(
+                            tenant_id=auth.tenant_id,
+                            job_id=job_id,
+                            analysis=analysis,
+                            citations=formatted_citations,
+                            photo_analysis_event=photo_analysis_event,
+                        )
+                    else:
+                        await state.field_broker.broadcast_to_job(
+                            tenant_id=auth.tenant_id,
+                            job_id=job_id,
+                            message=photo_analysis_event,
+                        )
             else:
                 job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
                 await state.field_broker.broadcast_to_job(
@@ -859,6 +902,10 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 **att,
                 "extracted": extracted_payload,
                 "citations": formatted_citations,
+                "asset_epoch": int(job_snap["asset_epoch"]),
+                "equipment_conflict": equipment_conflict,
+                "reconciliation_required": reconciliation_required,
+                "correction_candidate": correction_candidate,
             }
             return JSONResponse(
                 status_code=201, content=response_body, headers={"Cache-Control": "no-store"}

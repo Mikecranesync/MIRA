@@ -11,6 +11,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,31 @@ from typing import Any, Callable, Optional, Sequence
 
 from mira_voice.db import transaction
 from mira_voice.integrated.auth import IntegratedAuthContext
+
+
+def _canonical_equipment_key(label: Optional[str]) -> Optional[str]:
+    """Normalize an equipment model string to a canonical family key for conflict checks."""
+    clean = str(label or "").strip()
+    if not clean:
+        return None
+    from mira_voice.integrated.passdown_catalog import extract_model_from_text
+
+    display, supported_key = extract_model_from_text(clean)
+    if supported_key:
+        return supported_key.strip().lower()
+    norm = re.sub(r"[^a-z0-9]+", "", (display or clean).lower())
+    if not norm or norm in {"unspecifiedequipment", "unknown", "none"}:
+        return None
+    return norm
+
+
+def _canonical_vendor_key(vendor: Optional[str]) -> Optional[str]:
+    clean = str(vendor or "").strip().lower()
+    if not clean:
+        return None
+    norm = re.sub(r"[^a-z0-9]+", "", clean)
+    return norm or None
+
 
 HOLD_RANK: dict[str, int] = {
     "NONE": 0,
@@ -633,19 +659,152 @@ class IntegratedLedger:
         fault_code: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> dict[str, Any]:
-        """Persist deterministic nameplate-extracted vendor/model/code onto a job."""
+        """Persist non-conflicting nameplate equipment, or open a correction fence on conflict.
+
+        INT-02: If the job already has confirmed equipment or an active passdown draft for a
+        different equipment family, NEVER silently overwrite `confirmed_model` or keep obsolete
+        citations/approvals alive. Instead, open a `photo_equipment_conflict` correction fence,
+        advance `asset_epoch` + `job_revision`, clear stale citations, and invalidate the prior
+        passdown draft so any stale approval is rejected with HTTP 409 and zero writes.
+        """
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(tenant_id, job_id)
-            next_vendor = (vendor.strip() if vendor and vendor.strip() else None) or job[
-                "confirmed_vendor"
+            incoming_vendor = vendor.strip() if vendor and vendor.strip() else None
+            incoming_model = model.strip() if model and model.strip() else None
+            incoming_code = fault_code.strip() if fault_code and fault_code.strip() else None
+
+            draft_row = None
+            try:
+                draft_row = self._conn.execute(
+                    """
+                    SELECT draft_id, draft_revision, draft_digest, equipment_model,
+                           summary_text, lookup_generation, approval_version, status
+                    FROM integrated_passdown_drafts
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (tenant_id, job_id),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                draft_row = None
+
+            existing_confirmed_model = str(job["confirmed_model"] or "").strip() or None
+            existing_draft_model = (
+                str(draft_row["equipment_model"] or "").strip() or None
+                if draft_row is not None
+                else None
+            )
+            existing_confirmed_vendor = str(job["confirmed_vendor"] or "").strip() or None
+
+            incoming_model_key = _canonical_equipment_key(incoming_model)
+            existing_model_keys = [
+                k
+                for k in (
+                    _canonical_equipment_key(existing_confirmed_model),
+                    _canonical_equipment_key(existing_draft_model),
+                )
+                if k is not None
             ]
-            next_model = (model.strip() if model and model.strip() else None) or job[
-                "confirmed_model"
-            ]
-            next_code = (fault_code.strip() if fault_code and fault_code.strip() else None) or job[
-                "confirmed_code"
-            ]
+            model_conflict = bool(
+                incoming_model_key is not None
+                and any(k != incoming_model_key for k in existing_model_keys)
+            )
+            incoming_vendor_key = _canonical_vendor_key(incoming_vendor)
+            existing_vendor_key = _canonical_vendor_key(existing_confirmed_vendor)
+            vendor_conflict = bool(
+                not existing_model_keys
+                and incoming_vendor_key is not None
+                and existing_vendor_key is not None
+                and incoming_vendor_key != existing_vendor_key
+            )
+
+            if model_conflict or vendor_conflict:
+                cand = self._add_correction_candidate_locked(
+                    tenant_id=tenant_id,
+                    job_id=job_id,
+                    kind="unverified_spoken_correction",
+                    details={
+                        "source": "photo_equipment_conflict",
+                        "existing_confirmed_model": existing_confirmed_model,
+                        "existing_draft_model": existing_draft_model,
+                        "existing_confirmed_vendor": existing_confirmed_vendor,
+                        "extracted_vendor": incoming_vendor,
+                        "extracted_model": incoming_model,
+                        "extracted_fault_code": incoming_code,
+                    },
+                    ts=ts,
+                )
+                self._conn.execute(
+                    """
+                    UPDATE integrated_jobs
+                    SET asset_epoch = asset_epoch + 1,
+                        job_revision = job_revision + 1,
+                        seq = seq + 1,
+                        updated_at = ?
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (ts, tenant_id, job_id),
+                )
+                self._conn.execute(
+                    "DELETE FROM integrated_job_citations WHERE tenant_id = ? AND job_id = ?;",
+                    (tenant_id, job_id),
+                )
+                if draft_row is not None:
+                    next_draft_rev = int(draft_row["draft_revision"]) + 1
+                    next_approval_ver = int(draft_row["approval_version"]) + 1
+                    next_lookup_gen = int(draft_row["lookup_generation"]) + 1
+                    invalidated_digest = compute_passdown_draft_digest(
+                        draft_id=str(draft_row["draft_id"]),
+                        draft_revision=next_draft_rev,
+                        equipment_model="",
+                        summary_text="",
+                        citations=(),
+                    )
+                    notice = (
+                        f"Photo nameplate ({incoming_model or incoming_vendor}) conflicts with "
+                        f"active equipment ({existing_draft_model or existing_confirmed_model}). "
+                        "Explicitly confirm equipment correction before citing or saving."
+                    )
+                    self._conn.execute(
+                        """
+                        UPDATE integrated_passdown_drafts
+                        SET draft_revision = ?,
+                            draft_digest = ?,
+                            equipment_model = '',
+                            summary_text = '',
+                            citations_json = '[]',
+                            citation_status = 'canceled',
+                            unsupported_notice = ?,
+                            lookup_status = 'idle',
+                            lookup_generation = ?,
+                            status = 'unsaved',
+                            prior_approval_invalidated = 1,
+                            approval_version = ?,
+                            saved_obs_id = NULL,
+                            saved_at = NULL,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND job_id = ?;
+                        """,
+                        (
+                            next_draft_rev,
+                            invalidated_digest,
+                            notice,
+                            next_lookup_gen,
+                            next_approval_ver,
+                            ts,
+                            tenant_id,
+                            job_id,
+                        ),
+                    )
+                snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+                snap["equipment_conflict"] = True
+                snap["reconciliation_required"] = True
+                snap["correction_candidate"] = cand
+                return snap
+
+            next_vendor = incoming_vendor or job["confirmed_vendor"]
+            next_model = incoming_model or job["confirmed_model"]
+            next_code = incoming_code or job["confirmed_code"]
             self._conn.execute(
                 """
                 UPDATE integrated_jobs
@@ -658,7 +817,10 @@ class IntegratedLedger:
                 """,
                 (next_vendor, next_model, next_code, ts, tenant_id, job_id),
             )
-            return self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+            snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+            snap["equipment_conflict"] = False
+            snap["reconciliation_required"] = False
+            return snap
 
     def list_jobs(
         self,
@@ -2839,16 +3001,49 @@ class IntegratedLedger:
                     cached["deduplicated"] = True
                     return cached
 
+            prior_confirmed_key = _canonical_equipment_key(job["confirmed_model"])
+            incoming_req_key = _canonical_equipment_key(str(model))
+            bump_epoch = bool(
+                incoming_req_key and prior_confirmed_key and incoming_req_key != prior_confirmed_key
+            )
+            next_asset_epoch = int(job["asset_epoch"]) + (1 if bump_epoch else 0)
             resolved = resolver(
                 str(model),
                 str(job["asset_id"]),
-                int(job["asset_epoch"]),
+                next_asset_epoch,
                 int(job["fact_epoch"]),
+            )
+            resolved_model = str(resolved["equipment_model"])
+            self._conn.execute(
+                """
+                UPDATE integrated_correction_candidates
+                SET status = 'resolved'
+                WHERE tenant_id = ? AND job_id = ?
+                  AND status = 'open'
+                  AND details_json LIKE '%"photo_equipment_conflict"%';
+                """,
+                (auth.tenant_id, job_id),
+            )
+            self._conn.execute(
+                "DELETE FROM integrated_job_citations WHERE tenant_id = ? AND job_id = ?;",
+                (auth.tenant_id, job_id),
+            )
+            self._conn.execute(
+                """
+                UPDATE integrated_jobs
+                SET confirmed_model = ?,
+                    asset_epoch = ?,
+                    job_revision = job_revision + 1,
+                    seq = seq + 1,
+                    updated_at = ?
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (resolved_model, next_asset_epoch, ts, auth.tenant_id, job_id),
             )
             res = self._upsert_passdown_draft_locked(
                 tenant_id=auth.tenant_id,
                 job_id=job_id,
-                equipment_model=str(resolved["equipment_model"]),
+                equipment_model=resolved_model,
                 summary_text=str(resolved["summary_text"]),
                 citations=resolved.get("citations") or (),
                 citation_status=str(resolved["citation_status"]),
@@ -2906,13 +3101,26 @@ class IntegratedLedger:
             draft_row = self._conn.execute(
                 """
                 SELECT draft_id, draft_revision, draft_digest, equipment_model,
-                       summary_text, status, saved_obs_id
+                       summary_text, status, prior_approval_invalidated, saved_obs_id
                 FROM integrated_passdown_drafts
                 WHERE tenant_id = ? AND job_id = ?;
                 """,
                 (auth.tenant_id, job_id),
             ).fetchone()
-            if draft_row is None or not str(draft_row["summary_text"] or "").strip():
+            if draft_row is None:
+                raise IntegratedLedgerError(
+                    404,
+                    "DRAFT_NOT_FOUND",
+                    "No unsaved passdown draft is staged for this job",
+                )
+            if not str(draft_row["summary_text"] or "").strip():
+                if bool(draft_row["prior_approval_invalidated"]):
+                    raise IntegratedLedgerError(
+                        409,
+                        "STALE_DRAFT_APPROVAL",
+                        "Draft was invalidated by an equipment conflict or correction; "
+                        "reconfirm equipment and stage a fresh draft before saving.",
+                    )
                 raise IntegratedLedgerError(
                     404,
                     "DRAFT_NOT_FOUND",

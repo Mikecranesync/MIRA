@@ -130,10 +130,7 @@ def _run_worker_subprocess(args: argparse.Namespace) -> None:
         sample_rate = 24_000
         num_samples = 480  # 20 ms
         samples = [
-            int(
-                12_000
-                * math.sin(2.0 * math.pi * 440.0 * (i + phase_offset_samples) / sample_rate)
-            )
+            int(12_000 * math.sin(2.0 * math.pi * 440.0 * (i + phase_offset_samples) / sample_rate))
             for i in range(num_samples)
         ]
         pcm = struct.pack(f"<{num_samples}h", *samples)
@@ -208,9 +205,7 @@ def _run_worker_subprocess(args: argparse.Namespace) -> None:
         def room_name(self) -> str:
             return self._room_name
 
-        async def publish_data(
-            self, topic: str, payload: bytes, *, reliable: bool = True
-        ) -> None:
+        async def publish_data(self, topic: str, payload: bytes, *, reliable: bool = True) -> None:
             del topic, payload, reliable
 
         async def disconnect(self, reason: str = "normal") -> None:
@@ -810,9 +805,7 @@ async def test_ovh_two_process_supervisor_stop_reconnect_clear_and_sheet_ack_res
     )
     worker: Optional[WorkerProcessHandle] = None
     try:
-        async with httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{api_port}", timeout=5.0
-        ) as hc:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{api_port}", timeout=5.0) as hc:
             origin_job, target_sess = await _bootstrap_two_jobs(
                 hc,
                 tenant_id=tenant_id,
@@ -899,13 +892,10 @@ async def test_ovh_two_process_supervisor_stop_reconnect_clear_and_sheet_ack_res
                 # Wait up to 500 ms for Process 2 to silence 440 Hz PCM playback
                 poll_deadline = time.monotonic() + 0.50
                 post_stop_stats = await worker.call("stats")
-                while (
-                    time.monotonic() < poll_deadline
-                    and not (
-                        post_stop_stats["is_hold_suppressed"]
-                        and not post_stop_stats["audio_output_enabled"]
-                        and not post_stop_stats["sink_attached"]
-                    )
+                while time.monotonic() < poll_deadline and not (
+                    post_stop_stats["is_hold_suppressed"]
+                    and not post_stop_stats["audio_output_enabled"]
+                    and not post_stop_stats["sink_attached"]
                 ):
                     await asyncio.sleep(0.01)
                     post_stop_stats = await worker.call("stats")
@@ -1152,9 +1142,7 @@ async def test_ovh_two_process_push_dropped_fallback_sqlite_wal_watchdog(
     )
     worker: Optional[WorkerProcessHandle] = None
     try:
-        async with httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{api_port}", timeout=5.0
-        ) as hc:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{api_port}", timeout=5.0) as hc:
             origin_job, target_sess = await _bootstrap_two_jobs(
                 hc,
                 tenant_id=tenant_id,
@@ -1209,13 +1197,10 @@ async def test_ovh_two_process_push_dropped_fallback_sqlite_wal_watchdog(
             # SQLite WAL ledger watchdog MUST catch the hold within <500 ms!
             poll_deadline = time.monotonic() + 0.50
             post = await worker.call("stats")
-            while (
-                time.monotonic() < poll_deadline
-                and not (
-                    post["is_hold_suppressed"]
-                    and not post["audio_output_enabled"]
-                    and not post["sink_attached"]
-                )
+            while time.monotonic() < poll_deadline and not (
+                post["is_hold_suppressed"]
+                and not post["audio_output_enabled"]
+                and not post["sink_attached"]
             ):
                 await asyncio.sleep(0.01)
                 post = await worker.call("stats")
@@ -1274,11 +1259,10 @@ async def test_ovh_two_process_internal_control_auth_and_monotonic_job_hold(
     )
     worker: Optional[WorkerProcessHandle] = None
     try:
-        async with httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{api_port}", timeout=5.0
-        ) as hc, httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{worker_ctrl_port}", timeout=5.0
-        ) as wc:
+        async with (
+            httpx.AsyncClient(base_url=f"http://127.0.0.1:{api_port}", timeout=5.0) as hc,
+            httpx.AsyncClient(base_url=f"http://127.0.0.1:{worker_ctrl_port}", timeout=5.0) as wc,
+        ):
             origin_job, target_sess = await _bootstrap_two_jobs(
                 hc,
                 tenant_id=tenant_id,
@@ -1346,9 +1330,10 @@ async def test_ovh_two_process_internal_control_auth_and_monotonic_job_hold(
                 "job_id": target_sess["job_id"],
                 "message": {"type": "snapshot"},
             }
-            assert (
-                await hc.post("/internal/field/broadcast", json=bcast_body)
-            ).status_code in (401, 403)
+            assert (await hc.post("/internal/field/broadcast", json=bcast_body)).status_code in (
+                401,
+                403,
+            )
             assert (
                 await hc.post(
                     "/internal/field/broadcast",

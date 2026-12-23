@@ -180,9 +180,7 @@ class GeminiLiveConfig:
                 f"got {self.silent_fps!r}"
             )
         if float(self.max_duration_seconds) <= 0.0:
-            raise ValueError(
-                f"max_duration_seconds must be > 0; got {self.max_duration_seconds!r}"
-            )
+            raise ValueError(f"max_duration_seconds must be > 0; got {self.max_duration_seconds!r}")
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> GeminiLiveConfig:
@@ -255,9 +253,7 @@ class GeminiLiveConfig:
             api_key=api_key_opt,
         )
 
-    def build_realtime_model_kwargs(
-        self, *, instructions: Optional[str] = None
-    ) -> dict[str, Any]:
+    def build_realtime_model_kwargs(self, *, instructions: Optional[str] = None) -> dict[str, Any]:
         """Return pure-Python dict kwargs matching `RealtimeModel.__init__` without SDK imports.
 
         Emits ONLY real `RealtimeModel` parameters (no silently-dropped `thinking_level`,
