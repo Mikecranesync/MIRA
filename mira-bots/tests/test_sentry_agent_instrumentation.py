@@ -49,6 +49,7 @@ def _reset_sentry_state(monkeypatch: pytest.MonkeyPatch) -> Any:
         "SENTRY_TRACES_SAMPLE_RATE",
         "MIRA_SENTRY_ENABLED",
         "MIRA_SENTRY_INCLUDE_PROMPTS",
+        "MIRA_SENTRY_METADATA_ONLY",
         "MIRA_OFFLINE_ONLY",
         "MIRA_GIT_COMMIT_SHA",
     ):
@@ -72,6 +73,7 @@ def _init_in_memory_sentry(
     monkeypatch: pytest.MonkeyPatch,
     *,
     service_name: str = "mira-test",
+    metadata_only: bool | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Any]]:
     import sentry_sdk
 
@@ -102,6 +104,7 @@ def _init_in_memory_sentry(
     monkeypatch.setenv("MIRA_GIT_COMMIT_SHA", "deadbeef")
     ok = sat.init_sentry(
         service_name,
+        metadata_only=metadata_only,
         transport=_CapturingTransport(),
         extra_before_send=_collect_event,
         extra_before_send_span=_collect_span,
@@ -177,7 +180,7 @@ def _build_router(providers: list[_Provider]) -> InferenceRouter:
 async def test_inference_router_emits_gen_ai_chat_spans_cascade_and_reasoning_burn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured_spans, _events, attempted = _init_in_memory_sentry(monkeypatch)
+    captured_spans, _events, attempted = _init_in_memory_sentry(monkeypatch, metadata_only=False)
 
     router = _build_router(
         [
@@ -323,7 +326,7 @@ async def test_inference_router_zero_egress_noop_when_sentry_disabled(
 async def test_rag_worker_emits_sibling_tool_span_before_llm_chat_span(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured_spans, _events, attempted = _init_in_memory_sentry(monkeypatch)
+    captured_spans, _events, attempted = _init_in_memory_sentry(monkeypatch, metadata_only=False)
 
     router = _build_router(
         [
@@ -481,7 +484,7 @@ async def test_supervisor_process_full_emits_agent_safety_and_rag_hierarchy(
 ) -> None:
     from shared.engine import Supervisor
 
-    captured_spans, _events, attempted = _init_in_memory_sentry(monkeypatch)
+    captured_spans, _events, attempted = _init_in_memory_sentry(monkeypatch, metadata_only=False)
 
     sup = Supervisor(
         db_path=str(tmp_path / "mira_test.db"),
@@ -598,7 +601,7 @@ async def test_supervisor_process_captures_error_and_preserves_fallback_reply(
 ) -> None:
     from shared.engine import GENERIC_ENGINE_ERROR, Supervisor
 
-    _spans, captured_events, attempted = _init_in_memory_sentry(monkeypatch)
+    _spans, captured_events, attempted = _init_in_memory_sentry(monkeypatch, metadata_only=False)
 
     sup = Supervisor(
         db_path=str(tmp_path / "mira_err.db"),
