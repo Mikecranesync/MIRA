@@ -59,6 +59,21 @@ import {
   type ServiceManagerScreen,
   type ServiceManagerState,
 } from "./state-machine";
+import {
+  type ClipControlRpc,
+  type ClipFreezeLandmarkRpc,
+  type ClipPlayRpc,
+  type ProcedureStepUpdateRpc,
+} from "./clip-protocol";
+import {
+  OfflineClipCache,
+  type TelemetryFreshnessStatus,
+} from "./clip-cache";
+import {
+  EquipmentClipStage,
+  type DiscrepancyReport,
+  type PassdownSubmissionPayload,
+} from "./EquipmentClipStage";
 
 export interface ServiceManagerWorkspaceProps {
   readonly accountScope: AccountScope;
@@ -74,6 +89,13 @@ export interface ServiceManagerWorkspaceProps {
   readonly online?: boolean;
   readonly serverFlagEnabled?: boolean;
   readonly userEntitled?: boolean;
+  readonly clipCache?: OfflineClipCache;
+  readonly initialClip?: ClipPlayRpc | null;
+  readonly initialProcedureStep?: ProcedureStepUpdateRpc | null;
+  readonly agentSpeaking?: boolean;
+  readonly onRequestPauseAgent?: () => void;
+  readonly onClipDiscrepancy?: (report: DiscrepancyReport) => void;
+  readonly onClipPassdownSubmit?: (payload: PassdownSubmissionPayload) => void;
   readonly onClose: () => void;
   readonly onStateChange?: (state: ServiceManagerState) => void;
 }
@@ -121,6 +143,13 @@ export function ServiceManagerWorkspace({
   online = true,
   serverFlagEnabled = true,
   userEntitled = true,
+  clipCache: providedClipCache,
+  initialClip = null,
+  initialProcedureStep = null,
+  agentSpeaking = false,
+  onRequestPauseAgent,
+  onClipDiscrepancy,
+  onClipPassdownSubmit,
   onClose,
   onStateChange,
 }: ServiceManagerWorkspaceProps) {
@@ -251,6 +280,135 @@ export function ServiceManagerWorkspace({
   const triggerImmediateAckRef = useRef<(() => void) | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptRef = useRef(0);
+
+  // Issue #6673: Synchronized equipment clip stage & offline pack cache state (additive)
+  const clipCacheRef = useRef<OfflineClipCache>(
+    providedClipCache ?? new OfflineClipCache(),
+  );
+  const clipRequestSeqRef = useRef(0);
+  const clipSeekSeqRef = useRef(0);
+  const [activeClip, setActiveClip] = useState<ClipPlayRpc | null>(initialClip);
+  const [resolvedClipUrl, setResolvedClipUrl] = useState<string | null>(
+    initialClip?.url ?? null,
+  );
+  const [clipRevokedReason, setClipRevokedReason] = useState<string | null>(null);
+  const [landmarkFreeze, setLandmarkFreeze] = useState<ClipFreezeLandmarkRpc | null>(null);
+  const [activeProcedureStep, setActiveProcedureStep] =
+    useState<ProcedureStepUpdateRpc | null>(initialProcedureStep);
+  const [clipSeekCommand, setClipSeekCommand] = useState<{
+    readonly seq: number;
+    readonly deltaMs: number;
+  } | null>(null);
+  const [clipPauseCommandSeq, setClipPauseCommandSeq] = useState(0);
+
+  const handleClipControlRpc = useCallback(
+    (rpc: ClipControlRpc) => {
+      switch (rpc.type) {
+        case "clip.play": {
+          const expectedAssetId = stateRef.current.assetId;
+          if (
+            expectedAssetId &&
+            expectedAssetId !== "unassigned" &&
+            rpc.assetId !== expectedAssetId
+          ) {
+            dispatch({
+              type: "SET_BANNER",
+              message: `Rejected clip ${rpc.mediaId}: asset mismatch (${rpc.assetId} !== ${expectedAssetId}).`,
+            });
+            return;
+          }
+
+          const reqSeq = ++clipRequestSeqRef.current;
+          void (async () => {
+            const cache = clipCacheRef.current;
+            const revocation = await cache.getRevocationRecord(rpc.mediaId, rpc.version);
+            if (reqSeq !== clipRequestSeqRef.current) return;
+            if (revocation) {
+              setActiveClip(null);
+              setResolvedClipUrl(null);
+              setLandmarkFreeze(null);
+              setClipRevokedReason(revocation.reason);
+              dispatch({
+                type: "SET_BANNER",
+                message: `Clip ${rpc.mediaId} blocked (${revocation.status}): ${revocation.reason}`,
+              });
+              return;
+            }
+
+            const cached = await cache.getPlayableClip(
+              rpc.mediaId,
+              rpc.assetId,
+              rpc.componentId,
+            );
+            if (reqSeq !== clipRequestSeqRef.current) return;
+
+            if (cached) {
+              setClipRevokedReason(null);
+              setLandmarkFreeze(null);
+              setResolvedClipUrl(cached.localUri);
+              setActiveClip(rpc);
+              return;
+            }
+
+            if (!online) {
+              setActiveClip(null);
+              setResolvedClipUrl(null);
+              setClipRevokedReason(
+                `Offline clip ${rpc.mediaId} is unavailable, expired, or does not match ${rpc.assetId}/${rpc.componentId}.`,
+              );
+              dispatch({
+                type: "SET_BANNER",
+                message: `Offline clip ${rpc.mediaId} is not available in local verified cache.`,
+              });
+              return;
+            }
+
+            setClipRevokedReason(null);
+            setLandmarkFreeze(null);
+            setResolvedClipUrl(rpc.url);
+            setActiveClip(rpc);
+          })();
+          break;
+        }
+
+        case "clip.seek_relative": {
+          const seq = ++clipSeekSeqRef.current;
+          setClipSeekCommand({ seq, deltaMs: rpc.deltaMs });
+          break;
+        }
+
+        case "clip.pause": {
+          setClipPauseCommandSeq((n) => n + 1);
+          break;
+        }
+
+        case "clip.freeze_landmark": {
+          setLandmarkFreeze(rpc);
+          break;
+        }
+
+        case "clip.revoke": {
+          clipRequestSeqRef.current += 1;
+          void clipCacheRef.current.revokeClip(rpc.mediaId, rpc.version, rpc.reason);
+          setActiveClip((prev) => (prev && prev.mediaId === rpc.mediaId ? null : prev));
+          setResolvedClipUrl(null);
+          setLandmarkFreeze(null);
+          setClipRevokedReason(rpc.reason);
+          dispatch({
+            type: "SET_BANNER",
+            message: `Clip ${rpc.mediaId} (${rpc.version}) revoked: ${rpc.reason}`,
+          });
+          break;
+        }
+
+        case "procedure.step_update": {
+          setActiveProcedureStep(rpc);
+          break;
+        }
+      }
+    },
+    [dispatch, online],
+  );
 
   const fallbackCapturePhotoDataUrl = useCallback(async (): Promise<string | null> => {
     const shot = await Camera.getPhoto({
@@ -1154,6 +1312,7 @@ export function ServiceManagerWorkspace({
                     message: `Visual inspection requested: ${req.reason}`,
                   });
                 },
+                onClipControlRpc: handleClipControlRpc,
                 onError: (err) => {
                   dispatch({
                     type: "SET_BANNER",
@@ -1271,6 +1430,7 @@ export function ServiceManagerWorkspace({
     closeLiveKitPlaybackGate,
     disconnectLiveKit,
     dispatch,
+    handleClipControlRpc,
     hasHoldOrFence,
     liveKitRoomFactory,
     openLiveFieldSocket,
@@ -2174,6 +2334,58 @@ export function ServiceManagerWorkspace({
     state.callPhase === "reconnecting" ||
     (state.sessionId !== null && state.sheetStatus === "live" && state.terminationStatus !== "settled");
 
+  const hasActiveClipStage = Boolean(
+    activeClip !== null ||
+      landmarkFreeze !== null ||
+      activeProcedureStep !== null ||
+      clipRevokedReason !== null,
+  );
+
+  const clipFreshnessStatus: TelemetryFreshnessStatus = !online
+    ? "OFFLINE"
+    : state.sheetStatus === "stale"
+      ? "STALE"
+      : state.sheetStatus === "live"
+        ? "LIVE"
+        : "OFFLINE";
+
+  const clipStageElement = hasActiveClipStage ? (
+    <EquipmentClipStage
+      assetHandle={landmarkFreeze?.assetHandle ?? state.assetId ?? activeClip?.assetId ?? "Unassigned Asset"}
+      expectedAssetId={state.assetId ?? activeClip?.assetId ?? ""}
+      expectedComponentId={activeClip?.componentId}
+      sessionId={state.sessionId ?? activeProcedureStep?.sessionId}
+      telemetryOnline={online && state.sheetStatus === "live"}
+      freshnessStatus={clipFreshnessStatus}
+      activeClip={activeClip}
+      resolvedClipUrl={resolvedClipUrl}
+      revokedReason={clipRevokedReason}
+      landmarkFreeze={landmarkFreeze}
+      activeStep={activeProcedureStep}
+      seekCommand={clipSeekCommand}
+      pauseCommandSeq={clipPauseCommandSeq}
+      agentSpeaking={agentSpeaking}
+      onRequestPauseAgent={onRequestPauseAgent}
+      onLogDiscrepancy={(report) => {
+        dispatch({
+          type: "SET_BANNER",
+          message: `Equipment mismatch logged on Step ${report.stepIndex + 1}: ${report.reason}`,
+        });
+        onClipDiscrepancy?.(report);
+      }}
+      onRequestOptionalPhotoCheck={() => {
+        dispatch({ type: "NAVIGATE", screen: "camera" });
+      }}
+      onSubmitPassdown={(payload) => {
+        dispatch({
+          type: "SET_BANNER",
+          message: `Passdown submitted for ${payload.assetId} (${payload.stepFindings.length} step finding(s)).`,
+        });
+        onClipPassdownSubmit?.(payload);
+      }}
+    />
+  ) : null;
+
   return (
     <div
       className="osm-workspace"
@@ -2675,6 +2887,7 @@ export function ServiceManagerWorkspace({
                 </div>
               </div>
             ) : null}
+            {clipStageElement}
           </section>
         ) : null}
 
@@ -2687,6 +2900,7 @@ export function ServiceManagerWorkspace({
                 Job: {state.jobId} · Asset: {state.assetId ?? "Unassigned"} · Rev: {state.jobRevision}
               </p>
             ) : null}
+            {clipStageElement}
             <div className="osm-row">
               <label className="osm-field">
                 <span>Blank Observation Entry</span>
