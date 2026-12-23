@@ -800,9 +800,7 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                     )
                     for c in matched_cits
                 ]
-                resolved_fault = (
-                    matched_cits[0].fault_code if matched_cits else analysis.fault_code
-                )
+                resolved_fault = matched_cits[0].fault_code if matched_cits else analysis.fault_code
                 state.ledger.update_extracted_equipment(
                     tenant_id=auth.tenant_id,
                     job_id=job_id,

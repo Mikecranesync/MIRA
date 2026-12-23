@@ -16,7 +16,7 @@ import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 import httpx
 from fastapi import WebSocket, WebSocketDisconnect
@@ -79,9 +79,7 @@ class IntegratedFieldBroker:
         self._extra_sheet_ack_callbacks: list[Callable[..., Any]] = []
         self._clients: dict[str, ConnectedFieldClient] = {}
 
-    def set_on_sheet_ack_granted(
-        self, callback: Optional[Callable[..., Any]]
-    ) -> None:
+    def set_on_sheet_ack_granted(self, callback: Optional[Callable[..., Any]]) -> None:
         """Register callback invoked after sheet_ack_granted without dropping existing listeners."""
         if callback is None:
             self._on_sheet_ack_granted = None
