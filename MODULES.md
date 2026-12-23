@@ -30,6 +30,7 @@ fault-detective/pathb composes only), **CI** (exercised only by `.github/workflo
 | mira-relay | DEPLOYED | saas.yml builds `./mira-relay`; root CLAUDE.md: "Active SaaS infrastructure (NOT deferred)" | Ignition factory→cloud tag streaming |
 | mira-reranker | BENCH | built by `docker-compose.staging-vps.yml` only; not in `docker-compose.saas.yml` (guarded by `tests/test_hub_notebook_flags_plumbing.py`) | CU-RR1 cross-encoder reranker for notebook retrieval; production needs a separate GO |
 | mira-trend-viewer | BENCH | `plc/conv_simple_anomaly/trend_historian.py` mounts `../../mira-trend-viewer` at `/viewer` (embedded by `plc/litmus/dashboard_api.py` & Ignition `MaintenancePanel` views); 41 node tests | ISA-101 HP-HMI bench trend viewer |
+| mira-voice-twilio | BENCH | standalone `mira-voice-twilio/docker-compose.yml` (`MIRA_OFFLINE_ONLY=1` default); offline pytest suites in `mira-voice-twilio/tests/` | Standalone MIRA Voice ConversationRelay + isolated One-Touch Service Manager integrated backend (ADR-0041; `INTEGRATED_VOICE_ENABLED=false` default) |
 | mira-web | DEPLOYED | saas.yml builds `./mira-web` | PLG funnel, factorylm.com |
 | nango-integrations | DEPLOYED | saas.yml mounts `./nango-integrations/providers.yaml` into `nango-server` | Config consumed by pinned nango image |
 | plc | BENCH | docker-compose.fault-detective.yml builds `./plc/conv_simple_anomaly` + `./plc/live-plc-bridge` | Also CI-exercised: `tests/regime7_ignition/test_diagnose_parity.py` drift-guards `plc/conv_simple_anomaly/rules_core.py` |
