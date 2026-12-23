@@ -5,9 +5,51 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mira-solvers"
 version = "0.1.0"
-description = "Zero-dependency deterministic Cortex electrical and industrial math solvers"
+description = "Zero-dependency deterministic electrical and industrial engineering math solvers"
 requires-python = ">=3.11"
 dependencies = []
+# License attribution intentionally omitted pending explicit owner (D5) sign-off.
+authors = [
+    { name = "FactoryLM / MIRA Maintainers" },
+]
+keywords = [
+    "electrical-engineering",
+    "industrial-maintenance",
+    "ohms-law",
+    "motor-fla",
+    "nema-mg-1",
+    "vfd",
+    "namur-ne43",
+    "4-20ma",
+    "ieee-43",
+    "megger",
+    "deterministic",
+    "zero-dependency",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
+]
+
+[project.scripts]
+mira-solvers = "mira_solvers.cli:main"
+
+[project.urls]
+Homepage = "https://factorylm.com"
+Repository = "https://github.com/Mikecranesync/MIRA"
+Issues = "https://github.com/Mikecranesync/MIRA/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
