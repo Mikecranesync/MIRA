@@ -534,7 +534,9 @@ export class LiveKitTransport {
     this.publishedVideoTrack = null;
     this.gate = "closed";
 
+    let micFailed = false;
     let micError: unknown = null;
+    let disconnectFailed = false;
     let disconnectError: unknown = null;
 
     this.teardownInProgress = true;
@@ -547,6 +549,7 @@ export class LiveKitTransport {
         try {
           await room.localParticipant.setMicrophoneEnabled(false);
         } catch (err) {
+          micFailed = true;
           micError = err;
         }
       }
@@ -562,6 +565,7 @@ export class LiveKitTransport {
         try {
           await room.disconnect(true);
         } catch (err) {
+          disconnectFailed = true;
           disconnectError = err;
         }
       }
@@ -569,12 +573,16 @@ export class LiveKitTransport {
       this.teardownInProgress = false;
     }
 
-    if (micError || disconnectError) {
-      const failure = micError ?? disconnectError;
-      const err = new Error(
-        `LIVEKIT_TEARDOWN_UNCONFIRMED: ${failure instanceof Error ? failure.message : String(failure)}`,
-      );
-      (err as Error & { code?: string }).code = micError
+    if (micFailed || disconnectFailed) {
+      const failure = micFailed ? micError : disconnectError;
+      const detail =
+        failure instanceof Error
+          ? failure.message
+          : failure === undefined || failure === null || String(failure).trim() === ""
+            ? "rejected without error reason"
+            : String(failure);
+      const err = new Error(`LIVEKIT_TEARDOWN_UNCONFIRMED: ${detail}`);
+      (err as Error & { code?: string }).code = micFailed
         ? "MIC_SHUTDOWN_UNCONFIRMED"
         : "LIVEKIT_DISCONNECT_FAILED";
       throw err;
