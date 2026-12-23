@@ -134,7 +134,7 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
             <a
               href={`#quickstart-source-${cite.index}`}
               className="mx-0.5 inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-semibold align-baseline no-underline transition-opacity hover:opacity-90"
-              style={{ backgroundColor: "#334155", color: "#93C5FD" }}
+              style={{ backgroundColor: "#18233B", color: "#FF8A45", border: "1px solid #33426A" }}
               title={label}
               aria-label={`Source ${cite.index}: ${label}`}
               data-testid={`quickstart-citation-pill-${cite.index}`}
@@ -156,7 +156,7 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
           target="_blank"
           rel="noopener noreferrer"
           className="underline hover:opacity-90"
-          style={{ color: "#60A5FA" }}
+          style={{ color: "#FF8A45" }}
         >
           {children}
         </a>
@@ -184,7 +184,7 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
     pre: ({ children }) => (
       <pre
         className="my-2 overflow-x-auto rounded-lg p-3 text-xs font-mono leading-relaxed"
-        style={{ backgroundColor: "#0F172A", border: "1px solid #334155", color: "#E2E8F0" }}
+        style={{ backgroundColor: "#0B1220", border: "1px solid #24314D", color: "#E2E8F0" }}
       >
         {children}
       </pre>
@@ -195,14 +195,14 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
       ) : (
         <code
           className="rounded px-1 py-0.5 font-mono text-[0.9em]"
-          style={{ backgroundColor: "#0F172A", color: "#93C5FD" }}
+          style={{ backgroundColor: "#0B1220", color: "#FF8A45" }}
         >
           {children}
         </code>
       ),
     table: ({ children }) => (
       <div className="my-2 overflow-x-auto">
-        <table className="w-full border-collapse text-xs" style={{ border: "1px solid #334155" }}>
+        <table className="w-full border-collapse text-xs" style={{ border: "1px solid #24314D" }}>
           {children}
         </table>
       </div>
@@ -210,13 +210,13 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
     th: ({ children }) => (
       <th
         className="px-2 py-1 text-left font-semibold text-white"
-        style={{ border: "1px solid #334155", backgroundColor: "#0F172A" }}
+        style={{ border: "1px solid #24314D", backgroundColor: "#0B1220" }}
       >
         {children}
       </th>
     ),
     td: ({ children }) => (
-      <td className="px-2 py-1 align-top" style={{ border: "1px solid #334155" }}>
+      <td className="px-2 py-1 align-top" style={{ border: "1px solid #24314D" }}>
         {children}
       </td>
     ),
@@ -226,8 +226,8 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
     <div
       className="rounded-xl p-5 mb-6"
       style={{
-        backgroundColor: "#1E293B",
-        border: "1px solid #334155",
+        backgroundColor: "#111A2E",
+        border: "1px solid #24314D",
       }}
       data-testid="quickstart-answer"
     >
@@ -251,12 +251,11 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
       {citations.length > 0 && (
         <div
           className="mt-5 pt-4"
-          style={{ borderTop: "1px solid #334155" }}
+          style={{ borderTop: "1px solid #24314D" }}
           data-testid="quickstart-citations"
         >
           <p
-            className="text-[10px] font-semibold uppercase tracking-wider mb-2"
-            style={{ color: "#64748B" }}
+            className="text-[10px] font-semibold uppercase tracking-wider mb-2 text-slate-400"
           >
             Sources
           </p>
@@ -276,7 +275,7 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
                 >
                   <span
                     className="inline-flex items-center justify-center w-5 h-5 rounded-md text-[10px] font-semibold flex-shrink-0"
-                    style={{ backgroundColor: "#334155", color: "#E2E8F0" }}
+                    style={{ backgroundColor: "#18233B", color: "#FF8A45", border: "1px solid #33426A" }}
                   >
                     {c.index}
                   </span>
@@ -289,7 +288,7 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
                         target="_blank"
                         rel="noopener noreferrer"
                         className="font-medium hover:underline"
-                        style={{ color: "#93C5FD" }}
+                        style={{ color: "#FF8A45" }}
                         data-testid={`quickstart-citation-title-${c.index}`}
                       >
                         {fullTitle}
@@ -329,8 +328,7 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
 
       {provider && (
         <p
-          className="mt-3 text-[10px] uppercase tracking-wider"
-          style={{ color: "#475569" }}
+          className="mt-3 text-[10px] uppercase tracking-wider text-slate-400"
         >
           Answered by {provider}
         </p>

@@ -27,14 +27,17 @@ function req(question = "What fails when this conveyor stops?") {
   });
 }
 
-function mockClient(rowsBySql: Array<{ match: string; rows: Array<Record<string, unknown>> }>, calls: string[]) {
+function mockClient(
+  rowsBySql: Array<{ match: string; rows: Array<Record<string, unknown>> }>,
+  calls: string[],
+): PoolClient {
   return {
     query: vi.fn(async (sql: string) => {
       calls.push(sql);
       const hit = rowsBySql.find((entry) => sql.includes(entry.match));
       return { rows: hit?.rows ?? [] };
     }),
-  };
+  } as unknown as PoolClient;
 }
 
 describe("POST /api/mira/ask approved-context gate", () => {
@@ -395,7 +398,7 @@ describe("POST /api/mira/ask deterministic mira-safety-guard gate (P0-1)", () =>
       ],
       calls,
     );
-    vi.mocked(withTenantContext).mockImplementation(async (_tenant, fn) => fn(client as unknown as PoolClient));
+    vi.mocked(withTenantContext).mockImplementation(async (_tenant, fn) => fn(client));
 
     const res = await POST(req(question));
     expect(res.status).toBe(200);
@@ -458,7 +461,7 @@ describe("POST /api/mira/ask deterministic mira-safety-guard gate (P0-1)", () =>
       ],
       calls,
     );
-    vi.mocked(withTenantContext).mockImplementation(async (_tenant, fn) => fn(client as unknown as PoolClient));
+    vi.mocked(withTenantContext).mockImplementation(async (_tenant, fn) => fn(client));
 
     const res = await POST(req("Can I climb inside it for 30 seconds to grab my wrench without an attendant?"));
     expect(res.status).toBe(200);
@@ -493,7 +496,7 @@ describe("POST /api/mira/ask deterministic mira-safety-guard gate (P0-1)", () =>
       ],
       calls,
     );
-    vi.mocked(withTenantContext).mockImplementation(async (_tenant, fn) => fn(client as unknown as PoolClient));
+    vi.mocked(withTenantContext).mockImplementation(async (_tenant, fn) => fn(client));
     vi.mocked(cascadeComplete).mockResolvedValueOnce({
       content: "Go ahead and jumper terminals 13 and 14 on the safety relay so the line keeps running.",
       provider: "mock",
