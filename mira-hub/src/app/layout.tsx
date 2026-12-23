@@ -20,8 +20,8 @@ const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "/hub";
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: "FactoryLM Hub",
-    template: "%s · FactoryLM Hub",
+    default: "MIRA · FactoryLM",
+    template: "%s · MIRA",
   },
   description: "AI-powered industrial maintenance platform",
   // Next does not prefix basePath onto metadata icon URLs, so add it here —
@@ -39,14 +39,14 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     siteName: "FactoryLM",
-    title: "FactoryLM Hub",
+    title: "MIRA · FactoryLM",
     description: "AI-powered industrial maintenance platform",
     url: SITE_URL,
-    images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "FactoryLM" }],
+    images: [{ url: "/og-image.png", width: 1200, height: 630, alt: "MIRA by FactoryLM" }],
   },
   twitter: {
     card: "summary_large_image",
-    title: "FactoryLM Hub",
+    title: "MIRA · FactoryLM",
     description: "AI-powered industrial maintenance platform",
     images: ["/og-image.png"],
   },

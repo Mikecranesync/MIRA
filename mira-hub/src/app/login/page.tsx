@@ -3,11 +3,11 @@ import LoginForm from "./login-form";
 
 export const metadata: Metadata = {
   title: "Sign in",
-  description: "Sign in to FactoryLM Hub.",
+  description: "Sign in to MIRA by FactoryLM — grounded industrial maintenance AI.",
   alternates: { canonical: "/login" },
   openGraph: {
-    title: "Sign in · FactoryLM",
-    description: "Sign in to FactoryLM Hub.",
+    title: "Sign in · MIRA",
+    description: "Sign in to MIRA by FactoryLM — grounded industrial maintenance AI.",
     url: "/login",
     type: "website",
     images: ["https://factorylm.com/og-image.png"],

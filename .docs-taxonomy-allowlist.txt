@@ -216,18 +216,6 @@ docs-file:website-refactor-roadmap-2026-04-26.md
 
 # --- Grandfathered repo-root markdown files (root:<filename>) ---
 root:ARCHITECTURE.md
-root:CONTEXT-MAP.md
-root:CONTEXT.md
 root:DELIVERY.md
-root:DEVLOG.md
 root:HANDOFF.md
-root:KNOWLEDGE.md
-root:MIRA_LlamaIndex_RAG_PRD.docx.md
-root:MISSION_REPORT.md
 root:NORTH_STAR.md
-root:PLAN.dst.md
-root:REMEDIATION_CHECKLIST.md
-root:STAGING_FLAVOR_SUMMARY.md
-root:STRATEGY.md
-root:expo-discovery-questionnaire.md
-root:mira_prd_v2.md

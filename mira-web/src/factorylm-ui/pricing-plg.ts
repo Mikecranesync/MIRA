@@ -54,7 +54,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
 <meta name="theme-color" content="#0B1220">
 <link rel="stylesheet" href="/factorylm-next-assets/assets/mira-workspace-tokens.css">
 <link rel="stylesheet" href="/factorylm-next-assets/styles.css">
-<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=8d920f251c4a">
+<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=b8b2b056de52">
 <link rel="canonical" href="https://factorylm.com/pricing">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Pricing · Free, Solo Tech, Plant Team and Connected Pilot · FactoryLM">
@@ -63,7 +63,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
 <meta property="og:image" content="https://factorylm.com/factorylm-next-assets/assets/og-image.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A maintenance technician with a tablet beside a conveyor drive on a factory floor (AI-generated illustration)">
+<meta property="og:image:alt" content="A maintenance technician with a tablet beside a conveyor drive on a factory floor">
 <meta property="og:site_name" content="FactoryLM">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Pricing · Free, Solo Tech, Plant Team and Connected Pilot · FactoryLM">
@@ -234,7 +234,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
     <div><h4>Product</h4><a href="/mira">MIRA</a><a href="/equipment">Equipment guides</a><a href="/pricing">Pricing</a><a href="/#how-it-works">How it works</a><a href="https://app.factorylm.com/signup/">Start free</a><a href="/blog">Blog</a><a href="/blog/fault-codes">Fault code library</a></div>
     <div><h4>Company</h4><a href="/about">About</a><a href="/demo">Request a demo</a><a href="/status">Status</a></div>
     <div><h4>Trust</h4><a href="/security">Security</a><a href="/trust">Trust center</a><a href="/limitations">Limitations &amp; safety</a></div>
-    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/terms">Terms</a></div>
+    <div><h4>Legal</h4><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/free-technicians">Free access policy</a></div>
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span></div>
 </footer>

@@ -1,8 +1,30 @@
 {
   "name": "mira-safety-guard",
   "version": "0.1.0",
-  "description": "Deterministic text screening for industrial maintenance hazards",
+  "description": "Deterministic pre-model safety screening for industrial maintenance hazards (OSHA 1910.147 / NFPA 70E / NFPA 54)",
   "license": "MIT",
+  "author": "FactoryLM / CraneSync <mike@cranesync.com>",
+  "homepage": "https://factorylm.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Mikecranesync/MIRA.git",
+    "directory": "packages/mira-safety-guard"
+  },
+  "bugs": {
+    "url": "https://github.com/Mikecranesync/MIRA/issues"
+  },
+  "keywords": [
+    "industrial-safety",
+    "maintenance",
+    "loto",
+    "osha-1910-147",
+    "nfpa-70e",
+    "nfpa-54",
+    "guardrails",
+    "llm-safety",
+    "deterministic",
+    "factorylm"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
