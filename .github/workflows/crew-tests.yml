@@ -10,7 +10,7 @@ name: Crew / Dogfood Tests
 
 on:
   schedule:
-    - cron: "15 4 * * *" # nightly 04:15 UTC
+    - cron: "15 4 * * 2" # weekly Tuesday 04:15 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo; still runs on push)
   workflow_dispatch: {}
   push:
     branches: [main]

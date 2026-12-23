@@ -36,12 +36,23 @@ import ast
 import json
 import re
 import sys
+import threading
+from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 try:
+    import owlrl
     from pyshacl import validate as shacl_validate
-    from rdflib import OWL, RDF, RDFS, Graph, Namespace, URIRef
+    from pyshacl.graph_abstraction import DataGraph as PyShaclDataGraph
+    from pyshacl.inference import CustomRDFSSemantics
+    from pyshacl.rdfutil.inoculate import inoculate as pyshacl_inoculate
+    from pyshacl.validator import USE_FULL_MIXIN as PYSHACL_USE_FULL_MIXIN
+    from rdflib import OWL, RDF, RDFS, BNode, Dataset, Graph, Literal, Namespace, URIRef
+    from rdflib.collection import Collection
+    from rdflib.namespace import NamespaceManager
+    from rdflib.plugins.sparql import prepareQuery
 except ImportError:  # pragma: no cover - environment guard
     sys.stderr.write(
         "ERROR: rdflib/pyshacl not installed.\n"
@@ -277,15 +288,214 @@ def check_inverse_symmetry(report: Report, onto: Graph) -> None:
 # ── Phase 3: fixtures ──────────────────────────────────────────────────
 
 
-def run_shacl(data: Graph, onto: Graph, shapes: Graph) -> tuple[bool, Graph, str]:
-    """Validate `data` against `shapes`, with the ontology as background knowledge.
+SH = Namespace("http://www.w3.org/ns/shacl#")
+MIRASH = Namespace("https://ontology.factorylm.com/mira/shapes#")
 
-    `ont_graph` supplies rdfs:subClassOf so sh:class checks see the hierarchy;
-    `advanced=True` enables SPARQL-based constraints and SPARQL targets.
-    NOTE: RDFS inference IS applied (`inference="rdfs"`): rdfs:domain / rdfs:range / subClassOf
-    add types to data nodes before any shape runs. No OWL reasoner runs, so owl:inverseOf is not
-    expanded. Both facts shape what a rule can and cannot see (#5528).
+_SCHEMA_PREDICATES = frozenset({RDFS.domain, RDFS.range, RDFS.subPropertyOf, RDFS.subClassOf})
+_SCHEMA_CLASSES = frozenset({RDFS.Class, RDFS.Datatype, RDFS.ContainerMembershipProperty})
+_RDF_CONTAINER_PREFIX = f"{RDF}_"
+
+
+@lru_cache(maxsize=512)
+def _prepare_sparql_query(query_str: str, init_ns_items: tuple[tuple[str, str], ...]):
+    """Cache parsed/translated RDFLib SPARQL queries (avoids repeated pyparsing per fixture)."""
+    return prepareQuery(query_str, initNs=dict(init_ns_items))
+
+
+class _CachedQueryGraph(Graph):
+    """Internal validation graph that caches SPARQL query parsing without monkey-patching rdflib."""
+
+    def query(
+        self,
+        query_object,
+        processor="sparql",
+        result="sparql",
+        initNs=None,
+        initBindings=None,
+        use_store_provided=True,
+        **kwargs,
+    ):
+        if isinstance(query_object, str) and processor == "sparql" and not kwargs:
+            ns_items = tuple(sorted((str(k), str(v)) for k, v in (initNs or {}).items()))
+            query_object = _prepare_sparql_query(query_object, ns_items)
+        return super().query(
+            query_object,
+            processor=processor,
+            result=result,
+            initNs=initNs,
+            initBindings=initBindings,
+            use_store_provided=use_store_provided,
+            **kwargs,
+        )
+
+
+class _OntoRdfsClosure:
+    """Precomputed pyshacl ontology inoculation + CustomRDFSSemantics closure.
+
+    `pyshacl.validate(..., ont_graph=onto, inference="rdfs")` inoculates all RDFS/OWL axioms from
+    `onto` into a copy of `data` and runs brute-force `owlrl.DeductiveClosure(CustomRDFSSemantics)`
+    from scratch on every call. Because the ontology TBox is fixed across fixtures, we compute the
+    exact closure of `inoculate(empty, onto)` once and derive the exact triple-for-triple identical
+    RDFS delta for pure-ABox data graphs via semi-naive evaluation. Any graph with TBox axioms,
+    ontology blank nodes, Dataset inputs, or SHACL rules falls back to `_run_shacl_raw`.
     """
+
+    def __init__(self, onto: Graph) -> None:
+        base = _CachedQueryGraph()
+        pyshacl_inoculate(PyShaclDataGraph.from_rdflib(base), onto)
+        owlrl.DeductiveClosure(CustomRDFSSemantics).expand(base)
+        self._base_graph = base
+        self._lock = threading.Lock()
+        self.base_triples: frozenset[tuple] = frozenset(base)
+        self.namespaces: tuple[tuple[str, URIRef], ...] = tuple(base.namespace_manager.namespaces())
+        self.has_bnodes: bool = any(
+            isinstance(s, BNode) or isinstance(o, BNode) for s, _, o in self.base_triples
+        )
+        self.domains: dict = defaultdict(set)
+        self.ranges: dict = defaultdict(set)
+        self.superprops: dict = defaultdict(set)
+        self.superclasses: dict = defaultdict(set)
+        for s, p, o in self.base_triples:
+            if p == RDFS.domain:
+                self.domains[s].add(o)
+            elif p == RDFS.range:
+                self.ranges[s].add(o)
+            elif p == RDFS.subPropertyOf:
+                self.superprops[s].add(o)
+            elif p == RDFS.subClassOf:
+                self.superclasses[s].add(o)
+
+    def compute_delta(self, data: Graph) -> set[tuple] | None:
+        """Return the exact set of triples `closure(inoculate(data, onto)) - base_triples`,
+        or `None` if `data` requires the full `owlrl` fallback."""
+        if self.has_bnodes or isinstance(data, Dataset) or PYSHACL_USE_FULL_MIXIN:
+            return None
+
+        for s, p, o in data:
+            if p in _SCHEMA_PREDICATES:
+                return None
+            if p == RDF.type and o in _SCHEMA_CLASSES:
+                return None
+            for term in (s, p, o):
+                if isinstance(term, URIRef) and str(term).startswith(_RDF_CONTAINER_PREFIX):
+                    return None
+
+        base_triples = self.base_triples
+        added: set[tuple] = set()
+        queue: list[tuple] = []
+
+        def add_t(t: tuple) -> None:
+            if not isinstance(t[1], Literal) and t not in base_triples and t not in added:
+                added.add(t)
+                queue.append(t)
+
+        # 1. Data triples (owlrl runs with axiomatic_triples=False, datatype_axioms=False).
+        for s, p, o in data:
+            add_t((s, p, o))
+
+        # 2. Match owlrl cycle 1: rdfs4a / rdfs4b over all initial triples.
+        for s, _p, o in list(queue):
+            add_t((s, RDF.type, RDFS.Resource))
+            add_t((o, RDF.type, RDFS.Resource))
+
+        # 3. Semi-naive closure over the remaining CustomRDFSSemantics rules against closed TBox.
+        domains = self.domains
+        ranges = self.ranges
+        superprops = self.superprops
+        superclasses = self.superclasses
+
+        idx = 0
+        while idx < len(queue):
+            s, p, o = queue[idx]
+            idx += 1
+            if (p in _SCHEMA_PREDICATES and not (p == RDFS.subPropertyOf and s == o)) or (
+                p == RDF.type and o in _SCHEMA_CLASSES
+            ):
+                return None
+            # rdf1
+            add_t((p, RDF.type, RDF.Property))
+            # rdfs6
+            if p == RDF.type and o == RDF.Property:
+                add_t((s, RDFS.subPropertyOf, s))
+            # rdfs2
+            if p in domains:
+                for cls in domains[p]:
+                    add_t((s, RDF.type, cls))
+            # rdfs3
+            if p in ranges:
+                for cls in ranges[p]:
+                    add_t((o, RDF.type, cls))
+            # rdfs7
+            if p in superprops:
+                for sp in superprops[p]:
+                    add_t((s, sp, o))
+            # rdfs9
+            if p == RDF.type and o in superclasses:
+                for sc in superclasses[o]:
+                    add_t((s, RDF.type, sc))
+
+        return added
+
+    def validate(self, data: Graph, shapes: Graph, delta: set[tuple]) -> tuple[bool, Graph, str]:
+        with self._lock:
+            base = self._base_graph
+            old_nm = base.namespace_manager
+            nm = NamespaceManager(base)
+            seen: set[str] = set()
+            for prefix, ns in data.namespace_manager.namespaces():
+                nm.bind(prefix, ns, override=True, replace=True)
+                seen.add(prefix)
+            for prefix, ns in self.namespaces:
+                if prefix not in seen:
+                    nm.bind(prefix, ns)
+            base.namespace_manager = nm
+            for t in delta:
+                base.add(t)
+            try:
+                return shacl_validate(
+                    data_graph=base,
+                    shacl_graph=shapes,
+                    ont_graph=None,
+                    inference="none",
+                    inplace=True,
+                    advanced=True,
+                    abort_on_first=False,
+                    meta_shacl=False,
+                    debug=False,
+                )
+            finally:
+                for t in delta:
+                    base.remove(t)
+                base.namespace_manager = old_nm
+
+
+@lru_cache(maxsize=4)
+def _cached_onto_closure(
+    onto_triples: frozenset[tuple], onto_ns: tuple[tuple[str, str], ...]
+) -> _OntoRdfsClosure:
+    onto_copy = Graph()
+    for prefix, ns in onto_ns:
+        onto_copy.namespace_manager.bind(prefix, ns, override=True, replace=True)
+    for t in onto_triples:
+        onto_copy.add(t)
+    return _OntoRdfsClosure(onto_copy)
+
+
+def _onto_closure(onto: Graph) -> _OntoRdfsClosure:
+    onto_ns = tuple(sorted((str(p), str(n)) for p, n in onto.namespace_manager.namespaces()))
+    return _cached_onto_closure(frozenset(onto), onto_ns)
+
+
+def _shapes_have_rules(shapes: Graph) -> bool:
+    return (
+        (None, SH.rule, None) in shapes
+        or (None, RDF.type, SH.TripleRule) in shapes
+        or (None, RDF.type, SH.SPARQLRule) in shapes
+    )
+
+
+def _run_shacl_raw(data: Graph, onto: Graph, shapes: Graph) -> tuple[bool, Graph, str]:
+    """Unoptimized reference path: full pyshacl inoculation + owlrl RDFS closure."""
     conforms, results_graph, results_text = shacl_validate(
         data_graph=data,
         shacl_graph=shapes,
@@ -299,8 +509,21 @@ def run_shacl(data: Graph, onto: Graph, shapes: Graph) -> tuple[bool, Graph, str
     return conforms, results_graph, results_text
 
 
-SH = Namespace("http://www.w3.org/ns/shacl#")
-MIRASH = Namespace("https://ontology.factorylm.com/mira/shapes#")
+def run_shacl(data: Graph, onto: Graph, shapes: Graph) -> tuple[bool, Graph, str]:
+    """Validate `data` against `shapes`, with the ontology as background knowledge.
+
+    `ont_graph` supplies rdfs:subClassOf so sh:class checks see the hierarchy;
+    `advanced=True` enables SPARQL-based constraints and SPARQL targets.
+    NOTE: RDFS inference IS applied (`inference="rdfs"`): rdfs:domain / rdfs:range / subClassOf
+    add types to data nodes before any shape runs. No OWL reasoner runs, so owl:inverseOf is not
+    expanded. Both facts shape what a rule can and cannot see (#5528).
+    """
+    if not isinstance(onto, Dataset) and not _shapes_have_rules(shapes):
+        closure = _onto_closure(onto)
+        delta = closure.compute_delta(data)
+        if delta is not None:
+            return closure.validate(data, shapes, delta)
+    return _run_shacl_raw(data, onto, shapes)
 
 
 def _local_name(node: URIRef) -> str | None:
@@ -369,23 +592,40 @@ _TARGET_PREDICATES = (
 )
 
 
-def targeted_shapes(data: Graph, onto: Graph, shapes: Graph) -> set[str]:
-    """Local names of the named shapes that select at least one focus node in `data`.
-
-    A valid fixture proves nothing about a shape that never looks at it: a graph with no
-    FaultCode in it "conforms" to every fault-code rule. So for each named shape we build a probe
-    shape with the SAME target declarations and one constraint no node can satisfy
-    (`sh:in` over a single impossible value), then run pyshacl exactly as the real validation
-    does. A probe that reports a result means its shape had a focus node. Reusing pyshacl's own
-    target resolution — rather than re-implementing targetClass / targetObjectsOf / SPARQL targets
-    here — keeps this honest under the RDFS inference the real run applies.
-    """
-    from rdflib import BNode
-    from rdflib.collection import Collection
+@lru_cache(maxsize=4)
+def _cached_probe_shapes(
+    shapes_triples: frozenset[tuple], shapes_ns: tuple[tuple[str, str], ...]
+) -> Graph:
+    """Build a probe-only shapes graph containing only the probe NodeShapes plus target/prefix
+    subgraphs needed by pyshacl's target resolution (omitting the original shapes' constraints)."""
+    shapes = Graph()
+    for prefix, ns in shapes_ns:
+        shapes.namespace_manager.bind(prefix, ns, override=True, replace=True)
+    for t in shapes_triples:
+        shapes.add(t)
 
     probe_shapes = Graph()
-    for t in shapes:
-        probe_shapes.add(t)
+    for prefix, ns in shapes_ns:
+        probe_shapes.namespace_manager.bind(prefix, ns, override=True, replace=True)
+
+    copied_nodes: set = set()
+
+    def copy_reachable(node) -> None:
+        if node in copied_nodes:
+            return
+        copied_nodes.add(node)
+        for p, o in shapes.predicate_objects(node):
+            probe_shapes.add((node, p, o))
+            if isinstance(o, BNode) or p == SH.prefixes:
+                copy_reachable(o)
+
+    # Preserve custom SHACL-AF target types (if any) referenced by sh:target.
+    for tt_cls in (SH.SPARQLTargetType, SH.TargetType):
+        for tt in shapes.subjects(RDF.type, tt_cls):
+            copy_reachable(tt)
+    for tt in shapes.subjects(RDFS.subClassOf, SH.TargetType):
+        copy_reachable(tt)
+
     for shape in shapes.subjects(RDF.type, SH.NodeShape):
         name = _local_name(shape) if isinstance(shape, URIRef) else None
         if not name:
@@ -397,10 +637,32 @@ def targeted_shapes(data: Graph, onto: Graph, shapes: Graph) -> set[str]:
         probe_shapes.add((probe, RDF.type, SH.NodeShape))
         for p, o in targets:
             probe_shapes.add((probe, p, o))
+            if isinstance(o, BNode) or p == SH.target:
+                copy_reachable(o)
         impossible = BNode()
         Collection(probe_shapes, impossible, [PROBE["__never__"]])
         probe_shapes.add((probe, SH["in"], impossible))
 
+    return probe_shapes
+
+
+def _probe_shapes_for(shapes: Graph) -> Graph:
+    shapes_ns = tuple(sorted((str(p), str(n)) for p, n in shapes.namespace_manager.namespaces()))
+    return _cached_probe_shapes(frozenset(shapes), shapes_ns)
+
+
+def targeted_shapes(data: Graph, onto: Graph, shapes: Graph) -> set[str]:
+    """Local names of the named shapes that select at least one focus node in `data`.
+
+    A valid fixture proves nothing about a shape that never looks at it: a graph with no
+    FaultCode in it "conforms" to every fault-code rule. So for each named shape we build a probe
+    shape with the SAME target declarations and one constraint no node can satisfy
+    (`sh:in` over a single impossible value), then run pyshacl exactly as the real validation
+    does. A probe that reports a result means its shape had a focus node. Reusing pyshacl's own
+    target resolution — rather than re-implementing targetClass / targetObjectsOf / SPARQL targets
+    here — keeps this honest under the RDFS inference the real run applies.
+    """
+    probe_shapes = _probe_shapes_for(shapes)
     _, results, _ = run_shacl(data, onto, probe_shapes)
     return {
         str(src)[len(str(PROBE)) :]
@@ -436,7 +698,13 @@ class Coverage:
         return sorted(self.declared - self.covered - set(self.excluded))
 
 
-def fixture_coverage(onto: Graph, shapes: Graph, root: Path) -> Coverage:
+def fixture_coverage(
+    onto: Graph,
+    shapes: Graph,
+    root: Path,
+    *,
+    _valid_results: dict[Path, tuple[bool, Graph]] | None = None,
+) -> Coverage:
     cov = Coverage(declared=declared_shapes(shapes))
 
     invalid_dir = root / "invalid"
@@ -460,14 +728,18 @@ def fixture_coverage(onto: Graph, shapes: Graph, root: Path) -> Coverage:
                     "fixture must say which rule's legitimate case it is"
                 )
                 continue
-            try:
-                data = Graph()
-                data.parse(f.as_posix(), format="turtle")
-            except Exception as exc:  # noqa: BLE001
-                cov.problems.append(f"valid/{f.name}: parse error: {exc}")
-                continue
-            conforms, _, _ = run_shacl(data, onto, shapes)
-            targeted = targeted_shapes(data, onto, shapes)
+            cached = _valid_results.get(f) if _valid_results is not None else None
+            if cached is not None:
+                conforms, data = cached
+            else:
+                try:
+                    data = Graph()
+                    data.parse(f.as_posix(), format="turtle")
+                except Exception as exc:  # noqa: BLE001
+                    cov.problems.append(f"valid/{f.name}: parse error: {exc}")
+                    continue
+                conforms, _, _ = run_shacl(data, onto, shapes)
+            targeted = targeted_shapes(data, onto, shapes) if conforms else set()
             for name in claimed:
                 if name not in cov.declared:
                     cov.problems.append(f"valid/{f.name}: PROTECTS names unknown shape {name}")
@@ -511,7 +783,14 @@ def fixture_coverage(onto: Graph, shapes: Graph, root: Path) -> Coverage:
     return cov
 
 
-def check_fixture_coverage(report: Report, onto: Graph, shapes: Graph, root: Path) -> None:
+def check_fixture_coverage(
+    report: Report,
+    onto: Graph,
+    shapes: Graph,
+    root: Path,
+    *,
+    _valid_results: dict[Path, tuple[bool, Graph]] | None = None,
+) -> None:
     """GATE: every named shape has a targeted invalid fixture AND a valid fixture it targets.
 
     This was an informational SKIP until #5528. The failure mode it now closes is silent: a
@@ -519,7 +798,7 @@ def check_fixture_coverage(report: Report, onto: Graph, shapes: Graph, root: Pat
     covered" while forty rules had never been exercised. A shape may be left uncovered only by a
     written exclusion (reason + tracking) in `coverage-exclusions.json`.
     """
-    cov = fixture_coverage(onto, shapes, root)
+    cov = fixture_coverage(onto, shapes, root, _valid_results=_valid_results)
     if not cov.declared:
         report.add("shapes:fixture-coverage", False, "no named shapes declared")
         return
@@ -542,7 +821,14 @@ def check_fixture_coverage(report: Report, onto: Graph, shapes: Graph, root: Pat
     report.coverage_summary = lines[0]
 
 
-def check_valid_fixtures(report: Report, onto: Graph, shapes: Graph, root: Path) -> None:
+def check_valid_fixtures(
+    report: Report,
+    onto: Graph,
+    shapes: Graph,
+    root: Path,
+    *,
+    _valid_results: dict[Path, tuple[bool, Graph]] | None = None,
+) -> None:
     valid_dir = root / "valid"
     if not valid_dir.is_dir():
         report.add("fixtures:valid:present", False, f"{valid_dir} does not exist")
@@ -559,6 +845,8 @@ def check_valid_fixtures(report: Report, onto: Graph, shapes: Graph, root: Path)
             report.add(f"fixtures:valid:{f.name}", False, f"parse error: {exc}")
             continue
         conforms, _, text = run_shacl(data, onto, shapes)
+        if _valid_results is not None:
+            _valid_results[f] = (conforms, data)
         report.add(
             f"fixtures:valid:{f.name}",
             conforms,
@@ -965,11 +1253,14 @@ def main(argv: list[str] | None = None) -> int:
         check_inverse_completeness(report, onto)
         check_inverse_symmetry(report, onto)
 
+    valid_results: dict[Path, tuple[bool, Graph]] = {}
     if "valid" in phases:
-        check_valid_fixtures(report, onto, shapes, args.fixtures)
+        check_valid_fixtures(report, onto, shapes, args.fixtures, _valid_results=valid_results)
     if "invalid" in phases:
         check_invalid_fixtures(report, onto, shapes, args.fixtures)
-        check_fixture_coverage(report, onto, shapes, args.fixtures)
+        check_fixture_coverage(
+            report, onto, shapes, args.fixtures, _valid_results=valid_results or None
+        )
     if "runtime" in phases:
         check_runtime_contract(report, onto, shapes)
         if RUNTIME_CONTRACT.is_file() and args.fixtures == FIXTURES_DIR:

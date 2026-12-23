@@ -23,7 +23,7 @@ concurrency:
 
 on:
   schedule:
-    - cron: "45 4 * * *" # nightly 04:45 UTC
+    - cron: "45 4 * * 2" # weekly Tuesday 04:45 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
   workflow_dispatch:
 
 jobs:

@@ -12,11 +12,12 @@
 <p align="center">
   <a href="https://app.factorylm.com"><img src="https://img.shields.io/badge/Live_App-app.factorylm.com-0ea5e9?style=for-the-badge" alt="Live App" /></a>
   <a href="https://factorylm.com"><img src="https://img.shields.io/badge/Website-factorylm.com-1e293b?style=for-the-badge" alt="Website" /></a>
-  <a href="https://github.com/Mikecranesync/MIRA/releases/latest"><img src="https://img.shields.io/badge/Release-v3.500.1-22c55e?style=for-the-badge" alt="Latest Release" /></a>
+  <a href="https://github.com/Mikecranesync/MIRA/releases/latest"><img src="https://img.shields.io/github/v/release/Mikecranesync/MIRA?style=for-the-badge&color=22c55e&label=Release" alt="Latest Release" /></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Safety-Pre--Model_Safety_Guard-f59e0b?style=for-the-badge" alt="Pre-Model Safety Guard" /></a>
 </p>
 
 <p align="center">
+  <a href="https://app.factorylm.com/quickstart"><strong>Try Live Guest Sandbox (No Login) →</strong></a> &nbsp;·&nbsp;
   <a href="https://app.factorylm.com"><strong>Try Live App →</strong></a> &nbsp;·&nbsp;
   <a href="https://factorylm.com"><strong>Book a Plant Pilot →</strong></a> &nbsp;·&nbsp;
   <a href="#verified-proof--benchmarks"><strong>See Measured Proof →</strong></a> &nbsp;·&nbsp;
@@ -109,7 +110,7 @@ flowchart TD
 | `packages/mira-safety-guard/` | Zero-dependency Python + TypeScript pre-model deterministic safety screening (OSHA 1910.147 / NFPA 70E); paired with separate OT read-only guardrails in `mira-bots/shared/guardrails.py` |
 | `mira-pipeline/` & `mira-bots/` | Shared diagnostic engine + Telegram, Slack, Teams, and WhatsApp field adapters |
 | `mira-cmms/` | Atlas CMMS integration + ADR-0039 transactional work-order outbox |
-| `mira-relay/` & `mira-ignition-exchange/` | Cloud relay for Ignition SCADA tag streaming and HMI workflows |
+| `mira-relay/` | Cloud relay for Ignition SCADA tag streaming and HMI workflows |
 | `mira-mobile/` | Native Capacitor mobile client for plant-floor technicians |
 | `simlab/` | Simulated industrial bottling line (PackML states, fault injection, diagnostic rubric) |
 | `tools/benchmarks/` | Multi-arm (A–E) reproducible benchmark & ablation harness |

@@ -47,7 +47,7 @@ name: Rollback Candidate Refresh
 
 on:
   schedule:
-    - cron: "41 7 * * *"
+    - cron: "41 7 * * 1,4" # twice weekly Mon/Thu 07:41 UTC (CI burn diet: down from daily 30/mo to ~8.6/mo; preserves 168h safety margin)
   workflow_dispatch: {}
 
 concurrency:
