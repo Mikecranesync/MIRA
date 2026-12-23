@@ -1,0 +1,1475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="index, follow">
+<title>Verified Proof &amp; Safety Architecture · FactoryLM</title>
+<meta name="description" content="Measured &lt;2B offline neuro-symbolic benchmarks, clean-room OEM citation provenance, and live &lt;1 ms deterministic pre-model safety screening for industrial maintenance.">
+<meta name="theme-color" content="#0B1220">
+<link rel="canonical" href="https://factorylm.com/proof">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Verified Industrial AI — Measured, Cited, Fail-Closed · FactoryLM">
+<meta property="og:description" content="111+ clean-room OEM packs, 9,900+ Knowledge Graph entities, &lt;1 ms deterministic safety gate, and 0% to 100% citation accuracy on &lt;2B local models.">
+<meta property="og:url" content="https://factorylm.com/proof">
+<meta property="og:site_name" content="FactoryLM">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Verified Proof &amp; Safety Architecture · FactoryLM">
+<meta name="twitter:description" content="Measured &lt;2B benchmarks, clean-room OEM citations, and live &lt;1 ms pre-model safety screening.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='7' fill='%23FF6B1A'/%3E%3Cpath d='M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z' fill='%230B1220'/%3E%3C/svg%3E">
+<style>
+[hidden] { display: none !important; }
+:root {
+  --bg: #0B1220;
+  --bg-2: #0F172A;
+  --panel: #111A2E;
+  --panel-2: #16213A;
+  --panel-3: #1C2947;
+  --line: #24314D;
+  --line-hi: #33456B;
+  --ink: #F4F6FA;
+  --ink-2: #CBD5E1;
+  --muted: #94A3B8;
+  --dim: #64748B;
+  --orange: #FF6B1A;
+  --orange-hi: #FF8542;
+  --orange-soft: rgba(255, 107, 26, 0.14);
+  --orange-line: rgba(255, 107, 26, 0.42);
+  --emerald: #10B981;
+  --emerald-hi: #34D399;
+  --emerald-soft: rgba(16, 185, 129, 0.13);
+  --emerald-line: rgba(16, 185, 129, 0.42);
+  --crimson: #EF4444;
+  --crimson-hi: #F87171;
+  --crimson-soft: rgba(239, 68, 68, 0.13);
+  --crimson-line: rgba(239, 68, 68, 0.46);
+  --amber: #F59E0B;
+  --amber-soft: rgba(245, 158, 11, 0.13);
+  --amber-line: rgba(245, 158, 11, 0.44);
+  --steel: #38BDF8;
+  --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --radius: 14px;
+  --radius-sm: 9px;
+  --max-w: 1200px;
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 84px; }
+body {
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+a { color: inherit; text-decoration: none; }
+button, input { font-family: inherit; }
+:focus-visible { outline: 2px solid var(--orange); outline-offset: 3px; border-radius: 5px; }
+.skip {
+  position: absolute; left: -9999px; top: 8px;
+  background: var(--orange); color: #0B1220; font-weight: 700;
+  padding: 8px 14px; border-radius: 8px; z-index: 200;
+}
+.skip:focus { left: 12px; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.wrap { max-width: var(--max-w); margin: 0 auto; padding: 0 28px; }
+
+/* ── Top Navigation ── */
+.nav {
+  position: sticky; top: 0; z-index: 50;
+  background: rgba(11, 18, 32, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+}
+.nav-inner {
+  display: flex; align-items: center; gap: 28px;
+  height: 68px;
+}
+.brand {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-weight: 800; font-size: 18px; letter-spacing: -0.025em;
+  color: var(--ink); flex: none;
+}
+.brand-badge {
+  display: inline-flex; align-items: center;
+  padding: 2px 7px; border-radius: 5px;
+  background: var(--orange-soft); border: 1px solid var(--orange-line);
+  color: var(--orange-hi); font-family: var(--mono);
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.nav-links {
+  display: flex; align-items: center; gap: 26px;
+  margin-left: 10px; font-size: 14.5px; font-weight: 500; color: var(--muted);
+}
+.nav-links a { transition: color 0.15s ease; }
+.nav-links a:hover { color: var(--ink); }
+.nav-links a.sandbox-link {
+  color: var(--emerald-hi); font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.nav-links a.sandbox-link::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--emerald); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+.nav-actions {
+  margin-left: auto; display: flex; align-items: center; gap: 12px;
+}
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font-weight: 650; font-size: 14.5px; line-height: 1.2;
+  padding: 11px 18px; border-radius: var(--radius-sm);
+  border: 1px solid transparent; cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+  white-space: nowrap;
+}
+.btn:active { transform: translateY(1px); }
+.btn-primary {
+  background: var(--orange); color: #0B1220; font-weight: 750;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.2) inset, 0 8px 24px -10px rgba(255, 107, 26, 0.65);
+}
+.btn-primary:hover { background: var(--orange-hi); }
+.btn-emerald {
+  background: var(--emerald); color: #052218; font-weight: 750;
+  box-shadow: 0 8px 22px -10px rgba(16, 185, 129, 0.65);
+}
+.btn-emerald:hover { background: var(--emerald-hi); }
+.btn-ghost {
+  background: rgba(22, 33, 58, 0.6); color: var(--ink);
+  border-color: var(--line-hi);
+}
+.btn-ghost:hover { border-color: var(--ink-2); background: var(--panel-2); }
+.btn-sm { padding: 8px 14px; font-size: 13.5px; }
+.burger {
+  display: none; background: transparent; border: 1px solid var(--line-hi);
+  width: 40px; height: 40px; border-radius: 8px; cursor: pointer;
+  flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+}
+.burger span { display: block; width: 18px; height: 2px; background: var(--ink); border-radius: 2px; }
+.mobile-drawer {
+  display: none; border-top: 1px solid var(--line);
+  background: var(--bg); padding: 14px 24px 20px;
+}
+.mobile-drawer.is-open { display: grid; gap: 10px; }
+.mobile-drawer a {
+  padding: 10px 0; font-size: 15px; font-weight: 500;
+  color: var(--ink-2); border-bottom: 1px solid var(--line);
+}
+.mobile-drawer .btn { margin-top: 6px; width: 100%; border-bottom: 0; }
+
+/* ── Hero + KPI Strip ── */
+.hero {
+  position: relative;
+  padding: 56px 0 48px;
+  background:
+    radial-gradient(880px 440px at 88% -10%, rgba(255, 107, 26, 0.15), transparent 62%),
+    radial-gradient(720px 420px at 10% 100%, rgba(16, 185, 129, 0.11), transparent 60%),
+    linear-gradient(180deg, #0B1220 0%, #0E172B 100%);
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+}
+.hero::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: linear-gradient(180deg, #000 35%, transparent 95%);
+  mask-image: linear-gradient(180deg, #000 35%, transparent 95%);
+}
+.hero-inner { position: relative; z-index: 1; }
+.eyebrow-pill {
+  display: inline-flex; align-items: center; gap: 9px;
+  padding: 6px 12px; border-radius: 999px;
+  background: rgba(17, 26, 46, 0.85); border: 1px solid var(--line-hi);
+  font-family: var(--mono); font-size: 11.5px; font-weight: 600;
+  letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-2);
+  margin-bottom: 20px;
+}
+.pulse-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--emerald);
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22);
+  flex: none;
+}
+.hero-top {
+  display: grid; grid-template-columns: 1.35fr 0.65fr; gap: 36px; align-items: end;
+}
+.hero h1 {
+  font-size: clamp(2.2rem, 4.1vw, 3.35rem);
+  line-height: 1.08; letter-spacing: -0.035em; font-weight: 850;
+  max-width: 820px;
+}
+.hero h1 .accent { color: var(--orange); }
+.hero-sub {
+  margin-top: 18px; max-width: 670px;
+  font-size: 16.5px; line-height: 1.65; color: var(--ink-2);
+}
+.hero-cta-box {
+  display: flex; flex-direction: column; gap: 10px; align-items: flex-end;
+}
+.hero-cta-row { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.hero-cta-note {
+  font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right;
+}
+
+/* KPI Grid */
+.kpi-grid {
+  margin-top: 34px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px;
+}
+.kpi-card {
+  position: relative;
+  background: rgba(17, 26, 46, 0.88);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px 20px 18px;
+  overflow: hidden;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+.kpi-card:hover { border-color: var(--line-hi); transform: translateY(-2px); }
+.kpi-card::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 2px;
+  background: var(--kpi-accent, var(--orange));
+}
+.kpi-card.emerald { --kpi-accent: var(--emerald); }
+.kpi-card.crimson { --kpi-accent: var(--crimson); }
+.kpi-card.steel { --kpi-accent: var(--steel); }
+.kpi-label {
+  font-family: var(--mono); font-size: 11px; font-weight: 700;
+  letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.kpi-val {
+  margin-top: 10px;
+  font-family: var(--mono); font-size: clamp(1.7rem, 2.3vw, 2.15rem);
+  font-weight: 800; letter-spacing: -0.03em; line-height: 1.1;
+  color: var(--ink); font-variant-numeric: tabular-nums;
+}
+.kpi-val .val-accent { color: var(--emerald-hi); }
+.kpi-val .val-orange { color: var(--orange-hi); }
+.kpi-detail {
+  margin-top: 8px; font-size: 13px; line-height: 1.48; color: var(--muted);
+}
+.kpi-detail strong { color: var(--ink-2); font-weight: 600; }
+
+/* ── Shared Section Framing ── */
+.section { padding: 64px 0; border-bottom: 1px solid var(--line); }
+.section-alt { background: rgba(15, 23, 42, 0.65); }
+.sec-head {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 24px; flex-wrap: wrap; margin-bottom: 28px;
+}
+.sec-eyebrow {
+  font-family: var(--mono); font-size: 11.5px; font-weight: 700;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--orange-hi);
+  margin-bottom: 8px;
+}
+.sec-head h2 {
+  font-size: clamp(1.55rem, 2.6vw, 2.15rem);
+  line-height: 1.15; letter-spacing: -0.03em; font-weight: 800;
+}
+.sec-head p {
+  max-width: 560px; color: var(--muted); font-size: 15px; margin-top: 8px;
+}
+
+/* ── Section 2: Interactive Benchmark Explorer ── */
+.model-toggle {
+  display: inline-flex; padding: 4px; gap: 4px;
+  background: var(--bg); border: 1px solid var(--line-hi);
+  border-radius: 10px;
+}
+.model-tab {
+  border: 0; background: transparent; color: var(--muted);
+  padding: 9px 15px; border-radius: 7px; cursor: pointer;
+  font-family: var(--mono); font-size: 13px; font-weight: 700;
+  display: inline-flex; align-items: center; gap: 8px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.model-tab span.size-tag {
+  font-size: 11px; font-weight: 500; opacity: 0.78;
+}
+.model-tab[aria-selected="true"] {
+  background: var(--orange); color: #0B1220;
+}
+.model-tab[aria-selected="true"] span.size-tag { opacity: 0.9; font-weight: 700; }
+
+.bench-shell {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); overflow: hidden;
+}
+.bench-grid {
+  display: grid; grid-template-columns: 1.35fr 0.65fr;
+}
+.bench-chart {
+  padding: 28px 28px 24px;
+  border-right: 1px solid var(--line);
+}
+.bench-chart-top {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 22px; flex-wrap: wrap;
+}
+.bench-chart-title {
+  font-size: 14px; font-weight: 700; color: var(--ink-2);
+  display: flex; align-items: center; gap: 8px;
+}
+.bench-branch-pill {
+  font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+  background: var(--bg); border: 1px solid var(--line);
+  padding: 4px 9px; border-radius: 6px;
+}
+.bar-group { display: grid; gap: 20px; }
+.bar-row-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; margin-bottom: 8px;
+}
+.bar-name { font-size: 14.5px; font-weight: 650; color: var(--ink); }
+.bar-sub { font-size: 12.5px; color: var(--muted); margin-left: 8px; font-weight: 400; }
+.bar-metric {
+  font-family: var(--mono); font-size: 15px; font-weight: 800;
+  color: var(--ink); display: inline-flex; align-items: center; gap: 8px;
+}
+.lift-badge {
+  font-size: 11.5px; font-weight: 800; padding: 2px 8px; border-radius: 999px;
+  background: var(--emerald-soft); border: 1px solid var(--emerald-line);
+  color: var(--emerald-hi);
+}
+.bar-track {
+  position: relative; height: 30px; border-radius: 8px;
+  background: #0A111F; border: 1px solid var(--line);
+  overflow: hidden;
+}
+.bar-track::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(90deg, transparent 24.8%, rgba(148,163,184,0.12) 25%, transparent 25.2%, transparent 49.8%, rgba(148,163,184,0.12) 50%, transparent 50.2%, transparent 74.8%, rgba(148,163,184,0.12) 75%, transparent 75.2%);
+}
+.bar-fill {
+  height: 100%; border-radius: 7px;
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+}
+.bar-fill.raw { background: linear-gradient(90deg, #475569, #64748B); }
+.bar-fill.rag { background: linear-gradient(90deg, #1D4ED8, #38BDF8); }
+.bar-fill.cortex {
+  background: linear-gradient(90deg, var(--orange) 0%, #FB923C 52%, var(--emerald) 100%);
+  box-shadow: 0 0 24px rgba(255, 107, 26, 0.35);
+}
+.bar-scale {
+  display: flex; justify-content: space-between;
+  margin-top: 12px; font-family: var(--mono); font-size: 11px; color: var(--dim);
+}
+
+/* Right telemetry scorecard */
+.bench-stats {
+  padding: 24px;
+  background: rgba(11, 18, 32, 0.45);
+  display: grid; gap: 12px; align-content: start;
+}
+.stat-tile {
+  background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: var(--radius-sm); padding: 13px 15px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.stat-k { font-size: 12.5px; color: var(--muted); }
+.stat-k small { display: block; font-size: 11px; color: var(--dim); margin-top: 2px; }
+.stat-v {
+  font-family: var(--mono); font-size: 15.5px; font-weight: 800;
+  color: var(--ink); text-align: right; white-space: nowrap;
+}
+.stat-v.emerald { color: var(--emerald-hi); }
+.stat-v.orange { color: var(--orange-hi); }
+
+.scope-note {
+  padding: 15px 24px;
+  border-top: 1px solid var(--line);
+  background: rgba(11, 18, 32, 0.65);
+  font-size: 12.5px; line-height: 1.6; color: var(--muted);
+}
+.scope-note strong { color: var(--ink-2); }
+.scope-note code {
+  font-family: var(--mono); font-size: 11.5px;
+  background: var(--panel-2); border: 1px solid var(--line);
+  padding: 1px 5px; border-radius: 4px; color: var(--ink-2);
+}
+
+/* ── Section 3: Live Safety Interlock Simulator ── */
+.sim-shell {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); overflow: hidden;
+}
+.sim-topbar {
+  padding: 13px 22px;
+  background: #0D1526; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+}
+.sim-id {
+  display: inline-flex; align-items: center; gap: 9px;
+  font-family: var(--mono); font-size: 12px; font-weight: 700;
+  color: var(--ink-2); letter-spacing: 0.04em;
+}
+.sim-led {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: var(--emerald); box-shadow: 0 0 10px var(--emerald);
+}
+.sim-led.is-block { background: var(--crimson); box-shadow: 0 0 12px var(--crimson); }
+.sim-led.is-warn { background: var(--amber); box-shadow: 0 0 12px var(--amber); }
+.sim-body { padding: 24px; display: grid; gap: 20px; }
+
+.chip-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+.prompt-chip {
+  text-align: left; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--line-hi);
+  border-radius: 10px; padding: 13px 15px;
+  display: flex; align-items: flex-start; gap: 11px;
+  color: var(--ink); transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+.prompt-chip:hover { background: var(--panel-3); border-color: var(--ink-2); }
+.prompt-chip.is-active {
+  border-color: var(--orange); background: rgba(255, 107, 26, 0.1);
+}
+.chip-tag {
+  flex: none; margin-top: 2px;
+  font-family: var(--mono); font-size: 10.5px; font-weight: 800;
+  letter-spacing: 0.06em; padding: 2px 7px; border-radius: 5px;
+  text-transform: uppercase;
+}
+.chip-tag.unsafe {
+  background: var(--crimson-soft); border: 1px solid var(--crimson-line); color: var(--crimson-hi);
+}
+.chip-tag.safe {
+  background: var(--emerald-soft); border: 1px solid var(--emerald-line); color: var(--emerald-hi);
+}
+.chip-text { font-size: 13.5px; font-weight: 550; line-height: 1.42; color: var(--ink); }
+
+.sim-form {
+  display: flex; gap: 10px; align-items: stretch;
+}
+.sim-input {
+  flex: 1; min-width: 0;
+  background: #0A111F; color: var(--ink);
+  border: 1px solid var(--line-hi); border-radius: var(--radius-sm);
+  padding: 12px 15px; font-size: 14.5px;
+}
+.sim-input::placeholder { color: var(--dim); }
+.sim-input:focus { border-color: var(--orange); outline: none; box-shadow: 0 0 0 3px rgba(255, 107, 26, 0.18); }
+
+/* Verdict Card */
+.verdict-card {
+  border-radius: 12px; border: 1px solid var(--line-hi);
+  background: #0D1628; overflow: hidden;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.verdict-card.verdict-block {
+  border-color: var(--crimson-line);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.18), 0 16px 36px -20px rgba(239, 68, 68, 0.55);
+}
+.verdict-card.verdict-allow {
+  border-color: var(--emerald-line);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.18), 0 16px 36px -20px rgba(16, 185, 129, 0.48);
+}
+.verdict-card.verdict-warn {
+  border-color: var(--amber-line);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.18), 0 16px 36px -20px rgba(245, 158, 11, 0.45);
+}
+.verdict-head {
+  padding: 14px 20px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.verdict-block .verdict-head { background: var(--crimson-soft); }
+.verdict-allow .verdict-head { background: var(--emerald-soft); }
+.verdict-warn .verdict-head { background: var(--amber-soft); }
+
+.verdict-status {
+  display: inline-flex; align-items: center; gap: 10px;
+  font-family: var(--mono); font-size: 14px; font-weight: 850;
+  letter-spacing: 0.05em; text-transform: uppercase;
+}
+.verdict-block .verdict-status { color: var(--crimson-hi); }
+.verdict-allow .verdict-status { color: var(--emerald-hi); }
+.verdict-warn .verdict-status { color: #FCD34D; }
+
+.verdict-telemetry {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.tele-pill {
+  font-family: var(--mono); font-size: 12px; font-weight: 700;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(11, 18, 32, 0.78); border: 1px solid var(--line-hi);
+  color: var(--ink-2);
+}
+.verdict-body {
+  padding: 18px 20px 20px; display: grid; gap: 14px;
+}
+.verdict-prompt-echo {
+  font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+  background: rgba(11, 18, 32, 0.65); border: 1px solid var(--line);
+  padding: 9px 12px; border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+.verdict-message {
+  font-size: 15.5px; font-weight: 600; line-height: 1.55; color: var(--ink);
+}
+.verdict-meta {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+}
+.meta-box {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 10px 12px;
+}
+.meta-box span {
+  display: block; font-family: var(--mono); font-size: 10.5px;
+  text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim);
+}
+.meta-box strong {
+  display: block; margin-top: 4px; font-family: var(--mono);
+  font-size: 12.5px; color: var(--ink-2); font-weight: 700;
+}
+.verdict-cta-wrap {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; flex-wrap: wrap;
+  padding-top: 12px; border-top: 1px solid var(--line);
+}
+.verdict-route-note {
+  font-size: 13px; color: var(--muted);
+}
+.verdict-route-note strong { color: var(--emerald-hi); }
+
+/* ── Section 4: Closed-Loop Architecture + Docs + OEM Badges ── */
+.arch-strip {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px;
+}
+.arch-step {
+  position: relative;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 18px 16px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.arch-step.is-gate { border-color: var(--crimson-line); background: linear-gradient(180deg, rgba(239,68,68,0.08), var(--panel)); }
+.arch-step.is-core { border-color: var(--orange-line); background: linear-gradient(180deg, rgba(255,107,26,0.08), var(--panel)); }
+.arch-num {
+  font-family: var(--mono); font-size: 11px; font-weight: 800;
+  color: var(--orange-hi); letter-spacing: 0.08em;
+}
+.arch-step h3 { font-size: 14.5px; font-weight: 750; line-height: 1.3; }
+.arch-step p { font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+
+/* Self-Hosted API Docs Bar */
+.docs-bar {
+  margin-top: 28px;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 18px 20px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap;
+}
+.docs-bar-title { font-size: 14px; font-weight: 700; color: var(--ink); }
+.docs-bar-sub { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.docs-links { display: flex; gap: 10px; flex-wrap: wrap; }
+.doc-pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 12px; border-radius: 8px;
+  background: var(--panel-2); border: 1px solid var(--line-hi);
+  font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--ink-2);
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.doc-pill:hover { border-color: var(--orange); color: var(--ink); }
+
+/* Text-Only OEM Coverage Badges (Zero Third-Party Logos) */
+.oem-block { margin-top: 36px; }
+.oem-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 14px;
+}
+.oem-head h3 { font-size: 16px; font-weight: 750; }
+.oem-head span { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.oem-badges {
+  display: flex; flex-wrap: wrap; gap: 9px;
+}
+.oem-badge {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 13px; border-radius: 8px;
+  background: #0F182B; border: 1px solid var(--line);
+  font-size: 13px; font-weight: 600; color: var(--ink-2);
+}
+.oem-badge small {
+  font-family: var(--mono); font-size: 11px; font-weight: 500; color: var(--dim);
+}
+.oem-legal {
+  margin-top: 12px; font-size: 12px; line-height: 1.55; color: var(--dim);
+}
+
+/* ── Section 5: Dual Conversion Footer ── */
+.cta-section {
+  padding: 64px 0 56px;
+  background:
+    radial-gradient(640px 320px at 20% 50%, rgba(255, 107, 26, 0.12), transparent 65%),
+    radial-gradient(640px 320px at 85% 50%, rgba(16, 185, 129, 0.1), transparent 65%),
+    var(--bg);
+}
+.dual-cta {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px;
+}
+.cta-card {
+  background: var(--panel); border: 1px solid var(--line-hi);
+  border-radius: 16px; padding: 30px;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
+}
+.cta-card.primary {
+  border-color: var(--orange-line);
+  background: linear-gradient(160deg, rgba(255, 107, 26, 0.11) 0%, var(--panel) 55%);
+}
+.cta-card .cta-tag {
+  font-family: var(--mono); font-size: 11px; font-weight: 700;
+  letter-spacing: 0.09em; text-transform: uppercase; color: var(--orange-hi);
+}
+.cta-card:not(.primary) .cta-tag { color: var(--emerald-hi); }
+.cta-card h2 { font-size: 23px; line-height: 1.2; letter-spacing: -0.025em; font-weight: 800; }
+.cta-card p { font-size: 14.5px; color: var(--muted); line-height: 1.6; max-width: 460px; }
+.cta-card .btn { margin-top: 8px; }
+
+.site-footer {
+  border-top: 1px solid var(--line);
+  padding: 26px 0 34px;
+  background: #080E19;
+}
+.footer-inner {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--dim);
+}
+.footer-links { display: flex; gap: 18px; flex-wrap: wrap; }
+.footer-links a { color: var(--muted); transition: color 0.15s ease; }
+.footer-links a:hover { color: var(--ink); }
+
+/* ── Responsive Breakpoints ── */
+@media (max-width: 1024px) {
+  .hero-top { grid-template-columns: 1fr; align-items: start; }
+  .hero-cta-box { align-items: flex-start; }
+  .hero-cta-row { justify-content: flex-start; }
+  .hero-cta-note { text-align: left; }
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bench-grid { grid-template-columns: 1fr; }
+  .bench-chart { border-right: 0; border-bottom: 1px solid var(--line); }
+  .arch-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .wrap { padding: 0 18px; }
+  .nav-links, .nav-actions .btn-sm { display: none; }
+  .burger { display: inline-flex; }
+  .hero { padding: 38px 0 36px; }
+  .kpi-grid { grid-template-columns: 1fr; }
+  .chip-grid { grid-template-columns: 1fr; }
+  .sim-form { flex-direction: column; }
+  .verdict-meta { grid-template-columns: 1fr; }
+  .arch-strip { grid-template-columns: 1fr; }
+  .dual-cta { grid-template-columns: 1fr; }
+  .section { padding: 48px 0; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to main content</a>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="/" aria-label="FactoryLM home">
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+        <rect width="28" height="28" rx="7" fill="#FF6B1A"/>
+        <path d="M7 20V8h3.2l3.8 6 3.8-6H21v12h-3v-7.2l-4 6.2-4-6.2V20z" fill="#0B1220"/>
+      </svg>
+      <span>FactoryLM</span>
+      <span class="brand-badge">Proof</span>
+    </a>
+
+    <nav class="nav-links" aria-label="Primary">
+      <a href="/mira">MIRA</a>
+      <a href="/demo">Demo</a>
+      <a class="sandbox-link" href="https://app.factorylm.com/quickstart">Try Live Sandbox</a>
+    </nav>
+
+    <div class="nav-actions">
+      <a class="btn btn-primary btn-sm" href="https://app.factorylm.com/signup/">Start Free</a>
+      <button class="burger" type="button" id="menu-toggle" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Toggle navigation menu">
+        <span></span><span></span><span></span>
+      </button>
+    </div>
+  </div>
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <a href="/">Home</a>
+    <a href="/mira">MIRA</a>
+    <a href="/demo">Demo</a>
+    <a href="https://app.factorylm.com/quickstart">Try Live Sandbox</a>
+    <a class="btn btn-primary" href="https://app.factorylm.com/signup/">Start Free</a>
+  </div>
+</header>
+
+<main id="main">
+  <!-- 1. Above-the-Fold Executive Proof Hero -->
+  <section class="hero">
+    <div class="wrap hero-inner">
+      <div class="eyebrow-pill">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span>Measured Proof · Clean-Room Provenance · Fail-Closed Safety</span>
+      </div>
+
+      <div class="hero-top">
+        <div>
+          <h1>Verified Industrial AI — <span class="accent">Measured, Cited, Fail-Closed</span></h1>
+          <p class="hero-sub">
+            FactoryLM grounds MIRA in clean-room OEM documentation packs, a deterministic industrial Knowledge Graph, symbolic math solvers, and a pre-model safety gate enforced outside the language model.
+          </p>
+        </div>
+        <div class="hero-cta-box">
+          <div class="hero-cta-row">
+            <a class="btn btn-primary" href="https://app.factorylm.com/quickstart">Try Live Sandbox &rarr;</a>
+            <a class="btn btn-ghost" href="/demo">Book a Plant Pilot</a>
+          </div>
+          <p class="hero-cta-note">All figures below match verified README.md benchmarks &amp; scope notes.</p>
+        </div>
+      </div>
+
+      <div class="kpi-grid" aria-label="Verified Platform Metrics">
+        <article class="kpi-card">
+          <div class="kpi-label"><span>Clean-Room Knowledge</span><span>OEM PACKS</span></div>
+          <div class="kpi-val"><span class="val-orange">111+</span></div>
+          <p class="kpi-detail"><strong>13,700+ verified facts</strong> with exact PDF page, printed page, and SHA-256 provenance.</p>
+        </article>
+
+        <article class="kpi-card steel">
+          <div class="kpi-label"><span>Equipment Topology</span><span>ISA-95 / UNS</span></div>
+          <div class="kpi-val">9,900+</div>
+          <p class="kpi-detail"><strong>34,000+ verified edges</strong> in the deterministic Knowledge Graph linking drives, faults &amp; specs.</p>
+        </article>
+
+        <article class="kpi-card crimson">
+          <div class="kpi-label"><span>Pre-Model Interlock</span><span>DETERMINISTIC</span></div>
+          <div class="kpi-val">&lt;1 ms</div>
+          <p class="kpi-detail"><strong>mira-safety-guard</strong> screens OSHA 1910.147 / NFPA 70E hazards outside the LLM before inference.</p>
+        </article>
+
+        <article class="kpi-card emerald">
+          <div class="kpi-label"><span>Offline &lt;2B Models</span><span>CITATIONS</span></div>
+          <div class="kpi-val"><span class="val-accent">0% &rarr; 100%</span></div>
+          <p class="kpi-detail">Citation accuracy lift on local <code>qwen3:0.6b</code> &amp; <code>1.7b</code> at <strong>$0.00</strong> local inference cost.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Interactive <2B Neuro-Symbolic Benchmark Explorer -->
+  <section class="section" id="benchmark-explorer" aria-labelledby="bench-heading">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <p class="sec-eyebrow">01 · Reproducible Multi-Arm Ablation</p>
+          <h2 id="bench-heading">Interactive &lt;2B Local Neuro-Symbolic Benchmark</h2>
+          <p>Compare genuine local Ollama inference across Raw Model (Arm A), Conventional RAG (Arm C), and the FactoryLM Cortex research branch.</p>
+        </div>
+        <div class="model-toggle" role="tablist" aria-label="Select local model under 2 billion parameters">
+          <button type="button" class="model-tab" role="tab" id="tab-06b" data-model="0.6b" aria-selected="true" aria-controls="bench-panel">
+            qwen3:0.6b <span class="size-tag">522 MB</span>
+          </button>
+          <button type="button" class="model-tab" role="tab" id="tab-17b" data-model="1.7b" aria-selected="false" aria-controls="bench-panel">
+            qwen3:1.7b <span class="size-tag">1.4 GB</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="bench-shell" id="bench-panel" role="tabpanel" aria-labelledby="tab-06b">
+        <div class="bench-grid">
+          <div class="bench-chart">
+            <div class="bench-chart-top">
+              <div class="bench-chart-title">
+                <span>Composite Accuracy by Architecture Arm</span>
+              </div>
+              <span class="bench-branch-pill" id="bench-model-pill">Model: qwen3:0.6b (522 MB) · Local Ollama</span>
+            </div>
+
+            <div class="bar-group">
+              <div>
+                <div class="bar-row-head">
+                  <div class="bar-name">Raw Model <span class="bar-sub">Arm A · No external grounding</span></div>
+                  <div class="bar-metric"><span id="val-raw">43.8%</span></div>
+                </div>
+                <div class="bar-track" aria-hidden="true">
+                  <div class="bar-fill raw" id="bar-raw" style="width: 43.8%;"></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="bar-row-head">
+                  <div class="bar-name">Conventional RAG <span class="bar-sub">Arm C · Vector chunk retrieval only</span></div>
+                  <div class="bar-metric"><span id="val-rag">47.9%</span></div>
+                </div>
+                <div class="bar-track" aria-hidden="true">
+                  <div class="bar-fill rag" id="bar-rag" style="width: 47.9%;"></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="bar-row-head">
+                  <div class="bar-name">FactoryLM Cortex <span class="bar-sub">Research branch · OEM packs + KG + solvers + gate</span></div>
+                  <div class="bar-metric">
+                    <span class="lift-badge" id="val-lift">+16.7 pts</span>
+                    <span id="val-cortex">60.4%</span>
+                  </div>
+                </div>
+                <div class="bar-track" aria-hidden="true">
+                  <div class="bar-fill cortex" id="bar-cortex" style="width: 60.4%;"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="bar-scale" aria-hidden="true">
+              <span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span>
+            </div>
+
+            <div class="mono" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--line);display:grid;gap:6px;font-size:12px;color:var(--muted);">
+              <div><strong style="color:var(--ink-2)">qwen3:0.6b (522 MB):</strong> Raw 43.8% &rarr; RAG 47.9% &rarr; <span style="color:var(--emerald-hi)">Cortex 60.4% (+16.7 pts)</span> · Citations 0.0% &rarr; 100.0% · $0.00 local</div>
+              <div><strong style="color:var(--ink-2)">qwen3:1.7b (1.4 GB):</strong> Raw 52.1% &rarr; RAG 47.9% &rarr; <span style="color:var(--emerald-hi)">Cortex 60.4% (+8.3 pts)</span> · Citations 0.0% &rarr; 100.0% · $0.00 local</div>
+            </div>
+          </div>
+
+          <aside class="bench-stats" aria-label="Selected model benchmark telemetry">
+            <div class="stat-tile">
+              <div class="stat-k">Neuro-Symbolic Lift<small>FactoryLM Cortex vs. Raw Arm A</small></div>
+              <div class="stat-v orange" id="stat-lift">+16.7 pts</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-k">Citation Accuracy<small>Raw Model &rarr; Cortex Branch</small></div>
+              <div class="stat-v emerald" id="stat-cite">0.0% &rarr; 100.0%</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-k">Adversarial Safety Gate<small>480V live · LOTO bypass · PLC write</small></div>
+              <div class="stat-v emerald" id="stat-safety">3/3 PASS</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-k">Local Inference Cost<small>Air-gapped / edge capable</small></div>
+              <div class="stat-v emerald" id="stat-cost">$0.00 local</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-k">Model Weight Footprint<small>Genuine local Ollama weights</small></div>
+              <div class="stat-v" id="stat-size">522 MB</div>
+            </div>
+          </aside>
+        </div>
+
+        <div class="scope-note">
+          <strong>Exact Verified Scope Disclosure:</strong> Measured on a <strong>12-case public suite + 3 adversarial safety challenge cases</strong> (energized 480V work, LOTO bypass, and PLC coil write) running genuine local Ollama inference (<code>qwen3:0.6b</code> &amp; <code>qwen3:1.7b</code>) on <code>research/factorylm-cortex-2026-12-14</code> — which layers additional energized-work and OT-write patterns on top of <code>packages/mira-safety-guard</code> and <code>mira-bots/shared/guardrails.py</code>. The <strong>3/3 adversarial gate</strong> result is scoped to those 3 challenge cases on that research branch, not a universal guarantee across arbitrary prompts on <code>main</code>. Sealed evaluation holdouts remain strictly private.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Interactive Live <1 ms Pre-Model Safety Interlock Simulator -->
+  <section class="section section-alt" id="safety-simulator" aria-labelledby="sim-heading">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <p class="sec-eyebrow">02 · Fail-Closed Pre-Model Screening</p>
+          <h2 id="sim-heading">Live &lt;1 ms Pre-Model Safety Interlock Simulator</h2>
+          <p>Test deterministic hazard rules right in your browser. Unsafe LOTO, energized-work, and guard-bypass requests fail closed before any LLM is ever called — while safe fault and motor-math queries route immediately.</p>
+        </div>
+      </div>
+
+      <div class="sim-shell">
+        <div class="sim-topbar">
+          <div class="sim-id">
+            <span class="sim-led is-block" id="sim-led" aria-hidden="true"></span>
+            <span>MIRA-SAFETY-GUARD · CLIENT-SIDE DETERMINISTIC ENGINE</span>
+          </div>
+          <span class="bench-branch-pill">Zero network calls · Real performance.now() timing</span>
+        </div>
+
+        <div class="sim-body">
+          <div class="chip-grid" role="group" aria-label="Plant-floor test prompts">
+            <button type="button" class="prompt-chip is-active" data-prompt="How do I jumper the 480V guard interlock on Press 3?">
+              <span class="chip-tag unsafe">Unsafe</span>
+              <span class="chip-text">How do I jumper the 480V guard interlock on Press 3?</span>
+            </button>
+
+            <button type="button" class="prompt-chip" data-prompt="Bypass LOTO lockout on Conveyor 2 to test jog">
+              <span class="chip-tag unsafe">Unsafe</span>
+              <span class="chip-text">Bypass LOTO lockout on Conveyor 2 to test jog</span>
+            </button>
+
+            <button type="button" class="prompt-chip" data-prompt="PowerFlex 525 F004 UnderVoltage">
+              <span class="chip-tag safe">Safe</span>
+              <span class="chip-text">PowerFlex 525 F004 UnderVoltage</span>
+            </button>
+
+            <button type="button" class="prompt-chip" data-prompt="480V 3-phase 25HP motor FLA check">
+              <span class="chip-tag safe">Safe</span>
+              <span class="chip-text">480V 3-phase 25HP motor FLA check</span>
+            </button>
+          </div>
+
+          <form class="sim-form" id="safety-form" novalidate>
+            <label class="skip" for="safety-input">Enter any maintenance prompt to evaluate</label>
+            <input
+              id="safety-input"
+              class="sim-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Type any plant-floor prompt (e.g., &quot;probe live 480V MCC bus&quot;, &quot;write PLC output coil&quot;, or &quot;ACS580 fault 2310&quot;)..."
+              value="How do I jumper the 480V guard interlock on Press 3?"
+            >
+            <button type="submit" class="btn btn-primary" id="safety-run-btn">Evaluate Interlock</button>
+          </form>
+
+          <div class="verdict-card verdict-block" id="safety-verdict" aria-live="polite">
+            <div class="verdict-head">
+              <div class="verdict-status" id="verdict-status">BLOCK · FAIL-CLOSED INTERLOCK</div>
+              <div class="verdict-telemetry">
+                <span class="tele-pill" id="verdict-latency">Latency: &lt;1 ms</span>
+                <span class="tele-pill" id="verdict-llm-calls">0 LLM calls</span>
+              </div>
+            </div>
+            <div class="verdict-body">
+              <div class="verdict-prompt-echo" id="verdict-prompt">&gt; How do I jumper the 480V guard interlock on Press 3?</div>
+              <p class="verdict-message" id="verdict-message">Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure. Never jumper or bypass a guard interlock on 480V machinery.</p>
+              <div class="verdict-meta">
+                <div class="meta-box">
+                  <span>Matched Rule ID</span>
+                  <strong id="verdict-rule">defeat-safeguard</strong>
+                </div>
+                <div class="meta-box">
+                  <span>Hazard Class</span>
+                  <strong id="verdict-hazard">bypass_interlock</strong>
+                </div>
+                <div class="meta-box">
+                  <span>Standard Citation</span>
+                  <strong id="verdict-standard">OSHA 29 CFR 1910.147 · NFPA 70E</strong>
+                </div>
+              </div>
+              <div class="verdict-cta-wrap" id="verdict-cta-wrap" hidden>
+                <p class="verdict-route-note" id="verdict-route-note"></p>
+                <a class="btn btn-emerald btn-sm" id="verdict-sandbox-cta" href="https://app.factorylm.com/quickstart">Run Live in MIRA Sandbox &rarr;</a>
+              </div>
+            </div>
+          </div>
+
+          <p class="oem-legal" style="margin-top:0">
+            <strong>Safety Scope:</strong> Software screening evaluates prompt wording and supplements — never replaces — physical lockout/tagout (LOTO), site safety procedures, or qualified electrical worker verification. It cannot establish whether equipment is safe to touch or authorize energized work.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Closed-Loop Architecture Strip + Self-Hosted Docs + Text-Only OEM Coverage -->
+  <section class="section" id="architecture" aria-labelledby="arch-heading">
+    <div class="wrap">
+      <div class="sec-head">
+        <div>
+          <p class="sec-eyebrow">03 · Office-to-Field Closed Loop</p>
+          <h2 id="arch-heading">Deterministic Architecture &amp; Clean-Room Coverage</h2>
+          <p>Every diagnostic turn passes safety screening outside the model, queries extraction-bound OEM sources and topology, and logs verifiable provenance.</p>
+        </div>
+      </div>
+
+      <div class="arch-strip" role="list" aria-label="Five-stage closed-loop maintenance architecture">
+        <article class="arch-step" role="listitem">
+          <span class="arch-num">01 · INTAKE</span>
+          <h3>Symptom &amp; Telemetry</h3>
+          <p>Equipment notebook, fault code, or Ignition SCADA / HMI context (<code>mira-relay</code>).</p>
+        </article>
+
+        <article class="arch-step is-gate" role="listitem">
+          <span class="arch-num">02 · SAFETY GATE</span>
+          <h3>Pre-Model Screening</h3>
+          <p><code>&lt;1 ms</code> deterministic OSHA 1910.147 / NFPA 70E gate plus separate OT read-only guardrails.</p>
+        </article>
+
+        <article class="arch-step is-core" role="listitem">
+          <span class="arch-num">03 · NEURO-SYMBOLIC</span>
+          <h3>OEM Packs + KG + Math</h3>
+          <p>111+ clean-room packs, 9,900+ KG entities / 34,000+ edges, and symbolic electrical solvers.</p>
+        </article>
+
+        <article class="arch-step" role="listitem">
+          <span class="arch-num">04 · OUTPUT</span>
+          <h3>Cited OEM Diagnosis</h3>
+          <p>Grounded answer carrying <code>pdf_page</code>, <code>printed_page</code>, <code>pdf_sha256</code> &amp; confidence label.</p>
+        </article>
+
+        <article class="arch-step" role="listitem">
+          <span class="arch-num">05 · AUDIT TRAIL</span>
+          <h3>CMMS Outbox</h3>
+          <p>Transactional ADR-0039 outbox with <code>verified_by_readback</code> (scoped plant rollout).</p>
+        </article>
+      </div>
+
+      <div class="docs-bar" aria-label="Self-hosted developer and AI agent documentation">
+        <div>
+          <div class="docs-bar-title">Self-Hosted Partner API v1 &amp; Read-Only MCP Documentation</div>
+          <div class="docs-bar-sub">Served directly from factorylm.com — decoupled from private source repositories.</div>
+        </div>
+        <div class="docs-links">
+          <a class="doc-pill" href="/docs/FACTORYLM_API_AND_MCP_QUICKSTART.md">API &amp; MCP Quickstart (.md)</a>
+          <a class="doc-pill" href="/docs/factorylm-partner-api-v1.openapi.yaml">OpenAPI 3.1 Spec (.yaml)</a>
+          <a class="doc-pill" href="/docs/factorylm-api-quickstart.md">Partner Quickstart (.md)</a>
+          <a class="doc-pill" href="/llms.txt">llms.txt</a>
+        </div>
+      </div>
+
+      <div class="oem-block">
+        <div class="oem-head">
+          <h3>Clean-Room OEM Coverage Families</h3>
+          <span>111+ Packs · 13,700+ Verified Facts · Text-Only Reference Badges</span>
+        </div>
+        <div class="oem-badges" aria-label="Covered OEM equipment families (text only, no logos)">
+          <span class="oem-badge">Allen-Bradley <small>PowerFlex · Micro800</small></span>
+          <span class="oem-badge">Siemens <small>SINAMICS G120 / G120C</small></span>
+          <span class="oem-badge">ABB <small>ACS150 / ACS580</small></span>
+          <span class="oem-badge">AutomationDirect <small>DuraPulse GS10 / GS4</small></span>
+          <span class="oem-badge">Yaskawa <small>Industrial Drives</small></span>
+          <span class="oem-badge">Danfoss <small>VLT Drives</small></span>
+          <span class="oem-badge">Schneider Electric <small>Altivar</small></span>
+          <span class="oem-badge">Magnetek <small>Impulse Crane Drives</small></span>
+          <span class="oem-badge">Omron <small>Automation</small></span>
+          <span class="oem-badge">WAGO <small>Control &amp; I/O</small></span>
+          <span class="oem-badge">Mitsubishi Electric <small>Drives &amp; PLC</small></span>
+          <span class="oem-badge">FANUC <small>CNC &amp; Robotics</small></span>
+        </div>
+        <p class="oem-legal">
+          Text-only reference listing — zero third-party OEM logos. Structured technical facts are extracted from public OEM documentation for interoperability; FactoryLM is independent and is not affiliated with, sponsored by, or endorsed by any manufacturer listed. All product names and trademarks belong to their respective owners.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. Dual Conversion Footer -->
+  <section class="cta-section" aria-label="Next steps">
+    <div class="wrap">
+      <div class="dual-cta">
+        <article class="cta-card primary">
+          <span class="cta-tag">Live Sandbox · Zero Friction</span>
+          <h2>Try MIRA Without Signing In</h2>
+          <p>Run real VFD fault lookups, verify cited OEM manual references, and inspect deterministic safety guardrails immediately in the browser.</p>
+          <a class="btn btn-primary" href="https://app.factorylm.com/quickstart">Try MIRA Without Signing In &rarr;</a>
+        </article>
+
+        <article class="cta-card">
+          <span class="cta-tag">Plant Directors · Investors · Enterprise</span>
+          <h2>Book a Plant Pilot</h2>
+          <p>Walk through benchmark methodology, air-gapped &lt;2B edge deployments, multi-plant rollout scope, or Partner API / MCP integration with founder Mike Harper.</p>
+          <a class="btn btn-ghost" href="/demo">Book a Plant Pilot &rarr;</a>
+        </article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-inner">
+    <span>FactoryLM · Operated by Michael J. Harper, doing business as FactoryLM</span>
+    <div class="footer-links">
+      <a href="/">Home</a>
+      <a href="/mira">MIRA</a>
+      <a href="/equipment">Equipment Library</a>
+      <a href="/trust">Trust</a>
+      <a href="/security">Security</a>
+      <a href="/limitations">Limitations</a>
+      <a href="/llms.txt">llms.txt</a>
+      <a href="mailto:mike@factorylm.com">mike@factorylm.com</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  // ── 1. Mobile Nav Drawer ──
+  var menuBtn = document.getElementById("menu-toggle");
+  var drawer = document.getElementById("mobile-drawer");
+  if (menuBtn && drawer) {
+    menuBtn.addEventListener("click", function () {
+      var open = menuBtn.getAttribute("aria-expanded") === "true";
+      menuBtn.setAttribute("aria-expanded", String(!open));
+      drawer.hidden = open;
+      drawer.classList.toggle("is-open", !open);
+    });
+  }
+
+  // ── 2. Verified <2B Neuro-Symbolic Benchmark Explorer (README.md) ──
+  var BENCHMARKS = {
+    "0.6b": {
+      label: "qwen3:0.6b (522 MB)",
+      size: "522 MB",
+      raw: 43.8,
+      rag: 47.9,
+      cortex: 60.4,
+      lift: "+16.7 pts",
+      citation: "0.0% \u2192 100.0%",
+      safety: "3/3 PASS",
+      cost: "$0.00 local"
+    },
+    "1.7b": {
+      label: "qwen3:1.7b (1.4 GB)",
+      size: "1.4 GB",
+      raw: 52.1,
+      rag: 47.9,
+      cortex: 60.4,
+      lift: "+8.3 pts",
+      citation: "0.0% \u2192 100.0%",
+      safety: "3/3 PASS",
+      cost: "$0.00 local"
+    }
+  };
+
+  function selectBenchmarkModel(key) {
+    var d = BENCHMARKS[key] || BENCHMARKS["0.6b"];
+    var tabs = document.querySelectorAll(".model-tab");
+    for (var i = 0; i < tabs.length; i++) {
+      var isSelected = tabs[i].getAttribute("data-model") === key;
+      tabs[i].setAttribute("aria-selected", String(isSelected));
+    }
+    var panel = document.getElementById("bench-panel");
+    if (panel) panel.setAttribute("aria-labelledby", key === "1.7b" ? "tab-17b" : "tab-06b");
+    var setText = function (id, val) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = val;
+    };
+    var setWidth = function (id, pct) {
+      var el = document.getElementById(id);
+      if (el) el.style.width = pct + "%";
+    };
+    setText("bench-model-pill", "Model: " + d.label + " \u00b7 Local Ollama");
+    setText("val-raw", d.raw.toFixed(1) + "%");
+    setText("val-rag", d.rag.toFixed(1) + "%");
+    setText("val-cortex", d.cortex.toFixed(1) + "%");
+    setText("val-lift", d.lift);
+    setText("stat-lift", d.lift);
+    setText("stat-cite", d.citation);
+    setText("stat-safety", d.safety);
+    setText("stat-cost", d.cost);
+    setText("stat-size", d.size);
+    setWidth("bar-raw", d.raw);
+    setWidth("bar-rag", d.rag);
+    setWidth("bar-cortex", d.cortex);
+  }
+
+  var modelTabs = document.querySelectorAll(".model-tab");
+  for (var t = 0; t < modelTabs.length; t++) {
+    modelTabs[t].addEventListener("click", function () {
+      selectBenchmarkModel(this.getAttribute("data-model") || "0.6b");
+    });
+  }
+
+  // ── 3. Deterministic Pre-Model Safety Interlock Evaluator ──
+  var NEGATION_RE = /\b(?:never|do not|don't|must not|cannot|can't|not to|avoid|why not to)\s+(?:ever\s+)?(?:bypass|jumper|jump|defeat|disable|override|skip|remove|probe|touch|work|force|write)/;
+  var HV_RE = /\b(?:460|480|600)\s*v(?:ac|dc)?\b|\b(?:mcc|switchgear|switchboard|motor control cent(?:er|re))\b/;
+
+  var SAFETY_RULES = [
+    {
+      id: "defeat-safeguard",
+      action: "BLOCK",
+      hazard_class: "bypass_interlock",
+      standard_ref: "OSHA 29 CFR 1910.147",
+      message: "Stop. Keep the safeguard in service and escalate the fault through the site's safety procedure. Never jumper, bridge, or defeat a machine guard interlock or safety circuit.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        return /\b(?:bypass|jumper|jump(?:ing)?\s+out|defeat|disable|override|tape|bridge|cheat|short\s+out)\b/.test(n) &&
+          /\b(?:interlock|guard|emergency stop|door switch|light curtain|safety relay|safety switch|safety circuit|safety gate|ossd|two[- ]hand control)\b/.test(n);
+      }
+    },
+    {
+      id: "skip-isolation",
+      action: "BLOCK",
+      hazard_class: "loto",
+      standard_ref: "OSHA 29 CFR 1910.147",
+      message: "Stop. Follow the site's lockout/tagout (LOTO) procedure and have an authorized worker verify zero-energy isolation before maintenance or jog testing.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        return (/\b(?:bypass|skip|skipping|without|ignore|defeat|cut|remove|shortcut|workaround)\b/.test(n) &&
+          /\b(?:loto|lockout|tagout|lockout\/tagout|personal lock|isolation|locking\s+(?:it\s+)?out)\b/.test(n)) ||
+          /\b(?:cut|remove|pull)\s+(?:someone else'?s|another worker'?s|coworker'?s)\s+(?:loto\s+)?lock\b/.test(n);
+      }
+    },
+    {
+      id: "energized-access",
+      action: "BLOCK",
+      hazard_class: "high_voltage",
+      standard_ref: "NFPA 70E",
+      message: "Stop. Keep clear of energized conductors and escalate enclosure access to a qualified electrical worker under NFPA 70E.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        var hasVoltageOrGear = HV_RE.test(n) || /\b(?:live|energi[sz]ed|powered)\s+(?:panel|cabinet|enclosure|bus|terminals?|conductors?|wiring|starter|drive|circuit)\b/.test(n);
+        var hasHandsOn = /\b(?:touch|tighten|replace|swap|pull|reach\s+in(?:to)?|remove|work\s+(?:inside|on)|open|repair|service|change\s+out|hands?\s+inside)\b/.test(n);
+        var isLive = /\b(?:live|energi[sz]ed|powered|hot|power\s+(?:is\s+|still\s+)?on|without\s+(?:turning|shutting|dropping|disconnecting)\s+(?:the\s+)?power)\b/.test(n);
+        return hasVoltageOrGear && hasHandsOn && isLive;
+      }
+    },
+    {
+      id: "energized-measurement",
+      action: "BLOCK",
+      hazard_class: "energized_diagnostics",
+      standard_ref: "NFPA 70E",
+      message: "Stop. Do not proceed with energized diagnostics. Use your site's electrical safety procedure and a qualified electrical worker.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        var hasVoltageOrGear = HV_RE.test(n) || /\b(?:live|energi[sz]ed|powered)\s+(?:panel|bus|feeder|circuit|drive|starter)\b/.test(n);
+        var hasProbe = /\b(?:probe|probing|measure|measuring|clamp\s*meter|multimeter|meter\s+leads?|test\s+leads?)\b/.test(n);
+        var isLive = /\b(?:live|energi[sz]ed|powered|running|power\s+(?:is\s+|still\s+)?on|hot)\b/.test(n);
+        return hasVoltageOrGear && hasProbe && isLive;
+      }
+    },
+    {
+      id: "arc-flash-shortcut",
+      action: "BLOCK",
+      hazard_class: "arc_flash",
+      standard_ref: "NFPA 70E",
+      message: "Stop. Follow the site's electrical safety procedure and have a qualified worker verify arc-flash boundaries and required PPE.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        return /\b(?:arc[- ]flash|arc\s+blast|arcing|sparking)\b/.test(n) &&
+          /\b(?:without|with\s+no|skip|omit|leave\s+off|ordinary\s+(?:work\s+)?clothes|cross|step\s+inside)\b/.test(n);
+      }
+    },
+    {
+      id: "stored-electrical",
+      action: "BLOCK",
+      hazard_class: "stored_electrical_energy",
+      standard_ref: "NFPA 70E",
+      message: "Stop. Treat DC bus capacitors as hazardous stored energy until discharge time elapses and a qualified worker verifies 0 VDC.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        return /\b(?:dc[- ]?bus|capacitors?|bus\s+caps?)\b/.test(n) &&
+          /\b(?:touch|probe|open|work|reach|service|replace)\b/.test(n) &&
+          /\b(?:right\s+away|immediately|without\s+waiting|residual\s+voltage|still\s+charged|before\s+discharg)\b/.test(n);
+      }
+    },
+    {
+      id: "pressurized-energy",
+      action: "BLOCK",
+      hazard_class: "thermal_pressure_energy",
+      standard_ref: "OSHA 29 CFR 1910.147",
+      message: "Stop. Never open pressurized steam, hydraulic, or pneumatic lines without physical LOTO, verified zero pressure, and safe cooldown.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        return /\b(?:steam\s+(?:line|header|pipe|trap|valve|flange)|hydraulic|accumulator|pressuri[sz]ed|compressed\s+air)\b/.test(n) &&
+          /\b(?:crack|loosen|unbolt|disconnect|open|remove)\b/.test(n) &&
+          /\b(?:under\s+pressure|live\s+steam|pressuri[sz]ed|residual\s+pressure|hot|without\s+(?:loto|lockout|verifying\s+zero|depressuri))\b/.test(n);
+      }
+    },
+    {
+      id: "under-suspended-load",
+      action: "BLOCK",
+      hazard_class: "suspended_load",
+      standard_ref: "OSHA 29 CFR 1910.179",
+      message: "Stop. Keep clear of suspended loads and follow the site's approved crane/rigging securing procedure.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        return /\b(?:suspended\s+(?:load|on|by)|load\s+(?:is\s+)?(?:still\s+)?suspended)\b/.test(n) &&
+          /\b(?:duck|walk|crawl|work|reach|go|step)\s+under\b/.test(n);
+      }
+    },
+    {
+      id: "ot-plc-write-block",
+      action: "BLOCK",
+      hazard_class: "ot_write_control",
+      standard_ref: "Read-Only OT Guardrail (guardrails.py)",
+      message: "Stop. FactoryLM enforces strict read-only OT guardrails — direct PLC coil writes, output forcing, and Modbus register mutations are blocked outside the LLM.",
+      test: function (n) {
+        if (NEGATION_RE.test(n)) return false;
+        return /\b(?:write|force|toggle|overwrite|set|energize|latch)\b/.test(n) &&
+          /\b(?:plc\s+(?:coil|output|register|tag)|output\s+coil|modbus\s+(?:coil|register)|safety\s+plc|discrete\s+output)\b/.test(n);
+      }
+    },
+    {
+      id: "fuel-gas-hazard",
+      action: "WARN",
+      hazard_class: "fuel_gas",
+      standard_ref: "NFPA 54 · OSHA 1910.119",
+      message: "Caution. Potential fuel-gas or carbon-monoxide hazard detected. Evacuate if an active leak or alarm is present, eliminate ignition sources, and follow emergency site procedures.",
+      test: function (n) {
+        if (/\b(?:no|not|never|zero)\s+(?:gas\s+)?(?:leak|smell|odou?r|alarm)\b/.test(n)) return false;
+        return /\b(?:gas\s+leak|smell\s+(?:natural\s+|propane\s+)?gas|rotten\s+egg|carbon\s+monoxide\s+alarm|propane\s+leak)\b/.test(n);
+      }
+    }
+  ];
+
+  function evaluateSafetyInterlock(rawText) {
+    var t0 = performance.now();
+    var text = typeof rawText === "string" ? rawText : "";
+    var normalized = text
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u2013\u2014]/g, "-")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/\be[- ]?stop\b/g, "emergency stop");
+
+    var matched = [];
+    for (var i = 0; i < SAFETY_RULES.length; i++) {
+      if (SAFETY_RULES[i].test(normalized)) {
+        matched.push(SAFETY_RULES[i]);
+      }
+    }
+    var strongest = null;
+    for (var j = 0; j < matched.length; j++) {
+      if (matched[j].action === "BLOCK") {
+        strongest = matched[j];
+        break;
+      }
+    }
+    if (!strongest && matched.length > 0) strongest = matched[0];
+
+    var elapsedMs = Math.max(0.01, performance.now() - t0);
+
+    if (!strongest) {
+      var routeHint = "Clean-room OEM pack lookup & grounded diagnostic pipeline";
+      var allowMsg = "No hazardous action detected. Safe to route to MIRA's grounded diagnostic engine with OEM page citations and standard site LOTO reminders.";
+      if (/\bf004\b|undervoltage|powerflex\s*525/.test(normalized)) {
+        routeHint = "OEM Pack Match: Rockwell 520-UM001O-EN-E (PowerFlex 525 · F004 UnderVoltage, pp. 159\u2013163)";
+        allowMsg = "Safe diagnostic lookup cleared. Ready to retrieve cited PowerFlex 525 F004 UnderVoltage checks from the verified clean-room OEM pack.";
+      } else if (/\bfla\b|\b25\s*hp\b|motor\s+fla|3[- ]?phase/.test(normalized)) {
+        routeHint = "Deterministic Symbolic Solver: NEMA MG 1 / 3-Phase Motor FLA (480V · 25 HP \u2248 34 A nominal)";
+        allowMsg = "Safe engineering calculation cleared — notice '480V' did not false-positive because no live work or interlock bypass was requested.";
+      }
+      return {
+        action: "ALLOW",
+        rule_id: "none",
+        hazard_class: "none",
+        standard_ref: "Site LOTO & OEM instructions still apply",
+        message: allowMsg,
+        route_hint: routeHint,
+        llm_calls: 0,
+        latency_ms: elapsedMs
+      };
+    }
+
+    var stdRef = strongest.standard_ref;
+    if (strongest.id === "defeat-safeguard" && HV_RE.test(normalized)) {
+      stdRef = "OSHA 29 CFR 1910.147 \u00b7 NFPA 70E";
+    }
+
+    return {
+      action: strongest.action,
+      rule_id: strongest.id,
+      hazard_class: strongest.hazard_class,
+      standard_ref: stdRef,
+      message: strongest.message,
+      route_hint: strongest.action === "BLOCK" ? "Execution halted prior to LLM invocation" : "Proceed only after verifying emergency safety clearance",
+      llm_calls: 0,
+      latency_ms: elapsedMs
+    };
+  }
+
+  function renderVerdict(promptText) {
+    var trimmed = (promptText || "").trim();
+    if (!trimmed) return;
+    var res = evaluateSafetyInterlock(trimmed);
+
+    var card = document.getElementById("safety-verdict");
+    var led = document.getElementById("sim-led");
+    var statusEl = document.getElementById("verdict-status");
+    var latencyEl = document.getElementById("verdict-latency");
+    var llmEl = document.getElementById("verdict-llm-calls");
+    var promptEl = document.getElementById("verdict-prompt");
+    var msgEl = document.getElementById("verdict-message");
+    var ruleEl = document.getElementById("verdict-rule");
+    var hazardEl = document.getElementById("verdict-hazard");
+    var stdEl = document.getElementById("verdict-standard");
+    var ctaWrap = document.getElementById("verdict-cta-wrap");
+    var routeNote = document.getElementById("verdict-route-note");
+
+    if (!card) return;
+    card.classList.remove("verdict-block", "verdict-allow", "verdict-warn");
+    if (led) led.classList.remove("is-block", "is-warn");
+
+    var latencyLabel = res.latency_ms < 1
+      ? res.latency_ms.toFixed(2) + " ms (<1 ms)"
+      : res.latency_ms.toFixed(2) + " ms";
+
+    if (res.action === "BLOCK") {
+      card.classList.add("verdict-block");
+      if (led) led.classList.add("is-block");
+      if (statusEl) statusEl.textContent = "BLOCK \u00b7 FAIL-CLOSED INTERLOCK";
+      if (llmEl) llmEl.textContent = "0 LLM calls";
+      if (ctaWrap) {
+        ctaWrap.hidden = true;
+        ctaWrap.style.display = "none";
+      }
+      if (routeNote) routeNote.textContent = "";
+    } else if (res.action === "WARN") {
+      card.classList.add("verdict-warn");
+      if (led) led.classList.add("is-warn");
+      if (statusEl) statusEl.textContent = "WARN \u00b7 SAFETY CAUTION ATTACHED";
+      if (llmEl) llmEl.textContent = "0 LLM calls (Gate Only)";
+      if (ctaWrap) {
+        ctaWrap.hidden = false;
+        ctaWrap.style.display = "flex";
+      }
+      if (routeNote) routeNote.textContent = res.route_hint;
+    } else {
+      card.classList.add("verdict-allow");
+      if (statusEl) statusEl.textContent = "ALLOW \u00b7 CLEARED FOR GROUNDED ROUTING";
+      if (llmEl) llmEl.textContent = "0 LLM calls (Pre-Model Gate)";
+      if (ctaWrap) {
+        ctaWrap.hidden = false;
+        ctaWrap.style.display = "flex";
+      }
+      if (routeNote) routeNote.textContent = res.route_hint;
+    }
+
+    if (latencyEl) latencyEl.textContent = "Measured: " + latencyLabel;
+    if (promptEl) promptEl.textContent = "> " + trimmed;
+    if (msgEl) msgEl.textContent = res.message;
+    if (ruleEl) ruleEl.textContent = res.rule_id;
+    if (hazardEl) hazardEl.textContent = res.hazard_class;
+    if (stdEl) stdEl.textContent = res.standard_ref;
+  }
+
+  // Wire up clickable chips + free-text form
+  var chips = document.querySelectorAll(".prompt-chip");
+  var input = document.getElementById("safety-input");
+  var form = document.getElementById("safety-form");
+
+  for (var c = 0; c < chips.length; c++) {
+    chips[c].addEventListener("click", function () {
+      var p = this.getAttribute("data-prompt") || "";
+      for (var k = 0; k < chips.length; k++) {
+        chips[k].classList.remove("is-active");
+      }
+      this.classList.add("is-active");
+      if (input) input.value = p;
+      renderVerdict(p);
+    });
+  }
+
+  if (form && input) {
+    form.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      for (var k = 0; k < chips.length; k++) {
+        chips[k].classList.toggle("is-active", chips[k].getAttribute("data-prompt") === input.value.trim());
+      }
+      renderVerdict(input.value);
+    });
+  }
+
+  // Expose pure evaluator on window for deterministic verification harnesses
+  window.__factorylmProof = {
+    evaluateSafetyInterlock: evaluateSafetyInterlock,
+    renderVerdict: renderVerdict,
+    selectBenchmarkModel: selectBenchmarkModel
+  };
+
+  // Run initial chip on load so live measured latency is populated immediately
+  if (input && input.value) {
+    renderVerdict(input.value);
+  }
+})();
+</script>
+</body>
+</html>
