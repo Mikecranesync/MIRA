@@ -1,0 +1,78 @@
+{
+  "profile_id": "compactlogix-v21-opcua-readonly-v1",
+  "tenant_id": "00000000-0000-0000-0000-000000000301",
+  "asset_id": "PKG-CLX-01",
+  "uns_path": "enterprise.plant_a.packaging.line_1.case_packer_01",
+  "source_system": "plc_bridge",
+  "source_connection_id": "compactlogix-v21-kepware-opcua",
+  "protocol": "opcua_readonly",
+  "poll_interval_ms": 500,
+  "heartbeat_s": 5.0,
+  "max_outbox_age_s": 10.0,
+  "relay_url": "https://app.factorylm.com/api/v1/tags/ingest",
+  "operations": [
+    "read",
+    "browse"
+  ],
+  "endpoint": {
+    "endpoint_url": "opc.tcp://10.20.4.50:49320",
+    "opcua_server": "Ignition or Kepware KEPServerEX (Logix Driver v21+)",
+    "security_policy": "Basic256Sha256",
+    "security_mode": "SignAndEncrypt"
+  },
+  "equipment_metadata": {
+    "plc_vendor": "Allen-Bradley",
+    "plc_family": "CompactLogix / ControlLogix",
+    "firmware_min": "v21+",
+    "transport_bridge": "Ignition / Kepware OPC UA Server"
+  },
+  "safety_notes": [
+    "READ-ONLY: Connects to Ignition or Kepware OPC UA Server with a read-only user role. Zero OPC UA Write/Call/Method services are issued.",
+    "For plants already running Ignition, prefer the ADR-0021 Ignition Module as primary ingress and use this profile only as an isolated read-only collector fallback."
+  ],
+  "approved_tags": [
+    {
+      "tag_path": "clx_line1/Program_MainProgram/PhotoEye_Infeed",
+      "address": "ns=2;s=[CLX_Line1]Program:MainProgram.PhotoEye_Infeed",
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": false,
+      "description": "Case packer infeed photo-eye boolean tag",
+      "metadata": {
+        "component_id": "PE-CLX-01"
+      }
+    },
+    {
+      "tag_path": "clx_line1/Program_MainProgram/Drive_Running",
+      "address": "ns=2;s=[CLX_Line1]Program:MainProgram.Drive_Running",
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": true,
+      "description": "Main PowerFlex drive running status bit",
+      "metadata": {
+        "component_id": "VFD-CLX-01"
+      }
+    },
+    {
+      "tag_path": "clx_line1/Program_MainProgram/Active_Fault_Code",
+      "address": "ns=2;s=[CLX_Line1]Program:MainProgram.Active_Fault_Code",
+      "value_type": "int",
+      "access_mode": "read_only",
+      "description": "Active Logix/PowerFlex fault code integer",
+      "metadata": {
+        "component_id": "VFD-CLX-01"
+      }
+    },
+    {
+      "tag_path": "clx_line1/Program_MainProgram/Line_Throughput_CPM",
+      "address": "ns=2;s=[CLX_Line1]Program:MainProgram.Line_Throughput_CPM",
+      "value_type": "float",
+      "access_mode": "read_only",
+      "description": "Case packer throughput in cases per minute",
+      "metadata": {
+        "component_id": "PKG-CLX-01",
+        "units": "cpm"
+      }
+    }
+  ]
+}
