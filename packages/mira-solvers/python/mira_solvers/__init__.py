@@ -1,4 +1,4 @@
-"""Zero-dependency deterministic Cortex electrical & industrial math solvers."""
+"""Zero-dependency deterministic electrical and industrial engineering math solvers."""
 
 from __future__ import annotations
 
@@ -38,7 +38,10 @@ from mira_solvers.solvers import (
     winding_impedance_check,
 )
 
+__version__ = "0.1.0"
+
 __all__ = [
+    "__version__",
     "INSULATION_CLASS_MAX_C",
     "KPA_PER_PSI",
     "NAMUR_FAULT_HIGH_MA",
