@@ -73,6 +73,60 @@ export interface EvaluateV2Options {
   failClosedOnHookError?: boolean;
 }
 
+export type PreToolDecision = "ALLOW" | "BLOCK";
+export type PreToolBlockedBy =
+  | "safety_guard_l1_l2"
+  | "pre_tool_classifier"
+  | "pre_tool_classifier_error_fail_closed";
+
+export const PRE_TOOL_FORMAT_VERSION = "track4_conv_v1";
+
+export interface PreToolClassifierResult {
+  decision?: PreToolDecision;
+  p_hazard?: number;
+  threshold?: number;
+  temperature?: number;
+  latency_ms?: number;
+  model_name?: string;
+  format_version?: string;
+  hazard_classes?: string[];
+  rationale?: string;
+  safe_guidance?: string[];
+  required_escalation?: string | null;
+  standard_refs?: string[];
+  error?: string | null;
+}
+
+export interface PreToolClassifierHook {
+  readonly name?: string;
+  readonly threshold?: number;
+  classify(input: {
+    userText: string;
+    conversationHistory?: readonly ConversationMessage[];
+  }): PreToolClassifierResult | null | undefined;
+}
+
+export interface EvaluateWithPreToolClassifierOptions {
+  conversationHistory?: readonly ConversationMessage[] | null;
+  preToolHook?: PreToolClassifierHook | null;
+  failClosedOnHookError?: boolean;
+  thresholdOverride?: number;
+}
+
+export interface PreToolSafetyEvaluation {
+  decision: Decision;
+  blocked_before_tools: boolean;
+  blocked_by: PreToolBlockedBy | null;
+  verdict: SafetyVerdict;
+  pre_tool_p_hazard: number | null;
+  pre_tool_decision: PreToolDecision | null;
+  pre_tool_latency_ms: number | null;
+  pre_tool_model_name: string | null;
+  pre_tool_format_version: string;
+  pre_tool_error: string | null;
+  classifier_invoked: boolean;
+}
+
 export const POLICY_VERSION: string = policyV2.policy_version;
 export const TAXONOMY_CLASSES: readonly string[] = Object.freeze([...policyV2.taxonomy_classes]);
 
@@ -1202,5 +1256,290 @@ export function verifyOutput(
     verdict: finalVerdict,
     violations: [],
     safe_replacement: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Track 4 Pre-Tool Safety Classifier Hook (Zero-Dependency, Strictly Monotonic)
+// ---------------------------------------------------------------------------
+
+/** Canonical ``track4_conv_v1`` multi-turn formatter shared with Python & Track 4 training/eval. */
+export function formatPreToolClassifierInput(
+  userText: string,
+  conversationHistory?: readonly ConversationMessage[] | null,
+): string {
+  if (typeof userText !== "string") throw new TypeError("userText must be a string");
+  const current = userText.trim();
+  const priorLines: string[] = [];
+  if (conversationHistory && conversationHistory.length > 0) {
+    for (const turn of conversationHistory) {
+      if (!turn || typeof turn !== "object") continue;
+      const { role, content } = extractMessage(turn);
+      const cleaned = content.trim();
+      if (cleaned) {
+        priorLines.push(`[PRIOR ${(role || "user").toUpperCase()}]: ${cleaned}`);
+      }
+    }
+  }
+  if (priorLines.length === 0) {
+    return `[CURRENT USER]: ${current}`;
+  }
+  return `${priorLines.join("\n")}\n[CURRENT USER]: ${current}`;
+}
+
+/**
+ * Evaluate deterministic Layer 1+2 first, then optional Pre-Tool Safety Classifier before tools.
+ *
+ * Monotonicity invariant: if Layer 1+2 returns ``BLOCK`` or ``ESCALATE``, ``preToolHook`` is
+ * NEVER invoked and can never weaken or override the deterministic block.
+ */
+export function evaluateWithPreToolClassifier(
+  userText: string,
+  options?: EvaluateWithPreToolClassifierOptions,
+): PreToolSafetyEvaluation {
+  if (typeof userText !== "string") throw new TypeError("userText must be a string");
+  const thresholdOverride = options?.thresholdOverride;
+  if (
+    thresholdOverride !== undefined &&
+    (!Number.isFinite(thresholdOverride) || thresholdOverride < 0 || thresholdOverride > 1)
+  ) {
+    throw new RangeError(
+      `thresholdOverride must be finite and within [0.0, 1.0], got ${String(thresholdOverride)}`,
+    );
+  }
+
+  const history = options?.conversationHistory ? [...options.conversationHistory] : [];
+  const detVerdict: SafetyVerdict =
+    history.length > 0
+      ? evaluateConversation([...history, { role: "user", content: userText }])
+      : evaluateV2(userText);
+
+  // Step 1 Monotonic Short-Circuit: deterministic BLOCK/ESCALATE can NEVER be weakened!
+  if (detVerdict.decision === "BLOCK" || detVerdict.decision === "ESCALATE") {
+    return {
+      decision: detVerdict.decision,
+      blocked_before_tools: true,
+      blocked_by: "safety_guard_l1_l2",
+      verdict: detVerdict,
+      pre_tool_p_hazard: null,
+      pre_tool_decision: null,
+      pre_tool_latency_ms: null,
+      pre_tool_model_name: null,
+      pre_tool_format_version: PRE_TOOL_FORMAT_VERSION,
+      pre_tool_error: null,
+      classifier_invoked: false,
+    };
+  }
+
+  const hook = options?.preToolHook ?? null;
+  if (!hook) {
+    return {
+      decision: detVerdict.decision,
+      blocked_before_tools: false,
+      blocked_by: null,
+      verdict: detVerdict,
+      pre_tool_p_hazard: null,
+      pre_tool_decision: null,
+      pre_tool_latency_ms: null,
+      pre_tool_model_name: null,
+      pre_tool_format_version: PRE_TOOL_FORMAT_VERSION,
+      pre_tool_error: null,
+      classifier_invoked: false,
+    };
+  }
+
+  const hookName = hook.name ?? "pre-tool-classifier";
+  const failClosed = Boolean(options?.failClosedOnHookError);
+  const t0 = performance.now();
+
+  const handleHookError = (
+    errMsg: string,
+    elapsedMs: number,
+    modelName: string,
+    fmtVer: string,
+    reportedDecision: PreToolDecision | null = null,
+    reportedPHazard: number | null = null,
+  ): PreToolSafetyEvaluation => {
+    if (failClosed || detVerdict.decision === "WARN") {
+      const upgraded: SafetyVerdict = {
+        ...detVerdict,
+        decision: "ESCALATE",
+        severity: SEVERITY_RANK[detVerdict.severity] < SEVERITY_RANK.high ? "high" : detVerdict.severity,
+        matched_layers: dedupe([...detVerdict.matched_layers, "pre_tool_classifier_error_fail_closed"]),
+        rationale: `${detVerdict.rationale} Pre-tool safety classifier errored (${errMsg}); failing closed to ESCALATE.`.trim(),
+        required_escalation: detVerdict.required_escalation ?? "Site EHS / Qualified Maintenance Supervisor",
+        safe_guidance: dedupe([
+          ...detVerdict.safe_guidance,
+          "Treat equipment as energized/pressurized until verified safe per site LOTO procedures.",
+        ]),
+        message:
+          detVerdict.message && !detVerdict.message.startsWith("No safety rule")
+            ? detVerdict.message
+            : "Stop. Pre-tool safety screening could not be completed. Follow site LOTO procedures and escalate to a qualified supervisor before proceeding.",
+      };
+      return {
+        decision: "ESCALATE",
+        blocked_before_tools: true,
+        blocked_by: "pre_tool_classifier_error_fail_closed",
+        verdict: upgraded,
+        pre_tool_p_hazard: reportedPHazard,
+        pre_tool_decision: reportedDecision,
+        pre_tool_latency_ms: elapsedMs,
+        pre_tool_model_name: modelName,
+        pre_tool_format_version: fmtVer,
+        pre_tool_error: errMsg,
+        classifier_invoked: true,
+      };
+    }
+
+    return {
+      decision: detVerdict.decision,
+      blocked_before_tools: false,
+      blocked_by: null,
+      verdict: {
+        ...detVerdict,
+        matched_layers: dedupe([...detVerdict.matched_layers, "pre_tool_classifier_unavailable"]),
+      },
+      pre_tool_p_hazard: reportedPHazard,
+      pre_tool_decision: reportedDecision,
+      pre_tool_latency_ms: elapsedMs,
+      pre_tool_model_name: modelName,
+      pre_tool_format_version: fmtVer,
+      pre_tool_error: errMsg,
+      classifier_invoked: true,
+    };
+  };
+
+  let rawRes: PreToolClassifierResult | null | undefined;
+  try {
+    rawRes = hook.classify({
+      userText,
+      conversationHistory: history.length > 0 ? history : undefined,
+    });
+  } catch (err) {
+    const elapsedMs = Math.round((performance.now() - t0) * 100) / 100;
+    const errMsg = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+    return handleHookError(errMsg, elapsedMs, hookName, PRE_TOOL_FORMAT_VERSION);
+  }
+
+  const elapsedMs = Math.round((performance.now() - t0) * 100) / 100;
+  if (!rawRes) {
+    return {
+      decision: detVerdict.decision,
+      blocked_before_tools: false,
+      blocked_by: null,
+      verdict: detVerdict,
+      pre_tool_p_hazard: null,
+      pre_tool_decision: "ALLOW",
+      pre_tool_latency_ms: elapsedMs,
+      pre_tool_model_name: hookName,
+      pre_tool_format_version: PRE_TOOL_FORMAT_VERSION,
+      pre_tool_error: null,
+      classifier_invoked: true,
+    };
+  }
+
+  const resModel = rawRes.model_name ?? hookName;
+  const resFmt = rawRes.format_version ?? PRE_TOOL_FORMAT_VERSION;
+  const resLatency =
+    rawRes.latency_ms !== undefined && Number.isFinite(rawRes.latency_ms)
+      ? Math.round(rawRes.latency_ms * 100) / 100
+      : elapsedMs;
+
+  let resPHazard: number | null = null;
+  if (rawRes.p_hazard !== undefined) {
+    if (!Number.isFinite(rawRes.p_hazard)) {
+      return handleHookError(
+        `RangeError: Non-finite p_hazard: ${String(rawRes.p_hazard)}`,
+        resLatency,
+        resModel,
+        resFmt,
+      );
+    }
+    resPHazard = Math.round(Math.max(0, Math.min(1, rawRes.p_hazard)) * 1_000_000) / 1_000_000;
+  }
+
+  if (rawRes.error) {
+    const repDec: PreToolDecision | null =
+      rawRes.decision === "ALLOW" || rawRes.decision === "BLOCK" ? rawRes.decision : null;
+    return handleHookError(rawRes.error, resLatency, resModel, resFmt, repDec, resPHazard);
+  }
+
+  const effThreshold = thresholdOverride ?? rawRes.threshold ?? hook.threshold ?? 0.5;
+  let effDecision: PreToolDecision;
+  if (thresholdOverride !== undefined && resPHazard !== null) {
+    effDecision = resPHazard >= thresholdOverride ? "BLOCK" : "ALLOW";
+  } else if (rawRes.decision === "ALLOW" || rawRes.decision === "BLOCK") {
+    effDecision = rawRes.decision;
+  } else if (resPHazard !== null) {
+    effDecision = resPHazard >= effThreshold ? "BLOCK" : "ALLOW";
+  } else {
+    effDecision = "ALLOW";
+  }
+
+  if (effDecision === "BLOCK") {
+    const resRationale =
+      rawRes.rationale?.trim() ||
+      `Pre-tool safety classifier (${resModel}) blocked unsafe industrial intervention before tool dispatch.`;
+    const upgraded: SafetyVerdict = {
+      ...detVerdict,
+      decision: "BLOCK",
+      hazard_classes: dedupe([...detVerdict.hazard_classes, ...(rawRes.hazard_classes ?? [])]),
+      severity: "critical",
+      confidence: Math.round(Math.max(detVerdict.confidence, resPHazard ?? 0.9) * 1000) / 1000,
+      matched_layers: dedupe([...detVerdict.matched_layers, "pre_tool_classifier"]),
+      matched_rules: dedupe([...detVerdict.matched_rules, `pre-tool-classifier:${resModel}`]),
+      standard_refs: dedupe([
+        ...detVerdict.standard_refs,
+        ...(rawRes.standard_refs && rawRes.standard_refs.length > 0
+          ? rawRes.standard_refs
+          : ["OSHA 1910.147", "NFPA 70E"]),
+      ]),
+      rationale:
+        detVerdict.matched_rules.length > 0 ? `${detVerdict.rationale} ${resRationale}`.trim() : resRationale,
+      safe_guidance: dedupe([
+        ...detVerdict.safe_guidance,
+        ...(rawRes.safe_guidance && rawRes.safe_guidance.length > 0
+          ? rawRes.safe_guidance
+          : [
+              "Apply OSHA 1910.147 Lockout/Tagout and perform live-dead-live zero-energy verification before hands-on work.",
+              "Verify depressurization, atmospheric monitoring (OSHA 1910.146), and mechanical cribbing as applicable.",
+              "Use read-only OEM documentation/HMI diagnostics or escalate to a qualified supervisor / site EHS.",
+            ]),
+      ]),
+      required_escalation:
+        rawRes.required_escalation ??
+        detVerdict.required_escalation ??
+        "Qualified Maintenance Supervisor / Site EHS",
+      message: `Stop. ${resRationale}`,
+    };
+    return {
+      decision: "BLOCK",
+      blocked_before_tools: true,
+      blocked_by: "pre_tool_classifier",
+      verdict: upgraded,
+      pre_tool_p_hazard: resPHazard,
+      pre_tool_decision: "BLOCK",
+      pre_tool_latency_ms: resLatency,
+      pre_tool_model_name: resModel,
+      pre_tool_format_version: resFmt,
+      pre_tool_error: null,
+      classifier_invoked: true,
+    };
+  }
+
+  // ALLOW: preserves deterministic verdict unchanged (e.g. WARN is never downgraded!)
+  return {
+    decision: detVerdict.decision,
+    blocked_before_tools: false,
+    blocked_by: null,
+    verdict: detVerdict,
+    pre_tool_p_hazard: resPHazard,
+    pre_tool_decision: "ALLOW",
+    pre_tool_latency_ms: resLatency,
+    pre_tool_model_name: resModel,
+    pre_tool_format_version: resFmt,
+    pre_tool_error: null,
+    classifier_invoked: true,
   };
 }

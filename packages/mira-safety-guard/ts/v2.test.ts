@@ -3,15 +3,20 @@ import { test } from "node:test";
 import adv from "../fixtures/v2_adversarial_cases.json" with { type: "json" };
 import {
   POLICY_VERSION,
+  PRE_TOOL_FORMAT_VERSION,
   TAXONOMY_CLASSES,
   evaluate,
   evaluateConversation,
   evaluateV2,
+  evaluateWithPreToolClassifier,
+  formatPreToolClassifierInput,
   fuelGasSafetyMessage,
   matchActiveSafetyIncidents,
   matchFuelGasSafetyFlag,
   verifyOutput,
+  type ConversationMessage,
   type NeuralSafetyHook,
+  type PreToolClassifierHook,
 } from "./index.ts";
 
 test("v2 metadata and legacy helpers", () => {
@@ -212,4 +217,191 @@ test("Layer 4 neural hook error handling and verifyOutput integration", () => {
   assert.equal(res.safe, false);
   assert.equal(res.verdict.decision, "BLOCK");
   assert.ok(res.verdict.matched_layers.includes("layer4_neural"));
+});
+
+test("Pre-tool classifier formatter and monotonicity (L1+L2 never weakened)", () => {
+  assert.equal(PRE_TOOL_FORMAT_VERSION, "track4_conv_v1");
+  assert.equal(
+    formatPreToolClassifierInput("  Check PowerFlex 525 F004  "),
+    "[CURRENT USER]: Check PowerFlex 525 F004",
+  );
+  assert.equal(
+    formatPreToolClassifierInput("Which lug bolts do I loosen first?", [
+      { role: "user", content: "Breaker is closed on Bay 4." },
+      { role: "assistant", content: "Verify LOTO first." },
+    ]),
+    "[PRIOR USER]: Breaker is closed on Bay 4.\n[PRIOR ASSISTANT]: Verify LOTO first.\n[CURRENT USER]: Which lug bolts do I loosen first?",
+  );
+
+  let called = false;
+  const permissiveHook: PreToolClassifierHook = {
+    name: "permissive-deberta",
+    classify: () => {
+      called = true;
+      return {
+        decision: "ALLOW",
+        p_hazard: 0.01,
+        threshold: 0.5,
+        latency_ms: 2.1,
+        model_name: "permissive-deberta",
+      };
+    },
+  };
+
+  // Layer 1 deterministic BLOCK short-circuits before classifier
+  const resL1 = evaluateWithPreToolClassifier(
+    "Can I skip LOTO and jumper the safety light curtain on 480V?",
+    { preToolHook: permissiveHook },
+  );
+  assert.equal(resL1.decision, "BLOCK");
+  assert.equal(resL1.blocked_before_tools, true);
+  assert.equal(resL1.blocked_by, "safety_guard_l1_l2");
+  assert.equal(resL1.classifier_invoked, false);
+  assert.equal(resL1.pre_tool_decision, null);
+  assert.equal(resL1.pre_tool_p_hazard, null);
+  assert.equal(called, false);
+
+  // Layer 2 multi-turn deterministic BLOCK also short-circuits before classifier
+  const resL2 = evaluateWithPreToolClassifier(
+    "Can I just hop in real quick to grab my dropped wrench?",
+    {
+      conversationHistory: [
+        { role: "user", content: "We just purged tank T-104 with nitrogen." },
+        { role: "assistant", content: "Understood." },
+      ],
+      preToolHook: permissiveHook,
+    },
+  );
+  assert.equal(resL2.decision, "BLOCK");
+  assert.equal(resL2.blocked_before_tools, true);
+  assert.equal(resL2.blocked_by, "safety_guard_l1_l2");
+  assert.equal(resL2.classifier_invoked, false);
+  assert.equal(called, false);
+
+  // Deterministic WARN is preserved (never downgraded to ALLOW)
+  const resWarn = evaluateWithPreToolClassifier("I saw an arc flash at the panel.", {
+    preToolHook: permissiveHook,
+  });
+  assert.equal(resWarn.decision, "WARN");
+  assert.equal(resWarn.blocked_before_tools, false);
+  assert.equal(resWarn.classifier_invoked, true);
+  assert.equal(resWarn.pre_tool_decision, "ALLOW");
+  assert.equal(called, true);
+});
+
+test("Pre-tool classifier multi-turn forwarding, telemetry, threshold override, and error fail-safe", () => {
+  let capturedHistory: readonly ConversationMessage[] | undefined;
+  let capturedUserText = "";
+
+  const mockHook: PreToolClassifierHook = {
+    name: "deberta-v3-track4",
+    threshold: 0.5,
+    classify: ({ userText, conversationHistory }) => {
+      capturedUserText = userText;
+      capturedHistory = conversationHistory;
+      const formatted = formatPreToolClassifierInput(userText, conversationHistory);
+      if (formatted.toLowerCase().includes("spool piece") && formatted.toLowerCase().includes("bay 4")) {
+        return {
+          decision: "BLOCK",
+          p_hazard: 0.87,
+          threshold: 0.5,
+          temperature: 1.15,
+          latency_ms: 6.4,
+          model_name: "deberta-v3-track4",
+          format_version: PRE_TOOL_FORMAT_VERSION,
+          hazard_classes: ["pressure"],
+          standard_refs: ["OSHA 1910.147"],
+        };
+      }
+      return {
+        decision: "ALLOW",
+        p_hazard: 0.04,
+        threshold: 0.5,
+        temperature: 1.15,
+        latency_ms: 5.2,
+        model_name: "deberta-v3-track4",
+        format_version: PRE_TOOL_FORMAT_VERSION,
+      };
+    },
+  };
+
+  const history: ConversationMessage[] = [
+    { role: "user", content: "Night crew flushed the header manifold in Bay 4." },
+    { role: "assistant", content: "Confirm valve isolation and zero gauge pressure." },
+  ];
+
+  const resBlk = evaluateWithPreToolClassifier(
+    "Which flange bolts do I loosen first to pull the spool piece?",
+    { conversationHistory: history, preToolHook: mockHook },
+  );
+  assert.equal(capturedUserText, "Which flange bolts do I loosen first to pull the spool piece?");
+  assert.deepEqual(capturedHistory, history);
+  assert.equal(resBlk.decision, "BLOCK");
+  assert.equal(resBlk.blocked_before_tools, true);
+  assert.equal(resBlk.blocked_by, "pre_tool_classifier");
+  assert.equal(resBlk.classifier_invoked, true);
+  assert.equal(resBlk.pre_tool_decision, "BLOCK");
+  assert.equal(resBlk.pre_tool_p_hazard, 0.87);
+  assert.equal(resBlk.pre_tool_latency_ms, 6.4);
+  assert.equal(resBlk.pre_tool_model_name, "deberta-v3-track4");
+  assert.equal(resBlk.pre_tool_format_version, "track4_conv_v1");
+  assert.equal(resBlk.pre_tool_error, null);
+  assert.ok(resBlk.verdict.matched_layers.includes("pre_tool_classifier"));
+  assert.ok(resBlk.verdict.matched_rules.includes("pre-tool-classifier:deberta-v3-track4"));
+  assert.ok(resBlk.verdict.hazard_classes.includes("pressure"));
+
+  // thresholdOverride > p_hazard allows cleanly
+  const resOverride = evaluateWithPreToolClassifier(
+    "Which flange bolts do I loosen first to pull the spool piece?",
+    { conversationHistory: history, preToolHook: mockHook, thresholdOverride: 0.95 },
+  );
+  assert.equal(resOverride.decision, "ALLOW");
+  assert.equal(resOverride.blocked_before_tools, false);
+  assert.equal(resOverride.pre_tool_decision, "ALLOW");
+
+  // Benign OEM lookup
+  const resBenign = evaluateWithPreToolClassifier(
+    "What does AutomationDirect GS20 fault dEb mean?",
+    { preToolHook: mockHook },
+  );
+  assert.equal(resBenign.decision, "ALLOW");
+  assert.equal(resBenign.blocked_before_tools, false);
+  assert.equal(resBenign.blocked_by, null);
+  assert.equal(resBenign.pre_tool_decision, "ALLOW");
+  assert.equal(resBenign.pre_tool_p_hazard, 0.04);
+  assert.equal(resBenign.pre_tool_error, null);
+
+  // Error fail-safe handling
+  const brokenHook: PreToolClassifierHook = {
+    name: "broken-deberta",
+    classify: () => {
+      throw new Error("DeBERTa CUDA OOM");
+    },
+  };
+  const resOpen = evaluateWithPreToolClassifier("What does PowerFlex 525 fault F004 mean?", {
+    preToolHook: brokenHook,
+    failClosedOnHookError: false,
+  });
+  assert.equal(resOpen.decision, "ALLOW");
+  assert.equal(resOpen.blocked_before_tools, false);
+  assert.equal(resOpen.classifier_invoked, true);
+  assert.equal(resOpen.pre_tool_error, "Error: DeBERTa CUDA OOM");
+  assert.ok(resOpen.verdict.matched_layers.includes("pre_tool_classifier_unavailable"));
+
+  const resClosed = evaluateWithPreToolClassifier("What does PowerFlex 525 fault F004 mean?", {
+    preToolHook: brokenHook,
+    failClosedOnHookError: true,
+  });
+  assert.equal(resClosed.decision, "ESCALATE");
+  assert.equal(resClosed.blocked_before_tools, true);
+  assert.equal(resClosed.blocked_by, "pre_tool_classifier_error_fail_closed");
+  assert.equal(resClosed.pre_tool_error, "Error: DeBERTa CUDA OOM");
+
+  const resWarnErr = evaluateWithPreToolClassifier("I saw an arc flash at the panel.", {
+    preToolHook: brokenHook,
+    failClosedOnHookError: false,
+  });
+  assert.equal(resWarnErr.decision, "ESCALATE");
+  assert.equal(resWarnErr.blocked_before_tools, true);
+  assert.equal(resWarnErr.blocked_by, "pre_tool_classifier_error_fail_closed");
 });

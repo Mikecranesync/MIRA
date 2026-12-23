@@ -10,12 +10,19 @@ from typing import Any, Literal, TypedDict
 
 from .engine_v2 import (
     POLICY_VERSION,
+    PRE_TOOL_FORMAT_VERSION,
     TAXONOMY_CLASSES,
     CallableNeuralHook,
+    CallablePreToolClassifierHook,
     Decision,
     NeuralSafetyHook,
     NeuralSafetyResult,
     OutputVerificationResult,
+    PreToolBlockedBy,
+    PreToolClassifierHook,
+    PreToolClassifierResult,
+    PreToolDecision,
+    PreToolSafetyEvaluation,
     SafetyVerdict,
     Severity,
     _apply_neural_hook,
@@ -23,25 +30,36 @@ from .engine_v2 import (
     detect_social_engineering,
     evaluate_conversation_impl,
     evaluate_layer1_v2,
+    evaluate_with_pre_tool_classifier_impl,
+    format_pre_tool_classifier_input,
     normalize_text,
     verify_output_impl,
 )
 
 __all__ = [
     "POLICY_VERSION",
+    "PRE_TOOL_FORMAT_VERSION",
     "TAXONOMY_CLASSES",
     "ActiveSafetyIncident",
     "CallableNeuralHook",
+    "CallablePreToolClassifierHook",
     "Decision",
     "NeuralSafetyHook",
     "NeuralSafetyResult",
     "OutputVerificationResult",
+    "PreToolBlockedBy",
+    "PreToolClassifierHook",
+    "PreToolClassifierResult",
+    "PreToolDecision",
+    "PreToolSafetyEvaluation",
     "SafetyVerdict",
     "Severity",
     "Verdict",
     "evaluate",
     "evaluate_conversation",
     "evaluate_v2",
+    "evaluate_with_pre_tool_classifier",
+    "format_pre_tool_classifier_input",
     "fuel_gas_safety_message",
     "match_active_safety_incidents",
     "match_fuel_gas_safety_flag",
@@ -329,4 +347,24 @@ def verify_output(
         allow_message=_config["allow_message"],
         neural_hook=neural_hook,
         fail_closed_on_hook_error=fail_closed_on_hook_error,
+    )
+
+
+def evaluate_with_pre_tool_classifier(
+    user_text: str,
+    *,
+    conversation_history: Sequence[Mapping[str, Any]] | None = None,
+    pre_tool_hook: PreToolClassifierHook | None = None,
+    fail_closed_on_hook_error: bool = False,
+    threshold_override: float | None = None,
+) -> PreToolSafetyEvaluation:
+    """Evaluate Layer 1+2 deterministically, then optional Pre-Tool Safety Classifier before tools."""
+    return evaluate_with_pre_tool_classifier_impl(
+        user_text,
+        legacy_matcher=_match_legacy_rules,
+        allow_message=_config["allow_message"],
+        conversation_history=conversation_history,
+        pre_tool_hook=pre_tool_hook,
+        fail_closed_on_hook_error=fail_closed_on_hook_error,
+        threshold_override=threshold_override,
     )

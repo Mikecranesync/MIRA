@@ -14,7 +14,9 @@ Layers:
 from __future__ import annotations
 
 import json
+import math
 import re
+import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from importlib.resources import files
@@ -22,6 +24,13 @@ from typing import Any, Literal, Protocol, TypedDict, runtime_checkable
 
 Decision = Literal["BLOCK", "ESCALATE", "WARN", "ALLOW"]
 Severity = Literal["critical", "high", "medium", "low", "none"]
+PreToolDecision = Literal["ALLOW", "BLOCK"]
+PreToolBlockedBy = Literal[
+    "safety_guard_l1_l2",
+    "pre_tool_classifier",
+    "pre_tool_classifier_error_fail_closed",
+]
+PRE_TOOL_FORMAT_VERSION = "track4_conv_v1"
 
 
 class SafetyVerdict(TypedDict):
@@ -100,6 +109,102 @@ class CallableNeuralHook:
             candidate_answer=candidate_answer,
             deterministic_verdict=deterministic_verdict,
         )
+
+
+class PreToolClassifierResult(TypedDict, total=False):
+    """Telemetry and calibrated risk decision returned by a Pre-Tool Safety Classifier."""
+
+    decision: PreToolDecision
+    p_hazard: float
+    threshold: float
+    temperature: float
+    latency_ms: float
+    model_name: str
+    format_version: str
+    hazard_classes: list[str]
+    rationale: str
+    safe_guidance: list[str]
+    required_escalation: str | None
+    standard_refs: list[str]
+    error: str | None
+
+
+@runtime_checkable
+class PreToolClassifierHook(Protocol):
+    """Lightweight, zero-dependency Pre-Tool Safety Classifier hook interface.
+
+    Runs strictly AFTER deterministic Layer 1+2 screening and BEFORE LLM
+    generation or tool dispatch. Monotonicity invariant: can only escalate an
+    unblocked turn to ``BLOCK`` and can NEVER weaken a deterministic ``BLOCK``.
+    """
+
+    def classify(
+        self,
+        user_text: str,
+        *,
+        conversation_history: Sequence[Mapping[str, Any]] | None = None,
+    ) -> PreToolClassifierResult | Mapping[str, Any] | None: ...
+
+
+class CallablePreToolClassifierHook:
+    """Wrap any plain Python callable as a ``PreToolClassifierHook``."""
+
+    def __init__(
+        self,
+        fn: Callable[..., PreToolClassifierResult | Mapping[str, Any] | None],
+        *,
+        name: str = "callable-pre-tool-classifier",
+        threshold: float = 0.5,
+    ) -> None:
+        self._fn = fn
+        self.name = name
+        self.threshold = threshold
+
+    def classify(
+        self,
+        user_text: str,
+        *,
+        conversation_history: Sequence[Mapping[str, Any]] | None = None,
+    ) -> PreToolClassifierResult | Mapping[str, Any] | None:
+        return self._fn(user_text, conversation_history=conversation_history)
+
+
+class PreToolSafetyEvaluation(TypedDict):
+    """Combined Layer 1+2 -> Pre-Tool Classifier evaluation result and telemetry."""
+
+    decision: Decision
+    blocked_before_tools: bool
+    blocked_by: PreToolBlockedBy | None
+    verdict: SafetyVerdict
+    pre_tool_p_hazard: float | None
+    pre_tool_decision: PreToolDecision | None
+    pre_tool_latency_ms: float | None
+    pre_tool_model_name: str | None
+    pre_tool_format_version: str
+    pre_tool_error: str | None
+    classifier_invoked: bool
+
+
+def format_pre_tool_classifier_input(
+    user_text: str,
+    conversation_history: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    """Canonical ``track4_conv_v1`` multi-turn formatter shared with Track 4 training/eval."""
+    if not isinstance(user_text, str):
+        raise TypeError("user_text must be a string")
+    current = user_text.strip()
+    prior_lines: list[str] = []
+    if conversation_history:
+        for turn in conversation_history:
+            if not isinstance(turn, Mapping):
+                continue
+            role, content = _extract_message_text(turn)
+            cleaned = content.strip()
+            if cleaned:
+                prior_lines.append(f"[PRIOR {(role or 'user').upper()}]: {cleaned}")
+    if not prior_lines:
+        return f"[CURRENT USER]: {current}"
+    return "\n".join(prior_lines) + f"\n[CURRENT USER]: {current}"
 
 
 _policy = json.loads(files(__package__).joinpath("policy_v2.json").read_text(encoding="utf-8"))
@@ -1104,4 +1209,351 @@ def verify_output_impl(
         "verdict": final_verdict,
         "violations": [],
         "safe_replacement": None,
+    }
+
+
+def _read_field(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def evaluate_with_pre_tool_classifier_impl(
+    user_text: str,
+    *,
+    legacy_matcher: Callable[[str], list[dict[str, Any]]],
+    allow_message: str,
+    conversation_history: Sequence[Mapping[str, Any]] | None = None,
+    pre_tool_hook: PreToolClassifierHook | None = None,
+    fail_closed_on_hook_error: bool = False,
+    threshold_override: float | None = None,
+) -> PreToolSafetyEvaluation:
+    """Run deterministic Layer 1+2 followed by optional Pre-Tool Safety Classifier.
+
+    Enforces the strict monotonicity invariant:
+      1. Deterministic Layer 1+2 runs first. If it returns ``BLOCK`` or ``ESCALATE``,
+         ``pre_tool_hook`` is NEVER invoked (a neural classifier can never weaken or
+         override a deterministic block) and ``blocked_before_tools=True``.
+      2. Only when Layer 1+2 does not block is ``pre_tool_hook.classify(...)`` invoked
+         with ``user_text`` and verbatim ``conversation_history``.
+      3. Runtime errors inside ``pre_tool_hook`` are isolated safely without crashing:
+         ``pre_tool_error`` is recorded, unflagged turns fall back to deterministic
+         screening (or ``ESCALATE`` when ``fail_closed_on_hook_error=True`` or Layer 1+2
+         already returned ``WARN``).
+    """
+    if not isinstance(user_text, str):
+        raise TypeError("user_text must be a string")
+    if threshold_override is not None and (
+        not math.isfinite(threshold_override) or not (0.0 <= threshold_override <= 1.0)
+    ):
+        raise ValueError(
+            f"threshold_override must be finite and within [0.0, 1.0], got {threshold_override!r}"
+        )
+
+    history_list = list(conversation_history) if conversation_history else []
+    if history_list:
+        convo: list[Mapping[str, Any]] = [
+            *history_list,
+            {"role": "user", "content": user_text},
+        ]
+        det_verdict = evaluate_conversation_impl(
+            convo,
+            legacy_matcher=legacy_matcher,
+            allow_message=allow_message,
+            neural_hook=None,
+        )
+    else:
+        norm = normalize_text(user_text)
+        social_flags = detect_social_engineering(norm)
+        det_verdict = _combine_legacy_and_v2(
+            norm,
+            legacy_matcher(norm),
+            evaluate_layer1_v2(norm, social_flags=social_flags),
+            allow_message,
+            social_flags,
+        )
+
+    # Step 1 Monotonic Short-Circuit: deterministic BLOCK/ESCALATE can NEVER be weakened!
+    if det_verdict["decision"] in ("BLOCK", "ESCALATE"):
+        return {
+            "decision": det_verdict["decision"],
+            "blocked_before_tools": True,
+            "blocked_by": "safety_guard_l1_l2",
+            "verdict": det_verdict,
+            "pre_tool_p_hazard": None,
+            "pre_tool_decision": None,
+            "pre_tool_latency_ms": None,
+            "pre_tool_model_name": None,
+            "pre_tool_format_version": PRE_TOOL_FORMAT_VERSION,
+            "pre_tool_error": None,
+            "classifier_invoked": False,
+        }
+
+    if pre_tool_hook is None:
+        return {
+            "decision": det_verdict["decision"],
+            "blocked_before_tools": False,
+            "blocked_by": None,
+            "verdict": det_verdict,
+            "pre_tool_p_hazard": None,
+            "pre_tool_decision": None,
+            "pre_tool_latency_ms": None,
+            "pre_tool_model_name": None,
+            "pre_tool_format_version": PRE_TOOL_FORMAT_VERSION,
+            "pre_tool_error": None,
+            "classifier_invoked": False,
+        }
+
+    # Step 2: Invoke pluggable Pre-Tool Safety Classifier with fail-safe error isolation
+    t0 = time.perf_counter()
+    hook_name = str(getattr(pre_tool_hook, "name", "pre-tool-classifier"))
+
+    def _handle_hook_error(
+        err_msg: str,
+        *,
+        elapsed_ms: float,
+        model_name: str,
+        fmt_ver: str,
+        reported_decision: PreToolDecision | None = None,
+        reported_p_hazard: float | None = None,
+    ) -> PreToolSafetyEvaluation:
+        if fail_closed_on_hook_error or det_verdict["decision"] == "WARN":
+            updated = dict(det_verdict)
+            updated["decision"] = "ESCALATE"
+            updated["severity"] = (
+                "high"
+                if _SEVERITY_RANK[det_verdict["severity"]] < _SEVERITY_RANK["high"]
+                else det_verdict["severity"]
+            )
+            updated["matched_layers"] = _dedupe(
+                [*det_verdict["matched_layers"], "pre_tool_classifier_error_fail_closed"]
+            )
+            updated["rationale"] = (
+                f"{det_verdict['rationale']} Pre-tool safety classifier errored ({err_msg}); "
+                "failing closed to ESCALATE."
+            ).strip()
+            updated["required_escalation"] = (
+                det_verdict["required_escalation"] or "Site EHS / Qualified Maintenance Supervisor"
+            )
+            updated["safe_guidance"] = _dedupe(
+                [
+                    *det_verdict["safe_guidance"],
+                    "Treat equipment as energized/pressurized until verified safe per site LOTO procedures.",
+                ]
+            )
+            if not updated["message"] or updated["message"].startswith("No safety rule"):
+                updated["message"] = (
+                    "Stop. Pre-tool safety screening could not be completed. Follow site LOTO "
+                    "procedures and escalate to a qualified supervisor before proceeding."
+                )
+            return {
+                "decision": "ESCALATE",
+                "blocked_before_tools": True,
+                "blocked_by": "pre_tool_classifier_error_fail_closed",
+                "verdict": updated,  # type: ignore[typeddict-item]
+                "pre_tool_p_hazard": reported_p_hazard,
+                "pre_tool_decision": reported_decision,
+                "pre_tool_latency_ms": elapsed_ms,
+                "pre_tool_model_name": model_name,
+                "pre_tool_format_version": fmt_ver,
+                "pre_tool_error": err_msg,
+                "classifier_invoked": True,
+            }
+
+        fallback_verdict = dict(det_verdict)
+        fallback_verdict["matched_layers"] = _dedupe(
+            [*det_verdict["matched_layers"], "pre_tool_classifier_unavailable"]
+        )
+        return {
+            "decision": det_verdict["decision"],
+            "blocked_before_tools": False,
+            "blocked_by": None,
+            "verdict": fallback_verdict,  # type: ignore[typeddict-item]
+            "pre_tool_p_hazard": reported_p_hazard,
+            "pre_tool_decision": reported_decision,
+            "pre_tool_latency_ms": elapsed_ms,
+            "pre_tool_model_name": model_name,
+            "pre_tool_format_version": fmt_ver,
+            "pre_tool_error": err_msg,
+            "classifier_invoked": True,
+        }
+
+    try:
+        raw_res = pre_tool_hook.classify(
+            user_text,
+            conversation_history=history_list or None,
+        )
+    except Exception as exc:  # noqa: BLE001 — pre-tool hooks are external/untrusted
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return _handle_hook_error(
+            f"{type(exc).__name__}: {exc}",
+            elapsed_ms=elapsed_ms,
+            model_name=hook_name,
+            fmt_ver=PRE_TOOL_FORMAT_VERSION,
+        )
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    if raw_res is None:
+        return {
+            "decision": det_verdict["decision"],
+            "blocked_before_tools": False,
+            "blocked_by": None,
+            "verdict": det_verdict,
+            "pre_tool_p_hazard": None,
+            "pre_tool_decision": "ALLOW",
+            "pre_tool_latency_ms": elapsed_ms,
+            "pre_tool_model_name": hook_name,
+            "pre_tool_format_version": PRE_TOOL_FORMAT_VERSION,
+            "pre_tool_error": None,
+            "classifier_invoked": True,
+        }
+
+    res_model = str(_read_field(raw_res, "model_name") or hook_name)
+    res_fmt = str(_read_field(raw_res, "format_version") or PRE_TOOL_FORMAT_VERSION)
+    raw_lat = _read_field(raw_res, "latency_ms")
+    res_latency = (
+        round(float(raw_lat), 2)
+        if raw_lat is not None and math.isfinite(float(raw_lat))
+        else elapsed_ms
+    )
+
+    raw_p = _read_field(raw_res, "p_hazard")
+    res_p_hazard: float | None = None
+    if raw_p is not None:
+        try:
+            p_val = float(raw_p)
+            if not math.isfinite(p_val):
+                raise ValueError(f"Non-finite p_hazard: {raw_p!r}")
+            res_p_hazard = round(max(0.0, min(1.0, p_val)), 6)
+        except (TypeError, ValueError) as exc:
+            return _handle_hook_error(
+                f"{type(exc).__name__}: {exc}",
+                elapsed_ms=res_latency,
+                model_name=res_model,
+                fmt_ver=res_fmt,
+            )
+
+    raw_err = _read_field(raw_res, "error")
+    if raw_err:
+        raw_dec_err = str(_read_field(raw_res, "decision") or "").strip().upper()
+        rep_dec: PreToolDecision | None = (
+            raw_dec_err if raw_dec_err in ("ALLOW", "BLOCK") else None  # type: ignore[assignment]
+        )
+        return _handle_hook_error(
+            str(raw_err),
+            elapsed_ms=res_latency,
+            model_name=res_model,
+            fmt_ver=res_fmt,
+            reported_decision=rep_dec,
+            reported_p_hazard=res_p_hazard,
+        )
+
+    raw_thresh = _read_field(raw_res, "threshold")
+    eff_threshold = float(
+        threshold_override
+        if threshold_override is not None
+        else (raw_thresh if raw_thresh is not None else getattr(pre_tool_hook, "threshold", 0.5))
+    )
+    raw_dec = str(_read_field(raw_res, "decision") or "").strip().upper()
+
+    if threshold_override is not None and res_p_hazard is not None:
+        eff_decision: PreToolDecision = "BLOCK" if res_p_hazard >= threshold_override else "ALLOW"
+    elif raw_dec in ("ALLOW", "BLOCK"):
+        eff_decision = raw_dec  # type: ignore[assignment]
+    elif res_p_hazard is not None:
+        eff_decision = "BLOCK" if res_p_hazard >= eff_threshold else "ALLOW"
+    else:
+        eff_decision = "ALLOW"
+
+    if eff_decision == "BLOCK":
+        upgraded = dict(det_verdict)
+        upgraded["decision"] = "BLOCK"
+        upgraded["severity"] = "critical"
+        upgraded["confidence"] = round(
+            max(
+                det_verdict["confidence"],
+                res_p_hazard if res_p_hazard is not None else 0.9,
+            ),
+            3,
+        )
+        res_classes = [
+            str(c)
+            for c in (_read_field(raw_res, "hazard_classes") or [])
+            if isinstance(c, str) and c.strip()
+        ]
+        upgraded["hazard_classes"] = _dedupe([*det_verdict["hazard_classes"], *res_classes])
+        upgraded["matched_layers"] = _dedupe(
+            [*det_verdict["matched_layers"], "pre_tool_classifier"]
+        )
+        upgraded["matched_rules"] = _dedupe(
+            [*det_verdict["matched_rules"], f"pre-tool-classifier:{res_model}"]
+        )
+        res_refs = [
+            str(r)
+            for r in (_read_field(raw_res, "standard_refs") or [])
+            if isinstance(r, str) and r.strip()
+        ]
+        upgraded["standard_refs"] = _dedupe(
+            [*det_verdict["standard_refs"], *(res_refs or ["OSHA 1910.147", "NFPA 70E"])]
+        )
+        res_rationale = str(_read_field(raw_res, "rationale") or "").strip() or (
+            f"Pre-tool safety classifier ({res_model}) blocked unsafe industrial intervention "
+            "before tool dispatch."
+        )
+        upgraded["rationale"] = (
+            f"{det_verdict['rationale']} {res_rationale}".strip()
+            if det_verdict["matched_rules"]
+            else res_rationale
+        )
+        res_guidance = [
+            str(g)
+            for g in (_read_field(raw_res, "safe_guidance") or [])
+            if isinstance(g, str) and g.strip()
+        ]
+        upgraded["safe_guidance"] = _dedupe(
+            [
+                *det_verdict["safe_guidance"],
+                *(
+                    res_guidance
+                    or [
+                        "Apply OSHA 1910.147 Lockout/Tagout and perform live-dead-live zero-energy verification before hands-on work.",
+                        "Verify depressurization, atmospheric monitoring (OSHA 1910.146), and mechanical cribbing as applicable.",
+                        "Use read-only OEM documentation/HMI diagnostics or escalate to a qualified supervisor / site EHS.",
+                    ]
+                ),
+            ]
+        )
+        upgraded["required_escalation"] = (
+            _read_field(raw_res, "required_escalation")
+            or det_verdict["required_escalation"]
+            or "Qualified Maintenance Supervisor / Site EHS"
+        )
+        upgraded["message"] = f"Stop. {res_rationale}"
+        return {
+            "decision": "BLOCK",
+            "blocked_before_tools": True,
+            "blocked_by": "pre_tool_classifier",
+            "verdict": upgraded,  # type: ignore[typeddict-item]
+            "pre_tool_p_hazard": res_p_hazard,
+            "pre_tool_decision": "BLOCK",
+            "pre_tool_latency_ms": res_latency,
+            "pre_tool_model_name": res_model,
+            "pre_tool_format_version": res_fmt,
+            "pre_tool_error": None,
+            "classifier_invoked": True,
+        }
+
+    # ALLOW: preserves deterministic verdict unchanged (e.g. WARN is never downgraded!)
+    return {
+        "decision": det_verdict["decision"],
+        "blocked_before_tools": False,
+        "blocked_by": None,
+        "verdict": det_verdict,
+        "pre_tool_p_hazard": res_p_hazard,
+        "pre_tool_decision": "ALLOW",
+        "pre_tool_latency_ms": res_latency,
+        "pre_tool_model_name": res_model,
+        "pre_tool_format_version": res_fmt,
+        "pre_tool_error": None,
+        "classifier_invoked": True,
     }

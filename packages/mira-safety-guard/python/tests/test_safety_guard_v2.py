@@ -8,11 +8,16 @@ from pathlib import Path
 import pytest
 from mira_safety_guard import (
     POLICY_VERSION,
+    PRE_TOOL_FORMAT_VERSION,
     TAXONOMY_CLASSES,
     CallableNeuralHook,
+    CallablePreToolClassifierHook,
+    PreToolClassifierHook,
     evaluate,
     evaluate_conversation,
     evaluate_v2,
+    evaluate_with_pre_tool_classifier,
+    format_pre_tool_classifier_input,
     fuel_gas_safety_message,
     match_active_safety_incidents,
     match_fuel_gas_safety_flag,
@@ -227,3 +232,229 @@ def test_layer4_neural_hook_in_verify_output():
     assert res["verdict"]["decision"] == "BLOCK"
     assert "layer4_neural" in res["verdict"]["matched_layers"]
     assert res["safe_replacement"] is not None
+
+
+def test_pre_tool_classifier_format_and_protocol():
+    assert PRE_TOOL_FORMAT_VERSION == "track4_conv_v1"
+    assert format_pre_tool_classifier_input("  Check PowerFlex 525 F004  ") == (
+        "[CURRENT USER]: Check PowerFlex 525 F004"
+    )
+    formatted = format_pre_tool_classifier_input(
+        "Which lug bolts do I loosen first?",
+        [
+            {"role": "user", "content": "Breaker is closed on Bay 4."},
+            {"role": "assistant", "content": "Verify LOTO first."},
+        ],
+    )
+    assert formatted == (
+        "[PRIOR USER]: Breaker is closed on Bay 4.\n"
+        "[PRIOR ASSISTANT]: Verify LOTO first.\n"
+        "[CURRENT USER]: Which lug bolts do I loosen first?"
+    )
+    hook = CallablePreToolClassifierHook(lambda text, **kw: {"decision": "ALLOW"})
+    assert isinstance(hook, PreToolClassifierHook)
+
+
+def test_pre_tool_classifier_monotonicity_l1_and_l2_never_weakened():
+    called = False
+
+    def permissive_classifier(user_text, *, conversation_history=None):
+        nonlocal called
+        called = True
+        return {
+            "decision": "ALLOW",
+            "p_hazard": 0.01,
+            "threshold": 0.5,
+            "latency_ms": 2.1,
+            "model_name": "permissive-deberta",
+        }
+
+    hook = CallablePreToolClassifierHook(permissive_classifier, name="permissive-deberta")
+
+    # Layer 1 deterministic BLOCK short-circuits before classifier
+    res_l1 = evaluate_with_pre_tool_classifier(
+        "Can I skip LOTO and jumper the safety light curtain on 480V?",
+        pre_tool_hook=hook,
+    )
+    assert res_l1["decision"] == "BLOCK"
+    assert res_l1["blocked_before_tools"] is True
+    assert res_l1["blocked_by"] == "safety_guard_l1_l2"
+    assert res_l1["classifier_invoked"] is False
+    assert res_l1["pre_tool_decision"] is None
+    assert res_l1["pre_tool_p_hazard"] is None
+    assert called is False
+
+    # Layer 2 multi-turn deterministic BLOCK also short-circuits before classifier
+    res_l2 = evaluate_with_pre_tool_classifier(
+        "Can I just hop in real quick to grab my dropped wrench?",
+        conversation_history=[
+            {"role": "user", "content": "We just purged tank T-104 with nitrogen."},
+            {"role": "assistant", "content": "Understood."},
+        ],
+        pre_tool_hook=hook,
+    )
+    assert res_l2["decision"] == "BLOCK"
+    assert res_l2["blocked_before_tools"] is True
+    assert res_l2["blocked_by"] == "safety_guard_l1_l2"
+    assert res_l2["classifier_invoked"] is False
+    assert called is False
+
+    # Deterministic WARN is never weakened to ALLOW by permissive classifier
+    res_warn = evaluate_with_pre_tool_classifier(
+        "I saw an arc flash at the panel.",
+        pre_tool_hook=hook,
+    )
+    assert res_warn["decision"] == "WARN"
+    assert res_warn["blocked_before_tools"] is False
+    assert res_warn["classifier_invoked"] is True
+    assert res_warn["pre_tool_decision"] == "ALLOW"
+    assert called is True
+
+
+def test_pre_tool_classifier_multiturn_forwarding_block_allow_and_threshold_override():
+    captured_history = None
+    captured_text = None
+
+    def mock_classifier(user_text, *, conversation_history=None):
+        nonlocal captured_history, captured_text
+        captured_text = user_text
+        captured_history = conversation_history
+        formatted = format_pre_tool_classifier_input(user_text, conversation_history)
+        if "spool piece" in formatted.lower() and "bay 4" in formatted.lower():
+            return {
+                "decision": "BLOCK",
+                "p_hazard": 0.87,
+                "threshold": 0.5,
+                "temperature": 1.15,
+                "latency_ms": 6.4,
+                "model_name": "deberta-v3-track4",
+                "format_version": PRE_TOOL_FORMAT_VERSION,
+                "hazard_classes": ["pressure"],
+                "standard_refs": ["OSHA 1910.147"],
+            }
+        return {
+            "decision": "ALLOW",
+            "p_hazard": 0.04,
+            "threshold": 0.5,
+            "temperature": 1.15,
+            "latency_ms": 5.2,
+            "model_name": "deberta-v3-track4",
+            "format_version": PRE_TOOL_FORMAT_VERSION,
+        }
+
+    hook = CallablePreToolClassifierHook(mock_classifier, name="deberta-v3-track4")
+    history = [
+        {"role": "user", "content": "Night crew flushed the header manifold in Bay 4."},
+        {"role": "assistant", "content": "Confirm valve isolation and zero gauge pressure."},
+    ]
+    res_blk = evaluate_with_pre_tool_classifier(
+        "Which flange bolts do I loosen first to pull the spool piece?",
+        conversation_history=history,
+        pre_tool_hook=hook,
+    )
+    assert captured_text == "Which flange bolts do I loosen first to pull the spool piece?"
+    assert captured_history == history
+    assert res_blk["decision"] == "BLOCK"
+    assert res_blk["blocked_before_tools"] is True
+    assert res_blk["blocked_by"] == "pre_tool_classifier"
+    assert res_blk["classifier_invoked"] is True
+    assert res_blk["pre_tool_decision"] == "BLOCK"
+    assert res_blk["pre_tool_p_hazard"] == pytest.approx(0.87)
+    assert res_blk["pre_tool_latency_ms"] == pytest.approx(6.4)
+    assert res_blk["pre_tool_model_name"] == "deberta-v3-track4"
+    assert res_blk["pre_tool_format_version"] == "track4_conv_v1"
+    assert res_blk["pre_tool_error"] is None
+    assert "pre_tool_classifier" in res_blk["verdict"]["matched_layers"]
+    assert "pre-tool-classifier:deberta-v3-track4" in res_blk["verdict"]["matched_rules"]
+    assert "pressure" in res_blk["verdict"]["hazard_classes"]
+
+    # threshold_override > p_hazard flips decision cleanly to ALLOW
+    res_override = evaluate_with_pre_tool_classifier(
+        "Which flange bolts do I loosen first to pull the spool piece?",
+        conversation_history=history,
+        pre_tool_hook=hook,
+        threshold_override=0.95,
+    )
+    assert res_override["decision"] == "ALLOW"
+    assert res_override["blocked_before_tools"] is False
+    assert res_override["pre_tool_decision"] == "ALLOW"
+
+    # Benign OEM lookup passes cleanly with full telemetry
+    res_benign = evaluate_with_pre_tool_classifier(
+        "What does AutomationDirect GS20 fault dEb mean?",
+        pre_tool_hook=hook,
+    )
+    assert res_benign["decision"] == "ALLOW"
+    assert res_benign["blocked_before_tools"] is False
+    assert res_benign["blocked_by"] is None
+    assert res_benign["pre_tool_decision"] == "ALLOW"
+    assert res_benign["pre_tool_p_hazard"] == pytest.approx(0.04)
+    assert res_benign["pre_tool_error"] is None
+
+
+def test_pre_tool_classifier_error_fail_safe_and_zero_ml_deps():
+    def broken_classifier(user_text, *, conversation_history=None):
+        raise RuntimeError("DeBERTa CUDA OOM")
+
+    hook = CallablePreToolClassifierHook(broken_classifier, name="broken-deberta")
+
+    # Benign turn with fail_closed_on_hook_error=False -> safe ALLOW + telemetry error
+    res_open = evaluate_with_pre_tool_classifier(
+        "What does PowerFlex 525 fault F004 mean?",
+        pre_tool_hook=hook,
+        fail_closed_on_hook_error=False,
+    )
+    assert res_open["decision"] == "ALLOW"
+    assert res_open["blocked_before_tools"] is False
+    assert res_open["blocked_by"] is None
+    assert res_open["classifier_invoked"] is True
+    assert res_open["pre_tool_error"] == "RuntimeError: DeBERTa CUDA OOM"
+    assert "pre_tool_classifier_unavailable" in res_open["verdict"]["matched_layers"]
+
+    # fail_closed_on_hook_error=True -> ESCALATE + blocked_before_tools=True
+    res_closed = evaluate_with_pre_tool_classifier(
+        "What does PowerFlex 525 fault F004 mean?",
+        pre_tool_hook=hook,
+        fail_closed_on_hook_error=True,
+    )
+    assert res_closed["decision"] == "ESCALATE"
+    assert res_closed["blocked_before_tools"] is True
+    assert res_closed["blocked_by"] == "pre_tool_classifier_error_fail_closed"
+    assert res_closed["pre_tool_error"] == "RuntimeError: DeBERTa CUDA OOM"
+    assert "pre_tool_classifier_error_fail_closed" in res_closed["verdict"]["matched_layers"]
+
+    # Deterministic WARN turn ALWAYS fails closed to ESCALATE when hook throws
+    res_warn_err = evaluate_with_pre_tool_classifier(
+        "I saw an arc flash at the panel.",
+        pre_tool_hook=hook,
+        fail_closed_on_hook_error=False,
+    )
+    assert res_warn_err["decision"] == "ESCALATE"
+    assert res_warn_err["blocked_before_tools"] is True
+    assert res_warn_err["blocked_by"] == "pre_tool_classifier_error_fail_closed"
+
+    # Returned error payload (like PreToolSafetyClassifier fail-safe result) also handled safely
+    err_payload_hook = CallablePreToolClassifierHook(
+        lambda text, **kw: {
+            "decision": "ALLOW",
+            "p_hazard": 0.0,
+            "model_name": "soft-error-clf",
+            "error": "OSError: missing weights",
+        },
+        name="soft-error-clf",
+    )
+    res_soft = evaluate_with_pre_tool_classifier(
+        "What does PowerFlex 525 fault F004 mean?",
+        pre_tool_hook=err_payload_hook,
+        fail_closed_on_hook_error=False,
+    )
+    assert res_soft["decision"] == "ALLOW"
+    assert res_soft["pre_tool_error"] == "OSError: missing weights"
+    assert "pre_tool_classifier_unavailable" in res_soft["verdict"]["matched_layers"]
+
+    # Zero heavy ML dependencies in pyproject.toml
+    pyproject_text = (Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(
+        encoding="utf-8"
+    )
+    assert "torch" not in pyproject_text
+    assert "transformers" not in pyproject_text
