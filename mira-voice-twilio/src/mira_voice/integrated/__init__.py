@@ -13,6 +13,8 @@ from mira_voice.integrated.auth import (
 )
 from mira_voice.integrated.budget import IntegratedBudgetConfig, IntegratedBudgetGuard
 from mira_voice.integrated.ledger import IntegratedLedger, IntegratedLedgerError
+from mira_voice.integrated.livekit_agent import LiveKitSessionBroker
+from mira_voice.integrated.livekit_control import LiveKitControlServer
 from mira_voice.integrated.router import IntegratedAppState, create_integrated_router
 from mira_voice.integrated.schema import INTEGRATED_TABLES, init_integrated_db
 from mira_voice.integrated.sessions import IntegratedSessionService
@@ -29,6 +31,8 @@ __all__ = [
     "IntegratedLedger",
     "IntegratedLedgerError",
     "IntegratedSessionService",
+    "LiveKitControlServer",
+    "LiveKitSessionBroker",
     "compute_media_boundary_proof",
     "create_integrated_router",
     "init_integrated_db",

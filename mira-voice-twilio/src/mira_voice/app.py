@@ -20,6 +20,7 @@ from mira_voice.incident_controller import IncidentController, ManualDiscoveryPr
 from mira_voice.integrated.auth import IntegratedDeviceRegistry
 from mira_voice.integrated.budget import IntegratedBudgetConfig, IntegratedBudgetGuard
 from mira_voice.integrated.ledger import IntegratedLedger
+from mira_voice.integrated.livekit_agent import LiveKitSessionBroker
 from mira_voice.integrated.nameplate import NameplateExtractor, OfflineNameplateExtractor
 from mira_voice.integrated.router import IntegratedAppState, create_integrated_router
 from mira_voice.integrated.schema import init_integrated_db
@@ -246,12 +247,15 @@ def create_app(
         raw_origins = os.environ.get("MIRA_WS_ALLOWED_ORIGINS", "").strip()
         if raw_origins:
             eff_allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+    int_livekit_broker = LiveKitSessionBroker()
     int_broker = IntegratedFieldBroker(
         ledger=int_ledger,
         sessions=int_sessions,
         hmac_secret=int_hmac,
         allowed_origins=eff_allowed_origins,
         clock=int_clock,
+        control_broadcast_url="",
+        on_sheet_ack_granted=int_livekit_broker.notify_sheet_ack_granted,
     )
     effective_email_sender: ManualEmailSender = (
         manual_email_sender if manual_email_sender is not None else OfflineManualEmailSender()
@@ -280,6 +284,7 @@ def create_app(
         sessions=int_sessions,
         field_broker=int_broker,
         relay_broker=int_relay_broker,
+        livekit_broker=int_livekit_broker,
         twilio_auth_token=effective_twilio_token,
         nameplate_extractor=effective_nameplate_extractor,
         oem_store=effective_oem_store,

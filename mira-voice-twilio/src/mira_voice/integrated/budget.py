@@ -19,6 +19,83 @@ DEFAULT_MAX_DURATION_SECONDS = 660  # 11-minute hard watchdog
 DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN = 97_000  # ~$0.097/min worst-case (VoIP + Relay + LLM)
 DEFAULT_ATTEMPT_RESERVE_UUSD = 11 * DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN  # 1_067_000 uUSD
 
+LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN = 35_000  # $0.035/min worst-case ceiling (audio + 1 FPS video)
+LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN = (
+    40_000  # $0.040/min worst-case ceiling (uncached audio + 1 FPS video)
+)
+LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN = (
+    38_500  # $0.0385/min worst-case ceiling (+10% Vertex regional surcharge)
+)
+
+VALID_VOICE_TRANSPORTS = frozenset({"twilio", "livekit"})
+
+_LIVEKIT_MODEL_RATES_UUSD_PER_MIN: dict[str, int] = {
+    "gemini-4-live": LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN,
+    "gemini-live-1": LIVEKIT_GEMINI_LIVE1_RATE_UUSD_PER_MIN,
+    "gemini-3.8-live": LIVEKIT_VERTEX_GEMINI38_RATE_UUSD_PER_MIN,
+}
+
+# Verified Dec 2026 settlement components: (audio_uusd_per_min, video_1fps_uusd_per_min)
+_LIVEKIT_SETTLEMENT_RATES_UUSD_PER_MIN: dict[str, tuple[int, int]] = {
+    "gemini-4-live": (22_500, 2_000),  # $0.0225/min audio + $0.002/min 1 FPS video
+    "gemini-live-1": (22_500, 15_000),  # $0.0225/min uncached audio + $0.015/min 1 FPS video
+    "gemini-3.8-live": (24_750, 2_200),  # +10% Vertex regional surcharge
+}
+
+
+def resolve_voice_transport(explicit: Optional[str] = None) -> str:
+    """Resolve and validate voice transport ('twilio' default or 'livekit'), failing closed."""
+    if explicit is not None:
+        norm = explicit.strip().lower()
+        if norm not in VALID_VOICE_TRANSPORTS:
+            raise ValueError(
+                f"Unsupported voice transport {explicit!r}; "
+                f"expected one of {sorted(VALID_VOICE_TRANSPORTS)}"
+            )
+        return norm
+    raw = os.environ.get("MIRA_VOICE_TRANSPORT", "").strip().lower()
+    if not raw:
+        return "twilio"
+    if raw not in VALID_VOICE_TRANSPORTS:
+        raise ValueError(
+            f"Unsupported MIRA_VOICE_TRANSPORT {raw!r}; "
+            f"expected one of {sorted(VALID_VOICE_TRANSPORTS)}"
+        )
+    return raw
+
+
+def rate_uusd_per_min_for_transport(transport: str, model: str = "gemini-4-live") -> int:
+    """Return conservative all-in micro-USD/min ceiling for the given transport and model."""
+    norm_transport = resolve_voice_transport(transport)
+    if norm_transport == "twilio":
+        return DEFAULT_INTEGRATED_RATE_UUSD_PER_MIN
+    norm_model = (model or "gemini-4-live").strip().lower()
+    return _LIVEKIT_MODEL_RATES_UUSD_PER_MIN.get(norm_model, LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN)
+
+
+def estimate_livekit_cost_uusd(
+    duration_seconds: float,
+    video_seconds: float = 0.0,
+    model: str = "gemini-4-live",
+) -> int:
+    """Estimate integer micro-USD spend for a completed LiveKit + Gemini Live session.
+
+    Uses verified Dec 2026 per-model audio and 1 FPS video settlement rates:
+    - gemini-4-live: 22,500 uUSD/min audio + 2,000 uUSD/min 1 FPS video
+    - gemini-live-1: 22,500 uUSD/min uncached audio + 15,000 uUSD/min 1 FPS video
+    - gemini-3.8-live (Vertex): 24,750 uUSD/min audio + 2,200 uUSD/min 1 FPS video
+    """
+    eff_duration = max(0.0, float(duration_seconds))
+    if eff_duration <= 0.0:
+        return 0
+    eff_video = min(eff_duration, max(0.0, float(video_seconds)))
+    norm_model = (model or "gemini-4-live").strip().lower()
+    audio_rate, video_rate = _LIVEKIT_SETTLEMENT_RATES_UUSD_PER_MIN.get(
+        norm_model, _LIVEKIT_SETTLEMENT_RATES_UUSD_PER_MIN["gemini-4-live"]
+    )
+    raw_uusd = (eff_duration / 60.0) * audio_rate + (eff_video / 60.0) * video_rate
+    return max(1, int(round(raw_uusd)))
+
 
 def is_integrated_voice_enabled(explicit: Optional[bool] = None) -> bool:
     """Return True only when INTEGRATED_VOICE_ENABLED or MIRA_INTEGRATED_ENABLED is enabled."""
@@ -64,8 +141,11 @@ class IntegratedBudgetConfig:
                 return default
             return int(raw)
 
-        per_attempt = _env_int("MIRA_PER_ATTEMPT_CAP_UUSD", DEFAULT_ATTEMPT_RESERVE_UUSD)
-        default_reserve = min(DEFAULT_ATTEMPT_RESERVE_UUSD, per_attempt)
+        transport = resolve_voice_transport(None)
+        model = os.environ.get("MIRA_GEMINI_LIVE_MODEL", "gemini-4-live").strip() or "gemini-4-live"
+        default_attempt_uusd = 11 * rate_uusd_per_min_for_transport(transport, model)
+        per_attempt = _env_int("MIRA_PER_ATTEMPT_CAP_UUSD", default_attempt_uusd)
+        default_reserve = min(default_attempt_uusd, per_attempt)
         return cls(
             per_attempt_cap_uusd=per_attempt,
             user_daily_cap_uusd=_env_int("MIRA_USER_DAILY_CAP_UUSD", 3_000_000),
