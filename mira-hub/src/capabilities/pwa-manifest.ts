@@ -31,7 +31,7 @@ export function pwaManifest(basePath: string): MetadataRoute.Manifest {
     scope: root,
     display: "standalone",
     background_color: "#ffffff",
-    theme_color: "#2563EB",
+    theme_color: "#FF6B1A",
     icons: PWA_ICONS.filter((i) => i.file !== "apple-touch-icon.png").map((i) => ({
       src: `${basePath}/${i.file}`,
       sizes: i.sizes,
