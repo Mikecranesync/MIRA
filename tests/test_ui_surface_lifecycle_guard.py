@@ -388,7 +388,8 @@ def test_control_patterns_are_hardcoded_constants_not_from_the_registry():
     assert "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md" in CONTROL_PATTERNS
     assert "tools/ui_surface_lifecycle_guard.py" in CONTROL_PATTERNS
     assert "tests/test_ui_surface_lifecycle_guard.py" in CONTROL_PATTERNS
-    assert ".claude/rules/factorylm-unified-ui-cutover.md" in CONTROL_PATTERNS
+    assert ".agents/rules/**" in CONTROL_PATTERNS
+    assert ".agents/rules/05-unified-ui-cutover.md" in CONTROL_PATTERNS
     assert ".claude/workflows/flm-ui-map.js" in CONTROL_PATTERNS
     assert ".claude/workflows/flm-ui-slice.js" in CONTROL_PATTERNS
     assert ".claude/workflows/flm-ui-verify.js" in CONTROL_PATTERNS
@@ -2776,31 +2777,39 @@ def _workflow_doc() -> dict:
     return yaml.safe_load(_workflow_text())
 
 
-def test_workflow_uses_pull_request_target():
-    doc = _workflow_doc()
-    assert "pull_request_target" in doc.get(True, doc.get("on", {}))
-
-
-def test_workflow_restricts_trigger_to_main_branch():
+def test_workflow_uses_trusted_workflow_dispatch_without_pull_request_triggers():
     doc = _workflow_doc()
     on_block = doc.get(True, doc.get("on", {}))
-    assert on_block["pull_request_target"]["branches"] == ["main"]
+    # Migrated off pull_request_target (matching r2-signal-floor.yml in #6613)
+    # because GitHub blocks pull_request_target on public repos by default
+    # (startup_failure), while pull_request would execute untrusted PR code.
+    assert set(on_block) == {"workflow_dispatch"}
+    assert "pull_request_target" not in on_block
+    assert "pull_request" not in on_block
 
 
-def test_workflow_lists_every_current_metadata_sensitive_event():
+def test_workflow_restricts_dispatch_and_snapshot_to_main_branch():
     doc = _workflow_doc()
     on_block = doc.get(True, doc.get("on", {}))
-    event_types = set(on_block["pull_request_target"]["types"])
-    required = {
-        "opened",
-        "reopened",
-        "synchronize",
-        "edited",
-        "ready_for_review",
-    }
-    assert event_types == required
-    assert "labeled" not in event_types
-    assert "unlabeled" not in event_types
+    assert on_block["workflow_dispatch"]["inputs"]["pr_number"]["required"] is True
+    snapshot_steps = doc["jobs"]["snapshot"]["steps"]
+    dispatch_guard = next(
+        s for s in snapshot_steps if "refs/heads/main" in s.get("run", "")
+    )
+    assert 'EVENT_NAME" != "workflow_dispatch"' in dispatch_guard["run"]
+    assert "exit 1" in dispatch_guard["run"]
+    snapshot_run = next(
+        s for s in snapshot_steps if "pulls/$PR_NUMBER" in s.get("run", "")
+    )["run"]
+    assert '"$BASE_REF" != "main"' in snapshot_run
+
+
+def test_workflow_has_no_label_based_triggers():
+    doc = _workflow_doc()
+    on_block = doc.get(True, doc.get("on", {}))
+    serialized = yaml.safe_dump(on_block)
+    assert "labeled" not in serialized
+    assert "unlabeled" not in serialized
 
 
 def test_workflow_wires_snapshot_then_pending_guard_and_final_status():
@@ -2955,7 +2964,7 @@ def test_charter_does_not_claim_github_actions_app_id_identifies_a_workflow():
     charter = (
         REPO_ROOT / "docs" / "architecture" / "convergence" / "UNIFIED_UI_CUTOVER.md"
     ).read_text(encoding="utf-8")
-    focused_rule = (REPO_ROOT / ".claude" / "rules" / "factorylm-unified-ui-cutover.md").read_text(
+    focused_rule = (REPO_ROOT / ".agents" / "rules" / "05-unified-ui-cutover.md").read_text(
         encoding="utf-8"
     )
 
@@ -4697,7 +4706,7 @@ def test_codex_prompt_makes_legacy_expansion_a_blocker_and_names_the_guard():
     assert "introduces or expands" in prompt
     assert "BLOCKER" in prompt
     assert "never produce GREEN" in prompt
-    assert ".claude/rules/factorylm-unified-ui-cutover.md" in prompt
+    assert ".agents/rules/05-unified-ui-cutover.md" in prompt
     assert "## Lifecycle guard rationale" in prompt
     assert "reviewed_body_sha256" in prompt
     assert "not automatically a BLOCKER" in prompt
@@ -4709,7 +4718,7 @@ def test_codex_prompt_makes_legacy_expansion_a_blocker_and_names_the_guard():
     "relative_path",
     [
         ".github/pull_request_template.md",
-        ".claude/rules/factorylm-unified-ui-cutover.md",
+        ".agents/rules/05-unified-ui-cutover.md",
         "docs/adversarial-review-workflow.md",
         "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md",
     ],
@@ -4737,7 +4746,7 @@ def test_governing_documentation_describes_the_sole_exact_snapshot_route(relativ
         "tools/ui_surface_lifecycle_guard.py",
         ".github/workflows/ui-lifecycle-guard.yml",
         ".github/pull_request_template.md",
-        ".claude/rules/factorylm-unified-ui-cutover.md",
+        ".agents/rules/05-unified-ui-cutover.md",
         "docs/adversarial-review-workflow.md",
         "tests/test_adversarial_review_scripts.py",
         "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md",
@@ -4776,6 +4785,8 @@ def test_control_plane_guards_every_adversarial_producer_and_instruction_surface
     required = {
         "AGENTS.md",
         "CLAUDE.md",
+        ".agents/rules/**",
+        ".agents/rules/05-unified-ui-cutover.md",
         ".claude/**",
         "scripts/adversarial-review.sh",
         "scripts/adversarial-review-loop.sh",
@@ -4954,10 +4965,10 @@ def test_a_newer_review_withdraws_a_converged_authorization(tmp_path):
 
 _ROOT = Path(__file__).resolve().parents[1]
 _REVIEW_ENTRYPOINTS = (
-    "CLAUDE.md",
+    "AGENTS.md",
     ".claude/CLAUDE.md",
-    ".claude/rules/multi-session-protocol.md",
-    ".claude/rules/factorylm-unified-ui-cutover.md",
+    ".agents/rules/03-session-and-tdd-protocol.md",
+    ".agents/rules/05-unified-ui-cutover.md",
     "docs/architecture/mira-sdlc-v1.md",
     "docs/architecture/convergence/UNIFIED_UI_CUTOVER.md",
     "docs/adversarial-review-workflow.md",

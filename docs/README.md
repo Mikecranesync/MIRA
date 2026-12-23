@@ -6,6 +6,35 @@
 
 ---
 
+## 4-Bucket Documentation Taxonomy (CI-Enforced)
+
+Every **new** documentation file in this repository MUST live in one of **4 canonical governed buckets**:
+
+| # | Bucket | Path | Lifecycle | Put It Here When… |
+|---|--------|------|-----------|-------------------|
+| 1 | **ADRs** | [`docs/adr/`](adr/) | Immutable (append-only; supersede rather than rewrite) | Recording an architectural decision, trade-off, or irreversible design choice (*why* we chose X over Y) |
+| 2 | **Specs** | [`docs/specs/`](specs/) | Frozen once approved (versioned) | Writing functional/technical specifications, PRDs, interface contracts, or schemas (*what* must be built) |
+| 3 | **Runbooks** | [`docs/runbooks/`](runbooks/) | Operational (kept current) | Documenting deploy, rollback, incident response, troubleshooting, or on-call procedures (*how* to operate it) |
+| 4 | **Wiki** | [`wiki/`](../wiki/) | Living reference | Maintaining domain knowledge, system guides, onboarding notes, playbooks, and evolving context |
+
+### Structural Exceptions & Canonical Root Docs
+
+Outside the 4 buckets, only these minimal structural locations are permitted without grandfathering:
+
+- **`docs/architecture/`** — Machine-generated architecture maps (`container-map.md`, `convergence/REGISTRY.yaml`) and C4 diagrams
+- **`docs/agents/`** — Cross-harness agent portability documentation
+- **`docs/README.md`** — This 4-bucket taxonomy index
+- **Canonical root `*.md` files** — `AGENTS.md`, `CHANGELOG.md`, `CLAUDE.md`, `MODULES.md`, `PLAN.md`, `README.md`, `SECURITY.md`
+
+### How the CI Ratchet Works (`.docs-taxonomy-allowlist.txt`)
+
+- **Enforcement:** `tests/test_docs_taxonomy.py` runs in the blocking `Architecture Check` job on **every PR** (including docs-only PRs).
+- **No new sprawl:** Any new stray root `*.md`, new direct `docs/<file>`, or new ad-hoc `docs/<subdir>/` fails CI and directs the author to the 4 canonical buckets above.
+- **Grandfathered legacy entries:** Pre-existing non-canonical root docs and `docs/` top-level entries are pinned in [`.docs-taxonomy-allowlist.txt`](../.docs-taxonomy-allowlist.txt) (`root:<file>`, `docs-dir:<dir>`, `docs-file:<file>`).
+- **Safe shrinkage:** Deleting grandfathered files or folders never breaks CI — cleanup waves can migrate or delete legacy docs freely and prune stale allowlist lines when convenient.
+
+---
+
 ## Architecture
 
 | Diagram | Description |

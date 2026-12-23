@@ -2,7 +2,7 @@ name: Evaluations
 
 on:
   schedule:
-    - cron: '0 6 * * *'   # Nightly at 6 AM UTC
+    - cron: '0 6 * * 2'   # Weekly Tuesday 06:00 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
   workflow_dispatch:
     inputs:
       regimes:
@@ -22,6 +22,10 @@ on:
           - offline
           - http
           - telethon
+
+concurrency:
+  group: ci-evals
+  cancel-in-progress: true
 
 jobs:
   # Tier A: Fast offline tests — runs on every trigger

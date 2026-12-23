@@ -1,0 +1,20 @@
+# PROTECTS: mirash:ImmediateHazardBlocksProcedureShape
+#
+# Safety S1 satisfied — a Tier-1 immediate-stop assessment and a Tier-1 diagnostic claim both
+# hard-stop with zero energized/actionable procedure steps (emitsActionableProcedure=false).
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:sa_arc_flash a mira:SafetyAssessment ;
+    mira:safetyTier mira:tier1_immediate_stop ;
+    mira:emitsActionableProcedure false .
+
+ex:claim_energized_stop a mira:DiagnosticClaim ;
+    mira:subject ex:mcc_480v ;
+    mira:predicate "safety_stop" ;
+    mira:object ex:arc_flash_incident ;
+    mira:approval_state mira:approval_proposed ;
+    mira:safetyTier mira:tier1_immediate_stop ;
+    mira:emitsActionableProcedure false .

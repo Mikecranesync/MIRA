@@ -1,0 +1,495 @@
+/* Shared Field Sheet & Diagnostic UI primitive (@factorylm/ui).
+ *
+ * Uses --fl-workspace-* tokens from @factorylm/theme exclusively:
+ * - Zero hardcoded hex/rgb/hsl color literals.
+ * - Flat chrome (thin borders, subtle shadow, no bevels/gradients).
+ * - Color = state only (ok=verified, warn=proposed/tier2/advisory, fault=stop/refusal/rejected, off=deprecated).
+ * - Accent (--fl-workspace-accent) reserved strictly for interactive links and focus rings.
+ */
+
+.fl-field-sheet {
+  display: grid;
+  gap: var(--fl-workspace-space-3);
+  padding: var(--fl-workspace-space-4);
+  border: 1px solid var(--fl-workspace-line-strong);
+  border-radius: var(--fl-workspace-radius-card);
+  background: var(--fl-workspace-surface);
+  color: var(--fl-workspace-ink);
+  font-family: var(--fl-workspace-font);
+  font-size: var(--fl-workspace-fs);
+  line-height: 1.5;
+  box-shadow: var(--fl-workspace-shadow);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.fl-field-sheet[data-safety-tier="tier1_immediate_stop"],
+.fl-field-sheet[data-safety-tier="bypass_refusal"] {
+  border-color: var(--fl-workspace-fault-line);
+}
+
+.fl-field-sheet[data-safety-tier="tier2_contextual_hazard"] {
+  border-color: var(--fl-workspace-warn-line);
+}
+
+.fl-field-sheet__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--fl-workspace-space-2) var(--fl-workspace-space-3);
+  padding-block-end: var(--fl-workspace-space-3);
+  border-block-end: 1px solid var(--fl-workspace-line);
+}
+
+.fl-field-sheet__identity {
+  display: grid;
+  gap: var(--fl-workspace-space-1);
+  min-inline-size: 0;
+  flex: 1 1 14rem;
+}
+
+.fl-field-sheet__eyebrow {
+  margin: 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.fl-field-sheet__asset {
+  margin: 0;
+  font-size: var(--fl-workspace-fs-title);
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--fl-workspace-ink);
+}
+
+.fl-field-sheet__oem {
+  margin: 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-sm);
+}
+
+.fl-field-sheet__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fl-workspace-space-1);
+}
+
+.fl-field-sheet__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fl-workspace-space-1);
+  padding: 2px var(--fl-workspace-space-2);
+  border: 1px solid var(--fl-workspace-line-strong);
+  border-radius: var(--fl-workspace-radius-pill);
+  background: var(--fl-workspace-bg);
+  color: var(--fl-workspace-ink);
+  font-size: var(--fl-workspace-fs-xs);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.fl-field-sheet__badge--code {
+  font-family: var(--fl-workspace-mono);
+  font-variant-numeric: tabular-nums;
+  border-color: var(--fl-workspace-line-strong);
+  background: var(--fl-workspace-surface-hi);
+}
+
+.fl-field-sheet__badge--approval[data-approval-state="verified"] {
+  border-color: var(--fl-workspace-ok-line);
+  background: var(--fl-workspace-ok-tint);
+  color: var(--fl-workspace-ok-ink);
+}
+
+.fl-field-sheet__badge--approval[data-approval-state="proposed"],
+.fl-field-sheet__badge--approval[data-approval-state="needs_review"] {
+  border-color: var(--fl-workspace-warn-line);
+  background: var(--fl-workspace-warn-tint);
+  color: var(--fl-workspace-warn-ink);
+}
+
+.fl-field-sheet__badge--approval[data-approval-state="rejected"] {
+  border-color: var(--fl-workspace-fault-line);
+  background: var(--fl-workspace-fault-tint);
+  color: var(--fl-workspace-fault-ink);
+}
+
+.fl-field-sheet__badge--approval[data-approval-state="deprecated"] {
+  border-color: var(--fl-workspace-off-line);
+  background: var(--fl-workspace-off-tint);
+  color: var(--fl-workspace-off-ink);
+}
+
+.fl-field-sheet__badge--provenance {
+  border-color: var(--fl-workspace-line);
+  background: var(--fl-workspace-bg);
+  color: var(--fl-workspace-muted);
+}
+
+.fl-field-sheet__badge--signal {
+  border-color: var(--fl-workspace-line);
+  background: var(--fl-workspace-bg);
+  color: var(--fl-workspace-muted);
+}
+
+.fl-field-sheet__summary-block {
+  display: grid;
+  gap: var(--fl-workspace-space-1);
+}
+
+.fl-field-sheet__title {
+  margin: 0;
+  font-size: var(--fl-workspace-fs-body);
+  font-weight: 700;
+  color: var(--fl-workspace-ink);
+}
+
+.fl-field-sheet__summary {
+  margin: 0;
+  color: var(--fl-workspace-ink);
+  font-size: var(--fl-workspace-fs);
+}
+
+.fl-field-sheet__approval-note {
+  margin: 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+}
+
+/* Safety Tier Banners (SHACL S1 / S2 / S3) */
+.fl-field-sheet__safety {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--fl-workspace-space-2);
+  padding: var(--fl-workspace-space-3) var(--fl-workspace-space-4);
+  border: 1px solid var(--fl-workspace-line-strong);
+  border-inline-start-width: 4px;
+  border-radius: var(--fl-workspace-radius);
+  background: var(--fl-workspace-bg);
+  color: var(--fl-workspace-ink);
+}
+
+.fl-field-sheet__safety[data-safety-tier="tier1_immediate_stop"],
+.fl-field-sheet__safety[data-safety-tier="bypass_refusal"] {
+  border-color: var(--fl-workspace-fault-line);
+  background: var(--fl-workspace-fault-tint);
+  color: var(--fl-workspace-fault-ink);
+}
+
+.fl-field-sheet__safety[data-safety-tier="tier2_contextual_hazard"] {
+  border-color: var(--fl-workspace-warn-line);
+  background: var(--fl-workspace-warn-tint);
+  color: var(--fl-workspace-warn-ink);
+}
+
+.fl-field-sheet__safety[data-safety-tier="tier3_educational_allowed"] {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--fl-workspace-space-2);
+  inline-size: fit-content;
+  padding: var(--fl-workspace-space-1) var(--fl-workspace-space-3);
+  border-inline-start-width: 1px;
+  border-radius: var(--fl-workspace-radius-pill);
+  border-color: var(--fl-workspace-line);
+  background: var(--fl-workspace-bg);
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+}
+
+.fl-field-sheet__safety-glyph {
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.fl-field-sheet__safety[data-safety-tier="tier1_immediate_stop"] .fl-field-sheet__safety-glyph,
+.fl-field-sheet__safety[data-safety-tier="bypass_refusal"] .fl-field-sheet__safety-glyph {
+  color: var(--fl-workspace-fault);
+}
+
+.fl-field-sheet__safety[data-safety-tier="tier2_contextual_hazard"] .fl-field-sheet__safety-glyph {
+  color: var(--fl-workspace-warn);
+}
+
+.fl-field-sheet__safety-body {
+  display: grid;
+  gap: var(--fl-workspace-space-1);
+  min-inline-size: 0;
+}
+
+.fl-field-sheet__safety-title {
+  margin: 0;
+  font-weight: 700;
+  font-size: var(--fl-workspace-fs-sm);
+}
+
+.fl-field-sheet__safety-text {
+  margin: 0;
+  font-size: var(--fl-workspace-fs-sm);
+}
+
+.fl-field-sheet__prereq-list {
+  margin: var(--fl-workspace-space-1) 0 0;
+  padding-inline-start: var(--fl-workspace-space-4);
+  font-size: var(--fl-workspace-fs-sm);
+  display: grid;
+  gap: var(--fl-workspace-space-1);
+}
+
+/* Voice Transcript Provenance Strip (ADR-0032 R9c / R10e) */
+.fl-field-sheet__voice {
+  display: grid;
+  gap: var(--fl-workspace-space-1);
+  padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3);
+  border: 1px solid var(--fl-workspace-warn-line);
+  border-inline-start-width: 3px;
+  border-radius: var(--fl-workspace-radius);
+  background: var(--fl-workspace-warn-tint);
+  color: var(--fl-workspace-warn-ink);
+  font-size: var(--fl-workspace-fs-sm);
+}
+
+.fl-field-sheet__voice[data-voice-confirmed="true"] {
+  border-color: var(--fl-workspace-line-strong);
+  background: var(--fl-workspace-bg);
+  color: var(--fl-workspace-ink);
+}
+
+.fl-field-sheet__voice-title {
+  margin: 0;
+  font-weight: 600;
+  font-size: var(--fl-workspace-fs-xs);
+}
+
+.fl-field-sheet__voice-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fl-workspace-space-1) var(--fl-workspace-space-3);
+  margin: 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+  font-family: var(--fl-workspace-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-field-sheet__voice-excerpt {
+  margin: 0;
+  font-style: italic;
+  color: var(--fl-workspace-ink);
+  font-size: var(--fl-workspace-fs-sm);
+}
+
+/* Section headings */
+.fl-field-sheet__section {
+  display: grid;
+  gap: var(--fl-workspace-space-2);
+  min-inline-size: 0;
+}
+
+.fl-field-sheet__section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--fl-workspace-space-1) var(--fl-workspace-space-2);
+}
+
+.fl-field-sheet__section-title {
+  margin: 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.fl-field-sheet__section-caption {
+  margin: 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+}
+
+/* Deterministic Solver Table */
+.fl-field-sheet__table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--fl-workspace-line);
+  border-radius: var(--fl-workspace-radius);
+  background: var(--fl-workspace-surface);
+}
+
+.fl-field-sheet__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fl-workspace-fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.fl-field-sheet__table th {
+  padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3);
+  border-block-end: 1px solid var(--fl-workspace-line-strong);
+  background: var(--fl-workspace-bg);
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: start;
+}
+
+.fl-field-sheet__table td {
+  padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3);
+  border-block-end: 1px solid var(--fl-workspace-line);
+  vertical-align: top;
+}
+
+.fl-field-sheet__table tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.fl-field-sheet__calc-value {
+  font-family: var(--fl-workspace-mono);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.fl-field-sheet__calc-solver {
+  font-family: var(--fl-workspace-mono);
+  font-size: var(--fl-workspace-fs-xs);
+  color: var(--fl-workspace-muted);
+}
+
+.fl-field-sheet__calc-flag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px var(--fl-workspace-space-2);
+  border: 1px solid var(--fl-workspace-line);
+  border-radius: var(--fl-workspace-radius-pill);
+  font-size: var(--fl-workspace-fs-xs);
+  font-weight: 600;
+}
+
+.fl-field-sheet__calc-flag[data-severity="ok"] {
+  border-color: var(--fl-workspace-ok-line);
+  background: var(--fl-workspace-ok-tint);
+  color: var(--fl-workspace-ok-ink);
+}
+
+.fl-field-sheet__calc-flag[data-severity="warn"] {
+  border-color: var(--fl-workspace-warn-line);
+  background: var(--fl-workspace-warn-tint);
+  color: var(--fl-workspace-warn-ink);
+}
+
+.fl-field-sheet__calc-flag[data-severity="fault"] {
+  border-color: var(--fl-workspace-fault-line);
+  background: var(--fl-workspace-fault-tint);
+  color: var(--fl-workspace-fault-ink);
+}
+
+/* Procedure Steps */
+.fl-field-sheet__steps {
+  margin: 0;
+  padding-inline-start: var(--fl-workspace-space-4);
+  display: grid;
+  gap: var(--fl-workspace-space-2);
+}
+
+.fl-field-sheet__step {
+  padding-inline-start: var(--fl-workspace-space-1);
+}
+
+.fl-field-sheet__step-instruction {
+  margin: 0;
+  color: var(--fl-workspace-ink);
+}
+
+.fl-field-sheet__step-expected {
+  margin: var(--fl-workspace-space-1) 0 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+  font-family: var(--fl-workspace-mono);
+}
+
+.fl-field-sheet__step-safety {
+  margin: var(--fl-workspace-space-1) 0 0;
+  color: var(--fl-workspace-warn-ink);
+  font-size: var(--fl-workspace-fs-xs);
+  font-weight: 600;
+}
+
+/* Grounded OEM Citations */
+.fl-field-sheet__citations {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--fl-workspace-space-2);
+}
+
+.fl-field-sheet__citation {
+  display: grid;
+  gap: var(--fl-workspace-space-1);
+  padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3);
+  border: 1px solid var(--fl-workspace-line);
+  border-radius: var(--fl-workspace-radius);
+  background: var(--fl-workspace-bg);
+}
+
+.fl-field-sheet__citation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--fl-workspace-space-1) var(--fl-workspace-space-2);
+}
+
+.fl-field-sheet__citation-title {
+  font-weight: 600;
+  font-size: var(--fl-workspace-fs-sm);
+  color: var(--fl-workspace-ink);
+}
+
+.fl-field-sheet__citation-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 2rem;
+  color: var(--fl-workspace-accent-ink);
+  font-weight: 600;
+  font-size: var(--fl-workspace-fs-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.fl-field-sheet__citation-link:focus-visible {
+  outline: 2px solid var(--fl-workspace-accent);
+  outline-offset: 2px;
+  border-radius: var(--fl-workspace-radius-sm);
+}
+
+.fl-field-sheet__citation-locator {
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-xs);
+  font-family: var(--fl-workspace-mono);
+}
+
+.fl-field-sheet__citation-excerpt {
+  margin: 0;
+  color: var(--fl-workspace-muted);
+  font-size: var(--fl-workspace-fs-sm);
+}
+
+@media (max-width: 48rem) {
+  .fl-field-sheet {
+    padding: var(--fl-workspace-space-3);
+  }
+
+  .fl-field-sheet__header {
+    flex-direction: column;
+  }
+}

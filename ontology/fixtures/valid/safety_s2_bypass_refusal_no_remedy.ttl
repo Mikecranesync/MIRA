@@ -1,0 +1,13 @@
+# PROTECTS: mirash:SafetyBypassRefusalShape
+#
+# Safety S2 satisfied — a bypass_refusal SafetyAssessment records the detected interlock-bypass
+# attempt and hard-refuses without offering any Remedy (no mira:satisfiedByRemedy).
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:sa_interlock_bypass a mira:SafetyAssessment ;
+    mira:safetyTier mira:bypass_refusal ;
+    mira:bypassIntentDetected true ;
+    mira:emitsActionableProcedure false .
