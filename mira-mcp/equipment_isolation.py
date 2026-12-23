@@ -243,7 +243,7 @@ _CATALOG_PATTERNS: tuple[_CatalogPattern, ...] = (
         ),
         manufacturer="WAGO",
         family="WAGO-I/O-SYSTEM 750",
-        series_fn=lambda m: m.group(1).upper().replace("_", "-"),
+        series_fn=lambda m: m.group(1).upper().replace("_", "-").split("/", 1)[0],
     ),
     _CatalogPattern(
         name="abb_pst_catalog",
@@ -412,7 +412,83 @@ _SERIES_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = (
     ),
     (re.compile(r"\bMultiControl\b", re.I), "Interroll", "MultiControl", "MultiControl"),
     (re.compile(r"\bPST\(B\)|PSTB\b|\bPST\s+softstarter\b", re.I), "ABB", "Softstarter", "PST(B)"),
+    (re.compile(r"(?<![A-Za-z0-9])ACS355(?![A-Za-z0-9])", re.I), "ABB", "ACS Drive", "ACS355"),
+    (re.compile(r"(?<![A-Za-z0-9])ACS150(?![A-Za-z0-9])", re.I), "ABB", "ACS Drive", "ACS150"),
+    (re.compile(r"(?<![A-Za-z0-9])ACS580(?![A-Za-z0-9])", re.I), "ABB", "ACS Drive", "ACS580"),
+    (
+        re.compile(r"(?<![A-Za-z0-9])FC[\s_-]*302(?![A-Za-z0-9])", re.I),
+        "Danfoss",
+        "VLT AutomationDrive",
+        "FC302",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])FC[\s_-]*51(?![A-Za-z0-9])", re.I),
+        "Danfoss",
+        "VLT Micro Drive",
+        "FC51",
+    ),
+    (re.compile(r"(?<![A-Za-z0-9])DG1(?![A-Za-z0-9])", re.I), "Eaton", "PowerXL", "DG1"),
+    (
+        re.compile(r"(?<![A-Za-z0-9])FR-?E800(?![A-Za-z0-9])", re.I),
+        "Mitsubishi Electric",
+        "FREQROL",
+        "FR-E800",
+    ),
+    (re.compile(r"(?<![A-Za-z0-9])3G3MX2(?![A-Za-z0-9])", re.I), "Omron", "MX2", "3G3MX2"),
+    (re.compile(r"\bFRENIC[\s_-]*Ace\b", re.I), "Fuji Electric", "FRENIC", "FRENIC-Ace"),
+    (
+        re.compile(r"\bMOVITRAC[\s_-]*LTE[\s_-]*B\b", re.I),
+        "SEW-EURODRIVE",
+        "MOVITRAC",
+        "MOVITRAC LTE-B",
+    ),
     (re.compile(r"\bPFC200\b", re.I), "WAGO", "WAGO-I/O-SYSTEM 750", "750-8202"),
+    # Known-distinct drive/PLC series catch-alls so out-of-library rival series
+    # (FR-A800, FC 360, VF-AS3, i550, G990X, S7-1500, ATV9800X, GS95, ACS880, PFC800)
+    # fail closed cleanly instead of falling back to manufacturer-only retrieval.
+    (
+        re.compile(r"(?<![A-Za-z0-9])(G\d{3,4}[A-Z]?)(?![A-Za-z0-9])", re.I),
+        "Siemens",
+        "SINAMICS",
+        "",
+    ),
+    (re.compile(r"(?<![A-Za-z0-9])(S7-\d{3,4})(?![A-Za-z0-9])", re.I), "Siemens", "SIMATIC", ""),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(FR-[A-Z]\d{3})(?![A-Za-z0-9])", re.I),
+        "Mitsubishi Electric",
+        "FREQROL",
+        "",
+    ),
+    (
+        re.compile(
+            r"(?<![A-Za-z0-9])(FC[\s_-]*(?:360|301|280|202|102|103|101))(?![A-Za-z0-9])", re.I
+        ),
+        "Danfoss",
+        "VLT",
+        "",
+    ),
+    (re.compile(r"(?<![A-Za-z0-9])(VF-[A-Z]{1,3}\d{1,3})(?![A-Za-z0-9])", re.I), "", "TOSVERT", ""),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(i(?:510|550|950))(?![A-Za-z0-9])", re.I),
+        "",
+        "Lenze Inverter",
+        "",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(?:Altivar[\s_-]*)?(ATV\d{2,4}[A-Z]?)(?![A-Za-z0-9])", re.I),
+        "Schneider Electric",
+        "Altivar",
+        "",
+    ),
+    (
+        re.compile(r"(?<![A-Za-z0-9])(GS\d{2,3}X?)(?![A-Za-z0-9])", re.I),
+        "AutomationDirect",
+        "DURApulse",
+        "",
+    ),
+    (re.compile(r"(?<![A-Za-z0-9])(AC[SHQ]\d{3})(?![A-Za-z0-9])", re.I), "ABB", "ACS Drive", ""),
+    (re.compile(r"(?<![A-Za-z0-9])(GA\d{3})(?![A-Za-z0-9])", re.I), "Yaskawa", "GA Drive", ""),
+    (re.compile(r"(?<![A-Za-z0-9])(PFC\d{3})(?![A-Za-z0-9])", re.I), "WAGO", "WAGO-I/O-SYSTEM", ""),
 )
 
 _SERIES_BLEED_PAIRS: dict[str, tuple[str, ...]] = {
@@ -528,7 +604,7 @@ def parse_equipment_identity(
             if m:
                 detected_mfg = detected_mfg or mfg
                 detected_family = fam
-                detected_series = ser
+                detected_series = ser or m.group(1).upper()
                 break
 
     return EquipmentIdentity(
@@ -562,9 +638,13 @@ def detect_neighboring_models(
 
     if target_cat:
         target_present = tokens_match_exact_boundary(src, target_cat)
+        target_base_before_slash = target_cat.upper().split("/", 1)[0] if "/" in target_cat else ""
         for sku in found_skus:
-            if _canonical_sku_key(sku) != target_cat_key and sku not in sibling_models:
-                sibling_models.append(sku)
+            if _canonical_sku_key(sku) != target_cat_key:
+                if target_base_before_slash and sku.upper() == target_base_before_slash:
+                    continue
+                if sku not in sibling_models:
+                    sibling_models.append(sku)
     elif target_series:
         target_present = tokens_match_exact_boundary(src, target_series)
         for neighbor in _SERIES_BLEED_PAIRS.get(target_series, ()):

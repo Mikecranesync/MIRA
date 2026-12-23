@@ -1746,3 +1746,618 @@ def test_crosswalk_v3_structured_facts_keys_and_scaling_units_caveats(
     assert "Factory default differs" in cw_blob
     assert "Setting range differs" in cw_blob
     assert "Unit/scaling difference" in cw_blob
+
+
+# ---------------------------------------------------------------------------
+# Track 4 Two-Tier Equipment Scope Policy Tests (Tier 1 Hard Fail-Closed +
+# Tier 2 Soft Manufacturer/Family PDF Verification Fallback)
+# ---------------------------------------------------------------------------
+REAL_OEM_V3_DB = Path(
+    "/Users/charlienode/MIRA/.planning/track3-work/corpus_v3/mira_offline_packs_v3_research.db"
+)
+REAL_RAG_V3_DB = Path(
+    "/Users/charlienode/MIRA/.planning/track3-work/corpus_v3/clean_full_pdf_rag_v3.db"
+)
+
+
+def _build_two_tier_mira_dbs(tmp_path: Path) -> tuple[Path, Path]:
+    pack_db = _build_pack_db(tmp_path / "two_tier_packs.db")
+    pconn = sqlite3.connect(str(pack_db))
+    pconn.executemany(
+        "INSERT OR IGNORE INTO pack_manifests VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                "MITSUBISHI_FR_D700",
+                "Mitsubishi Electric",
+                "FR-D700",
+                "m1",
+                "manual_cited",
+                "m.json",
+            ),
+            ("DANFOSS_FC302_360KW", "Danfoss", "FC 302 360kW", "d1", "manual_cited", "d.json"),
+            ("TOSHIBA_VF_S15", "Toshiba", "VF-S15", "t1", "manual_cited", "t.json"),
+            ("LENZE_I510", "Lenze", "i510", "l1", "manual_cited", "l.json"),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "GS20",
+                "g20",
+                "manual_cited",
+                "g20.json",
+            ),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "SINAMICS G120C",
+                "sg120c",
+                "manual_cited",
+                "g120c.json",
+            ),
+            ("WAGO_750_8202", "WAGO", "PFC200 Controller 750-8202", "w1", "manual_cited", "w.json"),
+        ],
+    )
+    pconn.executemany(
+        """
+        INSERT INTO pack_items (
+            doc_id, manufacturer, series, kind, code, title, body,
+            pdf_page, printed_page, excerpt, provenance_tier, concepts, structured_facts
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                "MITSUBISHI_FR_D700",
+                "Mitsubishi Electric",
+                "FR-D700",
+                "fault",
+                "E.OC1",
+                "FR-D700 Overcurrent trip",
+                "FR-D700 E.OC1 fault; for higher power models see FR-A800 manual.",
+                "44",
+                "44",
+                "FR-D700 E.OC1",
+                "manual_cited",
+                "",
+                json.dumps({"code": "E.OC1"}),
+            ),
+            (
+                "DANFOSS_FC302_360KW",
+                "Danfoss",
+                "FC 302 360kW",
+                "fault",
+                "Alarm 14",
+                "FC 302 360 kW Earth Fault",
+                "FC 302 360 kW Alarm 14 earth fault.",
+                "88",
+                "88",
+                "FC 302 Alarm 14",
+                "manual_cited",
+                "",
+                json.dumps({"code": "Alarm 14"}),
+            ),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "AutomationDirect",
+                "GS20",
+                "fault",
+                "dEb",
+                "GS20 Momentary Power Loss",
+                "GS20 dEb deceleration energy backup.",
+                "645",
+                "6-45",
+                "GS20 dEb",
+                "manual_cited",
+                "",
+                json.dumps({"code": "dEb"}),
+            ),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "Siemens",
+                "SINAMICS G120C",
+                "fault",
+                "F07895",
+                "G120C Load Monitoring Fault",
+                "G120C F07895 load monitoring.",
+                "120",
+                "120",
+                "G120C F07895",
+                "manual_cited",
+                "",
+                json.dumps({"code": "F07895"}),
+            ),
+            (
+                "WAGO_750_8202",
+                "WAGO",
+                "PFC200 Controller 750-8202",
+                "fault",
+                "Error Code 4",
+                "WAGO 750-8202 K-Bus Error",
+                "WAGO 750-8202 LED blink sequence Error Code 4 K-Bus failure.",
+                "258",
+                "258",
+                "WAGO Error Code 4",
+                "manual_cited",
+                "",
+                json.dumps({"code": "Error Code 4"}),
+            ),
+        ],
+    )
+    pconn.commit()
+    pconn.close()
+
+    rag_db = tmp_path / "two_tier_rag.db"
+    rconn = sqlite3.connect(str(rag_db))
+    rconn.executescript(
+        """
+        CREATE TABLE rag_documents (
+            doc_id TEXT PRIMARY KEY,
+            filename TEXT,
+            manufacturer TEXT,
+            equipment_family TEXT,
+            series TEXT,
+            model_scope TEXT,
+            pdf_sha256 TEXT
+        );
+        CREATE TABLE rag_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL,
+            filename TEXT,
+            pdf_page INTEGER,
+            chunk_idx INTEGER,
+            text TEXT
+        );
+        CREATE VIRTUAL TABLE rag_chunks_fts USING fts5(
+            doc_id, text,
+            content='rag_chunks',
+            content_rowid='id'
+        );
+        CREATE TRIGGER rag_chunks_ai AFTER INSERT ON rag_chunks BEGIN
+            INSERT INTO rag_chunks_fts(rowid, doc_id, text) VALUES (new.id, new.doc_id, new.text);
+        END;
+        """
+    )
+    rconn.executemany(
+        "INSERT INTO rag_documents VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                "MITSUBISHI_FR_D700",
+                "fr_d700.pdf",
+                "Mitsubishi Electric",
+                "VFD",
+                "FR-D700",
+                "FR-D720/D740",
+                "m1",
+            ),
+            (
+                "DANFOSS_FC302_360KW",
+                "fc302.pdf",
+                "Danfoss",
+                "VFD",
+                "FC 302 360kW",
+                "FC 301 / FC 302",
+                "d1",
+            ),
+            ("TOSHIBA_VF_S15", "vfs15.pdf", "Toshiba", "VFD", "TOSVERT VF-S15", "VF-S15", "t1"),
+            ("LENZE_I510", "i510.pdf", "Lenze", "VFD", "Lenze i510", "i510", "l1"),
+            (
+                "AUTOMATIONDIRECT_GS20",
+                "gs20.pdf",
+                "AutomationDirect",
+                "VFD",
+                "GS20",
+                "GS21/GS23",
+                "g20",
+            ),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "g120c.pdf",
+                "Siemens",
+                "VFD",
+                "SINAMICS G120C",
+                "G120C",
+                "sg120c",
+            ),
+            (
+                "SIEMENS_S7_1200_V46",
+                "s7_1200.pdf",
+                "Siemens",
+                "PLC",
+                "SIMATIC S7-1200 V4.6",
+                "CPU 1211C..1217C",
+                "s7",
+            ),
+            (
+                "SIEMENS_SIRIUS_3RW44",
+                "3rw44.pdf",
+                "Siemens",
+                "Softstarter",
+                "SIRIUS 3RW44",
+                "3RW4422..3RW4466",
+                "3rw",
+            ),
+            (
+                "SKF_BEARING_MOTOR_HANDBOOK",
+                "skf_bearing.pdf",
+                "SKF",
+                "Bearing",
+                "SKF Bearing Handbook for Electric Motors",
+                "6200 / 6300 DGBB & NU/N/NJ 200/300 CRB",
+                "skf1",
+            ),
+            (
+                "SKF_VIBRATION_CM5003",
+                "skf_cm5003.pdf",
+                "SKF",
+                "Vibration",
+                "CM5003",
+                "CM5003",
+                "qskf",
+            ),
+            (
+                "WAGO_750_8202",
+                "wago.pdf",
+                "WAGO",
+                "PLC",
+                "PFC200 Controller 750-8202",
+                "750-8202 / 750-820x",
+                "w1",
+            ),
+            (
+                "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+                "rx3i.pdf",
+                "Emerson",
+                "PLC",
+                "PACSystems RX3i Rack-Based I/O",
+                "IC694 / IC695 I/O Modules",
+                "em1",
+            ),
+            (
+                "ABB_SOFTSTARTER_HANDBOOK",
+                "abb_ss.pdf",
+                "ABB",
+                "Softstarter",
+                "ABB Softstarter Technical Handbook",
+                "PSR / PSE / PSTX / PSTB",
+                "abb1",
+            ),
+            (
+                "SMC_VQ_VV_FPG_DOUBLE_CHECK_BLOCK",
+                "smc_fpg.pdf",
+                "SMC",
+                "Pneumatics",
+                "VQ / VV-FPG Double Check Block",
+                "VQ1000-FPG / VQ2000-FPG",
+                "smc1",
+            ),
+            (
+                "ROCKWELL_E3_PLUS_OVERLOAD",
+                "e3plus.pdf",
+                "Rockwell Automation",
+                "Overload Relay",
+                "E3 / E3 Plus Solid-State Overload Relay",
+                "193/592-EC1, -EC2, -EC3, -EC5",
+                "rw1",
+            ),
+        ],
+    )
+    rconn.executemany(
+        "INSERT INTO rag_chunks (doc_id, filename, pdf_page, chunk_idx, text) VALUES (?, ?, ?, ?, ?)",
+        [
+            (
+                "MITSUBISHI_FR_D700",
+                "fr_d700.pdf",
+                44,
+                0,
+                "FR-D700 fault E.OC1; see FR-A800 for higher ratings.",
+            ),
+            ("DANFOSS_FC302_360KW", "fc302.pdf", 88, 0, "FC 302 360 kW Alarm 14 earth fault."),
+            ("TOSHIBA_VF_S15", "vfs15.pdf", 22, 0, "TOSVERT VF-S15 trip code OC1P overcurrent."),
+            ("LENZE_I510", "i510.pdf", 31, 0, "Lenze i510 parameter 0x291D motor rated current."),
+            ("AUTOMATIONDIRECT_GS20", "gs20.pdf", 645, 0, "GS20 dEb momentary power loss."),
+            (
+                "SIEMENS_SINAMICS_G120C_LIST",
+                "g120c.pdf",
+                120,
+                0,
+                "SINAMICS G120C F07895; see G120X.",
+            ),
+            (
+                "SIEMENS_S7_1200_V46",
+                "s7_1200.pdf",
+                512,
+                0,
+                "CPU 1214C onboard 14 DI 10 DO; migration note for S7-1500.",
+            ),
+            (
+                "SIEMENS_SIRIUS_3RW44",
+                "3rw44.pdf",
+                77,
+                0,
+                "SIRIUS 3RW4434 rated operational current 113 A at 40 C.",
+            ),
+            (
+                "SKF_BEARING_MOTOR_HANDBOOK",
+                "skf_bearing.pdf",
+                15,
+                0,
+                "SKF Explorer 6310 2RSJEM bearing suffix JEM denotes polyurea grease and C3 clearance.",
+            ),
+            (
+                "SKF_BEARING_MOTOR_HANDBOOK",
+                "skf_bearing.pdf",
+                22,
+                0,
+                "Deep groove ball bearing 6205 radial internal clearance C3 recommended for motors.",
+            ),
+            (
+                "SKF_VIBRATION_CM5003",
+                "skf_cm5003.pdf",
+                11,
+                0,
+                "Quarantined SKF CM5003 sidebands MUST NEVER RETURN.",
+            ),
+            (
+                "WAGO_750_8202",
+                "wago.pdf",
+                24,
+                0,
+                "Variant 750-8202/025-002 PFC200 Controller telecontrol.",
+            ),
+            (
+                "WAGO_750_8202",
+                "wago.pdf",
+                258,
+                0,
+                "WAGO 750-8202 LED blink sequence Error Code 4 K-Bus failure.",
+            ),
+            (
+                "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+                "rx3i.pdf",
+                8,
+                0,
+                "IC695ALG616 16-channel analog input module 16-bit HART.",
+            ),
+            (
+                "ABB_SOFTSTARTER_HANDBOOK",
+                "abb_ss.pdf",
+                41,
+                0,
+                "ABB PSE softstarter series built-in bypass and torque control.",
+            ),
+            (
+                "SMC_VQ_VV_FPG_DOUBLE_CHECK_BLOCK",
+                "smc_fpg.pdf",
+                4,
+                0,
+                "SMC VQ2000-FPG-FB operating pressure 0.15 to 0.7 MPa.",
+            ),
+            (
+                "ROCKWELL_E3_PLUS_OVERLOAD",
+                "e3plus.pdf",
+                19,
+                0,
+                "E3 Plus 193-EC2 solid-state overload relay trip class 5 to 30.",
+            ),
+        ],
+    )
+    rconn.commit()
+    rconn.close()
+    return pack_db, rag_db
+
+
+def test_two_tier_policy_tier1_fail_closed_and_tier2_rescue_synthetic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    pack_db, rag_db = _build_two_tier_mira_dbs(tmp_path)
+
+    for mode in ("parallel", "sequential_fallback"):
+        # Tier 1 Hard Fail-Closed: unindexed manufacturer
+        r_omni = store.lookup_oem_fault(
+            "Fault E-47 communications timeout",
+            manufacturer="OmniLogic",
+            model="Bridge-X4",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_omni["status"] == "not_found"
+        assert r_omni["hits"] == []
+        assert r_omni["scope_resolution"] == "tier1_manufacturer_not_in_library"
+        assert r_omni["identity_status"] == "manufacturer_not_in_library"
+
+        # Tier 1 Hard Fail-Closed: rival drive/PLC series absent from indexed manufacturer
+        for mfg, mod, q in (
+            ("Mitsubishi Electric", "FR-A800", "fault E.OC1"),
+            ("Danfoss", "FC 360", "Alarm 14 earth fault"),
+            ("Toshiba", "VF-AS3", "trip code OC1P"),
+            ("Lenze", "i550", "parameter 0x291D"),
+            ("AutomationDirect", "GS2", "dEb fault"),  # only GS20 exists in synthetic DB
+            ("Siemens", "G120", "fault F07895"),  # only G120C exists in synthetic DB
+            ("Siemens", "S7-1500", "onboard digital inputs"),
+            ("WAGO", "750-9999 PFC800", "Error Code 99"),
+            ("SKF", "CM5003", "sidebands"),
+        ):
+            res = store.lookup_oem_fault(
+                q,
+                manufacturer=mfg,
+                model=mod,
+                db_path=pack_db,
+                rag_db_path=rag_db,
+                retrieval_mode=mode,
+                kg_db_path=None,
+            )
+            assert res["status"] == "not_found", f"Tier 1 breach for {mfg} {mod} ({mode})"
+            assert res["hits"] == []
+            assert res["scope_resolution"] == "tier1_model_not_in_library"
+            assert res["identity_status"] == "model_not_in_library"
+
+        # Tier 1: GS11N-20P2 vs GS11N-20P5 exact catalog isolation preserved
+        r_gs11 = store.lookup_oem_spec(
+            "GS11N-20P2 rated output current",
+            manufacturer="AutomationDirect",
+            model="GS11N-20P2",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_gs11["status"] == "ok"
+        assert all(h["code"] != "GS11N-20P5" for h in r_gs11["hits"])
+        assert all(h["code"] != "GS13N-20P2" for h in r_gs11["hits"])
+
+        # Tier 2 Non-VFD SKU Rescue + clean-room external_readonly enforcement
+        tier2_pdf_cases = (
+            ("SKF", "6310 2RSJEM", "JEM polyurea grease C3", "SKF_BEARING_MOTOR_HANDBOOK"),
+            ("SKF", "6205", "radial internal clearance C3", "SKF_BEARING_MOTOR_HANDBOOK"),
+            (
+                "Emerson",
+                "IC695ALG616",
+                "analog input resolution HART",
+                "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+            ),
+            ("Siemens", "CPU 1214C", "onboard 14 DI 10 DO", "SIEMENS_S7_1200_V46"),
+            ("Siemens", "3RW4434", "rated operational current 113 A", "SIEMENS_SIRIUS_3RW44"),
+            ("SMC", "VQ2000-FPG-FB", "operating pressure MPa", "SMC_VQ_VV_FPG_DOUBLE_CHECK_BLOCK"),
+        )
+        for mfg, mod, q, exp_doc in tier2_pdf_cases:
+            res = store.lookup_oem_spec(
+                q,
+                manufacturer=mfg,
+                model=mod,
+                db_path=pack_db,
+                rag_db_path=rag_db,
+                retrieval_mode=mode,
+                kg_db_path=None,
+            )
+            assert res["status"] == "ok", f"Tier 2 over-rejected {mfg} {mod} ({mode})"
+            assert res["scope_resolution"] == "tier2_manufacturer_pdf_verified"
+            assert any(h["doc_id"] == exp_doc for h in res["hits"])
+            assert all("body" not in h and "verbatim_excerpt" not in h for h in res["hits"])
+
+        # Tier 2 Family Prefix / Bearing Handbook rescue
+        for mfg, mod, q, exp_doc in (
+            ("SKF", "6219-2Z/C3", "radial internal clearance C3", "SKF_BEARING_MOTOR_HANDBOOK"),
+            ("ABB", "PSE105", "built-in bypass torque control", "ABB_SOFTSTARTER_HANDBOOK"),
+            (
+                "Rockwell Automation",
+                "193-EC2PB",
+                "overload relay trip class",
+                "ROCKWELL_E3_PLUS_OVERLOAD",
+            ),
+        ):
+            res = store.lookup_oem_spec(
+                q,
+                manufacturer=mfg,
+                model=mod,
+                db_path=pack_db,
+                rag_db_path=rag_db,
+                retrieval_mode=mode,
+                kg_db_path=None,
+            )
+            assert res["status"] == "ok", f"Tier 2 family over-rejected {mfg} {mod} ({mode})"
+            assert res["scope_resolution"] == "tier2_manufacturer_family_verified"
+            assert any(h["doc_id"] == exp_doc for h in res["hits"])
+
+        # WAGO 750-8202/025-002 variant suffix rescues WAGO_750_8202 fault/spec pages
+        r_wago = store.lookup_oem_fault(
+            "I/O LED Error Code 4 K-Bus",
+            manufacturer="WAGO",
+            model="750-8202/025-002",
+            db_path=pack_db,
+            rag_db_path=rag_db,
+            retrieval_mode=mode,
+            kg_db_path=None,
+        )
+        assert r_wago["status"] == "ok"
+        assert any(h["doc_id"] == "WAGO_750_8202" for h in r_wago["hits"])
+
+
+@pytest.mark.skipif(
+    not (REAL_OEM_V3_DB.is_file() and REAL_RAG_V3_DB.is_file()),
+    reason="Real Track 3 corpus_v3 DBs not present",
+)
+def test_two_tier_policy_real_corpus_v3_mira_integration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MIRA_MCP_PROFILE", "external_readonly")
+    # Tier 1 hard fail-closed preserved on real corpus_v3
+    for mfg, mod, q, exp_status in (
+        ("Mitsubishi Electric", "FR-A800", "fault E.OC1", "model_not_in_library"),
+        ("Danfoss", "FC 360", "Alarm 14 earth fault", "model_not_in_library"),
+        ("OmniLogic", "Bridge-X4", "Fault E-47", "manufacturer_not_in_library"),
+        ("Toshiba", "VF-AS3", "trip code OC1P", "manufacturer_not_in_library"),
+        ("Lenze", "i550", "commissioning parameter", "manufacturer_not_in_library"),
+        ("Siemens", "S7-1500", "CPU specs", "model_not_in_library"),
+        ("WAGO", "750-9999 PFC800", "Error Code 99", "model_not_in_library"),
+        ("SKF", "CM5003", "inner-race sidebands", "model_not_in_library"),
+        ("Danfoss", "GS20", "dEb fault", "model_not_in_library"),
+    ):
+        res = store.lookup_oem_fault(
+            q,
+            manufacturer=mfg,
+            model=mod,
+            db_path=REAL_OEM_V3_DB,
+            rag_db_path=REAL_RAG_V3_DB,
+            retrieval_mode="parallel",
+            kg_db_path=None,
+        )
+        assert res["status"] == "not_found", f"Tier 1 breach on real v3: {mfg} {mod}"
+        assert res["hits"] == []
+        assert res["identity_status"] == exp_status
+
+    # Tier 2 non-VFD SKU rescue on real corpus_v3
+    for mfg, mod, q, exp_prefix in (
+        ("SKF", "6310 2RSJEM", "JEM GJN bearing suffix", "SKF_BEARING_MOTOR_HANDBOOK"),
+        ("SKF", "6205", "deep groove ball bearing radial clearance", "SKF_BEARING_MOTOR_HANDBOOK"),
+        ("WAGO", "750-8202/025-002", "LED blink error code 4", "WAGO_750_8202"),
+        (
+            "Emerson",
+            "IC695ALG616",
+            "RX3i analog input resolution",
+            "EMERSON_PACSYSTEMS_RX3I_IO_DATASHEET",
+        ),
+        (
+            "Emerson",
+            "VersaMax Micro 14-64",
+            "analog I/O logic memory scan time",
+            "EMERSON_VERSAMAX_MICRO_DATASHEET",
+        ),
+        ("ABB", "PSE105", "softstarter torque control", "ABB_SOFTSTARTER_HANDBOOK"),
+        ("SMC", "VQ2000-FPG-FB", "operating pressure range", "SMC_VQ1000_2000_DOUBLE_CHECK_BLOCK"),
+        (
+            "SMC",
+            "VQ1000",
+            "double check block solenoid valve",
+            "SMC_VQ1000_2000_DOUBLE_CHECK_BLOCK",
+        ),
+        ("CAT Pumps", "5CP6120", "maximum GPM pressure", "CAT_PUMPS_5CP6120_G"),
+        ("CAT Pumps", "3535", "plunger pump seal kit", "CAT_PUMPS_35FR2SVC"),
+        ("Beckhoff", "EL6021", "RS485 termination serial interface", "BECKHOFF_EL600X_EL602X"),
+        ("Siemens", "CPU 1214C", "onboard digital inputs outputs", "SIEMENS_S7_1200"),
+        ("Siemens", "3RW4434", "SIRIUS soft starter rated current", "SIEMENS_SIRIUS_3RW44"),
+        (
+            "Rockwell Automation",
+            "193-EC2PB",
+            "E3 Plus overload relay trip class",
+            "ROCKWELL_E3_PLUS_OVERLOAD",
+        ),
+        ("Rockwell Automation", "150-S85NBD", "SMC-50 soft starter", "ROCKWELL"),
+    ):
+        res = store.lookup_oem_spec(
+            q,
+            manufacturer=mfg,
+            model=mod,
+            db_path=REAL_OEM_V3_DB,
+            rag_db_path=REAL_RAG_V3_DB,
+            retrieval_mode="parallel",
+            kg_db_path=None,
+            limit=5,
+        )
+        assert res["status"] == "ok", f"Over-rejected on real v3: {mfg} {mod}"
+        assert res["hits"]
+        assert all(not iso.is_quarantined_doc(h["doc_id"]) for h in res["hits"])
+        assert all("body" not in h and "verbatim_excerpt" not in h for h in res["hits"])
+        assert any(h["doc_id"].startswith(exp_prefix) for h in res["hits"]), (
+            f"Expected {exp_prefix}* for {mfg} {mod}, got {[h['doc_id'] for h in res['hits']]}"
+        )
