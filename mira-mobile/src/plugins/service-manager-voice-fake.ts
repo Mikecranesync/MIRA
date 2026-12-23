@@ -44,6 +44,8 @@ export interface FakeVoicePluginOptions {
     proof: MediaBoundaryProof | string,
     opts: SetPlaybackGateOptions,
   ) => boolean;
+  /** Simulate release-build rejection of offline synthetic LiveKit grants (defaults false for tests). */
+  rejectOfflineSyntheticGrant?: boolean;
 }
 
 interface InternalWatermarks {
@@ -68,6 +70,7 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     proof: MediaBoundaryProof | string,
     opts: SetPlaybackGateOptions,
   ) => boolean;
+  private readonly rejectOfflineSyntheticGrant: boolean;
   private readonly caps: ServiceManagerCapabilities;
   private micPermissionState: "granted" | "denied" | "prompt" | "unavailable";
 
@@ -81,8 +84,14 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
   readonly canceledOperationKeys = new Set<string>();
   readonly consumedConnectOperationKeys = new Set<string>();
   readonly queuedReconciliationIds: string[] = [];
-  /** Tracks how many underlying Voice.connect() invocations occurred (for race proofs). */
+  /** Tracks how many underlying Twilio Voice.connect() invocations occurred (0 for LiveKit). */
   voiceConnectInvocations = 0;
+  /** Tracks how many LiveKit native call-service attachments occurred. */
+  liveKitConnectInvocations = 0;
+  /** Tracks simulated ServiceManagerCallService microphone FGS start/stop calls. */
+  callServiceStartCount = 0;
+  callServiceStopCount = 0;
+  activeTransport: "twilio" | "livekit" = "twilio";
 
   private activeCall: ActiveCallSnapshot | null = null;
   private playbackGate: "open" | "closed" = "closed";
@@ -112,6 +121,7 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     this.nowMonoMs = options.nowMonoMs ?? (() => Date.now());
     this.webViewInstanceId = options.webViewInstanceId ?? "wv-1";
     this.hasBlockingLocalSafetyState = options.hasBlockingLocalSafetyState ?? (() => false);
+    this.rejectOfflineSyntheticGrant = options.rejectOfflineSyntheticGrant ?? false;
     this.micPermissionState = options.initialMicPermission ?? "granted";
     this.verifyMediaBoundaryProof =
       options.verifyMediaBoundaryProof ??
@@ -351,6 +361,14 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
 
   async connect(options: ConnectOptions): Promise<ConnectResult> {
     const { operationKey, accountScope, expectedAccountGeneration, attempt, grant } = options;
+    const isLiveKit = grant.transport === "livekit";
+
+    if (isLiveKit && this.rejectOfflineSyntheticGrant && grant.token.startsWith("mira_lk_grant_v1.")) {
+      throw new ServiceManagerBridgeError(
+        "OFFLINE_SYNTHETIC_GRANT",
+        "Offline $0 staging mode: synthetic LiveKit grant is not permitted in release builds.",
+      );
+    }
 
     if (expectedAccountGeneration !== this.accountGeneration) {
       throw new ServiceManagerBridgeError("STALE_ACCOUNT_GENERATION");
@@ -368,9 +386,16 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       throw new ServiceManagerBridgeError("GRANT_EXPIRED");
     }
 
-    // Record consumed BEFORE invoking Voice.connect()
+    // Record consumed BEFORE invoking transport connect
     this.consumedConnectOperationKeys.add(operationKey);
-    this.voiceConnectInvocations += 1;
+    if (isLiveKit) {
+      this.liveKitConnectInvocations += 1;
+      this.activeTransport = "livekit";
+    } else {
+      this.voiceConnectInvocations += 1;
+      this.activeTransport = "twilio";
+    }
+    this.callServiceStartCount += 1;
     this.activeAccountScope = { ...accountScope };
     this.readinessGeneration += 1;
     this.playbackGate = "closed";
@@ -379,18 +404,19 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     this.gateRequiresBoundaryProof = true;
     this.lastOpenedGateOpts = null;
     this.lastRenewalSeq = 0;
-    this.ringbackPlaying = true;
+    this.ringbackPlaying = !isLiveKit;
     const initialEndpoint: AudioEndpoint = options.preferredEndpoint ?? "speaker";
 
+    const connectedAtMonoMs = isLiveKit ? this.nowMonoMs() : null;
     this.activeCall = {
       operationKey,
       accountScope: { ...accountScope },
       accountGeneration: this.accountGeneration,
       attempt: { ...attempt },
-      state: "connecting",
+      state: isLiveKit ? "connected" : "connecting",
       muted: false,
       endpoint: initialEndpoint,
-      connectedAtMonoMs: null,
+      connectedAtMonoMs,
       readinessGeneration: this.readinessGeneration,
       playbackGate: "closed",
       veilRaised: true,
@@ -400,13 +426,20 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       displayDeadlineMonoMs: 0,
     };
 
-    this.emit("call_connecting", { operationKey, endpoint: initialEndpoint });
+    this.emit("call_connecting", {
+      operationKey,
+      transport: this.activeTransport,
+      endpoint: initialEndpoint,
+    });
+    if (isLiveKit) {
+      this.emit("call_connected", { transport: "livekit", connectedAtMonoMs });
+    }
     return {
       attemptId: attempt.attemptId,
       operationKey,
       accountGeneration: this.accountGeneration,
       readinessGeneration: this.readinessGeneration,
-      state: "connecting",
+      state: isLiveKit ? "connected" : "connecting",
       endpoint: initialEndpoint,
     };
   }
@@ -418,6 +451,8 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
     if (this.activeCall && this.activeCall.operationKey === operationKey) {
       const endedAttemptId = this.activeCall.attempt.attemptId;
       this.activeCall = null;
+      this.activeTransport = "twilio";
+      this.callServiceStopCount += 1;
       this.engageNativeSuppression("attempt_canceled");
       terminatedActiveLeg = true;
       this.emit("call_ended", { attemptId: endedAttemptId, reason: "canceled" });
@@ -438,6 +473,8 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       this.queuedReconciliationIds.push(this.activeCall.attempt.attemptId);
       const endedAttemptId = this.activeCall.attempt.attemptId;
       this.activeCall = null;
+      this.activeTransport = "twilio";
+      this.callServiceStopCount += 1;
       terminatedActiveLeg = true;
       this.emit("call_ended", { attemptId: endedAttemptId, reason: "account_changed" });
     }
@@ -489,6 +526,8 @@ export class FakeServiceManagerVoicePlugin implements ServiceManagerVoicePlugin 
       options.expectedAttemptId,
     );
     this.activeCall = null;
+    this.activeTransport = "twilio";
+    this.callServiceStopCount += 1;
     this.engageNativeSuppression("call_ended");
     this.emit("call_ended", { attemptId: call.attempt.attemptId, reason: "user_end" });
     return { ended: true, attemptId: call.attempt.attemptId };

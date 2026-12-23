@@ -24,6 +24,9 @@ export interface VoiceGrant {
   readonly token: string;
   readonly expiresAtMonoMs: number;
   readonly identity: string;
+  readonly transport?: "twilio" | "livekit";
+  readonly url?: string;
+  readonly roomName?: string;
 }
 
 export interface MediaBoundaryProof {

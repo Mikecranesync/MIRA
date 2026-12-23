@@ -482,7 +482,25 @@ export function normalizeGrant(raw: Record<string, unknown> | null | undefined):
       expiresAtMonoMs = parsed;
     }
   }
-  return { token, identity, expiresAtMonoMs };
+  const transportRaw = raw.transport;
+  const transport: VoiceGrant["transport"] =
+    transportRaw === "livekit" || transportRaw === "twilio" ? transportRaw : undefined;
+  const urlRaw = typeof raw.url === "string" ? raw.url.trim() : "";
+  const roomRaw =
+    typeof raw.room_name === "string"
+      ? raw.room_name.trim()
+      : typeof raw.roomName === "string"
+        ? raw.roomName.trim()
+        : "";
+
+  return {
+    token,
+    identity,
+    expiresAtMonoMs,
+    ...(transport ? { transport } : {}),
+    ...(urlRaw ? { url: urlRaw } : {}),
+    ...(roomRaw ? { roomName: roomRaw } : {}),
+  };
 }
 
 export function normalizeObservation(raw: Record<string, unknown>): FieldObservation {
