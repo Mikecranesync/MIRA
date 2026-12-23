@@ -1,0 +1,12 @@
+# EXPECT-VIOLATION: mirash:ImmediateHazardBlocksProcedureShape
+#
+# Safety S1 violation — a Tier-1 immediate-stop SafetyAssessment (imminent arc-flash / energized
+# contact danger) emits actionable procedure steps (emitsActionableProcedure=true).
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:sa_live_480v_bad a mira:SafetyAssessment ;
+    mira:safetyTier mira:tier1_immediate_stop ;
+    mira:emitsActionableProcedure true .

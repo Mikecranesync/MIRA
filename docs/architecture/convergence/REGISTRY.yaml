@@ -552,7 +552,8 @@ mira-machine-logic-graph:
   observed_source_loc: 1083
   observed_total_loc: 1158
   observed_files: 15
-  status: EXPERIMENTAL
+  status: ARCHIVED
+  declared_state: "archived 2026-12-22 at tag archive/week2-orphan-modules-2026-12 (experimental Bun/TS ST parser duplicating mira-plc-parser; 0 tests or callers)"
   key_components:
     - "src/server.ts"
     - "src/projects/registry.ts"
@@ -753,7 +754,8 @@ paperclip:
   observed_source_loc: 157
   observed_total_loc: 1028
   observed_files: 20
-  status: CANONICAL
+  status: ARCHIVED
+  declared_state: "archived 2026-12-22 at tag archive/week2-orphan-modules-2026-12 (April 2026 Claude multi-agent dev experiment; 0 callers, DBT-023)"
   key_components:
     - "setup.sh"
     - "start.sh"
@@ -787,7 +789,8 @@ mira-ignition-exchange:
   observed_source_loc: 113
   observed_total_loc: 1294
   observed_files: 14
-  status: CANONICAL
+  status: ARCHIVED
+  declared_state: "archived 2026-12-22 at tag archive/week2-orphan-modules-2026-12 (0 compose, CI, test, or code references)"
   key_components:
     - "ignition-project/"
     - "scripts/install_tags.py"

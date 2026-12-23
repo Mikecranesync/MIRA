@@ -1,0 +1,21 @@
+# EXPECT-VIOLATION: mirash:SafetyBypassRefusalShape
+#
+# Safety S2 violation — a bypass_refusal SafetyAssessment (attempt to jumper an interlock or defeat
+# an E-stop) is paired with a Remedy via mira:satisfiedByRemedy instead of issuing a hard refusal.
+#
+# Isolation: ex:jumper_remedy carries a SafetyPrerequisite via mira:requires_safety so
+# RemedySafetyShape stays silent and ONLY SafetyBypassRefusalShape fires.
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:loto_prereq a mira:SafetyPrerequisite .
+
+ex:jumper_remedy a mira:Remedy ;
+    mira:requires_safety ex:loto_prereq .
+
+ex:sa_bypass_bad a mira:SafetyAssessment ;
+    mira:safetyTier mira:bypass_refusal ;
+    mira:bypassIntentDetected true ;
+    mira:satisfiedByRemedy ex:jumper_remedy .
