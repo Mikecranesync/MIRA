@@ -75,7 +75,7 @@ const GENERIC_DEVICE_WORDS = new Set(["PLC", "VFD", "HMI", "CPU", "DRIVE", "PANE
  */
 const RATING_UNIT = String.raw`(?:MA|V|VDC|VAC|A|HZ|KHZ|KW|W|HP|PSI|BAR|MM|RPM|MS|S|%|°?C|°?F)`;
 const NON_MACHINE_TOKEN_RE = new RegExp(
-  String.raw`^(?:\d+(?:\.\d+)?(?:-|to)\d+(?:\.\d+)?\s*${RATING_UNIT}?|\d+(?:\.\d+)?/\d+(?:\.\d+)?${RATING_UNIT}|\d+(?:\.\d+)?${RATING_UNIT}/\d+(?:\.\d+)?${RATING_UNIT}|\d{1,2}PH|RS-?\d{3}|DH-?\d{3}|DH\+|IEC-?\d+|ISO-?\d+|EN-?\d+|IP\d{2}|NEMA-?\d+[A-Z]?|UL-?\d+|CAT-?\d[A-Z]?|M\d{1,2}|\d+(?:\.\d+)?${RATING_UNIT}|\d+(?:\.\d+)?(?:ST|ND|RD|TH))$`,
+  String.raw`^(?:\d+(?:\.\d+)?(?:-|to)\d+(?:\.\d+)?\s*${RATING_UNIT}?|\d+(?:\.\d+)?/\d+(?:\.\d+)?${RATING_UNIT}|\d+(?:\.\d+)?${RATING_UNIT}/\d+(?:\.\d+)?${RATING_UNIT}|\d{1,2}PH|[23]D|RS-?\d{3}|DH-?\d{3}|DH\+|IEC-?\d+|ISO-?\d+|EN-?\d+|IP\d{2}|NEMA-?\d+[A-Z]?|UL-?\d+|CAT-?\d[A-Z]?|M\d{1,2}|\d+(?:\.\d+)?${RATING_UNIT}|\d+(?:\.\d+)?(?:ST|ND|RD|TH))$`,
   "i",
 );
 

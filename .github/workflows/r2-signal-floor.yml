@@ -16,15 +16,6 @@ name: R2 Signal Floor
 # call. Bootstrap note: a workflow file cannot run on the PR that introduces it.
 
 on:
-  pull_request_target:
-    branches:
-      - main
-    types:
-      - opened
-      - reopened
-      - synchronize
-      - edited
-      - ready_for_review
   workflow_dispatch:
     inputs:
       pr_number:

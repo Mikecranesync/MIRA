@@ -445,10 +445,31 @@ export function NotebookScreen({
         a.status === "insufficient_evidence" &&
         !ctl.signal.aborted
       ) {
+        const grounded = a;
+        const groundedActive = active;
+        const groundedRequestId = requestId;
         const general: PendingSend = { ...body, scope: [], mode: "general", clientRequestId: crypto.randomUUID() };
         active = general;
         requestId = general.clientRequestId;
-        a = await ask(general);
+        const fallback = await ask(general);
+        // When a photo turn already produced a substantive grounded vision reading,
+        // do not overwrite it with an empty/unactionable general-mode abstain
+        // (no identity proposal, no manual search, no citations). If the general
+        // pass DID propose an identity, start a manual search, or answer, keep it.
+        const fallbackUnactionable =
+          Boolean(body.visualEvidence) &&
+          grounded.answer.trim().length > 0 &&
+          !isTruncatedTurn(fallback) &&
+          fallback.status === "insufficient_evidence" &&
+          fallback.citations.length === 0 &&
+          (fallback.unknownFrames?.length ?? 0) === 0;
+        if (fallbackUnactionable) {
+          a = grounded;
+          active = groundedActive;
+          requestId = groundedRequestId;
+        } else {
+          a = fallback;
+        }
       }
       if (isTruncatedTurn(a)) {
         const interrupted: ChatTurn = interruptedTurn(a);

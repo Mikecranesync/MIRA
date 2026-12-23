@@ -12,6 +12,12 @@ from cmms.atlas import AtlasCMMS
 from cmms.factory import create_cmms_adapter
 from fastmcp import FastMCP
 from mcp_profile import make_tool_registrar
+from sentry_mcp_tracing import (
+    SentryTraceMiddleware,
+    flush_mcp_sentry,
+    get_mcp_trace_headers,
+    init_mcp_sentry,
+)
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from tenant_resolver import resolve_atlas_creds
@@ -591,6 +597,7 @@ def _pipeline_headers() -> dict:
     h = {"Content-Type": "application/json"}
     if PIPELINE_API_KEY:
         h["Authorization"] = f"Bearer {PIPELINE_API_KEY}"
+    h.update(get_mcp_trace_headers())
     return h
 
 
@@ -1433,8 +1440,10 @@ if __name__ == "__main__":
         exception_handlers={404: _not_found},
     )
     rest_app.add_middleware(BearerAuthMiddleware)
+    rest_app.add_middleware(SentryTraceMiddleware)
 
     async def main():
+        init_mcp_sentry("mira-mcp")
         rest_config = uvicorn.Config(rest_app, host="0.0.0.0", port=8001, log_level="info")
         rest_server = uvicorn.Server(rest_config)
         # FastMCP v3: run_sse_async was removed. Use run_http_async with
@@ -1445,10 +1454,13 @@ if __name__ == "__main__":
         sse_port = int(os.environ.get("FASTMCP_PORT", "8000"))
         # streamable-http on port 8002 for Warp/modern MCP clients (/mcp endpoint)
         http_port = int(os.environ.get("FASTMCP_HTTP_PORT", "8002"))
-        await asyncio.gather(
-            mcp.run_http_async(transport="sse", host=sse_host, port=sse_port),
-            mcp.run_http_async(transport="streamable-http", host=sse_host, port=http_port),
-            rest_server.serve(),
-        )
+        try:
+            await asyncio.gather(
+                mcp.run_http_async(transport="sse", host=sse_host, port=sse_port),
+                mcp.run_http_async(transport="streamable-http", host=sse_host, port=http_port),
+                rest_server.serve(),
+            )
+        finally:
+            flush_mcp_sentry()
 
     asyncio.run(main())

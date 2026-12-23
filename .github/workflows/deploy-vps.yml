@@ -633,6 +633,9 @@ jobs:
           SERVICES: ${{ needs.authorize-source.outputs.effective_services }}
           APPROVED_RC_SHA: ${{ needs.authorize-source.outputs.approved_rc_sha }}
           APPROVED_RELEASE_TAG: ${{ needs.authorize-source.outputs.approved_release_tag }}
+          # Optional read-only repo token for private-repo git fetch on the VPS.
+          # When unset (public repo), git fetch runs unauthenticated as before.
+          MIRA_REPO_READ_TOKEN: ${{ secrets.MIRA_REPO_READ_TOKEN }}
         run: |
           set -euo pipefail
           ALLOWED_SERVICES="factorylm-foreman mira-ask mira-bot-slack mira-bot-telegram mira-cmms-sync mira-historian-beat mira-historian-worker mira-hub mira-ingest mira-mcp mira-ollama mira-pipeline mira-redis mira-relay mira-synthetic-dogfood-beat mira-synthetic-dogfood-worker mira-tika mira-web nango-db nango-server"
@@ -646,8 +649,9 @@ jobs:
           [[ "$APPROVED_RC_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid approved_rc_sha"; exit 1; }
           [[ "$APPROVED_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid approved_release_tag"; exit 1; }
           SERVICES_B64="$(printf '%s' "$NORMALIZED_SERVICES" | base64 | tr -d '\n')"
-          ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=yes \
-            ubuntu@40.160.141.61 "sudo bash -s -- '$SERVICES_B64' '$APPROVED_RC_SHA' '$APPROVED_RELEASE_TAG'" << 'ENDSSH' 2>&1 | tee "$RUNNER_TEMP/deploy.out"
+          {
+            printf 'MIRA_REPO_READ_TOKEN=%q\n' "${MIRA_REPO_READ_TOKEN:-}"
+            cat << 'ENDSSH'
 
           set -euo pipefail
           SERVICES="$(printf '%s' "$1" | base64 -d)"
@@ -660,8 +664,20 @@ jobs:
           # false 502/container-missing escalations every 15 min (incident
           # 2026-07-08). Removed on exit (success OR failure) via trap; the healer
           # also ages out a stale sentinel after 30 min in case this trap is missed.
+          GIT_ASKPASS_SCRIPT=""
+          cleanup_git_askpass() {
+            if [ -n "${GIT_ASKPASS_SCRIPT:-}" ]; then
+              rm -f "$GIT_ASKPASS_SCRIPT"
+              GIT_ASKPASS_SCRIPT=""
+            fi
+            unset MIRA_REPO_READ_TOKEN GIT_ASKPASS GIT_TERMINAL_PROMPT GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          }
+          cleanup_deploy() {
+            rm -f /opt/mira/.deploy-in-progress
+            cleanup_git_askpass
+          }
           touch /opt/mira/.deploy-in-progress
-          trap 'rm -f /opt/mira/.deploy-in-progress' EXIT
+          trap cleanup_deploy EXIT
 
           echo "=== Rollback anchor (the code running BEFORE this deploy) ==="
           PRIOR_SHA="$(git rev-parse HEAD)"
@@ -669,6 +685,25 @@ jobs:
           echo "Prior: sha=${PRIOR_SHA} tag=${PRIOR_TAG:-<none>}"
 
           echo "=== Pull code — the exact approved RC SHA, never a moving ref (#3910) ==="
+          # Optional private-repo read auth via ephemeral GIT_ASKPASS (never echoed,
+          # never saved in .git/config or credential helpers; no-op when unset).
+          if [ -n "${MIRA_REPO_READ_TOKEN:-}" ]; then
+            GIT_ASKPASS_SCRIPT="$(mktemp /tmp/mira-git-askpass.XXXXXX)"
+            chmod 700 "$GIT_ASKPASS_SCRIPT"
+            printf '%s\n' \
+              '#!/bin/sh' \
+              'case "$1" in' \
+              '  *"https://github.com"*|*"@github.com"*)' \
+              '    case "$1" in' \
+              '      *Username*|*username*) printf "%s\n" "x-access-token" ;;' \
+              '      *Password*|*password*) printf "%s\n" "${MIRA_REPO_READ_TOKEN:-}" ;;' \
+              '      *) printf "\n" ;;' \
+              '    esac ;;' \
+              '  *) printf "\n" ;;' \
+              'esac' > "$GIT_ASKPASS_SCRIPT"
+            export MIRA_REPO_READ_TOKEN GIT_ASKPASS="$GIT_ASKPASS_SCRIPT" GIT_TERMINAL_PROMPT=0
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=""
+          fi
           # Deploy ONE immutable commit: the approved RC SHA. The release tag must
           # point AT it; the SHA itself is what gets checked out (the tag is a
           # label for /api/version + rollback, not the anchor). Never a moving ref.
@@ -681,6 +716,7 @@ jobs:
           git show "${APPROVED_RC_SHA}:.github/scripts/resolve_release_tag.sh" > /tmp/resolve_release_tag.sh \
             || { echo "::error::resolve_release_tag.sh missing at ${APPROVED_RC_SHA} — cannot verify release identity; failing closed."; exit 1; }
           RELEASE_TAG="$(DEPLOY_SHA="$APPROVED_RC_SHA" bash /tmp/resolve_release_tag.sh)"
+          cleanup_git_askpass
           if [ "$RELEASE_TAG" != "$APPROVED_RELEASE_TAG" ]; then
             echo "::error::Resolved release tag '${RELEASE_TAG}' != authorized '${APPROVED_RELEASE_TAG}' — failing closed."
             exit 1
@@ -1038,6 +1074,8 @@ jobs:
           PYRECEIPT
           rm -f "$BUILT_IDS" "$RUNNING_IDS"
           ENDSSH
+          } | ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=yes \
+            ubuntu@40.160.141.61 "sudo bash -s -- '$SERVICES_B64' '$APPROVED_RC_SHA' '$APPROVED_RELEASE_TAG'" 2>&1 | tee "$RUNNER_TEMP/deploy.out"
 
       - name: Extract and verify the production receipt
         env:

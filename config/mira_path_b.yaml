@@ -2,12 +2,12 @@
 # Copy to Charlie and set env vars, or use as reference for docker-compose.pathb.yml
 #
 # Path A (SaaS on VPS) is unaffected by these settings.
-# Path B runs on Charlie (100.70.49.126) with Gemma 4 E4B via Ollama.
+# Path B runs on Charlie (<CHARLIE_TAILSCALE_IP>) with Gemma 4 E4B via Ollama.
 
 # --- Inference ---
 local_model: "gemma4:e4b"          # Change to gemma4:e2b for mobile testing
 embedding_model: "nomic-embed-text" # Shared with Path A — no re-ingest needed
-local_ollama_url: "http://100.70.49.126:11434"  # Charlie Tailscale IP
+local_ollama_url: "http://127.0.0.1:11434"  # Set to private Charlie Tailscale IP when running remotely
 
 # --- Vector DB ---
 chroma_path: "/data/chroma"

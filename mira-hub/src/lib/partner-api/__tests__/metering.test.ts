@@ -499,12 +499,21 @@ describe("Durable Neon Postgres Partner API Metering (Migration 124)", () => {
       expect(r.dailyRemaining).toBe(14 - i);
     }
     // Call 51 via authenticateAndMeterPartnerRequest (shared by REST + MCP) -> 429!
-    const authBlocked = await reloadedHandler.authenticateAndMeterPartnerRequest(
-      new Request("https://app.factorylm.com/api/v1/mcp/", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${TRIAL_KEY}` },
-      }),
-    );
+    // Pin system time to the same UTC day (t0 + 10s) so this test stays deterministic
+    // after 2026-12-14 UTC midnight.
+    vi.useFakeTimers();
+    vi.setSystemTime(t0 + 10_000);
+    let authBlocked: Awaited<ReturnType<typeof reloadedHandler.authenticateAndMeterPartnerRequest>>;
+    try {
+      authBlocked = await reloadedHandler.authenticateAndMeterPartnerRequest(
+        new Request("https://app.factorylm.com/api/v1/mcp/", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${TRIAL_KEY}` },
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
     expect(authBlocked.ok).toBe(false);
     if (!authBlocked.ok) {
       expect(authBlocked.response.status).toBe(429);

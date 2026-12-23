@@ -38,8 +38,8 @@ on:
         type: string
         default: "300"
   schedule:
-    # Hourly. A 12-day silence must never happen again.
-    - cron: "17 * * * *"
+    # Daily at 14:17 UTC (CI burn diet: down from hourly 720/mo to 30/mo; workflow_dispatch remains the on-demand bench gate).
+    - cron: "17 14 * * *"
 
 concurrency:
   group: cv101-live-gate

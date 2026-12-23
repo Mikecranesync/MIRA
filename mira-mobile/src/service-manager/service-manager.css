@@ -500,3 +500,96 @@ pre.osm-mono {
   gap: var(--fl-space-1);
 }
 
+/* Active Call Intelligence Suite (strictly --fl-* / --flm-* tokens, zero hex) */
+.osm-active-header {
+  justify-content: space-between;
+}
+
+.osm-nameplate-card {
+  border-inline-start: 4px solid var(--fl-accent);
+  background: var(--fl-bg);
+}
+
+.osm-transcript-section,
+.osm-citations-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+}
+
+.osm-transcript-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+  max-block-size: 16rem;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--fl-space-3);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+}
+
+.osm-transcript-empty {
+  margin: 0;
+  color: var(--fl-muted);
+  font-size: var(--fl-fs);
+}
+
+.osm-transcript-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-1);
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius);
+  background: var(--fl-surface);
+}
+
+.osm-transcript-turn--mira {
+  border-inline-start: 4px solid var(--fl-ok);
+}
+
+.osm-transcript-turn--tech {
+  border-inline-start: 4px solid var(--fl-accent);
+}
+
+.osm-transcript-text {
+  margin: 0;
+  font-size: var(--fl-fs-body);
+  color: var(--fl-ink);
+}
+
+.osm-citation-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+}
+
+.osm-citation-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--fl-space-1);
+  width: 100%;
+  min-block-size: 48px;
+  padding: var(--fl-space-3);
+  border: 1px solid var(--fl-line-strong);
+  border-inline-start: 4px solid var(--fl-accent);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  text-align: start;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.osm-citation-card:focus-visible {
+  outline: 3px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+.osm-citation-excerpt {
+  font-size: var(--fl-fs-sm);
+  color: var(--fl-muted);
+}

@@ -6,14 +6,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
-  pull_request:
-    paths:
-      - 'mira-bots/**'
-      - 'evals/**'
-      - 'tests/golden_*.csv'
-    branches:
-      - main
-      - develop
+  schedule:
+    - cron: "30 4 * * 2" # weekly Tuesday 04:30 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
   workflow_dispatch:
     inputs:
       mode:

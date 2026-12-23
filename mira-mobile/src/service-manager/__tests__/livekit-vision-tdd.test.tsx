@@ -764,7 +764,7 @@ describe("Phase 3 Vertical TDD — Mobile LiveKit WebRTC Room + Selective In-App
       });
 
       // Mute button propagates to LiveKit room mic
-      fireEvent.click(screen.getByRole("button", { name: /^Mute$/i }));
+      fireEvent.click(screen.getAllByRole("button", { name: /^Mute$/i })[0]);
       await waitFor(() => {
         expect(fakeRoom.micCalls.some((c) => c.enabled === false)).toBe(true);
       });

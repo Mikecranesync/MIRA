@@ -10,6 +10,10 @@ on:
   # missing-PyYAML crash shipped unnoticed (first real run: 2026-08-04).
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   prompt-changed:
     name: Warn on active prompt change

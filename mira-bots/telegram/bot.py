@@ -59,6 +59,12 @@ from shared.photo_handler import (
     DEFAULT_PHOTO_CAPTION,
     preserve_first_meaningful_caption,
 )
+from shared.sentry_agent_tracing import (
+    capture_agent_error,
+    get_trace_headers,
+    init_sentry,
+    set_conversation_context,
+)
 from shared.tenant.authorizer import Authorizer
 from shared.visual import evidence_answer, question_resolution
 from shared.workers.vision_worker import ocr_lane_report
@@ -87,6 +93,21 @@ from shared.log_redaction import install_token_redaction  # noqa: E402
 
 install_token_redaction()
 logger = logging.getLogger("mira-bot")
+
+
+def _bind_telegram_sentry_context(update: Update, *, input_kind: str) -> None:
+    """Bind pseudonymous Telegram chat/user IDs to Sentry scope (never PII names)."""
+    chat = getattr(update, "effective_chat", None)
+    user = getattr(update, "effective_user", None)
+    chat_id = str(chat.id) if chat is not None and getattr(chat, "id", None) is not None else ""
+    user_id = (
+        f"tg_user:{user.id}" if user is not None and getattr(user, "id", None) is not None else None
+    )
+    set_conversation_context(
+        f"tg:{chat_id}" if chat_id else None,
+        user_id=user_id,
+        tags={"channel": "telegram", "input_kind": input_kind},
+    )
 
 
 def _redact_telegram_bot_token(value):
@@ -1152,6 +1173,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     text = update.message.text
     chat_id = str(update.effective_chat.id)
+    _bind_telegram_sentry_context(update, input_kind="text")
     logger.info("Received from %s: %s", update.effective_user.first_name, text)
 
     # Drive-conversation continuity: a text follow-up after a nameplate / /drive
@@ -1206,6 +1228,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _maybe_send_voice(update, context, chat_id, response.text)
     except Exception as e:
         logger.error("Dispatch error: %s", e)
+        capture_agent_error(
+            e,
+            tags={"channel": "telegram", "input_kind": "text", "stage": "dispatch"},
+            extras={"chat_id": chat_id},
+        )
         await update.message.reply_text(f"MIRA error: {e}")
 
 
@@ -1223,6 +1250,7 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
     """
     voice = update.message.voice
     chat_id = str(update.effective_chat.id)
+    _bind_telegram_sentry_context(update, input_kind="voice")
     user_name = update.effective_user.first_name if update.effective_user else "User"
 
     logger.info(
@@ -1240,6 +1268,11 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         audio_bytes = await tg_file.download_as_bytearray()
     except Exception as exc:
         logger.error("Voice download failed: %s", exc)
+        capture_agent_error(
+            exc,
+            tags={"channel": "telegram", "input_kind": "voice", "stage": "download"},
+            extras={"chat_id": chat_id},
+        )
         await update.message.reply_text(
             "Sorry, I couldn't download your voice message. Please try again or type your message."
         )
@@ -1275,6 +1308,11 @@ async def voice_message_handler(update: Update, context: ContextTypes.DEFAULT_TY
         await _maybe_send_voice(update, context, chat_id, response.text)
     except Exception as exc:
         logger.error("Voice dispatch error: %s", exc)
+        capture_agent_error(
+            exc,
+            tags={"channel": "telegram", "input_kind": "voice", "stage": "dispatch"},
+            extras={"chat_id": chat_id},
+        )
         await update.message.reply_text(f"MIRA error: {exc}")
 
 
@@ -1991,6 +2029,7 @@ async def _dispatch_single_photo(
         return
 
     chat_id = str(update.effective_chat.id)
+    _bind_telegram_sentry_context(update, input_kind="photo")
     await update.message.reply_text("Analyzing equipment...")
     update_dict = update.to_dict()
 
@@ -2012,6 +2051,11 @@ async def _dispatch_single_photo(
             final_reply = response.text or "MIRA error: no response from vision pipeline."
         except Exception as e:
             logger.error("Photo processing error: %s", e)
+            capture_agent_error(
+                e,
+                tags={"channel": "telegram", "input_kind": "photo", "stage": "dispatch"},
+                extras={"chat_id": chat_id},
+            )
             final_reply = f"MIRA error: {e}"
 
     if _hub_intake_configured():
@@ -2393,6 +2437,7 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Query live equipment status directly from MCP (no LLM)."""
+    _bind_telegram_sentry_context(update, input_kind="command")
     equipment_id = context.args[0] if context.args else ""
     url = f"{MCP_BASE_URL}/api/equipment"
     if equipment_id:
@@ -2400,6 +2445,7 @@ async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     headers = {}
     if MCP_REST_API_KEY:
         headers["Authorization"] = f"Bearer {MCP_REST_API_KEY}"
+    headers.update(get_trace_headers())
     try:
         async with typing_action(context, update.effective_chat.id):
             async with httpx.AsyncClient(timeout=10) as client:
@@ -2428,14 +2474,17 @@ async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("\n".join(lines))
     except Exception as e:
         logger.error("Equipment command error: %s", e)
+        capture_agent_error(e, tags={"channel": "telegram", "stage": "equipment_command"})
         await update.message.reply_text(f"MIRA error: {e}")
 
 
 async def faults_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Query active faults directly from MCP (no LLM)."""
+    _bind_telegram_sentry_context(update, input_kind="command")
     headers = {}
     if MCP_REST_API_KEY:
         headers["Authorization"] = f"Bearer {MCP_REST_API_KEY}"
+    headers.update(get_trace_headers())
     try:
         async with typing_action(context, update.effective_chat.id):
             async with httpx.AsyncClient(timeout=10) as client:
@@ -2453,6 +2502,7 @@ async def faults_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("\n".join(lines))
     except Exception as e:
         logger.error("Faults command error: %s", e)
+        capture_agent_error(e, tags={"channel": "telegram", "stage": "faults_command"})
         await update.message.reply_text(f"MIRA error: {e}")
 
 
@@ -2659,6 +2709,8 @@ async def _conflict_error_handler(update: object, context) -> None:
 
 
 def main():
+    _ver_env = os.getenv("SENTRY_RELEASE", "").strip() or os.getenv("MIRA_APP_VERSION", "").strip()
+    init_sentry("mira-telegram", release=_ver_env or None)
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).post_init(_startup).build()
 
     # Helper to bind admin command kwargs without subclassing PTB's CommandHandler.

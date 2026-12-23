@@ -439,11 +439,21 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         if (id) open(id);
       },
       headerActions: (
-        <CallServiceManagerButton
-          callPhase={serviceManagerPhase}
-          effectiveHold={serviceManagerHold}
-          onPress={openServiceManager}
-        />
+        <>
+          <button
+            type="button"
+            className="fl-theme-toggle"
+            onClick={() => setShowVoiceCompanion(true)}
+            aria-label="MIRA Voice Companion"
+          >
+            Voice
+          </button>
+          <CallServiceManagerButton
+            callPhase={serviceManagerPhase}
+            effectiveHold={serviceManagerHold}
+            onPress={openServiceManager}
+          />
+        </>
       ),
       navigationFooter: (
         <>
