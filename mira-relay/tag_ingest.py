@@ -99,6 +99,42 @@ def _derive_freshness(simulated: bool, quality: str) -> str:
     return "live"
 
 
+def effective_freshness_status(
+    *,
+    quality: str,
+    last_seen_at: datetime | None,
+    simulated: bool,
+    now: datetime | None = None,
+    max_age_seconds: float = 60.0,
+) -> str:
+    """Evaluate read-time freshness status with silent-stop staleness protection (#3161 / #6671).
+
+    Complements ``_derive_freshness`` (which runs at write time and deliberately
+    never ages client ``event_timestamp``). When reading cached rows, a collector
+    may have stopped posting altogether while ``freshness_status`` still reads
+    ``'live'``. This helper enforces both quality and server-receipt age
+    (``last_seen_at``) so silent stops never masquerade as live.
+    """
+    if simulated:
+        return "simulated"
+    if _derive_freshness(False, quality) == "stale":
+        return "stale"
+    if last_seen_at is None:
+        return "stale"
+
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    seen = (
+        last_seen_at
+        if last_seen_at.tzinfo is not None
+        else last_seen_at.replace(tzinfo=timezone.utc)
+    )
+    if (current - seen).total_seconds() > max(0.0, float(max_age_seconds)):
+        return "stale"
+    return "live"
+
+
 class IngestError(ValueError):
     """Raised for batch-level validation failures (bad source_system, etc.)."""
 

@@ -4,6 +4,12 @@ import { withTenantContext } from "@/lib/tenant-context";
 import { isUndefinedRelationOrColumn } from "@/lib/machine-memory";
 import { resolveAssetUnsPath } from "@/lib/asset-uns-path";
 import { formatTagValue } from "@/lib/gs10-display";
+import {
+  clampWindowMinutes,
+  normalizeSignalEventRow,
+  type NormalizedSignalEvent,
+  type RawSignalEventRow,
+} from "@/lib/signal-freshness";
 
 export const dynamic = "force-dynamic";
 
@@ -11,14 +17,23 @@ export const dynamic = "force-dynamic";
  * GET /api/assets/[id]/signal-history
  *
  * Recent numeric tag history for the asset's UNS subtree — feeds the Machine
- * Memory card's per-tag sparklines. Read-only, last 5 minutes, downsampled to
- * ≤ MAX_POINTS per tag, values scaled to engineering units (gs10-display).
+ * Memory card's per-tag sparklines. Read-only, default last 5 minutes
+ * (opt-in `?window_minutes=N`, clamped 1..1440), downsampled to ≤ MAX_POINTS
+ * per tag, values scaled to engineering units (gs10-display).
+ * Opt-in `?include_booleans=1` additionally returns normalized `boolean_events`
+ * alongside `series` without changing the default response shape.
  * Time axis is ingested_at (server receipt) — the client event_timestamp
  * freezes under Ignition report-by-exception (see #2429 / the historian fix).
  */
 const WINDOW_MINUTES = 5;
 const MAX_POINTS = 60;
 const MAX_ROWS = 3000;
+
+function parseOptInBool(raw: string | null): boolean {
+  if (!raw) return false;
+  const v = raw.trim().toLowerCase();
+  return v === "1" || v === "true";
+}
 
 export async function GET(
   req: Request,
@@ -31,13 +46,24 @@ export async function GET(
   if (ctx instanceof NextResponse) return ctx;
 
   const { id } = await params;
+  const url = new URL(req.url);
+  const includeBooleans = parseOptInBool(url.searchParams.get("include_booleans"));
+  const windowMinutes = clampWindowMinutes(
+    url.searchParams.get("window_minutes"),
+    WINDOW_MINUTES,
+  );
+  const now = new Date();
 
   try {
     const result = await withTenantContext(ctx.tenantId, async (c) => {
       // Same kg_entities asset→uns_path bridge as the machine-memory route.
       const unsPath = await resolveAssetUnsPath(c, ctx.tenantId, id);
 
-      if (!unsPath) return { uns_path: null, series: {} };
+      if (!unsPath) {
+        return includeBooleans
+          ? { uns_path: null, series: {}, boolean_events: [] as NormalizedSignalEvent[] }
+          : { uns_path: null, series: {} };
+      }
 
       let rows: Array<Record<string, unknown>> = [];
       try {
@@ -52,7 +78,7 @@ export async function GET(
                 AND uns_path <@ $2::ltree
                 AND value_type IN ('int', 'float')
                 AND value IS NOT NULL
-                AND ingested_at > NOW() - interval '${WINDOW_MINUTES} minutes'
+                AND ingested_at > NOW() - interval '${windowMinutes} minutes'
               ORDER BY tag_path, ingested_at ASC
               LIMIT ${MAX_ROWS}`,
             [ctx.tenantId, unsPath],
@@ -61,7 +87,9 @@ export async function GET(
       } catch (err) {
         if (!isUndefinedRelationOrColumn(err)) throw err;
         console.error("[api/signal-history] tag_events unavailable (033 not applied?)", err);
-        return { uns_path: unsPath, series: {} };
+        return includeBooleans
+          ? { uns_path: unsPath, series: {}, boolean_events: [] as NormalizedSignalEvent[] }
+          : { uns_path: unsPath, series: {} };
       }
 
       // Group per tag, scale to engineering units, downsample to MAX_POINTS.
@@ -93,7 +121,48 @@ export async function GET(
         sampled[sampled.length - 1] = points[points.length - 1]; // keep the freshest point
         series[tag] = sampled;
       }
-      return { uns_path: unsPath, series };
+
+      if (!includeBooleans) {
+        return { uns_path: unsPath, series };
+      }
+
+      let boolRows: Array<Record<string, unknown>> = [];
+      try {
+        boolRows = await c
+          .query(
+            `SELECT event_id,
+                    tag_path,
+                    uns_path::text AS uns_path,
+                    value,
+                    value_type,
+                    quality,
+                    source_system,
+                    simulated,
+                    event_timestamp,
+                    ingested_at,
+                    metadata
+               FROM tag_events
+              WHERE tenant_id = $1::uuid
+                AND uns_path IS NOT NULL
+                AND uns_path <@ $2::ltree
+                AND value_type = 'bool'
+                AND value IS NOT NULL
+                AND ingested_at > NOW() - interval '${windowMinutes} minutes'
+              ORDER BY ingested_at ASC
+              LIMIT ${MAX_ROWS}`,
+            [ctx.tenantId, unsPath],
+          )
+          .then((r) => r.rows);
+      } catch (err) {
+        if (!isUndefinedRelationOrColumn(err)) throw err;
+        boolRows = [];
+      }
+
+      const booleanEvents = boolRows.map((row) =>
+        normalizeSignalEventRow(row as unknown as RawSignalEventRow, { now }),
+      );
+
+      return { uns_path: unsPath, series, boolean_events: booleanEvents };
     });
 
     return NextResponse.json(result);
