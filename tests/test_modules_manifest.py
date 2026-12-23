@@ -50,16 +50,10 @@ ALLOWED_ROOT_DIRS: set[str] = {
     "printsense",
     # Business, marketing, research, and legacy staging/output directories
     # (`mira_copy` uses an underscore so it does not match the `mira-*` glob)
-    "Mira-BizDev",
-    "PRDS",
     "bravo",
-    "calendar",
-    "content_strategy",
     "dogfood-output",
     "marketing",
     "mira_copy",
-    "outputs",
-    "reports",
     "research",
     "samples",
 }
