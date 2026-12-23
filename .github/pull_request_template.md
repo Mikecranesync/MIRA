@@ -46,7 +46,7 @@ file (docs/architecture/convergence/REGISTRY.yaml, the charter, the guard and
 its tests, the Claude rule, the three UI workflow files, every GitHub Actions
 workflow, `requirements/ui-lifecycle-guard.txt`, or this template) — see
 docs/architecture/convergence/UNIFIED_UI_CUTOVER.md §3 and
-.claude/rules/factorylm-unified-ui-cutover.md. If none of the above apply,
+.agents/rules/05-unified-ui-cutover.md. If none of the above apply,
 leave this whole section out of the PR body (don't fill placeholder text into
 it — the guard rejects blank/N/A/angle-bracket/HTML-comment values and fails
 closed without a substantive value on all three lines below).
@@ -83,7 +83,7 @@ Rollback:
 REQUIRED for any non-doc code change. Run `tools/codegraph-preflight.sh "<task>"`
 and paste the relevant lines, or fill the fields below. Skip only for pure
 docs/config edits (say so). Trust the call-graph only after freshness passes;
-verify the known blind spots with grep. Rules: .claude/rules/codegraph-usage.md.
+verify the known blind spots with grep. Rules: .agents/rules/07-backend-python-and-codegraph.md.
 -->
 
 - [ ] N/A — docs/config only

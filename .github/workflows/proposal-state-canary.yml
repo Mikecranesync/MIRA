@@ -7,13 +7,12 @@ name: Proposal State Canary
 
 on:
   schedule:
-    - cron: "0 7 * * *" # nightly 07:00 UTC
+    - cron: "0 7 * * 3" # weekly Wednesday 07:00 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
   workflow_dispatch: {}
-  pull_request:
-    branches: [main, develop, dev]
-    paths:
-      - "tests/canary/**"
-      - ".github/workflows/proposal-state-canary.yml"
+
+concurrency:
+  group: proposal-state-canary
+  cancel-in-progress: false
 
 permissions:
   contents: read

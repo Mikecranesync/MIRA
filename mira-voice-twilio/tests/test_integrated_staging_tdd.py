@@ -528,6 +528,16 @@ def test_slice_2_4_integrated_relay_ws_readiness_oem_and_hazard_clear() -> None:
         ack_resp = field_ws.receive_json()
         assert ack_resp["type"] == "sheet_ack_granted"
 
+        # Handshake-gated greeting fires once after sheet_ack_granted
+        greeting_ready = field_ws.receive_json()
+        assert greeting_ready["type"] == "greeting_ready"
+        greeting_tx = field_ws.receive_json()
+        assert greeting_tx["type"] == "transcript"
+        assert greeting_tx["speaker"] == "mira"
+        relay_greeting = relay_ws.receive_json()
+        assert relay_greeting["type"] == "text"
+        assert relay_greeting["token"] == greeting_ready["text"]
+
         relay_ws.send_text(
             json.dumps(
                 {
@@ -542,11 +552,18 @@ def test_slice_2_4_integrated_relay_ws_readiness_oem_and_hazard_clear() -> None:
         assert oem_frame["last"] is True
         assert oem_frame["interruptible"] is True
 
-        # Field sheet receives live grounded citation + observation update
+        # Field sheet receives technician transcript, grounded snapshot, and MIRA transcript
+        tech_tx = field_ws.receive_json()
+        assert tech_tx["type"] == "transcript"
+        assert tech_tx["speaker"] == "technician"
         field_oem = field_ws.receive_json()
         assert field_oem["type"] == "snapshot"
         assert field_oem["seq"] > init_snap["seq"]
         assert any(c["id"] == "rockwell-pf525-f004" for c in field_oem["citations"])
+        mira_tx = field_ws.receive_json()
+        assert mira_tx["type"] == "transcript"
+        assert mira_tx["speaker"] == "mira"
+        assert any(c["id"] == "rockwell-pf525-f004" for c in mira_tx["citations"])
 
         # 3c. Interrupt frame -> emits clear
         relay_ws.send_text(json.dumps({"type": "interrupt", "utteranceUntilInterrupt": "Per"}))
@@ -1061,6 +1078,10 @@ def test_relay_nonblocking_llm_and_max_duration_watchdog() -> None:
                 }
             )
         )
+        greeting = relay_ws.receive_json()
+        assert greeting["type"] == "text"
+        assert greeting["interruptible"] is True
+
         relay_ws.send_text(
             json.dumps(
                 {

@@ -17,7 +17,7 @@
   - `GET /api/v1/specs?q=<query>` — source-cited OEM specifications, parameters, and safety cautions.
   - `GET /api/v1/crosswalk?concept=<concept_id>` — cross-vendor OEM parameter and fault-code crosswalks citing both source and target manuals.
 - External partner integrations use the hosted Partner API endpoints above (and the upcoming hosted MCP endpoint `/api/v1/mcp/`); local stdio MCP execution against offline pack files is reserved for internal and authorized offline operator deployments.
-- Quickstart documentation: https://github.com/Mikecranesync/MIRA/blob/main/docs/partners/factorylm-api-quickstart.md
+- Quickstart documentation: https://factorylm.com/docs/factorylm-api-quickstart.md
 
 ## What is planned or separately scoped (not standalone web capabilities today)
 

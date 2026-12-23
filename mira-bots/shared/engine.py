@@ -119,6 +119,14 @@ from .response_formatter import (
     format_reply,
     parse_response,
 )
+from .sentry_agent_tracing import (
+    AgentSpanHandle,
+    agent_span,
+    capture_agent_error,
+    get_trace_headers,
+    set_conversation_context,
+    tool_span,
+)
 from .session_manager import (
     ensure_table,
     load_state,
@@ -150,6 +158,9 @@ logger = logging.getLogger("mira-gsd")
 # process_full() wrapper writes the banner above whatever reply the turn made.
 _SAFETY_FLAG: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "mira_safety_flag", default=None
+)
+_CURRENT_AGENT_SPAN: contextvars.ContextVar[AgentSpanHandle | None] = contextvars.ContextVar(
+    "mira_current_agent_span", default=None
 )
 
 # Confidence-inference keyword sets
@@ -2092,6 +2103,7 @@ class Supervisor:
         headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             headers["Authorization"] = f"Bearer {self.mcp_api_key}"
+        headers.update(get_trace_headers())
         body = {
             "image_b64": photo_b64,
             "tenant_id": self.tenant_id or "",
@@ -2400,6 +2412,11 @@ class Supervisor:
         message = self._maybe_attach_live_snapshot(chat_id, message, live_tags, platform)
 
         t0 = time.monotonic()
+        set_conversation_context(
+            conversation_id=f"{platform}:{chat_id}",
+            user_id=mira_user_id or f"{platform}:{chat_id}",
+            tags={"platform": platform, "tenant_id": quota_tenant},
+        )
         try:
             result = await asyncio.wait_for(
                 self.process_full(
@@ -2413,12 +2430,17 @@ class Supervisor:
                 ),
                 timeout=_PROCESS_TIMEOUT,
             )
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as exc:
             logger.error(
                 "PROCESS_TIMEOUT chat_id=%s message=%r timeout=%.0fs",
                 chat_id,
                 message[:80],
                 _PROCESS_TIMEOUT,
+            )
+            capture_agent_error(
+                exc,
+                tags={"platform": platform, "stage": "supervisor_process", "reason": "timeout"},
+                extras={"chat_id": chat_id, "timeout_s": _PROCESS_TIMEOUT},
             )
             return TIMEOUT_WARNING
         except Exception as exc:
@@ -2428,6 +2450,11 @@ class Supervisor:
                 message[:80],
                 exc,
                 exc_info=True,
+            )
+            capture_agent_error(
+                exc,
+                tags={"platform": platform, "stage": "supervisor_process"},
+                extras={"chat_id": chat_id},
             )
             return GENERIC_ENGINE_ERROR
         elapsed_ms = int((time.monotonic() - t0) * 1000)
@@ -3036,23 +3063,49 @@ class Supervisor:
         """Full entry point; see _process_full_impl. Writes the safety-flag
         banner (if the turn was safety-classified) above the reply."""
         token = _SAFETY_FLAG.set(None)
-        try:
-            result = await self._process_full_impl(
-                chat_id,
-                message,
-                photo_b64,
-                tenant_id=tenant_id,
-                platform=platform,
-                uns_source=uns_source,
-                retrieval_query=retrieval_query,
-            )
-            banner = _SAFETY_FLAG.get()
-            if banner and isinstance(result, dict) and result.get("reply"):
-                result["reply"] = f"{banner}\n\n{result['reply']}"
-                result["safety_flag"] = True
-            return result
-        finally:
-            _SAFETY_FLAG.reset(token)
+        conv_id = f"{platform}:{chat_id}" if platform else str(chat_id)
+        with agent_span(
+            "mira-supervisor",
+            conversation_id=conv_id,
+            attributes={
+                "mira.platform": platform or "unknown",
+                "mira.tenant_id": tenant_id or self.tenant_id or None,
+                "mira.has_photo": bool(photo_b64),
+            },
+        ) as root_span:
+            span_token = _CURRENT_AGENT_SPAN.set(root_span)
+            try:
+                result = await self._process_full_impl(
+                    chat_id,
+                    message,
+                    photo_b64,
+                    tenant_id=tenant_id,
+                    platform=platform,
+                    uns_source=uns_source,
+                    retrieval_query=retrieval_query,
+                )
+                banner = _SAFETY_FLAG.get()
+                if banner and isinstance(result, dict) and result.get("reply"):
+                    result["reply"] = f"{banner}\n\n{result['reply']}"
+                    result["safety_flag"] = True
+                if isinstance(result, dict):
+                    is_safety = bool(result.get("safety_flag"))
+                    root_span.set_attribute("mira.safety_flag", is_safety)
+                    root_span.set_attribute("mira.safety_tier", "DANGER" if is_safety else "NORMAL")
+                    if result.get("next_state"):
+                        root_span.set_attribute("mira.fsm_state", result["next_state"])
+                    if result.get("confidence"):
+                        root_span.set_attribute("mira.confidence", result["confidence"])
+                    if result.get("route"):
+                        root_span.set_attribute("mira.route", result["route"])
+                    if result.get("model"):
+                        root_span.set_attribute("mira.model", result["model"])
+                    if result.get("reply"):
+                        root_span.set_output(str(result["reply"]))
+                return result
+            finally:
+                _CURRENT_AGENT_SPAN.reset(span_token)
+                _SAFETY_FLAG.reset(token)
 
     async def _process_full_impl(
         self,
@@ -3206,6 +3259,18 @@ class Supervisor:
             # parse (deterministic), never by the LLM router.
             if self._maybe_repin_asset(chat_id, state, message, uns_source):
                 self._save_state(chat_id, state)
+
+        _active_span = _CURRENT_AGENT_SPAN.get()
+        if _active_span is not None:
+            if state.get("asset_identified"):
+                _active_span.set_attribute("mira.equipment_id", state["asset_identified"])
+            if uns_ctx.manufacturer:
+                _active_span.set_attribute("mira.manufacturer", uns_ctx.manufacturer)
+            if uns_ctx.model:
+                _active_span.set_attribute("mira.model_number", uns_ctx.model)
+            _fc = uns_ctx.fault_code_raw or uns_ctx.fault_code
+            if _fc:
+                _active_span.set_attribute("mira.fault_code", _fc)
 
         # CMMS pending: user is answering the work-order creation prompt — handle before
         # any option resolution, session-followup detection, or intent classification.
@@ -3598,13 +3663,34 @@ class Supervisor:
 
             # Safety ALWAYS wins — router or keyword classifier, either triggers it.
             intent = _keyword_intent  # keep for downstream legacy gates
+            _active_span = _CURRENT_AGENT_SPAN.get()
+            if _active_span is not None:
+                _active_span.set_attribute("mira.intent", _router_intent or _keyword_intent)
             # 2026-09-27 (Mike): flag, never block. The supervisor alert still
             # fires; the turn continues to normal routing and the wrapper puts
             # the hazard banner above the answer.
-            if _router_intent == "safety_concern" or _keyword_intent == "safety":
-                _SAFETY_FLAG.set(hazard_banner(message))
-                asset = state.get("asset_identified") or "Unknown equipment"
-                asyncio.ensure_future(push_safety_alert(asset=asset, message=message[:200]))
+            with tool_span(
+                "safety_loto_gate",
+                agent_name="mira-supervisor",
+                tool_input={
+                    "router_intent": _router_intent,
+                    "keyword_intent": _keyword_intent,
+                    "has_photo": bool(photo_b64),
+                },
+                description="Deterministic industrial safety and LOTO hazard classification gate",
+            ) as safety_span:
+                _safety_triggered = (
+                    _router_intent == "safety_concern" or _keyword_intent == "safety"
+                )
+                _safety_tier = "DANGER" if _safety_triggered else "NORMAL"
+                safety_span.set_attribute("mira.safety_tier", _safety_tier)
+                safety_span.record_output(
+                    {"safety_flag": _safety_triggered, "safety_tier": _safety_tier}
+                )
+                if _safety_triggered:
+                    _SAFETY_FLAG.set(hazard_banner(message))
+                    asset = state.get("asset_identified") or "Unknown equipment"
+                    asyncio.ensure_future(push_safety_alert(asset=asset, message=message[:200]))
 
             # Electrical-print follow-up — but only while the user is still
             # asking ABOUT the print. A stale ELECTRICAL_PRINT session (left over
@@ -3945,8 +4031,22 @@ class Supervisor:
         _photo_continues_session = False
         if photo_b64:
             try:
-                with tl_span(t, "vision_worker"):
+                with (
+                    tl_span(t, "vision_worker"),
+                    tool_span(
+                        "vision_worker",
+                        agent_name="mira-supervisor",
+                        tool_input={"caption": message[:200], "has_photo": True},
+                        description="Equipment photo classification and OCR inspection",
+                    ) as vis_span,
+                ):
                     vision_data = await self.vision.process(photo_b64, message)
+                    vis_span.record_output(
+                        {
+                            "classification": vision_data.get("classification"),
+                            "confidence": vision_data.get("confidence"),
+                        }
+                    )
             except Exception as _ve:
                 logger.error(
                     "VISION_WORKER_ERROR chat_id=%s fsm=%s error=%s",
@@ -3954,6 +4054,11 @@ class Supervisor:
                     state.get("state"),
                     _ve,
                     exc_info=True,
+                )
+                capture_agent_error(
+                    _ve,
+                    tags={"stage": "vision_worker", "fsm_state": state.get("state")},
+                    extras={"chat_id": chat_id},
                 )
                 tl_flush()
                 return self._make_result(PHOTO_FAILURE, "none", trace_id, state.get("state"))
@@ -4335,6 +4440,15 @@ class Supervisor:
                 state.get("state"),
                 _re,
                 exc_info=True,
+            )
+            capture_agent_error(
+                _re,
+                tags={
+                    "stage": "rag_worker",
+                    "fsm_state": state.get("state"),
+                    "equipment_id": state.get("asset_identified"),
+                },
+                extras={"chat_id": chat_id},
             )
             # Partial degradation: RAG failed but session is still alive
             self._save_state(chat_id, state)
@@ -5002,6 +5116,7 @@ class Supervisor:
         mcp_headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             mcp_headers["Authorization"] = f"Bearer {self.mcp_api_key}"
+        mcp_headers.update(get_trace_headers())
 
         mcp_payload = {
             "tenant_id": resolved_tenant,
@@ -7338,6 +7453,7 @@ class Supervisor:
         headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             headers["Authorization"] = f"Bearer {self.mcp_api_key}"
+        headers.update(get_trace_headers())
         body = {
             "tenant_id": self.tenant_id or "",
             "parent_equipment_id": target,

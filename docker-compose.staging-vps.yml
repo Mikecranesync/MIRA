@@ -472,7 +472,7 @@ services:
       - ATLAS_API_PASSWORD=${ATLAS_API_PASSWORD:-}
       # /hub/admin/review filesystem source root (see volume mounts).
       - REVIEW_REPO_ROOT=${REVIEW_REPO_ROOT:-/app}
-      - ADMIN_EMAILS=${ADMIN_EMAILS:-harperhousebuyers@gmail.com,mike@cranesync.com}
+      - ADMIN_EMAILS=${ADMIN_EMAILS:-}
       # Runtime service identity for the OTel resource (build-arg MIRA_APP_VERSION
       # above only reaches build time — the SDK reads it from process.env at
       # startup). See docs/architecture/observability/2026-09-22-turn-flight-recorder.md.

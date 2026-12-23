@@ -39,6 +39,7 @@ import { UnifiedChat } from "./UnifiedChat";
 import { UnifiedAboutUpdates } from "../unified/UnifiedAboutUpdates";
 import { UnifiedCreateProject } from "../unified/UnifiedCreateProject";
 import { UnifiedProjectRoot } from "../unified/UnifiedProjectRoot";
+import { UnifiedVoiceCompanion } from "../unified/UnifiedVoiceCompanion";
 
 const LAST_NOTEBOOK_KEY = "flm.unified.notebook.v1";
 const LAST_THREAD_KEY = (notebookId: string) => `flm.unified.thread.v1.${notebookId}`;
@@ -100,6 +101,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   const [queuedOpenAddSources, setQueuedOpenAddSources] = useState(false);
   const [queuedSensorStart, setQueuedSensorStart] = useState<"read-scan" | null>(null);
   const [showAbout, setShowAbout] = useState(false);
+  const [showVoiceCompanion, setShowVoiceCompanion] = useState(false);
   const [showCreateProject, setShowCreateProject] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
@@ -411,9 +413,20 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         const id = notebookIdFromProject(projectId);
         if (id) open(id);
       },
+      headerActions: (
+        <button
+          type="button"
+          className="fl-theme-toggle"
+          onClick={() => setShowVoiceCompanion(true)}
+          aria-label="MIRA Voice Companion"
+        >
+          Voice
+        </button>
+      ),
       navigationFooter: (
         <>
           <p className="fl-card__meta">{me.email}</p>
+          <button type="button" onClick={() => setShowVoiceCompanion(true)}>MIRA Voice Companion</button>
           <button type="button" onClick={() => setShowAbout(true)}>About &amp; updates</button>
           <button
             type="button"
@@ -494,13 +507,25 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
   // unmounted notebook leaves its last callback behind and About can minimize
   // the app instead of returning to the conversation.
   const rootOwnsBack =
-    homeVisible || projectRootVisible || showAbout || showCreateProject || Boolean(error) || !notebooks || !host || !selected;
+    homeVisible ||
+    projectRootVisible ||
+    showAbout ||
+    showVoiceCompanion ||
+    showCreateProject ||
+    Boolean(error) ||
+    !notebooks ||
+    !host ||
+    !selected;
   useEffect(() => {
     if (!rootOwnsBack) return;
     const previous = backRef.current;
     const handleBack = () => {
       if (showCreateProject) {
         setShowCreateProject(false);
+        return true;
+      }
+      if (showVoiceCompanion) {
+        setShowVoiceCompanion(false);
         return true;
       }
       if (showAbout) {
@@ -522,7 +547,7 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
     return () => {
       if (backRef.current === handleBack) backRef.current = previous;
     };
-  }, [backRef, rootOwnsBack, homeVisible, projectRootVisible, showAbout, showCreateProject]);
+  }, [backRef, rootOwnsBack, homeVisible, projectRootVisible, showAbout, showVoiceCompanion, showCreateProject]);
 
   if (showCreateProject) {
     return (
@@ -544,6 +569,10 @@ export function UnifiedRoot({ me, backRef, onSignOut, deepLink, onDeepLinkConsum
         }}
       />
     );
+  }
+
+  if (showVoiceCompanion) {
+    return <UnifiedVoiceCompanion onBack={() => setShowVoiceCompanion(false)} />;
   }
 
   if (showAbout) {

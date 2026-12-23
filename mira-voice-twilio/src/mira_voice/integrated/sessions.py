@@ -10,7 +10,6 @@ import os
 import secrets
 import sqlite3
 import uuid
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 
@@ -23,7 +22,7 @@ from mira_voice.integrated.budget import (
     resolve_voice_transport,
 )
 from mira_voice.integrated.ledger import IntegratedLedger
-from mira_voice.ws_gateway import validate_twilio_signature
+from mira_voice.ws_gateway import build_conversation_relay_twiml, validate_twilio_signature
 
 DEFAULT_GRANT_TTL_SECONDS = 120
 DEFAULT_WS_TICKET_TTL_SECONDS = 30
@@ -1465,25 +1464,18 @@ class IntegratedSessionService:
                 (call_sid, ts, attempt_id),
             )
 
-            resp_el = ET.Element("Response")
-            connect_el = ET.SubElement(resp_el, "Connect")
-            relay_el = ET.SubElement(
-                connect_el,
-                "ConversationRelay",
-                {
-                    "url": f"{relay_ws_base_url.rstrip('/')}/integrated/relay",
-                    "welcomeGreeting": (
-                        "MIRA Service Manager connected. Follow your site lockout and safety "
-                        "procedures at all times."
-                    ),
+            twiml_xml = build_conversation_relay_twiml(
+                ws_url=f"{relay_ws_base_url.rstrip('/')}/integrated/relay",
+                welcome_greeting=None,
+                interruptible="any",
+                dtmf_detection=True,
+                strict_twilio=not self._is_offline_only(),
+                parameters={
+                    "attempt_id": attempt_id,
+                    "session_id": session_id,
+                    "job_id": job_id,
+                    "call_sid": call_sid,
                 },
-            )
-            ET.SubElement(relay_el, "Parameter", {"name": "attempt_id", "value": attempt_id})
-            ET.SubElement(relay_el, "Parameter", {"name": "session_id", "value": session_id})
-            ET.SubElement(relay_el, "Parameter", {"name": "job_id", "value": job_id})
-            ET.SubElement(relay_el, "Parameter", {"name": "call_sid", "value": call_sid})
-            twiml_xml = '<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(
-                resp_el, encoding="unicode"
             )
 
             self._conn.execute(

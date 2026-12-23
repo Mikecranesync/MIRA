@@ -5,4 +5,4 @@ tags: [mira, test, ops]
 description: Run smoke tests against a remote cluster node
 arguments:
   - name: node_ip
-    description: "Node IP or Tailscale IP (e.g. 100.107.140.12 for Alpha, 100.86.236.11 for Bravo)"
+    description: "Node IP or Tailscale IP (see private factorylm/CLUSTER.md)"

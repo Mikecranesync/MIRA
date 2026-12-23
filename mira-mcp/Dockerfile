@@ -12,6 +12,7 @@ COPY mira-mcp/tenant_resolver.py .
 COPY mira-mcp/exports.py .
 COPY mira-mcp/kg_client.py .
 COPY mira-mcp/mcp_profile.py .
+COPY mira-mcp/sentry_mcp_tracing.py .
 COPY mira-mcp/oem_pack_store.py .
 COPY mira-mcp/schematic_intelligence.py .
 COPY mira-mcp/cmms/ ./cmms/

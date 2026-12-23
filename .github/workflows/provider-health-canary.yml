@@ -26,11 +26,9 @@ name: provider-health canary
 
 on:
   schedule:
-    # Hourly at :23 (was every 6h). OpenAI leads the cascade and the staging acceptance
-    # gate depends on it: on 2026-10-18 its prepaid balance ran dry 20:59Z-22:40Z, entirely
-    # between two 6-hourly runs, and the first signal was a blocked prod deploy (#4519).
-    # One probe per provider per hour costs well under a cent a day.
-    - cron: "23 * * * *"
+    # Twice daily at 07:23 and 19:23 UTC (CI burn diet: down from hourly 720/mo to 60/mo;
+    # also runs on main push touching inference/compose files and via workflow_dispatch).
+    - cron: "23 7,19 * * *"
   workflow_dispatch: {}
   push:
     branches: [main]
@@ -39,6 +37,10 @@ on:
       - "tools/provider_health_check.py"
       - "docker-compose.saas.yml"
       - ".github/workflows/provider-health-canary.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   probe:
