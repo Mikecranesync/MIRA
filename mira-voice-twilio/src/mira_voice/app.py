@@ -273,9 +273,7 @@ def create_app(
     )
     int_broker.set_on_sheet_ack_granted(int_relay_broker.maybe_send_greeting)
     effective_nameplate_extractor: NameplateExtractor = (
-        nameplate_extractor
-        if nameplate_extractor is not None
-        else OfflineNameplateExtractor()
+        nameplate_extractor if nameplate_extractor is not None else OfflineNameplateExtractor()
     )
     integrated_state = IntegratedAppState(
         devices=int_devices,

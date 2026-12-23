@@ -1715,3 +1715,168 @@ async def test_r3_01_private_note_blocks_altered_measurement_unit_id_and_negatio
     ).fetchone()
     assert row is not None
     assert str(row["text"]) == "motor terminal voltage 480 V"
+
+
+# ----------------------------------------------------------------------
+# 11. Post-Rebase Integration Regression (INT-02)
+# ----------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_int_02_conflicting_photo_requires_reconciliation_and_invalidates_gs10_approval(
+    tmp_path: Path,
+) -> None:
+    """INT-02: Uploading a PowerFlex 525 F004 photo over a staged GS10 passdown must:
+    - NOT silently set confirmed_model to PowerFlex 525,
+    - open a pending equipment-correction fence (`unresolved_correction_fence=True`),
+    - advance `asset_epoch` and `job_revision`,
+    - clear obsolete GS10 citations and passdown draft (zero citation bleed),
+    - reject the previous GS10 approval with HTTP 409 (both before and after fence clear)
+      with zero obsolete passdown saves, and
+    - allow saving ONLY after explicit technician model confirmation.
+    """
+    import base64
+
+    env = _build_env(tmp_path)
+    agent: MiraLiveKitAgentSession = env["agent"]
+    ledger: IntegratedLedger = env["ledger"]
+    client: TestClient = env["client"]
+    conn = env["conn"]
+    job_id = env["job_id"]
+
+    # 1. Stage an unsaved GS10 passdown draft
+    res = await agent.stage_passdown_draft(
+        "Find the right GS10 manual page for CE10 and draft my passdown."
+    )
+    assert res["status"] == "draft_ready"
+    snap_before = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    gs10_draft = snap_before["passdown_draft"]
+    assert gs10_draft is not None
+    assert "GS10" in gs10_draft["equipment_model"]
+    assert any("gs10" in str(c.get("id", "")).lower() for c in snap_before["citations"])
+    epoch_before = int(snap_before["asset_epoch"])
+    confirmed_before = snap_before["confirmed_model"]
+
+    # 2. Upload a synthetic EXIF-free JPEG captioned "PowerFlex 525 fault F004"
+    clean_jpeg = (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00pf525-img\xff\xd9"
+    )
+    r_att = await asyncio.to_thread(
+        _signed_request,
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/attachments",
+        {
+            "filename": "pf525_nameplate.jpg",
+            "content_type": "image/jpeg",
+            "data_base64": base64.b64encode(clean_jpeg).decode("ascii"),
+            "caption": "PowerFlex 525 fault F004",
+            "is_private": True,
+        },
+    )
+    assert r_att.status_code == 201
+    att_body = r_att.json()
+    assert att_body["equipment_conflict"] is True
+    assert att_body["reconciliation_required"] is True
+    assert att_body["citations"] == []
+    assert int(att_body["asset_epoch"]) == epoch_before + 1
+
+    # 3. Verify snapshot: confirmed_model untouched, fence open, epoch bumped, 0 citation bleed
+    snap_after = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    assert snap_after["confirmed_model"] == confirmed_before
+    assert snap_after["confirmed_model"] != "PowerFlex 525"
+    assert snap_after["unresolved_correction_fence"] is True
+    assert len(snap_after["open_correction_candidate_ids"]) >= 1
+    assert int(snap_after["asset_epoch"]) == epoch_before + 1
+    assert snap_after["citations"] == []
+    assert snap_after["passdown_draft"] is None
+
+    # 4. Previous GS10 approval MUST be rejected (HTTP 409) with 0 passdown saves!
+    passdown_obs_before = conn.execute(
+        "SELECT COUNT(*) FROM integrated_observations WHERE job_id = ? AND kind = 'passdown';",
+        (job_id,),
+    ).fetchone()[0]
+    assert passdown_obs_before == 0
+
+    r_stale = await asyncio.to_thread(
+        _signed_request,
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/passdown-draft/confirm",
+        {
+            "draft_id": gs10_draft["draft_id"],
+            "draft_revision": gs10_draft["draft_revision"],
+            "draft_digest": gs10_draft["draft_digest"],
+        },
+    )
+    assert r_stale.status_code == 409
+    assert r_stale.json()["detail"] == "CORRECTION_FENCE_ACTIVE"
+
+    # Even if fence is cleared without re-staging, the old GS10 approval MUST still fail 409!
+    cand_ids = list(snap_after["open_correction_candidate_ids"])
+    r_clear = await asyncio.to_thread(
+        _signed_request,
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/correction-fence/clear",
+        {
+            "resolved_candidate_ids": cand_ids,
+            "expected_correction_fence_version": int(snap_after["correction_fence_version"]),
+            "reason": "reviewed",
+        },
+    )
+    assert r_clear.status_code == 200
+    r_stale_after_clear = await asyncio.to_thread(
+        _signed_request,
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/passdown-draft/confirm",
+        {
+            "draft_id": gs10_draft["draft_id"],
+            "draft_revision": gs10_draft["draft_revision"],
+            "draft_digest": gs10_draft["draft_digest"],
+        },
+    )
+    assert r_stale_after_clear.status_code == 409
+    assert r_stale_after_clear.json()["detail"] == "STALE_DRAFT_APPROVAL"
+
+    passdown_obs_after_reject = conn.execute(
+        "SELECT COUNT(*) FROM integrated_observations WHERE job_id = ? AND kind = 'passdown';",
+        (job_id,),
+    ).fetchone()[0]
+    assert passdown_obs_after_reject == 0
+
+    # 5. Technician explicitly confirms corrected model -> fresh draft + single save succeeds
+    r_corr = await asyncio.to_thread(
+        _signed_request,
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/passdown-draft/correct-model",
+        {"model": "GS20", "context_note": "Confirmed DURApulse GS20 on nameplate"},
+    )
+    assert r_corr.status_code == 200
+    snap_corr = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    assert snap_corr["unresolved_correction_fence"] is False
+    new_draft = snap_corr["passdown_draft"]
+    assert new_draft is not None
+    assert "GS20" in new_draft["equipment_model"]
+    assert all("gs10" not in str(c.get("id", "")).lower() for c in snap_corr["citations"])
+
+    r_confirm_new = await asyncio.to_thread(
+        _signed_request,
+        client,
+        "POST",
+        f"/api/voice/jobs/{job_id}/passdown-draft/confirm",
+        {
+            "draft_id": new_draft["draft_id"],
+            "draft_revision": new_draft["draft_revision"],
+            "draft_digest": new_draft["draft_digest"],
+        },
+    )
+    assert r_confirm_new.status_code == 200
+    assert r_confirm_new.json()["saved"] is True
+    passdown_obs_final = conn.execute(
+        "SELECT COUNT(*) FROM integrated_observations WHERE job_id = ? AND kind = 'passdown';",
+        (job_id,),
+    ).fetchone()[0]
+    assert passdown_obs_final == 1
