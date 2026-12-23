@@ -1,0 +1,99 @@
+{
+  "profile_id": "cv101-micro820-modbus-readonly-v1",
+  "tenant_id": "00000000-0000-0000-0000-000000000101",
+  "asset_id": "CV-101",
+  "uns_path": "enterprise.home_garage.conveyor_lab.conveyor_1",
+  "source_system": "plc_bridge",
+  "source_connection_id": "cv101-bench-modbus",
+  "protocol": "modbus_tcp_readonly",
+  "poll_interval_ms": 250,
+  "heartbeat_s": 5.0,
+  "max_outbox_age_s": 10.0,
+  "relay_url": "https://app.factorylm.com/api/v1/tags/ingest",
+  "operations": [
+    "read"
+  ],
+  "endpoint": {
+    "host": "192.168.1.100",
+    "port": 502,
+    "unit_id": 1,
+    "slave_map": "MbSrvConf_v4 slave-map v2"
+  },
+  "equipment_metadata": {
+    "plc_vendor": "Allen-Bradley",
+    "plc_family": "Micro820",
+    "plc_model": "2080-LC20-20QBB",
+    "vfd_vendor": "AutomationDirect",
+    "vfd_model": "GS11N-20P2",
+    "vfd_rated_hp": 0.25,
+    "vfd_rated_amps": 1.8,
+    "motor_rated_hp": 1.0,
+    "motor_rated_amps": 3.8,
+    "rating_mismatch_detected": true,
+    "operating_envelope": "stationary_only"
+  },
+  "safety_notes": [
+    "STATIONARY-ONLY RATING MISMATCH: Bench VFD GS11N-20P2 is rated 0.25 HP / 1.8 A while conveyor motor is rated 1.0 HP / 3.8 A. Operate stationary-only / no-load diagnostic verification until a properly sized drive is installed.",
+    "UNCONFIRMED POLARITY: DI_05 (coil 000023, PE-101 photo-eye) has polarity_confirmed=false. Do NOT claim 'beam blocked' or 'beam clear' until physical beam-interrupt verification is logged.",
+    "READ-ONLY: Modbus TCP FC1-FC4 only. Zero write function codes permitted."
+  ],
+  "approved_tags": [
+    {
+      "tag_path": "micro820/_IO_EM_DI_05",
+      "address": "000023",
+      "function_code": 1,
+      "offset": 22,
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": false,
+      "description": "Infeed photo-eye PE-101 on Micro820 _IO_EM_DI_05 (coil 000023)",
+      "metadata": {
+        "component_id": "PE-101",
+        "plc_variable": "_IO_EM_DI_05",
+        "active_meaning": "unconfirmed"
+      }
+    },
+    {
+      "tag_path": "micro820/motor_running",
+      "address": "000001",
+      "function_code": 1,
+      "offset": 0,
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": true,
+      "description": "Conveyor drive motor running status coil",
+      "metadata": {
+        "component_id": "VFD-101",
+        "plc_variable": "motor_running",
+        "active_meaning": "motor_energized_run_command"
+      }
+    },
+    {
+      "tag_path": "micro820/vfd_fault_code",
+      "address": "400101",
+      "function_code": 3,
+      "offset": 100,
+      "value_type": "int",
+      "access_mode": "read_only",
+      "description": "GS11N-20P2 active fault code mirrored to Micro820 holding register",
+      "metadata": {
+        "component_id": "VFD-101",
+        "vfd_model": "GS11N-20P2"
+      }
+    },
+    {
+      "tag_path": "micro820/vfd_output_current_a",
+      "address": "400102",
+      "function_code": 3,
+      "offset": 101,
+      "value_type": "float",
+      "access_mode": "read_only",
+      "description": "GS11N-20P2 output current (tenths of amps, scaled x0.1)",
+      "metadata": {
+        "component_id": "VFD-101",
+        "scale": 0.1,
+        "units": "A"
+      }
+    }
+  ]
+}
