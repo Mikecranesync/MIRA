@@ -427,7 +427,16 @@ export type ServiceManagerAction =
   | { readonly type: "ENTER_ISOLATED_CORRECTION"; readonly leaseEpoch: number }
   | { readonly type: "EXIT_ISOLATED_CORRECTION" }
   | { readonly type: "FRAME_CONFIRMED_LIFT_VEIL" }
-  | { readonly type: "END_CALL"; readonly terminationStatus: ServiceManagerState["terminationStatus"] }
+  | {
+      readonly type: "END_CALL";
+      readonly terminationStatus: ServiceManagerState["terminationStatus"];
+      readonly audioDisconnected?: boolean;
+    }
+  | {
+      readonly type: "MARK_TERMINATION_UNCERTAIN";
+      readonly message: string;
+      readonly audioDisconnected?: boolean;
+    }
   | { readonly type: "ADD_OBSERVATION"; readonly observation: FieldObservation }
   | { readonly type: "UPDATE_OBSERVATION_STATUS"; readonly id: string; readonly saveStatus: SaveStatus }
   | { readonly type: "OPEN_MANUAL"; readonly citationId: string }
@@ -470,6 +479,7 @@ export type ServiceManagerAction =
       readonly type: "REOPEN_HISTORY_JOB";
       readonly jobId: string;
       readonly snapshot?: FieldSnapshotFrame;
+      readonly terminationStatus?: ServiceManagerState["terminationStatus"];
     }
   | { readonly type: "SET_BANNER"; readonly message: string | null };
 
@@ -1051,13 +1061,27 @@ export function serviceManagerReducer(
       return {
         ...state,
         activeOperationKey: null,
-        callPhase: "completed",
-        audioStatus: "disconnected",
+        callPhase: action.audioDisconnected === false ? state.callPhase : "completed",
+        audioStatus: action.audioDisconnected === false ? state.audioStatus : "disconnected",
         terminationStatus: action.terminationStatus,
-        screen: "completed",
+        screen: action.audioDisconnected === false ? state.screen : "completed",
         // Keep veil raised for procedural guidance; non-procedural post-call surface remains accessible
         proceduralVeilRaised: true,
-        veilReason: "call_ended_non_procedural_only",
+        veilReason:
+          action.audioDisconnected === false
+            ? "termination_uncertain"
+            : "call_ended_non_procedural_only",
+      };
+
+    case "MARK_TERMINATION_UNCERTAIN":
+      return {
+        ...state,
+        terminationStatus: "uncertain",
+        audioStatus: action.audioDisconnected ? "disconnected" : state.audioStatus,
+        callPhase: action.audioDisconnected ? "completed" : state.callPhase,
+        proceduralVeilRaised: true,
+        veilReason: "termination_uncertain",
+        statusBanner: action.message,
       };
 
     case "ADD_OBSERVATION":
@@ -1192,7 +1216,10 @@ export function serviceManagerReducer(
       // Explicit reopen of a job with fresh authorization and ZERO automatic call.
       // Always reset ALL job-scoped fields so nothing from a previous job can bleed
       // into the newly opened job, while conservatively preserving any unresolved
-      // blocking safety hold until an authoritative matching snapshot arrives.
+      // blocking safety hold or uncertain termination status.
+      const nextTerminationStatus: ServiceManagerState["terminationStatus"] =
+        action.terminationStatus ??
+        (state.terminationStatus === "uncertain" ? "uncertain" : "settled");
       if (!action.snapshot) {
         const preserveBlockingHold = isBlockingSafetyHold(state.effectiveHold);
         const nextJobHold: HoldTier = preserveBlockingHold ? state.jobHold : "NONE";
@@ -1209,7 +1236,7 @@ export function serviceManagerReducer(
           connectingElapsedSec: 0,
           show15sRecoveryOptions: false,
           mediaConnectedAtMs: null,
-          terminationStatus: "settled",
+          terminationStatus: nextTerminationStatus,
           audioStatus: "disconnected",
           muted: false,
           activeOperationKey: null,
@@ -1281,7 +1308,7 @@ export function serviceManagerReducer(
         connectingElapsedSec: 0,
         show15sRecoveryOptions: false,
         mediaConnectedAtMs: null,
-        terminationStatus: "settled",
+        terminationStatus: nextTerminationStatus,
         audioStatus: "disconnected",
         muted: false,
         activeOperationKey: null,
