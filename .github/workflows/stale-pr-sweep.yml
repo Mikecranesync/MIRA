@@ -23,7 +23,7 @@ on:
         type: choice
         options: [dry-run, apply]
   schedule:
-    - cron: "40 8 * * *" # daily, after the 06:00-07:41 UTC batch
+    - cron: "40 8 * * 1" # weekly Monday 08:40 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
 
 permissions:
   contents: read
