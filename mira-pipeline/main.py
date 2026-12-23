@@ -38,9 +38,9 @@ from qr_bridge import build_clear_cookie_header, process_pending_scan
 from shared.engine import Supervisor
 from shared.sentry_agent_tracing import (
     capture_agent_error,
-    continue_trace,
     flush_sentry,
     init_sentry,
+    isolated_trace_scope,
     set_conversation_context,
 )
 from shared.telemetry import flush as _telemetry_flush
@@ -670,42 +670,42 @@ async def chat_completions(request: Request, req: ChatCompletionRequest):
         )
 
     t0 = time.monotonic()
-    continue_trace(dict(request.headers))
-    set_conversation_context(
-        conversation_id=f"openwebui:{chat_id}",
-        user_id=f"owui:{chat_id}",
-        tags={"channel": "openwebui", "has_photo": bool(photo_b64)},
-    )
-    _trace = _telemetry_trace(
-        "chat_completion",
-        user_id=chat_id,
-        metadata={"has_photo": bool(photo_b64), "photo_count": len(photos_b64)},
-    )
-    try:
-        with _telemetry_span(_trace, "engine_process", input={"message": last_user_msg[:200]}):
-            if len(photos_b64) > 1:
-                logger.info("MULTI_PHOTO chat_id=%s count=%d", chat_id, len(photos_b64))
-                reply = await engine.process_multi_photo(
-                    chat_id=chat_id,
-                    message=effective_message,
-                    photos_b64=photos_b64,
-                    platform="openwebui",
-                )
-            else:
-                reply = await engine.process(
-                    chat_id=chat_id,
-                    message=effective_message,
-                    photo_b64=photo_b64,
-                    platform="openwebui",
-                )
-    except Exception as e:
-        logger.error("ENGINE_ERROR chat_id=%s: %s", chat_id, e)
-        capture_agent_error(
-            e,
-            tags={"channel": "openwebui", "stage": "chat_completions"},
-            extras={"chat_id": chat_id},
+    with isolated_trace_scope(dict(request.headers)):
+        set_conversation_context(
+            conversation_id=f"openwebui:{chat_id}",
+            user_id=f"owui:{chat_id}",
+            tags={"channel": "openwebui", "has_photo": bool(photo_b64)},
         )
-        reply = "MIRA encountered an error processing your request. Please try again."
+        _trace = _telemetry_trace(
+            "chat_completion",
+            user_id=chat_id,
+            metadata={"has_photo": bool(photo_b64), "photo_count": len(photos_b64)},
+        )
+        try:
+            with _telemetry_span(_trace, "engine_process", input={"message": last_user_msg[:200]}):
+                if len(photos_b64) > 1:
+                    logger.info("MULTI_PHOTO chat_id=%s count=%d", chat_id, len(photos_b64))
+                    reply = await engine.process_multi_photo(
+                        chat_id=chat_id,
+                        message=effective_message,
+                        photos_b64=photos_b64,
+                        platform="openwebui",
+                    )
+                else:
+                    reply = await engine.process(
+                        chat_id=chat_id,
+                        message=effective_message,
+                        photo_b64=photo_b64,
+                        platform="openwebui",
+                    )
+        except Exception as e:
+            logger.error("ENGINE_ERROR chat_id=%s: %s", chat_id, e)
+            capture_agent_error(
+                e,
+                tags={"channel": "openwebui", "stage": "chat_completions"},
+                extras={"chat_id": chat_id},
+            )
+            reply = "MIRA encountered an error processing your request. Please try again."
     latency_ms = int((time.monotonic() - t0) * 1000)
     _trace.update(output={"reply_preview": reply[:200], "latency_ms": latency_ms})
     _telemetry_flush()
@@ -1501,4 +1501,3 @@ async def pm_generate_work_orders(request: Request):
         result["due_pms_found"],
     )
     return result
-

@@ -2,7 +2,7 @@
   "basePath": "/hub",
   "counts": {
     "pages": 71,
-    "apiRoutes": 220
+    "apiRoutes": 221
   },
   "pages": [
     "/admin",
@@ -293,6 +293,7 @@
     "/api/visual/sessions",
     "/api/visual/sessions/[id]",
     "/api/visual/sessions/[id]/evidence",
+    "/api/voice/[...path]",
     "/api/wizard/[step]",
     "/api/work-orders",
     "/api/work-orders/[id]",

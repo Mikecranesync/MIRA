@@ -39,6 +39,78 @@ _initialized_service: str = ""
 
 _MAX_ATTR_CHARS = 8192
 
+# Strict operational metadata allowlist for default metadata-only mode (#6667).
+# Excludes all prompts, outputs, tool payloads, plant asset/fault identifiers,
+# tenant IDs, raw error messages, and host/process/thread attributes.
+ALLOWED_SPAN_ATTR_KEYS: frozenset[str] = frozenset(
+    {
+        "sentry.op",
+        "sentry.origin",
+        "sentry.exclusive_time",
+        "sentry.sdk.name",
+        "sentry.sdk.version",
+        "gen_ai.operation.name",
+        "gen_ai.agent.name",
+        "gen_ai.provider.name",
+        "gen_ai.request.model",
+        "gen_ai.response.model",
+        "gen_ai.request.max_tokens",
+        "gen_ai.response.streaming",
+        "gen_ai.response.finish_reasons",
+        "gen_ai.tool.name",
+        "gen_ai.conversation.id",
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.total_tokens",
+        "gen_ai.usage.reasoning.output_tokens",
+        "gen_ai.usage.cache_read.input_tokens",
+        "gen_ai.usage.cache_creation.input_tokens",
+        "mcp.tool.name",
+        "mcp.method.name",
+        "mcp.transport",
+        "mira.service",
+        "mira.platform",
+        "mira.has_photo",
+        "mira.intent",
+        "mira.safety_tier",
+        "mira.safety_flag",
+        "mira.fsm_state",
+        "mira.confidence",
+        "mira.route",
+        "mira.model",
+        "mira.rag.chunk_count",
+        "mira.rag.kb_status",
+        "mira.rag.top_similarity",
+        "mira.rag.tenant_present",
+        "mira.tool.status",
+        "mira.tool.degraded_reason",
+        "mira.inference.cascade_attempt",
+        "mira.inference.attempt_index",
+        "mira.inference.has_image",
+        "mira.inference.metered",
+        "mira.inference.fallback_from",
+        "mira.inference.vision_gibberish",
+        "mira.inference.empty_reply",
+        "mira.inference.reasoning_burn",
+        "mira.inference.reasoning_retry_triggered",
+        "mira.inference.rate_limit_retry",
+        "error.type",
+        "demo.scenario",
+    }
+)
+
+_ALLOWED_EVENT_TAG_KEYS: frozenset[str] = ALLOWED_SPAN_ATTR_KEYS | frozenset(
+    {
+        "mira.channel",
+        "mira.stage",
+        "mira.input_kind",
+        "mira.reason",
+    }
+)
+
+_SAFE_DEGRADED_REASONS: frozenset[str] = frozenset({"no_kb_coverage", "tool_error_code"})
+_REDACTED_METADATA_ONLY = "[REDACTED_METADATA_ONLY]"
+
 # Redact secret-shaped keys, but NEVER gen_ai.usage.* token counters.
 _USAGE_COUNTER_PREFIX = "gen_ai.usage."
 _SECRET_KEY_RE = re.compile(
@@ -54,25 +126,80 @@ _SECRET_VALUE_RE = re.compile(
 )
 
 
+def _clamp_degraded_reason(value: Any) -> str:
+    """Clamp degraded_reason to safe static enum codes in metadata-only mode."""
+    if isinstance(value, str) and value in _SAFE_DEGRADED_REASONS:
+        return value
+    return "tool_error_code"
+
+
+def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
+    """Strip free-text and host/runtime payloads from error events in metadata-only mode."""
+    event.pop("extra", None)
+    event.pop("breadcrumbs", None)
+    event.pop("request", None)
+    event.pop("server_name", None)
+
+    contexts = event.get("contexts")
+    if isinstance(contexts, dict):
+        contexts.pop("runtime", None)
+
+    user = event.get("user")
+    if isinstance(user, dict):
+        user_id = user.get("id")
+        if user_id is not None:
+            event["user"] = {"id": scrub_text(str(user_id))}
+        else:
+            event.pop("user", None)
+
+    tags = event.get("tags")
+    if isinstance(tags, dict):
+        filtered_tags: dict[str, Any] = {}
+        for k, v in tags.items():
+            key_str = str(k)
+            if key_str not in _ALLOWED_EVENT_TAG_KEYS:
+                continue
+            if key_str == "mira.tool.degraded_reason":
+                filtered_tags[key_str] = _clamp_degraded_reason(v)
+            else:
+                filtered_tags[key_str] = scrub_value(v, key=key_str)
+        event["tags"] = filtered_tags
+
+    exc_block = event.get("exception")
+    if isinstance(exc_block, dict) and isinstance(exc_block.get("values"), list):
+        for exc_val in exc_block["values"]:
+            if not isinstance(exc_val, dict):
+                continue
+            exc_val["value"] = _REDACTED_METADATA_ONLY
+            stacktrace = exc_val.get("stacktrace")
+            if isinstance(stacktrace, dict) and isinstance(stacktrace.get("frames"), list):
+                for frame in stacktrace["frames"]:
+                    if isinstance(frame, dict):
+                        frame.pop("vars", None)
+                        frame.pop("pre_context", None)
+                        frame.pop("context_line", None)
+                        frame.pop("post_context", None)
+
+    if event.get("message"):
+        event["message"] = _REDACTED_METADATA_ONLY
+
+    logentry = event.get("logentry")
+    if isinstance(logentry, dict):
+        logentry["message"] = _REDACTED_METADATA_ONLY
+        logentry.pop("formatted", None)
+        logentry.pop("params", None)
+
+    return event
+
+
 def _load_canonical_redactors() -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
     """Load canonical IPv4, MAC, and serial regexes from InferenceRouter (single source)."""
     try:
         from .inference.router import _IPV4_RE, _MAC_RE, _SERIAL_RE
-
-        return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
     except ImportError:
-        try:
-            from inference.router import _IPV4_RE, _MAC_RE, _SERIAL_RE
+        from inference.router import _IPV4_RE, _MAC_RE, _SERIAL_RE
 
-            return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
-        except Exception:  # pragma: no cover - fallback for lightweight standalone imports
-            from .langfuse_setup import _IPV4_RE, _MAC_RE, _SERIAL_RE
-
-            return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
-    except Exception:  # pragma: no cover - fallback for lightweight standalone imports
-        from .langfuse_setup import _IPV4_RE, _MAC_RE, _SERIAL_RE
-
-        return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
+    return (_IPV4_RE, _MAC_RE, _SERIAL_RE)
 
 
 def scrub_text(value: Any) -> Any:
@@ -208,6 +335,7 @@ def init_sentry(
     release: str | None = None,
     traces_sample_rate: float | None = None,
     include_prompts: bool | None = None,
+    metadata_only: bool | None = None,
     transport: Any = None,
     extra_before_send: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any] | None]
     | None = None,
@@ -254,14 +382,25 @@ def init_sentry(
         if traces_sample_rate is not None
         else _parse_sample_rate(os.getenv("SENTRY_TRACES_SAMPLE_RATE"), default=1.0)
     )
+    eff_metadata_only = (
+        bool(metadata_only)
+        if metadata_only is not None
+        else _env_flag("MIRA_SENTRY_METADATA_ONLY", default=True)
+    )
     eff_prompts = (
-        bool(include_prompts)
-        if include_prompts is not None
-        else _env_flag("MIRA_SENTRY_INCLUDE_PROMPTS", default=True)
+        False
+        if eff_metadata_only
+        else (
+            bool(include_prompts)
+            if include_prompts is not None
+            else _env_flag("MIRA_SENTRY_INCLUDE_PROMPTS", default=True)
+        )
     )
 
     def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
         scrubbed = scrub_value(event)
+        if eff_metadata_only and isinstance(scrubbed, dict):
+            scrubbed = _apply_metadata_only_event(scrubbed)
         if extra_before_send is not None:
             return extra_before_send(scrubbed, hint)
         return scrubbed
@@ -270,7 +409,21 @@ def init_sentry(
         if isinstance(span, dict):
             attrs = span.get("attributes")
             if isinstance(attrs, dict):
-                span["attributes"] = {str(k): scrub_value(v, key=str(k)) for k, v in attrs.items()}
+                if eff_metadata_only:
+                    filtered: dict[str, Any] = {}
+                    for k, v in attrs.items():
+                        key_str = str(k)
+                        if key_str not in ALLOWED_SPAN_ATTR_KEYS:
+                            continue
+                        if key_str == "mira.tool.degraded_reason":
+                            filtered[key_str] = _clamp_degraded_reason(v)
+                        else:
+                            filtered[key_str] = scrub_value(v, key=key_str)
+                    span["attributes"] = filtered
+                else:
+                    span["attributes"] = {
+                        str(k): scrub_value(v, key=str(k)) for k, v in attrs.items()
+                    }
             if isinstance(span.get("name"), str):
                 span["name"] = scrub_text(span["name"])
         if extra_before_send_span is not None:
@@ -278,6 +431,8 @@ def init_sentry(
         return span
 
     def _before_breadcrumb(crumb: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | None:
+        if eff_metadata_only:
+            return None
         return scrub_value(crumb)
 
     init_kwargs: dict[str, Any] = {
@@ -300,10 +455,11 @@ def init_sentry(
         _sentry_enabled = True
         _initialized_service = service_name
         logger.info(
-            "Sentry Agent Tracing initialized (service=%s env=%s sample_rate=%.2f)",
+            "Sentry Agent Tracing initialized (service=%s env=%s sample_rate=%.2f metadata_only=%s)",
             service_name,
             eff_env,
             eff_rate,
+            eff_metadata_only,
         )
         return True
     except Exception as exc:
@@ -669,6 +825,30 @@ def continue_trace(headers: Mapping[str, str]) -> None:
         sentry_sdk.continue_trace(dict(headers))
     except Exception as exc:
         logger.debug("continue_trace failed (non-fatal): %s", exc)
+
+
+@contextmanager
+def isolated_trace_scope(headers: Mapping[str, str] | None = None) -> Iterator[None]:
+    """Run a request inside an isolated Sentry scope with optional trace continuation.
+
+    Prevents sequential requests handled by the same worker from inheriting a
+    prior request's ``trace_id``, ``parent_span_id``, or scope tags/context.
+    """
+    if not _sentry_enabled:
+        yield
+        return
+    try:
+        import sentry_sdk
+    except Exception:
+        yield
+        return
+
+    with sentry_sdk.isolation_scope():
+        try:
+            sentry_sdk.continue_trace(dict(headers) if headers else {})
+        except Exception as exc:
+            logger.debug("isolated_trace_scope continue_trace failed (non-fatal): %s", exc)
+        yield
 
 
 def flush_sentry(timeout: float = 2.0) -> None:

@@ -1,0 +1,96 @@
+{
+  "profile_id": "click-plus-c2-opcua-modbus-readonly-v1",
+  "tenant_id": "00000000-0000-0000-0000-000000000201",
+  "asset_id": "CONV-CLICK-01",
+  "uns_path": "enterprise.pilot_site.line_2.conveyor_click_01",
+  "source_system": "plc_bridge",
+  "source_connection_id": "click-plus-c2-01cpu-opcua",
+  "protocol": "opcua_readonly",
+  "poll_interval_ms": 250,
+  "heartbeat_s": 5.0,
+  "max_outbox_age_s": 10.0,
+  "relay_url": "https://app.factorylm.com/api/v1/tags/ingest",
+  "operations": [
+    "read",
+    "browse"
+  ],
+  "endpoint": {
+    "endpoint_url": "opc.tcp://192.168.1.120:4840",
+    "security_policy": "Basic256Sha256",
+    "security_mode": "SignAndEncrypt",
+    "modbus_tcp_fallback": {
+      "host": "192.168.1.120",
+      "port": 502,
+      "unit_id": 1,
+      "note": "CLICK PLUS C2-01CPU natively supports both C2-OPCUA read-only nodes and Modbus TCP FC1-FC4 fallback."
+    }
+  },
+  "equipment_metadata": {
+    "plc_vendor": "AutomationDirect",
+    "plc_family": "CLICK PLUS",
+    "plc_model": "C2-01CPU",
+    "opcua_option_module": "C2-OPCUA",
+    "portability_target": "second_plc_family_milestone_3"
+  },
+  "safety_notes": [
+    "READ-ONLY: Uses CLICK PLUS C2-OPCUA Browse + ReadValue only (zero Write/Call services). Optional Modbus TCP fallback restricted strictly to FC1-FC4.",
+    "Verify physical sensor polarity for X001 before asserting jammed/clear state in maintenance guidance."
+  ],
+  "approved_tags": [
+    {
+      "tag_path": "click_plus/X001_infeed_photoeye",
+      "address": "ns=2;s=CLICK.X001_Infeed_PhotoEye",
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": false,
+      "description": "Infeed photo-eye digital input X001 on CLICK PLUS C2-01CPU",
+      "metadata": {
+        "component_id": "PE-201",
+        "modbus_fallback_fc": 2,
+        "modbus_fallback_address": "100001",
+        "modbus_fallback_offset": 0
+      }
+    },
+    {
+      "tag_path": "click_plus/Y001_motor_run_status",
+      "address": "ns=2;s=CLICK.Y001_Motor_Run_Status",
+      "value_type": "bool",
+      "access_mode": "read_only",
+      "polarity_confirmed": true,
+      "description": "Conveyor motor run feedback output Y001",
+      "metadata": {
+        "component_id": "MTR-201",
+        "modbus_fallback_fc": 1,
+        "modbus_fallback_address": "008193",
+        "modbus_fallback_offset": 8192
+      }
+    },
+    {
+      "tag_path": "click_plus/DS1_active_fault_code",
+      "address": "ns=2;s=CLICK.DS1_Active_Fault_Code",
+      "value_type": "int",
+      "access_mode": "read_only",
+      "description": "Active drive/station fault integer register DS1",
+      "metadata": {
+        "component_id": "VFD-201",
+        "modbus_fallback_fc": 3,
+        "modbus_fallback_address": "400001",
+        "modbus_fallback_offset": 0
+      }
+    },
+    {
+      "tag_path": "click_plus/DF1_belt_speed_fpm",
+      "address": "ns=2;s=CLICK.DF1_Belt_Speed_FPM",
+      "value_type": "float",
+      "access_mode": "read_only",
+      "description": "Conveyor belt speed in feet per minute (register DF1)",
+      "metadata": {
+        "component_id": "CONV-CLICK-01",
+        "units": "fpm",
+        "modbus_fallback_fc": 3,
+        "modbus_fallback_address": "428673",
+        "modbus_fallback_offset": 28672
+      }
+    }
+  ]
+}
