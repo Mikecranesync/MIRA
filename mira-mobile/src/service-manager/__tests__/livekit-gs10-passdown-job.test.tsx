@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, act, within } from "@testing-library/react";
 import { RoomEvent } from "livekit-client";
 import {
   IntegratedApiError,
@@ -355,8 +355,9 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
       h.getHandlers()?.onSnapshot(makeSnapshot({ seq: 2, lookup_status: "searching" }));
     });
     expect(screen.getByTestId("osm-lookup-searching").textContent).toContain("Voice remains responsive");
-    fireEvent.click(screen.getByRole("button", { name: "Mute" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Unmute" })).toBeTruthy());
+    const incallBar = screen.getByTestId("osm-incall-bar");
+    fireEvent.click(within(incallBar).getByRole("button", { name: "Mute" }));
+    await waitFor(() => expect(within(incallBar).getByRole("button", { name: "Unmute" })).toBeTruthy());
 
     // 2. GS10 citation + UNSAVED draft appear together on the same phone (0 saves!)
     const gs10OfflineBase: Omit<OfflineOemPageData, "contentDigest"> = {

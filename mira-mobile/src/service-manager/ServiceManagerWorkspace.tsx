@@ -823,7 +823,7 @@ export function ServiceManagerWorkspace({
                 latest.sessionId !== sessionInfo.sessionId ||
                 latest.jobId !== sessionInfo.jobId ||
                 ack.readinessGeneration !== readinessGenRef.current ||
-                latest.sheetStatus !== "live" ||
+                (latest.sheetStatus !== "live" && latest.sheetStatus !== "stale") ||
                 latest.effectiveHold !== "NONE" ||
                 latest.leaseState !== "none" ||
                 latest.unresolvedCorrectionFence ||
