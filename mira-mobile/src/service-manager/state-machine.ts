@@ -526,6 +526,13 @@ export type ServiceManagerAction =
       readonly message: string;
       readonly audioDisconnected?: boolean;
     }
+  | {
+      readonly type: "NATIVE_CALL_ENDED";
+      readonly requiresServerSettlement: boolean;
+      readonly serverSettled: boolean;
+      readonly serverUncertain: boolean;
+      readonly localAudioDisconnected: boolean;
+    }
   | { readonly type: "ADD_OBSERVATION"; readonly observation: FieldObservation }
   | { readonly type: "UPDATE_OBSERVATION_STATUS"; readonly id: string; readonly saveStatus: SaveStatus }
   | { readonly type: "OPEN_MANUAL"; readonly citationId: string }
@@ -1254,6 +1261,40 @@ export function serviceManagerReducer(
         veilReason: "termination_uncertain",
         statusBanner: action.message,
       };
+
+    case "NATIVE_CALL_ENDED": {
+      const nextTerminationStatus: ServiceManagerState["terminationStatus"] =
+        state.terminationStatus === "uncertain" ||
+        action.serverUncertain ||
+        !action.localAudioDisconnected
+          ? "uncertain"
+          : action.requiresServerSettlement && !action.serverSettled
+            ? "ending"
+            : "settled";
+      const nextCallPhase: ServiceManagerState["callPhase"] = !action.localAudioDisconnected
+        ? state.callPhase
+        : nextTerminationStatus === "ending"
+          ? "ending"
+          : "completed";
+      const keepCurrentScreen =
+        !action.localAudioDisconnected ||
+        state.screen === "history" ||
+        state.screen === "field_sheet" ||
+        state.screen === "review";
+      return {
+        ...state,
+        activeOperationKey: null,
+        callPhase: nextCallPhase,
+        audioStatus: action.localAudioDisconnected ? "disconnected" : state.audioStatus,
+        terminationStatus: nextTerminationStatus,
+        screen: keepCurrentScreen ? state.screen : "completed",
+        proceduralVeilRaised: true,
+        veilReason:
+          nextTerminationStatus === "uncertain"
+            ? "termination_uncertain"
+            : "call_ended_non_procedural_only",
+      };
+    }
 
     case "ADD_OBSERVATION":
       return {
