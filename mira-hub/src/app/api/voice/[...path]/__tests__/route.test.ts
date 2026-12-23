@@ -112,6 +112,9 @@ describe("/api/voice/[...path] proxy", () => {
       ["jobs", "job-1", "spoken-correction"],
       ["jobs", "job-1", "correction-fence", "clear"],
       ["jobs", "job-1", "attachments"],
+      ["jobs", "job-1", "passdown-draft", "confirm"],
+      ["jobs", "job-1", "passdown-draft", "correct-model"],
+      ["jobs", "job-1", "stop-playback"],
       ["jobs", "job-1", "preview"],
       ["jobs", "job-1", "share-shift"],
       ["jobs", "job-1", "approve-management-report"],
@@ -129,6 +132,68 @@ describe("/api/voice/[...path] proxy", () => {
       const [calledUrl] = vi.mocked(globalThis.fetch).mock.calls[0];
       expect(calledUrl).toBe(`http://stg-mira-voice:8080/api/voice/${joined}`);
     }
+  });
+
+  it("INT-01: forwards signed POST requests for passdown-draft confirm, correct-model, and stop-playback while blocking unknown passdown subpaths", async () => {
+    vi.mocked(requireSession).mockResolvedValue(verifiedSession);
+    vi.mocked(globalThis.fetch).mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const criticalCases: Array<{ segments: string[]; body: string }> = [
+      {
+        segments: ["jobs", "job-gs10", "passdown-draft", "confirm"],
+        body: JSON.stringify({ draft_id: "draft_1", draft_revision: 1, draft_digest: "a".repeat(64) }),
+      },
+      {
+        segments: ["jobs", "job-gs10", "passdown-draft", "correct-model"],
+        body: JSON.stringify({ model: "GS20", context_note: "corrected nameplate" }),
+      },
+      {
+        segments: ["jobs", "job-gs10", "stop-playback"],
+        body: JSON.stringify({ reason: "technician_stop" }),
+      },
+    ];
+
+    for (const { segments, body } of criticalCases) {
+      vi.mocked(globalThis.fetch).mockClear();
+      const joined = segments.join("/");
+      const req = new Request(`https://app-staging.factorylm.com/api/voice/${joined}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-mira-device-id": "dev-pixel-9",
+          "x-mira-device-nonce": "nonce-int01",
+          "x-mira-device-signature": "sig-int01",
+          "idempotency-key": `idem-${segments[segments.length - 1]}`,
+        },
+        body,
+      });
+      const res = await POST(req, { params: Promise.resolve({ path: segments }) });
+      expect(res.status, `expected 200 for POST ${joined}`).toBe(200);
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+      const [calledUrl, init] = vi.mocked(globalThis.fetch).mock.calls[0];
+      expect(calledUrl).toBe(`http://stg-mira-voice:8080/api/voice/${joined}`);
+      expect(init?.method).toBe("POST");
+      const fwdHeaders = new Headers(init?.headers);
+      expect(fwdHeaders.get("x-mira-device-signature")).toBe("sig-int01");
+      expect(fwdHeaders.get("x-mira-hub-secret")).toBe("test-internal-secret-32bytes");
+      expect(new TextDecoder().decode(new Uint8Array(init?.body as ArrayBuffer))).toBe(body);
+    }
+
+    vi.mocked(globalThis.fetch).mockClear();
+    const blockedReq = new Request(
+      "https://app-staging.factorylm.com/api/voice/jobs/job-gs10/passdown-draft/delete",
+      { method: "POST", body: "{}" },
+    );
+    const blockedRes = await POST(blockedReq, {
+      params: Promise.resolve({ path: ["jobs", "job-gs10", "passdown-draft", "delete"] }),
+    });
+    expect(blockedRes.status).toBe(404);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("strips spoofed client identity headers, injects verified session + hub secret, and forwards device headers + exact raw body bytes", async () => {
