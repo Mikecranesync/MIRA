@@ -435,6 +435,7 @@ def run_sqlite_simulation() -> AuditReport:
             model_number TEXT,
             source_url TEXT,
             source_page INTEGER,
+            is_private INTEGER NOT NULL DEFAULT 0,
             metadata TEXT
         );
         """
@@ -538,7 +539,7 @@ def run_sqlite_simulation() -> AuditReport:
         ],
     )
     conn.executemany(
-        "INSERT INTO knowledge_entries VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO knowledge_entries (id, manufacturer, model_number, source_url, source_page, is_private, metadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 "ke-be1",
@@ -546,6 +547,7 @@ def run_sqlite_simulation() -> AuditReport:
                 OLD_EQUIPMENT_MODEL,
                 "gdrive://drives-g-vg-4-manual.pdf",
                 354,
+                0,
                 json.dumps({"chunk_index": 12, "title": "drives-g-vg-4-manual.pdf"}),
             ),
             (
@@ -554,6 +556,7 @@ def run_sqlite_simulation() -> AuditReport:
                 "GS10",
                 "gdrive://gs10-manual.pdf",
                 33,
+                0,
                 json.dumps({"chunk_index": 4, "title": "DURApulse GS10 User Manual"}),
             ),
             (
@@ -562,6 +565,7 @@ def run_sqlite_simulation() -> AuditReport:
                 "FLEX 6EX2",
                 "https://www.hoosiercrane.com/Flex-6EX2.pdf",
                 14,
+                0,
                 json.dumps({"chunk_index": 2, "title": "Flex-6EX2 Radio Manual"}),
             ),
         ],
