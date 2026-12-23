@@ -523,42 +523,75 @@ export class LiveKitTransport {
     };
   }
 
+  private teardownInProgress = false;
+
   async disconnect(): Promise<void> {
     const room = this.room;
     const publishedTrack = this.publishedVideoTrack;
-    this.room = null;
-    this.connected = false;
-    this.muted = false;
     this.desiredLiveVision = false;
     this.liveVisionActive = false;
     this.videoPausedByBackground = false;
     this.publishedVideoTrack = null;
-    this.activeUrl = null;
-    this.activeRoomName = null;
     this.gate = "closed";
 
-    if (room && publishedTrack) {
-      await room.localParticipant.unpublishTrack(publishedTrack, false).catch(() => {});
+    let micError: unknown = null;
+    let disconnectError: unknown = null;
+
+    this.teardownInProgress = true;
+    try {
+      if (room && publishedTrack) {
+        await room.localParticipant.unpublishTrack(publishedTrack, false).catch(() => {});
+      }
+
+      if (room) {
+        try {
+          await room.localParticipant.setMicrophoneEnabled(false);
+        } catch (err) {
+          micError = err;
+        }
+      }
+
+      for (const track of Array.from(this.remoteAudioTracks)) {
+        this.untrackRemoteAudio(track);
+      }
+      this.remoteAudioTracks.clear();
+      this.attachedAudioElements.clear();
+      this.cleanupAudioContainerIfEmpty(true);
+
+      if (room) {
+        try {
+          await room.disconnect(true);
+        } catch (err) {
+          disconnectError = err;
+        }
+      }
+    } finally {
+      this.teardownInProgress = false;
+    }
+
+    if (micError || disconnectError) {
+      const failure = micError ?? disconnectError;
+      const err = new Error(
+        `LIVEKIT_TEARDOWN_UNCONFIRMED: ${failure instanceof Error ? failure.message : String(failure)}`,
+      );
+      (err as Error & { code?: string }).code = micError
+        ? "MIC_SHUTDOWN_UNCONFIRMED"
+        : "LIVEKIT_DISCONNECT_FAILED";
+      throw err;
     }
 
     if (room) {
-      await room.localParticipant.setMicrophoneEnabled(false).catch(() => {});
       for (const { event, listener } of this.boundHandlers) {
         room.off(event, listener);
       }
       this.boundHandlers.length = 0;
     }
 
-    for (const track of Array.from(this.remoteAudioTracks)) {
-      this.untrackRemoteAudio(track);
-    }
-    this.remoteAudioTracks.clear();
-    this.attachedAudioElements.clear();
-    this.cleanupAudioContainerIfEmpty(true);
-
-    if (room) {
-      await room.disconnect(true);
-    }
+    this.room = null;
+    this.connected = false;
+    this.muted = false;
+    this.activeUrl = null;
+    this.activeRoomName = null;
   }
 
   private ensureHiddenAudioContainer(): HTMLDivElement | null {
@@ -615,6 +648,7 @@ export class LiveKitTransport {
     });
 
     this.registerListener(room, RoomEvent.Disconnected, (reason?: unknown) => {
+      if (this.teardownInProgress) return;
       this.connected = false;
       this.setPlaybackGate("closed");
       this.publishedVideoTrack = null;

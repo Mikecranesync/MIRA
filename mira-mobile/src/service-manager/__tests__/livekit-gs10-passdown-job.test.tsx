@@ -1414,4 +1414,199 @@ describe("LiveKit Service Manager — GS10 Passdown Job, Model Correction & Stop
       expect(screen.getByText(/Audio:\s*disconnected/i)).toBeTruthy();
     });
   });
+
+  it("R4-01: local microphone/LiveKit/plugin teardown failure and server endSession failure block switching to Job B and preserve uncertain termination status", async () => {
+    // 1. Reducer checks: MARK_TERMINATION_UNCERTAIN preserves active audio when unconfirmed,
+    //    and REOPEN_HISTORY_JOB preserves uncertain terminationStatus instead of overwriting to settled.
+    const activeJobA = {
+      ...createInitialServiceManagerState(),
+      jobId: "job-a",
+      sessionId: "sess-a",
+      attemptId: "att-a",
+      callPhase: "connected" as const,
+      audioStatus: "connected" as const,
+      terminationStatus: "unknown" as const,
+      sheetStatus: "live" as const,
+    };
+    const uncertainLocal = serviceManagerReducer(activeJobA, {
+      type: "MARK_TERMINATION_UNCERTAIN",
+      audioDisconnected: false,
+      message: "Local mic shutdown unconfirmed",
+    });
+    expect(uncertainLocal.terminationStatus).toBe("uncertain");
+    expect(uncertainLocal.audioStatus).toBe("connected");
+    expect(uncertainLocal.callPhase).toBe("connected");
+    expect(uncertainLocal.proceduralVeilRaised).toBe(true);
+
+    const reopenAfterUncertain = serviceManagerReducer(uncertainLocal, {
+      type: "REOPEN_HISTORY_JOB",
+      jobId: "job-b",
+    });
+    expect(reopenAfterUncertain.terminationStatus).toBe("uncertain");
+
+    // 2. LiveKitTransport.disconnect propagates setMicrophoneEnabled(false) rejection.
+    const hUnit = createFakeWorkspaceHarness();
+    const lk = new LiveKitTransport({ roomFactory: () => hUnit.room });
+    await lk.connect({ url: "wss://offline.example.test", token: makeThreePartJwt(), roomName: "osm_r4" });
+    vi.spyOn(hUnit.room.localParticipant, "setMicrophoneEnabled").mockRejectedValueOnce(
+      new Error("MIC_HARDWARE_LOCKED"),
+    );
+    await expect(lk.disconnect()).rejects.toThrow("LIVEKIT_TEARDOWN_UNCONFIRMED");
+    expect(lk.isConnected).toBe(true);
+    // Retry succeeds once mic shutdown succeeds.
+    await expect(lk.disconnect()).resolves.toBeUndefined();
+    expect(lk.isConnected).toBe(false);
+
+    // 3. Workspace integration: injected local microphone shutdown failure BLOCKS opening Job B
+    //    and does NOT falsely report Audio: disconnected; retry succeeds once mic shuts down.
+    const hMic = createFakeWorkspaceHarness();
+    const jobBSnap = makeSnapshot({
+      job: "job-b",
+      session: "",
+      site: "site-b",
+      asset_id: "asset-b",
+      seq: 1,
+      observations: [],
+      citations: [],
+      passdown_draft: null,
+      playback_stopped: false,
+      effective_hold: "NONE",
+    });
+    hMic.client.listJobs = vi.fn(async () => [
+      {
+        jobId: "job-b",
+        sessionId: "sess-b",
+        assetLabel: "Asset B",
+        startedAtIso: "2026-12-22T10:00:00Z",
+        effectiveHold: "NONE" as const,
+        status: "settled" as const,
+      },
+    ]);
+    hMic.client.getJob = vi.fn(async () => jobBSnap);
+    const endSessionMicSpy = vi.spyOn(hMic.client, "endSession");
+
+    const { unmount: unmountMic } = render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={hMic.plugin}
+        storageBackend={hMic.storage}
+        integratedClient={hMic.client}
+        liveKitRoomFactory={() => hMic.room}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(hMic.getHandlers()).not.toBeNull());
+    await hMic.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    // Fail setMicrophoneEnabled(false) on first switch attempt!
+    const micSpy = vi.spyOn(hMic.room.localParticipant, "setMicrophoneEnabled");
+    micSpy.mockRejectedValueOnce(new Error("MIC_SHUTDOWN_FAILED"));
+
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await waitFor(() => expect(screen.getByText("Reopen Job (No Call)")).toBeTruthy());
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+
+    await waitFor(() => {
+      expect(screen.getByText(/local microphone shutdown could not be confirmed/i)).toBeTruthy();
+    });
+    // MUST NOT open Job B and MUST NOT claim Audio: disconnected!
+    expect(screen.queryByText(/asset-b/i)).toBeNull();
+    expect(screen.getByText(/Audio:\s*connected/i)).toBeTruthy();
+    expect(endSessionMicSpy).not.toHaveBeenCalled();
+
+    // Retrying once mic shutdown succeeds completes the switch to Job B cleanly.
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+    await waitFor(() => {
+      expect(screen.getByText(/Audio:\s*disconnected/i)).toBeTruthy();
+    });
+    expect(endSessionMicSpy).toHaveBeenCalledWith("sess-gs10-1");
+    unmountMic();
+
+    // 4. Workspace integration: injected native plugin.end() failure BLOCKS opening Job B.
+    const hPlugin = createFakeWorkspaceHarness();
+    hPlugin.client.listJobs = vi.fn(async () => [
+      {
+        jobId: "job-b",
+        sessionId: "sess-b",
+        assetLabel: "Asset B",
+        startedAtIso: "2026-12-22T10:00:00Z",
+        effectiveHold: "NONE" as const,
+        status: "settled" as const,
+      },
+    ]);
+    hPlugin.client.getJob = vi.fn(async () => jobBSnap);
+    vi.spyOn(hPlugin.plugin, "end").mockRejectedValueOnce(new Error("NATIVE_END_FAILED"));
+
+    const { unmount: unmountPlugin } = render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={hPlugin.plugin}
+        storageBackend={hPlugin.storage}
+        integratedClient={hPlugin.client}
+        liveKitRoomFactory={() => hPlugin.room}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(hPlugin.getHandlers()).not.toBeNull());
+    await hPlugin.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await waitFor(() => expect(screen.getByText("Reopen Job (No Call)")).toBeTruthy());
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+
+    await waitFor(() => {
+      expect(screen.getByText(/native voice session teardown could not be confirmed/i)).toBeTruthy();
+    });
+    expect(screen.queryByText(/asset-b/i)).toBeNull();
+    expect(screen.getByText(/Audio:\s*connected/i)).toBeTruthy();
+    unmountPlugin();
+
+    // 5. Workspace integration: injected server endSession() failure BLOCKS opening Job B
+    //    and reports uncertain termination instead of settled.
+    const hSrv = createFakeWorkspaceHarness();
+    hSrv.client.listJobs = vi.fn(async () => [
+      {
+        jobId: "job-b",
+        sessionId: "sess-b",
+        assetLabel: "Asset B",
+        startedAtIso: "2026-12-22T10:00:00Z",
+        effectiveHold: "NONE" as const,
+        status: "settled" as const,
+      },
+    ]);
+    hSrv.client.getJob = vi.fn(async () => jobBSnap);
+    vi.spyOn(hSrv.client, "endSession").mockRejectedValueOnce(new Error("SERVER_503_TIMEOUT"));
+
+    const { unmount: unmountSrv } = render(
+      <ServiceManagerWorkspace
+        accountScope={SCOPE}
+        voicePlugin={hSrv.plugin}
+        storageBackend={hSrv.storage}
+        integratedClient={hSrv.client}
+        liveKitRoomFactory={() => hSrv.room}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+    await waitFor(() => expect(hSrv.getHandlers()).not.toBeNull());
+    await hSrv.emitCleanSnapshotAndGrant(makeSnapshot({ job: "job-gs10-1", seq: 1 }));
+    await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "History" }));
+    await waitFor(() => expect(screen.getByText("Reopen Job (No Call)")).toBeTruthy());
+    fireEvent.click(screen.getByText("Reopen Job (No Call)"));
+
+    await waitFor(() => {
+      expect(screen.getByText(/server session termination failed/i)).toBeTruthy();
+    });
+    expect(screen.queryByText(/asset-b/i)).toBeNull();
+    unmountSrv();
+  });
 });

@@ -312,15 +312,22 @@ export function ServiceManagerWorkspace({
     stopInAppCamera();
   }, [stopInAppCamera]);
 
-  const disconnectLiveKit = useCallback(async () => {
+  const disconnectLiveKit = useCallback(async (): Promise<{ ok: boolean; error?: unknown }> => {
     closeLiveKitPlaybackGate();
     releaseAllCameraResources();
     setVisionRequest(null);
-    setLiveKitActive(false);
     const current = liveKitRef.current;
-    liveKitRef.current = null;
-    if (current) {
-      await current.disconnect().catch(() => {});
+    if (!current) {
+      setLiveKitActive(false);
+      return { ok: true };
+    }
+    try {
+      await current.disconnect();
+      liveKitRef.current = null;
+      setLiveKitActive(false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err };
     }
   }, [closeLiveKitPlaybackGate, releaseAllCameraResources]);
 
@@ -1482,18 +1489,29 @@ export function ServiceManagerWorkspace({
 
   const handleEndCall = useCallback(async () => {
     let status: ServiceManagerState["terminationStatus"] = "settled";
+    let localAudioDisconnected = true;
     closeFieldSocket();
-    await disconnectLiveKit();
+    const lkRes = await disconnectLiveKit();
+    if (!lkRes.ok) {
+      status = "uncertain";
+      localAudioDisconnected = false;
+    }
     if (state.attemptId && state.callPhase !== "idle") {
       try {
         await pluginRef.current.end({
           expectedAccountScope: accountScope,
           expectedAttemptId: state.attemptId,
         });
-      } catch {
+      } catch (err) {
         // In local-fixture sheet-only mode no native media leg was bound
         if (state.audioStatus === "connected" || state.audioStatus === "reconnecting") {
           status = "uncertain";
+          if (
+            !matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") &&
+            !matchesBridgeErrorCode(err, "STALE_ATTEMPT_ID")
+          ) {
+            localAudioDisconnected = false;
+          }
         }
       }
     }
@@ -1505,7 +1523,17 @@ export function ServiceManagerWorkspace({
         status = "uncertain";
       }
     }
-    dispatch({ type: "END_CALL", terminationStatus: status });
+    dispatch({
+      type: "END_CALL",
+      terminationStatus: status,
+      audioDisconnected: localAudioDisconnected,
+    });
+    if (!localAudioDisconnected) {
+      dispatch({
+        type: "SET_BANNER",
+        message: "Local microphone shutdown could not be confirmed — retry ending the call.",
+      });
+    }
   }, [activeClient, accountScope, closeFieldSocket, disconnectLiveKit, dispatch, state.attemptId, state.audioStatus, state.callPhase, state.sessionId]);
   handleEndCallRef.current = handleEndCall;
 
@@ -1807,28 +1835,104 @@ export function ServiceManagerWorkspace({
   const handleReopenHistoryJob = useCallback(
     async (jobId: string) => {
       if (reopeningJobId) return;
-      const teardownPriorActiveCall = async () => {
-        const prior = stateRef.current;
-        closeFieldSocket();
-        await disconnectLiveKit();
+      const prior = stateRef.current;
+      const hadActiveCallOrSession =
+        prior.callPhase !== "idle" ||
+        prior.audioStatus === "connected" ||
+        prior.audioStatus === "connecting" ||
+        prior.audioStatus === "reconnecting" ||
+        liveKitRef.current !== null ||
+        Boolean(prior.sessionId);
+
+      const teardownPriorActiveCall = async (): Promise<{
+        canSwitch: boolean;
+        terminationStatus: ServiceManagerState["terminationStatus"];
+      }> => {
+        if (!hadActiveCallOrSession) {
+          closeFieldSocket();
+          return {
+            canSwitch: true,
+            terminationStatus: prior.terminationStatus === "uncertain" ? "uncertain" : "settled",
+          };
+        }
+
+        // 1. LiveKit microphone + room shutdown MUST be confirmed before switching jobs.
+        const lkRes = await disconnectLiveKit();
+        if (!lkRes.ok) {
+          dispatch({
+            type: "MARK_TERMINATION_UNCERTAIN",
+            audioDisconnected: false,
+            message: `Cannot reopen job ${jobId}: local microphone shutdown could not be confirmed (${lkRes.error instanceof Error ? lkRes.error.message : "teardown failed"}).`,
+          });
+          return { canSwitch: false, terminationStatus: "uncertain" };
+        }
+
+        // 2. Native voice plugin call teardown MUST be confirmed when an active leg exists.
         if (prior.attemptId && prior.callPhase !== "idle") {
-          await pluginRef.current
-            .end({
+          try {
+            await pluginRef.current.end({
               expectedAccountScope: accountScope,
               expectedAttemptId: prior.attemptId,
-            })
-            .catch(() => {});
+            });
+          } catch (err) {
+            const isNoNativeLeg =
+              matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") ||
+              matchesBridgeErrorCode(err, "STALE_ATTEMPT_ID");
+            if (
+              !isNoNativeLeg ||
+              prior.audioStatus === "connected" ||
+              prior.audioStatus === "reconnecting"
+            ) {
+              dispatch({
+                type: "MARK_TERMINATION_UNCERTAIN",
+                audioDisconnected: false,
+                message: `Cannot reopen job ${jobId}: native voice session teardown could not be confirmed (${err instanceof Error ? err.message : "plugin end failed"}).`,
+              });
+              return { canSwitch: false, terminationStatus: "uncertain" };
+            }
+          }
         }
+
+        // Local audio/mic/plugin is confirmed stopped; detach prior Field Sheet socket.
+        closeFieldSocket();
+
+        // 3. Server session termination MUST be confirmed before reporting settled or opening Job B.
         if (activeClient && prior.sessionId) {
-          await activeClient.endSession(prior.sessionId).catch(() => {});
+          try {
+            const endRes = await activeClient.endSession(prior.sessionId);
+            if (endRes.status === "uncertain") {
+              dispatch({
+                type: "MARK_TERMINATION_UNCERTAIN",
+                audioDisconnected: true,
+                message: `Cannot reopen job ${jobId}: server termination for session ${prior.sessionId} is uncertain.`,
+              });
+              return { canSwitch: false, terminationStatus: "uncertain" };
+            }
+          } catch (err) {
+            dispatch({
+              type: "MARK_TERMINATION_UNCERTAIN",
+              audioDisconnected: true,
+              message: `Cannot reopen job ${jobId}: server session termination failed (${err instanceof Error ? err.message : "network error"}).`,
+            });
+            return { canSwitch: false, terminationStatus: "uncertain" };
+          }
         }
+
+        return { canSwitch: true, terminationStatus: "settled" };
       };
+
       if (activeClient?.getJob && online) {
         setReopeningJobId(jobId);
         try {
           const snapshot = await activeClient.getJob(jobId);
-          await teardownPriorActiveCall();
-          dispatch({ type: "REOPEN_HISTORY_JOB", jobId, snapshot });
+          const teardown = await teardownPriorActiveCall();
+          if (!teardown.canSwitch) return;
+          dispatch({
+            type: "REOPEN_HISTORY_JOB",
+            jobId,
+            snapshot,
+            terminationStatus: teardown.terminationStatus,
+          });
         } catch (err) {
           dispatch({
             type: "SET_BANNER",
@@ -1839,8 +1943,14 @@ export function ServiceManagerWorkspace({
         }
         return;
       }
-      await teardownPriorActiveCall();
-      dispatch({ type: "REOPEN_HISTORY_JOB", jobId });
+
+      const teardown = await teardownPriorActiveCall();
+      if (!teardown.canSwitch) return;
+      dispatch({
+        type: "REOPEN_HISTORY_JOB",
+        jobId,
+        terminationStatus: teardown.terminationStatus,
+      });
     },
     [
       accountScope,
