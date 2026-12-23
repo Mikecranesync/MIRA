@@ -2777,31 +2777,39 @@ def _workflow_doc() -> dict:
     return yaml.safe_load(_workflow_text())
 
 
-def test_workflow_uses_pull_request_target():
-    doc = _workflow_doc()
-    assert "pull_request_target" in doc.get(True, doc.get("on", {}))
-
-
-def test_workflow_restricts_trigger_to_main_branch():
+def test_workflow_uses_trusted_workflow_dispatch_without_pull_request_triggers():
     doc = _workflow_doc()
     on_block = doc.get(True, doc.get("on", {}))
-    assert on_block["pull_request_target"]["branches"] == ["main"]
+    # Migrated off pull_request_target (matching r2-signal-floor.yml in #6613)
+    # because GitHub blocks pull_request_target on public repos by default
+    # (startup_failure), while pull_request would execute untrusted PR code.
+    assert set(on_block) == {"workflow_dispatch"}
+    assert "pull_request_target" not in on_block
+    assert "pull_request" not in on_block
 
 
-def test_workflow_lists_every_current_metadata_sensitive_event():
+def test_workflow_restricts_dispatch_and_snapshot_to_main_branch():
     doc = _workflow_doc()
     on_block = doc.get(True, doc.get("on", {}))
-    event_types = set(on_block["pull_request_target"]["types"])
-    required = {
-        "opened",
-        "reopened",
-        "synchronize",
-        "edited",
-        "ready_for_review",
-    }
-    assert event_types == required
-    assert "labeled" not in event_types
-    assert "unlabeled" not in event_types
+    assert on_block["workflow_dispatch"]["inputs"]["pr_number"]["required"] is True
+    snapshot_steps = doc["jobs"]["snapshot"]["steps"]
+    dispatch_guard = next(
+        s for s in snapshot_steps if "refs/heads/main" in s.get("run", "")
+    )
+    assert 'EVENT_NAME" != "workflow_dispatch"' in dispatch_guard["run"]
+    assert "exit 1" in dispatch_guard["run"]
+    snapshot_run = next(
+        s for s in snapshot_steps if "pulls/$PR_NUMBER" in s.get("run", "")
+    )["run"]
+    assert '"$BASE_REF" != "main"' in snapshot_run
+
+
+def test_workflow_has_no_label_based_triggers():
+    doc = _workflow_doc()
+    on_block = doc.get(True, doc.get("on", {}))
+    serialized = yaml.safe_dump(on_block)
+    assert "labeled" not in serialized
+    assert "unlabeled" not in serialized
 
 
 def test_workflow_wires_snapshot_then_pending_guard_and_final_status():

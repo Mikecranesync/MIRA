@@ -299,12 +299,12 @@ describe("next FactoryLM public adapter", () => {
       const html = await response.text();
       // Anchor links must not hardcode the production marketing host.
       expect(html).not.toMatch(/<a\b[^>]*\bhref="https:\/\/(?:www\.)?factorylm\.com(?:\/|")/);
-      for (const path of ["security", "trust", "privacy", "status"]) {
+      for (const path of ["security", "trust", "privacy", "terms", "status"]) {
         expect(html).toContain(`href="/${path}"`);
       }
-      if (route === "/free-technicians") {
-        expect(html).toContain('href="/terms"');
-      }
+      expect(html).not.toContain('<a href="/free-technicians">Terms</a>');
+      expect(html).toContain('<a href="/terms">Terms</a>');
+      expect(html).toContain('<a href="/free-technicians">Free access policy</a>');
       // Control: canonical metadata stays absolute on purpose.
       const canonical = route === "/" ? "https://factorylm.com/" : `https://factorylm.com${route}`;
       expect(html).toContain(`<link rel="canonical" href="${canonical}">`);
@@ -364,15 +364,31 @@ describe("next FactoryLM public adapter", () => {
 
 test("marketing landing includes three responsive proof-video slots without playback", async () => {
   process.env.FACTORYLM_MARKETING_NEXT = "true";
-  const html = await (await app().request("/")).text();
-  for (const [key, title] of [
-    ["bare-hand-belt", "Bare-Hand Belt Test"],
-    ["airplane-mode", "Airplane Mode Test"],
-    ["shift-passdown", "2 AM Shift Passdown"],
+  const server = app();
+  const html = await (await server.request("/")).text();
+  for (const [key, title, img] of [
+    ["bare-hand-belt", "Bare-Hand Belt Test", "proof-fault-diagnosis.webp"],
+    ["airplane-mode", "Airplane Mode Test", "proof-offline-safety.webp"],
+    ["shift-passdown", "2 AM Shift Passdown", "proof-shift-passdown.webp"],
   ]) {
     expect(html).toContain('data-proof-video="' + key + '"');
     expect(html).toContain("<figcaption>" + title + "</figcaption>");
+    expect(html).toContain(`/factorylm-next-assets/assets/${img}`);
+    const asset = await server.request(`/factorylm-next-assets/assets/${img}`);
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toBe("image/webp");
   }
+  expect(html).toContain('data-cta="try_live_sandbox" href="https://app.factorylm.com/quickstart"');
+  expect(html).toContain("Try live in MIRA →");
+  expect(html).toContain("Try live without signing in →");
+  expect(html).not.toContain("AI-generated scene");
+  expect(html).not.toContain("Generated illustration");
+  expect(html).not.toContain("illustrative response");
+
+  process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
+  const stagingHtml = await (await server.request("/")).text();
+  expect(stagingHtml).toContain('data-cta="try_live_sandbox" href="https://app-staging.factorylm.com/quickstart"');
+  expect(stagingHtml).not.toContain("https://app.factorylm.com/quickstart");
 });
 
 test("site.js propagates sanitized UTM params to Hub signup/login and /demo links across session navigation", async () => {
