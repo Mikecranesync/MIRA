@@ -329,6 +329,22 @@ modules:
     safety_tier: bench-sim
     adrs: []
 
+  - name: mira-voice-twilio
+    path: mira-voice-twilio
+    status: BENCH
+    owner: core-platform
+    language: python
+    summary: Isolated MIRA Voice ConversationRelay, One-Touch Service Manager backend, LiveKit/Gemini multimodal worker, 8-ability PLC context governor, clip RPC controller, and optional Anam avatar adapter.
+    entrypoints:
+      - mira-voice-twilio/src/mira_voice/app.py
+      - mira-voice-twilio/src/mira_voice/integrated/livekit_agent.py
+      - mira-voice-twilio/src/mira_voice/integrated/plc_context_governor.py
+      - mira-voice-twilio/pyproject.toml
+    test_command: cd mira-voice-twilio && pytest tests/test_integrated_*.py -q
+    safety_tier: safety-critical
+    adrs:
+      - ADR-0041
+
   - name: mira-web
     path: mira-web
     status: DEPLOYED

@@ -1,0 +1,3003 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MIRA Plug-and-Play Industrial Field Pilot — Interactive Experience & Cross-Layer Proof</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--background, #0b1118);
+    color: var(--foreground, #eaf1f8);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--link, #58a6ff); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button { font-family: inherit; cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: 0.55; }
+  code, pre, .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .app-shell {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* Header */
+  .top-header {
+    background: var(--card, #121a24);
+    border: 1px solid var(--card-border, #243244);
+    border-radius: 14px;
+    padding: 14px 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .brand-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .brand-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand-title { font-size: 18px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+  .brand-sub { font-size: 12px; color: var(--muted-foreground, #8ea2b8); margin: 0; }
+
+  .pill-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+    color: var(--foreground, #eaf1f8);
+    white-space: nowrap;
+  }
+  .pill-ok {
+    border-color: color-mix(in srgb, var(--success, #22c55e) 50%, transparent);
+    background: color-mix(in srgb, var(--success, #22c55e) 14%, transparent);
+    color: var(--success, #22c55e);
+  }
+  .pill-warn {
+    border-color: color-mix(in srgb, var(--warning, #f59e0b) 55%, transparent);
+    background: color-mix(in srgb, var(--warning, #f59e0b) 15%, transparent);
+    color: var(--warning, #f59e0b);
+  }
+  .pill-err {
+    border-color: color-mix(in srgb, var(--error, #ef4444) 55%, transparent);
+    background: color-mix(in srgb, var(--error, #ef4444) 15%, transparent);
+    color: var(--error, #ef4444);
+  }
+  .pill-info {
+    border-color: color-mix(in srgb, var(--primary, #38bdf8) 50%, transparent);
+    background: color-mix(in srgb, var(--primary, #38bdf8) 14%, transparent);
+    color: var(--primary, #38bdf8);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  /* PR bar */
+  .pr-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .pr-card {
+    background: var(--card, #121a24);
+    border: 1px solid var(--card-border, #243244);
+    border-radius: 10px;
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+    color: var(--foreground, #eaf1f8);
+    text-decoration: none;
+  }
+  .pr-card:hover {
+    border-color: var(--primary, #38bdf8);
+    transform: translateY(-1px);
+    text-decoration: none;
+  }
+  .pr-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .pr-num { color: var(--link, #58a6ff); }
+  .pr-layer {
+    font-size: 12px;
+    color: var(--muted-foreground, #8ea2b8);
+    font-weight: 600;
+  }
+  .pr-desc {
+    font-size: 12px;
+    color: var(--muted-foreground, #8ea2b8);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Main Workspace */
+  .main-grid {
+    display: grid;
+    grid-template-columns: minmax(340px, 424px) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  /* Pixel Phone Frame */
+  .phone-column {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .pixel-frame {
+    width: 100%;
+    max-width: 424px;
+    background: var(--content, #0e141d);
+    border: 3px solid var(--border, #2d3e52);
+    border-radius: 34px;
+    padding: 12px;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .pixel-notch-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px 2px;
+    font-size: 12px;
+    color: var(--muted-foreground, #8ea2b8);
+  }
+  .pixel-camera-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 2px solid var(--border, #33455b);
+    background: var(--background, #090d12);
+  }
+  .phone-zone {
+    background: var(--card, #141e2b);
+    border: 1px solid var(--card-border, #243244);
+    border-radius: 14px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  /* Zone 1: Top bar & badges */
+  .zone1-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .asset-switch {
+    display: inline-flex;
+    border-radius: 8px;
+    border: 1px solid var(--border, #2b3b50);
+    overflow: hidden;
+    background: var(--background, #0b1118);
+  }
+  .asset-switch button {
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground, #8ea2b8);
+    padding: 4px 8px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .asset-switch button.active {
+    background: var(--primary, #38bdf8);
+    color: var(--primary-foreground, #06131c);
+  }
+  .source-badge-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+  }
+  .badge-recorded {
+    border-color: color-mix(in srgb, var(--success, #22c55e) 55%, transparent);
+    background: color-mix(in srgb, var(--success, #22c55e) 14%, transparent);
+    color: var(--success, #22c55e);
+  }
+  .badge-manual {
+    border-color: color-mix(in srgb, var(--warning, #f59e0b) 55%, transparent);
+    background: color-mix(in srgb, var(--warning, #f59e0b) 15%, transparent);
+    color: var(--warning, #f59e0b);
+  }
+  .badge-avatar {
+    border-color: color-mix(in srgb, var(--primary, #38bdf8) 55%, transparent);
+    background: color-mix(in srgb, var(--primary, #38bdf8) 15%, transparent);
+    color: var(--primary, #38bdf8);
+  }
+  .badge-blocked {
+    border-color: color-mix(in srgb, var(--error, #ef4444) 60%, transparent);
+    background: color-mix(in srgb, var(--error, #ef4444) 16%, transparent);
+    color: var(--error, #ef4444);
+  }
+  .cam-off-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    border: 1px solid color-mix(in srgb, var(--success, #22c55e) 45%, transparent);
+    background: color-mix(in srgb, var(--success, #22c55e) 10%, transparent);
+    color: var(--foreground, #eaf1f8);
+  }
+  .guard-banner {
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 12px;
+    border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 50%, transparent);
+    background: color-mix(in srgb, var(--warning, #f59e0b) 12%, transparent);
+    color: var(--foreground, #eaf1f8);
+  }
+  .guard-banner strong { color: var(--warning, #f59e0b); }
+  .offline-banner {
+    padding: 6px 8px;
+    border-radius: 8px;
+    font-size: 12px;
+    border: 1px solid color-mix(in srgb, var(--error, #ef4444) 55%, transparent);
+    background: color-mix(in srgb, var(--error, #ef4444) 14%, transparent);
+    color: var(--foreground, #eaf1f8);
+  }
+  .offline-banner strong { color: var(--error, #ef4444); }
+
+  /* Zone 2: 16:9 Stage */
+  .stage-wrap {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--background, #0a0f16);
+  }
+  #stageCanvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .seek-toast {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--card, #121a24);
+    border: 1px solid var(--primary, #38bdf8);
+    color: var(--primary, #38bdf8);
+    font-size: 12px;
+    font-weight: 700;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 0.16s ease, transform 0.16s ease;
+    pointer-events: none;
+  }
+  .seek-toast.show { opacity: 1; transform: translateY(0); }
+  .caption-strip {
+    background: var(--background, #0b1118);
+    border: 1px solid var(--border, #243244);
+    border-radius: 8px;
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--foreground, #eaf1f8);
+    min-height: 36px;
+  }
+  .scrub-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+  }
+  .scrub-bar {
+    flex: 1;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--secondary, #1a2433);
+    border: 1px solid var(--border, #2b3b50);
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .scrub-fill {
+    height: 100%;
+    background: var(--primary, #38bdf8);
+    width: 0%;
+    transition: width 0.08s linear;
+  }
+  .audio-duck-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground, #8ea2b8);
+  }
+  .glove-controls {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .glove-btn {
+    min-height: 52px;
+    padding: 5px 4px;
+    border-radius: 10px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+    color: var(--foreground, #eaf1f8);
+    font-size: 12px;
+    font-weight: 700;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    text-align: center;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .glove-btn:hover:not(:disabled) {
+    border-color: var(--primary, #38bdf8);
+  }
+  .glove-btn.active {
+    background: color-mix(in srgb, var(--primary, #38bdf8) 20%, transparent);
+    border-color: var(--primary, #38bdf8);
+    color: var(--primary, #38bdf8);
+  }
+  .glove-btn.ptt-active {
+    background: color-mix(in srgb, var(--success, #22c55e) 22%, transparent);
+    border-color: var(--success, #22c55e);
+    color: var(--success, #22c55e);
+  }
+
+  /* Zone 3: MIRA Speech & PM Step Gate */
+  .mira-bubble {
+    background: var(--background, #0b1118);
+    border: 1px solid color-mix(in srgb, var(--primary, #38bdf8) 40%, var(--border, #2b3b50));
+    border-radius: 10px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .mira-bubble-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--primary, #38bdf8);
+  }
+  .mira-bubble-text {
+    font-size: 12px;
+    color: var(--foreground, #eaf1f8);
+    margin: 0;
+  }
+  .pm-gate-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid var(--card-border, #243244);
+    padding-top: 8px;
+  }
+  .pm-step-tabs {
+    display: flex;
+    gap: 6px;
+  }
+  .pm-step-tab {
+    flex: 1;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+    color: var(--foreground, #eaf1f8);
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+  }
+  .pm-step-tab.active {
+    border-color: var(--primary, #38bdf8);
+    background: color-mix(in srgb, var(--primary, #38bdf8) 14%, transparent);
+  }
+  .iso-btn-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .mini-btn {
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+    color: var(--foreground, #eaf1f8);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .mini-btn.active {
+    border-color: var(--success, #22c55e);
+    background: color-mix(in srgb, var(--success, #22c55e) 16%, transparent);
+    color: var(--success, #22c55e);
+  }
+  .mini-btn.warn-active {
+    border-color: var(--warning, #f59e0b);
+    background: color-mix(in srgb, var(--warning, #f59e0b) 16%, transparent);
+    color: var(--warning, #f59e0b);
+  }
+  .mini-btn.err-active {
+    border-color: var(--error, #ef4444);
+    background: color-mix(in srgb, var(--error, #ef4444) 16%, transparent);
+    color: var(--error, #ef4444);
+  }
+  .field-input {
+    width: 100%;
+    padding: 7px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--background, #0b1118);
+    color: var(--foreground, #eaf1f8);
+    font-size: 12px;
+    font-family: inherit;
+  }
+  .private-box {
+    border: 1px dashed color-mix(in srgb, var(--warning, #f59e0b) 60%, var(--border, #2b3b50));
+    background: color-mix(in srgb, var(--warning, #f59e0b) 8%, transparent);
+    border-radius: 9px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .action-btn {
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--primary, #38bdf8);
+    background: var(--primary, #38bdf8);
+    color: var(--primary-foreground, #06131c);
+    font-size: 13px;
+    font-weight: 700;
+  }
+  .action-btn-secondary {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+    color: var(--foreground, #eaf1f8);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  /* Right Column: Studio Cards */
+  .studio-col {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+  .card {
+    background: var(--card, #121a24);
+    border: 1px solid var(--card-border, #243244);
+    border-radius: 14px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .card-title { font-size: 14px; font-weight: 700; margin: 0; }
+  .card-sub { font-size: 12px; color: var(--muted-foreground, #8ea2b8); margin: 0; }
+
+  /* 5 Utterance buttons */
+  .utterance-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px;
+  }
+  .utt-btn {
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+    color: var(--foreground, #eaf1f8);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .utt-btn:hover { border-color: var(--primary, #38bdf8); }
+  .utt-btn.active {
+    border-color: var(--primary, #38bdf8);
+    background: color-mix(in srgb, var(--primary, #38bdf8) 15%, var(--secondary, #1a2433));
+  }
+  .utt-num {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--primary, #38bdf8);
+  }
+  .utt-quote { font-size: 13px; font-weight: 700; }
+  .utt-meta { font-size: 12px; color: var(--muted-foreground, #8ea2b8); }
+
+  /* Adversarial Toggles */
+  .toggle-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px;
+  }
+  .toggle-card {
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--background, #0b1118);
+    border-radius: 10px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .toggle-card.engaged {
+    border-color: var(--warning, #f59e0b);
+    background: color-mix(in srgb, var(--warning, #f59e0b) 10%, var(--background, #0b1118));
+  }
+  .toggle-card.engaged-err {
+    border-color: var(--error, #ef4444);
+    background: color-mix(in srgb, var(--error, #ef4444) 10%, var(--background, #0b1118));
+  }
+  .toggle-card.engaged-info {
+    border-color: var(--primary, #38bdf8);
+    background: color-mix(in srgb, var(--primary, #38bdf8) 10%, var(--background, #0b1118));
+  }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .toggle-desc { font-size: 12px; color: var(--muted-foreground, #8ea2b8); margin: 0; }
+  .switch-btn {
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border, #2b3b50);
+    background: var(--secondary, #1a2433);
+    color: var(--foreground, #eaf1f8);
+    font-size: 12px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .switch-btn.on {
+    border-color: var(--warning, #f59e0b);
+    background: var(--warning, #f59e0b);
+    color: #0b1118;
+  }
+  .switch-btn.on-err {
+    border-color: var(--error, #ef4444);
+    background: var(--error, #ef4444);
+    color: #ffffff;
+  }
+  .switch-btn.on-info {
+    border-color: var(--primary, #38bdf8);
+    background: var(--primary, #38bdf8);
+    color: #06131c;
+  }
+
+  /* Inspector Tabs */
+  .tab-bar {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    white-space: nowrap;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--card-border, #243244);
+  }
+  .tab-btn {
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted-foreground, #8ea2b8);
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .tab-btn.active {
+    background: var(--secondary, #1a2433);
+    border-color: var(--primary, #38bdf8);
+    color: var(--foreground, #eaf1f8);
+  }
+  .tab-panel { display: none; flex-direction: column; gap: 10px; min-width: 0; }
+  .tab-panel.active { display: flex; }
+
+  .json-box {
+    background: var(--background, #090e14);
+    border: 1px solid var(--border, #243244);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px;
+    color: var(--code-foreground, #d2e4f8);
+    overflow-x: auto;
+    max-height: 360px;
+    overflow-y: auto;
+    margin: 0;
+    white-space: pre;
+  }
+
+  .rpc-log {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 150px;
+    overflow-y: auto;
+  }
+  .rpc-log-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border, #243244);
+    background: var(--background, #0b1118);
+    font-size: 12px;
+    cursor: pointer;
+    text-align: left;
+    color: var(--foreground, #eaf1f8);
+  }
+  .rpc-log-item:hover, .rpc-log-item.active {
+    border-color: var(--primary, #38bdf8);
+  }
+
+  /* Scorecard table */
+  .gate-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .gate-row {
+    border: 1px solid var(--border, #243244);
+    background: var(--background, #0b1118);
+    border-radius: 10px;
+    padding: 9px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .gate-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .gate-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground, #8ea2b8);
+  }
+
+  /* Passdown split */
+  .split-two {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  /* Timeline table */
+  .event-table-wrap { width: 100%; overflow-x: auto; }
+  table.evt-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  table.evt-table th, table.evt-table td {
+    text-align: left;
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--card-border, #243244);
+    white-space: nowrap;
+  }
+  table.evt-table th { color: var(--muted-foreground, #8ea2b8); font-weight: 700; }
+
+  .three-shot-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .shot-tile {
+    border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 45%, var(--border, #2b3b50));
+    background: var(--background, #0b1118);
+    border-radius: 8px;
+    padding: 7px;
+    font-size: 12px;
+  }
+
+  .progress-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--secondary, #1a2433);
+    border: 1px solid var(--border, #2b3b50);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--success, #22c55e);
+    width: 0%;
+    transition: width 0.2s ease;
+  }
+
+  @media (max-width: 1020px) {
+    .main-grid { grid-template-columns: minmax(0, 1fr); }
+    .pr-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 640px) {
+    .app-shell { padding: 10px; }
+    .pr-strip { grid-template-columns: minmax(0, 1fr); }
+    .split-two { grid-template-columns: minmax(0, 1fr); }
+    .three-shot-grid { grid-template-columns: minmax(0, 1fr); }
+    .iso-btn-row { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- Header -->
+  <header class="top-header">
+    <div class="brand-block">
+      <div class="brand-title-row">
+        <h1 class="brand-title">MIRA Plug-and-Play Field Pilot — Interactive Experience</h1>
+        <span class="pill pill-ok"><span class="dot"></span> 7/7 M1 Offline Gates PASS</span>
+        <span class="pill pill-info">$0.00 Verified Spend</span>
+        <span class="pill pill-ok">LIVE CAMERA · OFF</span>
+      </div>
+      <p class="brand-sub">
+        Real verified wire outputs from <code>PLCContextGovernor</code>, <code>ClipRPCController</code>, <code>AnamAvatarAdapter</code>, <code>cv101_micro820_modbus.json</code>, <code>click_plus_c2_opcua_modbus.json</code> &amp; <code>run_pilot_verification.py</code> — zero CDNs, zero edits to PR branches.
+      </p>
+    </div>
+    <div class="pill-row">
+      <span class="pill">Read-Only Modbus FC1-4 / OPC UA</span>
+      <span class="pill pill-warn">OSHA 29 CFR 1910.147(d)</span>
+    </div>
+  </header>
+
+  <!-- 4 Draft PR Links -->
+  <nav class="pr-strip" aria-label="Additive Draft Pull Requests">
+    <a class="pr-card" href="https://github.com/Mikecranesync/MIRA/pull/6675" target="_blank" rel="noopener noreferrer">
+      <div class="pr-card-top"><span class="pr-num">PR #6675 (Draft)</span><span class="pr-layer">Hub &amp; Relay · #6671</span></div>
+      <div class="pr-desc">Signal freshness parity (#3161), boolean event timeline &amp; approved video clips</div>
+    </a>
+    <a class="pr-card" href="https://github.com/Mikecranesync/MIRA/pull/6678" target="_blank" rel="noopener noreferrer">
+      <div class="pr-card-top"><span class="pr-num">PR #6678 (Draft)</span><span class="pr-layer">Voice Governor · #6672</span></div>
+      <div class="pr-desc">8-ability PLC context governor, clip RPC controller &amp; optional Anam avatar</div>
+    </a>
+    <a class="pr-card" href="https://github.com/Mikecranesync/MIRA/pull/6676" target="_blank" rel="noopener noreferrer">
+      <div class="pr-card-top"><span class="pr-num">PR #6676 (Draft)</span><span class="pr-layer">Mobile Stage · #6673</span></div>
+      <div class="pr-desc">Synchronized equipment clip stage, voice seek RPC &amp; offline revocation cache</div>
+    </a>
+    <a class="pr-card" href="https://github.com/Mikecranesync/MIRA/pull/6677" target="_blank" rel="noopener noreferrer">
+      <div class="pr-card-top"><span class="pr-num">PR #6677 (Draft)</span><span class="pr-layer">Edge &amp; Pilot · #6674</span></div>
+      <div class="pr-desc">Read-only multi-PLC edge collector (OPC UA/Modbus/Sparkplug) &amp; $0 harness</div>
+    </a>
+  </nav>
+
+  <!-- Main Workspace -->
+  <main class="main-grid">
+    <!-- Left Column: Portrait Pixel Phone Frame -->
+    <section class="phone-column" aria-label="Portrait Pixel Technician Viewport">
+      <div class="pixel-frame">
+        <div class="pixel-notch-bar">
+          <span class="mono">09:05 UTC</span>
+          <span class="pixel-camera-dot" title="Hardware Camera Disabled by Default"></span>
+          <span class="mono" id="phoneNetLabel">5G · LiveKit DC</span>
+        </div>
+
+        <!-- Zone 1: Top Bar, Camera-OFF & Source Labeling Badge -->
+        <div class="phone-zone" id="zone1">
+          <div class="zone1-top">
+            <div class="asset-switch" role="group" aria-label="Active PLC Asset">
+              <button type="button" id="btnAssetCv101" class="active">CV-101 · Micro820</button>
+              <button type="button" id="btnAssetClick">CONV-CLICK-01</button>
+            </div>
+            <span class="pill pill-ok mono" id="freshnessPill">LIVE · 2.4s</span>
+          </div>
+
+          <div class="zone1-top">
+            <span class="cam-off-pill" id="cameraOffPill">
+              <span class="dot" style="color: var(--success, #22c55e);"></span>
+              LIVE CAMERA · OFF
+            </span>
+            <span class="mono" style="font-size: 12px; color: var(--muted-foreground, #8ea2b8);" id="viewportOwnerTag">
+              owner: equipment_clip
+            </span>
+          </div>
+
+          <div class="source-badge-bar badge-recorded" id="sourceBadgeBar">
+            <span id="sourceBadgeText">RECORDED WALKTHROUGH · Rev v1 · Approved 2026-12-23</span>
+          </div>
+
+          <div class="guard-banner" id="ratingGuardBanner">
+            <strong>GS11N-20P2 RATING GUARD:</strong> 0.25 HP / 1.8 A VFD on 1.0 HP / 3.8 A motor — <strong>Stationary Observation / Replay Only</strong>.
+          </div>
+
+          <div class="offline-banner" id="offlineBanner" style="display: none;">
+            <strong>OFFLINE / STALE (&gt;60s) · TRAINING ONLY:</strong> Live machine claims blocked (65.0s old). Revoked <code>v1</code> clip tombstoned &amp; deleted.
+          </div>
+        </div>
+
+        <!-- Zone 2: 16:9 Equipment Walkthrough Stage + Glove Controls -->
+        <div class="phone-zone" id="zone2">
+          <div class="stage-wrap">
+            <canvas id="stageCanvas" width="640" height="360" aria-label="Synchronized Equipment Walkthrough Stage"></canvas>
+            <div class="seek-toast mono" id="seekToast">↺ -5s · fast-path</div>
+          </div>
+
+          <div class="caption-strip" id="captionStrip">
+            Ready — select one of Mike's 5 utterances or toggle an adversarial safety mode.
+          </div>
+
+          <div class="scrub-row">
+            <span class="mono" id="timeNow">0:00</span>
+            <div class="scrub-bar" id="scrubBar" title="Click to seek clip">
+              <div class="scrub-fill" id="scrubFill"></div>
+            </div>
+            <span class="mono" id="timeTotal">0:18</span>
+          </div>
+
+          <div class="audio-duck-row">
+            <span id="audioDuckStatus">Clip Audio: DUCKED 5% (MIRA narrating)</span>
+            <span class="mono" id="clipMetaTag">clip_cv101_pe101_wide_v1</span>
+          </div>
+
+          <div class="glove-controls" role="group" aria-label="Glove-Sized Transport Controls">
+            <button type="button" class="glove-btn" id="btnSeekBack" title="Back up 5 seconds (fast-path RPC)">
+              <span>↺ -5s</span>
+            </button>
+            <button type="button" class="glove-btn" id="btnPlayPause" title="Pause or resume clip">
+              <span id="playPauseLabel">⏸ Pause</span>
+            </button>
+            <button type="button" class="glove-btn" id="btnLoopStep" title="Loop current step chapter">
+              <span>↻ Loop</span>
+            </button>
+            <button type="button" class="glove-btn" id="btnOrigAudio" title="Play original clip audio (pauses MIRA)">
+              <span>🔊 Orig</span>
+            </button>
+            <button type="button" class="glove-btn" id="btnHoldTalk" title="Hold to talk to MIRA">
+              <span>🎤 Talk</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Zone 3: MIRA Governed Response + PM Step Gate & Passdown -->
+        <div class="phone-zone" id="zone3">
+          <div class="mira-bubble">
+            <div class="mira-bubble-head">
+              <span id="miraSpeakerLabel">MIRA Voice Governor · Speaking</span>
+              <span class="mono" id="miraAbilityTag">Abilities 1-4</span>
+            </div>
+            <p class="mira-bubble-text" id="miraResponseText"></p>
+          </div>
+
+          <!-- Missing Footage 3-Shot Card (shown dynamically in adversarial mode) -->
+          <div id="phoneThreeShotCard" style="display: none; flex-direction: column; gap: 6px;">
+            <div class="pill pill-warn" style="width: fit-content;">3-Shot Capture Card · DWG-CV101-EL-09 Rev A</div>
+            <div class="three-shot-grid" id="phoneThreeShotGrid"></div>
+          </div>
+
+          <!-- PM Step Gate & Passdown Controls -->
+          <div class="pm-gate-box">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+              <strong style="font-size: 12px;">PM Step Gate · OSHA 29 CFR 1910.147(d)</strong>
+              <span class="pill pill-warn mono" id="pmCompletionPill">0% Complete</span>
+            </div>
+
+            <div class="pm-step-tabs">
+              <button type="button" class="pm-step-tab active" id="btnPmStep1">
+                <div>Step 1 · Lens &amp; Bracket</div>
+                <div style="font-size:12px; color:var(--muted-foreground, #8ea2b8);" id="pmStep1Status">Pending</div>
+              </button>
+              <button type="button" class="pm-step-tab" id="btnPmStep2">
+                <div>Step 2 · Clean &amp; Margin</div>
+                <div style="font-size:12px; color:var(--muted-foreground, #8ea2b8);" id="pmStep2Status">Pending</div>
+              </button>
+            </div>
+
+            <div style="font-size:12px; color:var(--muted-foreground, #8ea2b8);">
+              AI/avatar NEVER verifies zero energy. Choose human safety mode:
+            </div>
+            <div class="iso-btn-row">
+              <button type="button" class="mini-btn" id="btnIsoNone">No Isolation</button>
+              <button type="button" class="mini-btn active" id="btnIsoStationary">Stationary Only</button>
+              <button type="button" class="mini-btn" id="btnIsoLoto">Human LOTO</button>
+            </div>
+
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="mini-btn" id="btnLooksDiff" style="flex:1;">
+                ⚠ Looks Different? (Halt)
+              </button>
+              <button type="button" class="mini-btn" id="btnOptPhoto" style="display:none; flex:1;">
+                📷 Optional Photo Check (Opt-In)
+              </button>
+            </div>
+
+            <div id="pmStepGateBanner" class="guard-banner" style="display:none;"></div>
+
+            <input type="text" class="field-input" id="findingInput"
+              placeholder="Step observation (e.g. Belt stationary; reflector light dust, bolts tight)" />
+            <input type="text" class="field-input" id="readingInput"
+              placeholder="Step 2 required reading (e.g. Green LED steady / 4.2x excess gain)" style="display:none;" />
+
+            <button type="button" class="action-btn-secondary" id="btnRecordFinding">
+              ✓ Confirm Step Finding (Playback Alone = 0%)
+            </button>
+
+            <div class="private-box">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:12px; font-weight:700;">
+                <span>🔒 Private Tech Note (Excluded from CMMS)</span>
+                <span class="mono" id="privateCountTag">2 excluded</span>
+              </div>
+              <input type="text" class="field-input" id="privateNoteInput"
+                value="PRIVATE_CANARY_DO_NOT_SYNC_CMMS: Remind night lead to check cable tray." />
+            </div>
+
+            <label style="display:flex; align-items:center; gap:7px; font-size:12px; cursor:pointer;">
+              <input type="checkbox" id="chkTechReviewed" />
+              <span>Technician reviewed clean CMMS passdown (private notes excluded)</span>
+            </label>
+
+            <div class="progress-track" aria-label="PM completion progress">
+              <div class="progress-fill" id="pmProgressFill"></div>
+            </div>
+
+            <button type="button" class="action-btn" id="btnSubmitPassdown">
+              Review &amp; Submit CMMS Passdown
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Utterances, Adversarial Lab & Wire Inspector -->
+    <section class="studio-col">
+      <!-- Card 1: 5 Exact Technician Utterances -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">1. Mike's 5 Exact Field Utterances (Click to Execute Real Governed Flows)</h2>
+            <p class="card-sub">Each button drives the Pixel viewport, audio ducking, and live wire inspector from real verified Python outputs.</p>
+          </div>
+          <span class="pill pill-info mono" id="activeUtteranceBadge">Utterance 1 / 5</span>
+        </div>
+        <div class="utterance-grid" id="utteranceGrid">
+          <button type="button" class="utt-btn active" data-utt="u1_why_stop">
+            <span class="utt-num">Utterance 1 · Abilities 1–4</span>
+            <span class="utt-quote">"MIRA, why did you stop?"</span>
+            <span class="utt-meta">PLC stop correlation, polarity guard, GS11N-20P2 mismatch &amp; blind spots</span>
+          </button>
+          <button type="button" class="utt-btn" data-utt="u2_show_eye">
+            <span class="utt-num">Utterance 2 · Abilities 5–6</span>
+            <span class="utt-quote">"Show me where that eye is."</span>
+            <span class="utt-meta">Wide→closeup verified clip (<code>clip.play</code>, Rev v1, SHA-256)</span>
+          </button>
+          <button type="button" class="utt-btn" data-utt="u3_walk_pm">
+            <span class="utt-num">Utterance 3 · Ability 7</span>
+            <span class="utt-quote">"Walk me through its PM."</span>
+            <span class="utt-meta">OSHA 1910.147(d) gate, manual attachment &amp; <code>procedure.step_update</code></span>
+          </button>
+          <button type="button" class="utt-btn" data-utt="u4_back_up_5s">
+            <span class="utt-num">Utterance 4 · Fast-Path RPC</span>
+            <span class="utt-quote">"Back up five seconds."</span>
+            <span class="utt-meta">Zero-LLM deterministic <code>clip.seek_relative</code> (-5000ms)</span>
+          </button>
+          <button type="button" class="utt-btn" data-utt="u5_which_is_mine_diff">
+            <span class="utt-num">Utterance 5 · Freeze &amp; Halt</span>
+            <span class="utt-quote">"Which one is mine? What if it looks different?"</span>
+            <span class="utt-meta"><code>clip.freeze_landmark</code> callout + <code>VISUAL_MISMATCH_HALT</code> (camera OFF)</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Card 2: Adversarial & Safety Toggles -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">2. Adversarial &amp; Safety Stress Toggles (Fail-Closed Proof)</h2>
+            <p class="card-sub">Toggle any fault condition to inspect how the governor, RPC controller, and mobile stage refuse unsafe actions.</p>
+          </div>
+          <button type="button" class="mini-btn" id="btnResetAdversarial">Reset All Toggles</button>
+        </div>
+
+        <div class="toggle-grid">
+          <div class="toggle-card engaged" id="cardPolarity">
+            <div class="toggle-row">
+              <span>Polarity Guard (DI_05)</span>
+              <button type="button" class="switch-btn on" id="btnTogglePolarity">UNCONFIRMED</button>
+            </div>
+            <p class="toggle-desc">Cycles <code>unconfirmed</code> → <code>reversed</code> → <code>confirmed_active_high</code>. Refuses "beam blocked" unless confirmed.</p>
+          </div>
+
+          <div class="toggle-card" id="cardWrongClip">
+            <div class="toggle-row">
+              <span>Wrong Asset/Clip (CV-200)</span>
+              <button type="button" class="switch-btn" id="btnToggleWrongClip">OFF</button>
+            </div>
+            <p class="toggle-desc">Attempts playback of <code>CV-200</code> clip &amp; <code>generated_video</code> — fail-closed rejection proven.</p>
+          </div>
+
+          <div class="toggle-card" id="cardMissingProc">
+            <div class="toggle-row">
+              <span>Missing Procedure / Footage</span>
+              <button type="button" class="switch-btn" id="btnToggleMissingProc">OFF</button>
+            </div>
+            <p class="toggle-desc">Blocks improvised PM steps &amp; falls back to OEM drawing + structured 3-Shot Capture Card.</p>
+          </div>
+
+          <div class="toggle-card" id="cardOfflineRevoke">
+            <div class="toggle-row">
+              <span>Offline (65s) + Revoke v1</span>
+              <button type="button" class="switch-btn" id="btnToggleOfflineRevoke">OFF</button>
+            </div>
+            <p class="toggle-desc">Triggers <code>TELEMETRY_STALE</code> (&gt;60s) &amp; <code>clip.revoke</code> tombstone delete. <a href="#" id="linkReplayWindow" style="display:none;">Try Explicit Replay</a></p>
+          </div>
+
+          <div class="toggle-card" id="cardAnamAvatar">
+            <div class="toggle-row">
+              <span>Optional Anam Avatar</span>
+              <button type="button" class="switch-btn" id="btnToggleAnam">OFF (Default)</button>
+            </div>
+            <p class="toggle-desc">Default OFF ($0). When ON: EU AI Act Art. 50 badge + auto-yields to equipment clips.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 3: Live Wire Inspector, PLC Timeline, Passdown Diff & 7/7 Scorecard -->
+      <div class="card">
+        <div class="tab-bar" role="tablist">
+          <button type="button" class="tab-btn active" data-tab="tabWire">Live Wire &amp; Governor JSON</button>
+          <button type="button" class="tab-btn" data-tab="tabPlc">PLC Event Timeline &amp; Portability</button>
+          <button type="button" class="tab-btn" data-tab="tabPassdown">PM Passdown vs Private Note</button>
+          <button type="button" class="tab-btn" data-tab="tabScorecard">7/7 M1 Pilot Scorecard</button>
+        </div>
+
+        <!-- Tab 1: Wire Inspector -->
+        <div class="tab-panel active" id="tabWire">
+          <div class="card-head">
+            <span class="card-sub" id="wireInspectorHeading">Showing real Python output from <code>PLCContextGovernor</code> &amp; <code>mira.clip.control</code></span>
+            <span class="pill pill-info mono" id="rpcCountBadge">1 RPC logged</span>
+          </div>
+          <div class="rpc-log" id="rpcLog"></div>
+          <pre class="json-box mono" id="wireJsonPre"></pre>
+        </div>
+
+        <!-- Tab 2: PLC Event Timeline -->
+        <div class="tab-panel" id="tabPlc">
+          <div class="card-head">
+            <div>
+              <strong style="font-size:13px;">CV-101 Micro820 Read-Only Boolean Transition Timeline (250 ms Poll)</strong>
+              <p class="card-sub">Clock offset <code>+14.2ms</code> · Sampling blind spot: sub-250ms transient pulses cannot be observed · Unmonitored hardwired E-stop &amp; local disconnect always disclosed.</p>
+            </div>
+            <span class="pill pill-warn mono">GS11N-20P2: 0.25HP/1.8A</span>
+          </div>
+          <div style="width:100%; overflow-x:auto;">
+            <svg id="plcTimelineSvg" viewBox="0 0 720 170" style="width:100%; min-width:520px; height:auto; display:block; background:var(--background, #090e14); border:1px solid var(--border, #243244); border-radius:10px;"></svg>
+          </div>
+          <div class="event-table-wrap">
+            <table class="evt-table mono">
+              <thead>
+                <tr>
+                  <th>UTC Timestamp</th>
+                  <th>Tag Path</th>
+                  <th>Transition</th>
+                  <th>Clock Source / Offset</th>
+                  <th>Provenance</th>
+                </tr>
+              </thead>
+              <tbody id="plcEventsTbody"></tbody>
+            </table>
+          </div>
+          <div class="gate-row">
+            <div class="gate-top">
+              <span>Second PLC Family Portability Proof — AutomationDirect CLICK PLUS C2-01CPU (OPC UA Read-Only)</span>
+              <span class="pill pill-ok">VERIFIED</span>
+            </div>
+            <div class="gate-metrics mono" id="clickPortabilityBox"></div>
+          </div>
+        </div>
+
+        <!-- Tab 3: Passdown vs Private Note -->
+        <div class="tab-panel" id="tabPassdown">
+          <div class="card-head">
+            <div>
+              <strong style="font-size:13px;">Playback ≠ Completion &amp; Strict Private-Note Redaction Proof</strong>
+              <p class="card-sub">Watching a video clip to 100% yields <code>0.0%</code> PM completion. Private technician notes never enter <code>cmms_passdown_payload</code>.</p>
+            </div>
+            <span class="pill pill-ok mono" id="canaryStatusPill">CANARY LEAKED: false</span>
+          </div>
+          <div class="split-two">
+            <div style="display:flex; flex-direction:column; gap:6px; min-width:0;">
+              <strong style="font-size:12px; color:var(--success, #22c55e);">Clean CMMS Passdown Payload (Live Interactive)</strong>
+              <pre class="json-box mono" id="liveCmmsPre" style="max-height:260px;"></pre>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px; min-width:0;">
+              <strong style="font-size:12px; color:var(--warning, #f59e0b);">Excluded Private Notes + Verified Playback-Only Proof</strong>
+              <pre class="json-box mono" id="livePrivatePre" style="max-height:260px;"></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: 7/7 Scorecard -->
+        <div class="tab-panel" id="tabScorecard">
+          <div class="card-head">
+            <div>
+              <strong style="font-size:13px;">Milestone-1 $0 Offline Pilot Scorecard (<code>tools/plc_pilot/run_pilot_verification.py</code>)</strong>
+              <p class="card-sub">Captured from <code>tools/plc_pilot/run_pilot_verification.py</code> with network egress blocked.</p>
+            </div>
+            <span class="pill pill-ok mono">7 / 7 GATES PASSED · $0.00</span>
+          </div>
+          <div class="gate-list" id="scorecardGateList"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+// Real verified outputs produced by cross_layer_proof.py + tools/plc_pilot/run_pilot_verification.py
+const PROOF_DATA = {
+  ref_timestamp_iso: "2026-12-23T09:05:00+00:00",
+  profiles: {
+    cv101_micro820: {
+      profile_id: "cv101-micro820-modbus-readonly-v1",
+      asset_id: "CV-101",
+      protocol: "modbus_tcp_readonly",
+      poll_interval_ms: 250,
+      plc: "Allen-Bradley Micro820 (2080-LC20-20QBB)",
+      vfd: "AutomationDirect GS11N-20P2 (0.25 HP / 1.8 A)",
+      motor: "1.0 HP / 3.8 A",
+      operating_envelope: "stationary_only",
+      approved_tags: [
+        "micro820/_IO_EM_DI_05",
+        "micro820/motor_running",
+        "micro820/vfd_fault_code",
+        "micro820/vfd_output_current_a"
+      ]
+    },
+    click_plus_c2: {
+      profile_id: "click-plus-c2-opcua-modbus-readonly-v1",
+      asset_id: "CONV-CLICK-01",
+      protocol: "opcua_readonly",
+      poll_interval_ms: 250,
+      plc: "AutomationDirect CLICK PLUS C2-01CPU (C2-OPCUA)",
+      approved_tags: [
+        "click_plus/DF1_belt_speed_fpm",
+        "click_plus/DS1_active_fault_code",
+        "click_plus/X001_infeed_photoeye",
+        "click_plus/Y001_motor_run_status"
+      ],
+      sample_quote: {
+        allowed: true,
+        reason: "OK",
+        asset_id: "CONV-CLICK-01",
+        tag: "click_plus/X001_infeed_photoeye",
+        value: true,
+        quality: "good",
+        age_s: 1.5,
+        max_age_s: 60.0,
+        simulated: true,
+        timestamp_iso: "2026-12-23T09:04:58.500000+00:00",
+        quote_text: "[SIMULATED] CONV-CLICK-01 tag click_plus/X001_infeed_photoeye = True (age 1.5s at 2026-12-23T09:04:58.500000+00:00)."
+      }
+    }
+  },
+  events: [
+    {
+      timestamp_iso: "2026-12-23T09:04:41.500Z",
+      t_rel_s: -18.5,
+      asset_id: "CV-101",
+      tag: "micro820/_IO_EM_DI_05",
+      previous_value: false,
+      new_value: true,
+      event_type: "boolean_transition",
+      clock_source: "cv101-bench-modbus",
+      clock_offset_ms: 14.2,
+      simulated: true
+    },
+    {
+      timestamp_iso: "2026-12-23T09:04:41.750Z",
+      t_rel_s: -18.25,
+      asset_id: "CV-101",
+      tag: "micro820/motor_running",
+      previous_value: true,
+      new_value: false,
+      event_type: "boolean_transition",
+      clock_source: "cv101-bench-modbus",
+      clock_offset_ms: 14.2,
+      simulated: true
+    },
+    {
+      timestamp_iso: "2026-12-23T09:04:42.000Z",
+      t_rel_s: -18.0,
+      asset_id: "CV-101",
+      tag: "micro820/vfd_output_current_a",
+      previous_value: 1.2,
+      new_value: 0.0,
+      event_type: "numeric_change",
+      clock_source: "cv101-bench-modbus",
+      clock_offset_ms: 14.2,
+      simulated: true
+    }
+  ],
+  clips: {
+    wide: {
+      media_id: "clip_cv101_pe101_wide_v1",
+      version: "v1",
+      sha256: "424b3650142f0cc3dcf8a36898e0a0392ddd4298fd0bdfaf6b8a58f1cfbc119e",
+      start_ms: 0,
+      end_ms: 18000,
+      asset_id: "CV-101",
+      component_id: "PE-101",
+      shot_type: "locate_wide",
+      title: "CV-101 Wide Walkaround to Infeed Zone",
+      captions: [
+        { s: 0, e: 6000, t: "Standing 2.5 m back facing CV-101 infeed frame and panel CP-101." },
+        { s: 6000, e: 12000, t: "Follow the orange infeed conduit along the left guard rail toward belt nose." },
+        { s: 12000, e: 18000, t: "PE-101 sits 15 cm upstream of belt nose; coil 000023 / wire marker I-05." }
+      ]
+    },
+    closeup: {
+      media_id: "clip_cv101_pe101_close_v1",
+      version: "v1",
+      sha256: "8d3c9f710b662f4b8fd5e52f1c06a6cc5c6fd3e5f873a91a9c192d074e8bc411",
+      start_ms: 18000,
+      end_ms: 36000,
+      landmark_ms: 26400,
+      asset_id: "CV-101",
+      component_id: "PE-101",
+      shot_type: "locate_closeup",
+      title: "PE-101 Close-Up Lens, Reflector & Wire Marker I-05",
+      captions: [
+        { s: 18000, e: 24000, t: "Close-up of orange retro-reflective PE-101 body on infeed bracket." },
+        { s: 24000, e: 30000, t: "Landmark frozen: verify wire marker I-05 & opposing reflector — NOT PE-102." },
+        { s: 30000, e: 36000, t: "Inspect stability LED & confirm bracket locknut alignment." }
+      ]
+    },
+    pm1: {
+      media_id: "clip_cv101_pe101_pm1_v1",
+      version: "v1",
+      sha256: "b6a915442b95de96d49122f98f46a65be5079438f7002f8b04501775c4a124ef",
+      start_ms: 36000,
+      end_ms: 64000,
+      asset_id: "CV-101",
+      component_id: "PE-101",
+      shot_type: "pm_step",
+      title: "PE-101 PM: Lens Clean, Reflector Alignment & Bracket Torque",
+      captions: [
+        { s: 36000, e: 45000, t: "Step 1 (Stationary / LOTO): Visually inspect emitter lens & reflector for dust/oil." },
+        { s: 45000, e: 54000, t: "Verify mounting bracket bolts are snug without shifting optical axis." },
+        { s: 54000, e: 64000, t: "Step 2 (Human LOTO): Wipe lens with lint-free cloth & record stability LED margin." }
+      ]
+    }
+  },
+  utterances: {
+    u1_why_stop: {
+      utterance: "MIRA, why did you stop?",
+      ability: "explain_stop (Abilities 1-4)",
+      default_unconfirmed_polarity: {
+        live_claim_allowed: true,
+        stale_or_bad_tags: [],
+        stationary_observation_only: true,
+        refused_definitive_beam_claim: true,
+        correlated_logic: [
+          "[CV101-STOP-PE101 (verified)] tags=micro820/_IO_EM_DI_05,micro820/motor_running -> Infeed eye state change on DI_05 interlocks conveyor run coil motor_running=False within 1 scan (~250ms poll)"
+        ],
+        polarity_warnings: [
+          "CV-101 tag micro820/_IO_EM_DI_05 (PE-101) has unconfirmed input polarity — raw state alone does not confirm whether the sensor is actually triggered or clear until NO/NC / Dark-On vs Light-On wiring is verified."
+        ],
+        equipment_hazards: [
+          {
+            hazard_id: "HZ-CV101-VFD-MISMATCH",
+            asset_id: "CV-101",
+            summary: "Bench VFD GS11N-20P2 (0.25 HP / 1.8 A) is undersized for conveyor motor (1.0 HP / 3.8 A)",
+            severity: "critical",
+            operational_constraint: "stationary_observation_or_replay_only"
+          }
+        ],
+        unmonitored_interlocks: [
+          "hardwired_estop_mushroom_pb_cr1",
+          "gs11n_local_keypad_stop_or_disconnect",
+          "hardwired_estop_or_safety_relay_not_read_by_plc",
+          "local_disconnect_or_thermal_overload_trip_unmonitored",
+          "mechanical_jam_or_guard_switch_outside_plc_io"
+        ],
+        blind_spot_disclosure: "Sampling blind spot: poll interval is 250 ms; sub-250ms pulses or fast glitches between polls cannot be observed.",
+        explanation_text: "[SIMULATED] CV-101 micro820/_IO_EM_DI_05 transitioned False -> True at 09:04:41.5Z (coil 000023 / PE-101), followed 250ms later by micro820/motor_running True -> False and VFD current 1.2 A -> 0.0 A. POLARITY CAUTION: DI_05 polarity is UNCONFIRMED, so I will NOT claim 'beam blocked' until NO/NC wiring is verified. RATING GUARD: Bench VFD GS11N-20P2 (0.25 HP / 1.8 A) is undersized for the 1.0 HP / 3.8 A motor — stationary observation or replay only. Unmonitored interlocks (hardwired E-stop CR1, local disconnect, thermal overload, mechanical jam) and sub-250ms pulses cannot be seen by the PLC."
+      },
+      reversed_polarity: {
+        live_claim_allowed: true,
+        stationary_observation_only: true,
+        refused_definitive_beam_claim: true,
+        polarity_warnings: [
+          "CV-101 tag micro820/_IO_EM_DI_05 (PE-101) has reversed input polarity — raw state alone does not confirm whether the sensor is actually triggered or clear until NO/NC / Dark-On vs Light-On wiring is verified."
+        ],
+        explanation_text: "ADVERSARIAL POLARITY GUARD TRIGGERED: CV-101 tag micro820/_IO_EM_DI_05 (PE-101) has REVERSED input polarity (Dark-On vs Light-On mismatch flagged). Refusing definitive 'beam blocked' or 'beam clear' claim. Raw coil 000023 = True and motor_running = False, stationary observation only."
+      },
+      confirmed_polarity: {
+        live_claim_allowed: true,
+        stationary_observation_only: true,
+        refused_definitive_beam_claim: false,
+        polarity_warnings: [],
+        explanation_text: "[SIMULATED] CV-101 micro820/_IO_EM_DI_05 (verified active-high PE-101, wire I-05 / coil 000023) went True at 09:04:41.5Z, correlating with motor_running -> False at 09:04:41.75Z. RATING GUARD STILL ACTIVE: GS11N-20P2 (0.25 HP / 1.8 A) on 1.0 HP / 3.8 A motor — stationary observation / replay only. Always check unmonitored hardwired E-stop CR1 and sub-250ms blind spots."
+      }
+    },
+    u2_show_eye: {
+      utterance: "Show me where that eye is.",
+      ability: "identify_physical_location + clip.play (Abilities 5-6)",
+      location_verdict: {
+        found: true,
+        asset_id: "CV-101",
+        component_id: "PE-101",
+        selected_media_id: "clip_cv101_pe101_wide_v1",
+        ordered_media_ids: ["clip_cv101_pe101_wide_v1", "clip_cv101_pe101_close_v1"],
+        fallback_used: false,
+        drawing_ref: "DWG-CV101-EL-04 Rev B",
+        message: "Verified locating footage found for CV-101 PE-101: clip_cv101_pe101_wide_v1, clip_cv101_pe101_close_v1."
+      },
+      wire_rpc: {
+        topic: "mira.clip.control",
+        method: "clip.play",
+        request_id: "rpc_play_9bb742ec08",
+        media_id: "clip_cv101_pe101_wide_v1",
+        version: "v1",
+        sha256: "424b3650142f0cc3dcf8a36898e0a0392ddd4298fd0bdfaf6b8a58f1cfbc119e",
+        start_ms: 0,
+        end_ms: 18000,
+        source_badge: "RECORDED_WALKTHROUGH",
+        audio_mode: "ducked_for_narration",
+        asset_id: "CV-101",
+        component_id: "PE-101",
+        shot_type: "locate_wide"
+      },
+      speech: "Playing verified recorded walkthrough Rev v1 for CV-101 PE-101 (wide-to-closeup, DWG-CV101-EL-04 Rev B). Original clip audio is ducked to 5% while I narrate. Follow the left infeed rail 15 cm upstream of the belt nose to locate wire marker I-05."
+    },
+    u3_walk_pm: {
+      utterance: "Walk me through its PM.",
+      ability: "guide_pm_step + procedure.step_update (Ability 7)",
+      blocked_without_isolation: {
+        allowed: false,
+        reason: "OSHA_1910_147_ISOLATION_REQUIRED",
+        mode: "blocked_isolation",
+        procedure_id: "PM-CV101-PE101-Q1",
+        manual_attachment_ref: "OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16",
+        step_id: "pm_pe101_s1",
+        step_number: 1,
+        progression_halted: true,
+        camera_enabled: false,
+        ai_cannot_verify_zero_energy: true,
+        osha_reference: "OSHA 29 CFR 1910.147(d)",
+        guidance_text: "Blocked per OSHA 29 CFR 1910.147(d): MIRA/AI cannot verify zero energy or authorize hazardous work. Confirm human lockout/tagout and zero-energy verification, or explicitly select stationary visual-only mode for step 1 (Inspect PE-101 Lens, Reflector & Mounting Bracket)."
+      },
+      allowed_stationary_visual_only: {
+        allowed: true,
+        reason: "OK",
+        mode: "stationary_visual_only",
+        procedure_id: "PM-CV101-PE101-Q1",
+        manual_attachment_ref: "OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16",
+        step_id: "pm_pe101_s1",
+        step_number: 1,
+        progression_halted: false,
+        camera_enabled: false,
+        ai_cannot_verify_zero_energy: true,
+        osha_reference: "OSHA 29 CFR 1910.147(d)",
+        guidance_text: "[OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16] Step 1 — Inspect PE-101 Lens, Reflector & Mounting Bracket (Stationary visual-only observation mode — no hands-on energized work): Verify belt is stationary. Visually inspect PE-101 emitter lens and opposing reflector for dust/oil buildup and confirm bracket fasteners are tight. Note: MIRA/AI never verifies zero energy; technician retains safety authority."
+      },
+      allowed_human_loto: {
+        allowed: true,
+        reason: "OK",
+        mode: "isolated_loto",
+        procedure_id: "PM-CV101-PE101-Q1",
+        manual_attachment_ref: "OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16",
+        step_id: "pm_pe101_s2",
+        step_number: 2,
+        progression_halted: false,
+        camera_enabled: false,
+        ai_cannot_verify_zero_energy: true,
+        osha_reference: "OSHA 29 CFR 1910.147(d)",
+        guidance_text: "[OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16] Step 2 — Clean Optics & Verify Alignment Indicator Margin (Human LOTO & zero-energy verified, tag LOTO-CV101-09): Wipe emitter lens and reflector with lint-free cloth. Record sensor alignment LED state / excess-gain reading and confirm wire marker I-05 strain relief."
+      },
+      step_update_rpc: {
+        topic: "mira.clip.control",
+        method: "procedure.step_update",
+        request_id: "rpc_step_41e09b88a1",
+        procedure_id: "PM-CV101-PE101-Q1",
+        step_id: "pm_pe101_s1",
+        step_index: 0,
+        status: "active",
+        manual_attachment_ref: "OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16",
+        isolation_mode: "stationary_visual_only",
+        note: "Step 1 active in stationary visual-only mode (GS11N-20P2 rating guard active)."
+      }
+    },
+    u4_back_up_5s: {
+      utterance: "Back up five seconds.",
+      ability: "parse_fast_path_clip_command + clip.seek_relative (<150ms fast-path)",
+      fast_path_parse: { method: "clip.seek_relative", delta_ms: -5000 },
+      wire_rpc: {
+        topic: "mira.clip.control",
+        method: "clip.seek_relative",
+        request_id: "rpc_seek_c135fe3bcf",
+        delta_ms: -5000,
+        media_id: "clip_cv101_pe101_pm1_v1",
+        fast_path: true,
+        interrupt_narration: true
+      },
+      speech: "Backed up 5 seconds via deterministic fast-path RPC (zero LLM round-trip, interrupt_narration=true). Replaying lens inspection segment."
+    },
+    u5_which_is_mine_diff: {
+      utterance: "Which one is mine? What if it looks different?",
+      ability: "clip.freeze_landmark + VISUAL_MISMATCH_HALT (Abilities 5 & 7)",
+      freeze_landmark_rpc: {
+        topic: "mira.clip.control",
+        method: "clip.freeze_landmark",
+        request_id: "rpc_freeze_96a5fc605e",
+        media_id: "clip_cv101_pe101_close_v1",
+        timestamp_ms: 26400,
+        landmark_label: "PE-101 Infeed Photo-Eye (Wire I-05 / Coil 000023)",
+        callout_text: "Target is the orange retro-reflective PE-101 on the infeed rail (wire marker I-05 / coil 000023), 15 cm upstream of the belt nose — NOT discharge eye PE-102.",
+        source_badge: "RECORDED_WALKTHROUGH",
+        component_id: "PE-101"
+      },
+      visual_mismatch_verdict: {
+        allowed: false,
+        reason: "VISUAL_MISMATCH_HALT",
+        mode: "halted_mismatch",
+        procedure_id: "PM-CV101-PE101-Q1",
+        manual_attachment_ref: "OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16",
+        step_id: "pm_pe101_s1",
+        step_number: 1,
+        progression_halted: true,
+        camera_enabled: false,
+        offer_optional_photo_check: true,
+        ai_cannot_verify_zero_energy: true,
+        osha_reference: "OSHA 29 CFR 1910.147(d)",
+        discrepancy_record: {
+          event: "configuration_discrepancy",
+          asset_id: "CV-101",
+          component_id: "PE-101",
+          procedure_id: "PM-CV101-PE101-Q1",
+          step_id: "pm_pe101_s1",
+          step_number: 1,
+          manual_attachment_ref: "OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16",
+          camera_kept_off: true,
+          optional_photo_check_offered: true
+        },
+        guidance_text: "Frozen on landmark: orange retro-reflective PE-101 (wire I-05), NOT PE-102. If your physical hardware looks different from OEM-MANUAL-CV101-PE101-REV2.pdf#p14-16, I am halting PM progression and logging a configuration discrepancy. Camera remains OFF by default; you may opt into Optional Photo Check or escalate."
+      }
+    }
+  },
+  adversarial: {
+    wrong_asset_cv200: {
+      approved: false,
+      reason: "ASSET_MISMATCH:CV-200!=CV-101",
+      rejection_reasons: ["ASSET_MISMATCH:CV-200!=CV-101", "COMPONENT_MISMATCH:PE-200!=PE-101"],
+      media_id: null,
+      requires_revoke_rpc: false
+    },
+    prohibited_ai_video: {
+      approved: false,
+      reason: "AI_GENERATED_VIDEO_PROHIBITED",
+      rejection_reasons: ["AI_GENERATED_VIDEO_PROHIBITED"],
+      media_id: null,
+      requires_revoke_rpc: false
+    },
+    missing_footage_3shot: {
+      found: false,
+      asset_id: "CV-101",
+      component_id: "PE-199",
+      fallback_used: true,
+      drawing_ref: "DWG-CV101-EL-09 Rev A",
+      three_shot_capture_card: {
+        card_type: "three_shot_capture_card",
+        asset_id: "CV-101",
+        component_id: "PE-199",
+        drawing_ref: "DWG-CV101-EL-09 Rev A",
+        camera_default: "off_until_explicit_opt_in",
+        shots: [
+          { shot: 1, shot_type: "locate_wide", instruction: "Stand back 2-3 m to frame CV-101 nameplate, main frame landmarks, and general zone of PE-199." },
+          { shot: 2, shot_type: "mid_landmark", instruction: "Capture mid-range view linking permanent mechanical landmark to PE-199 mounting bracket." },
+          { shot: 3, shot_type: "locate_closeup", instruction: "Capture close-up of PE-199 label, sensor body, and wire markers (cross-check against DWG-CV101-EL-09 Rev A)." }
+        ]
+      },
+      message: "No verified approved locating clip is available for CV-101 PE-199. Use drawing reference DWG-CV101-EL-09 Rev A and the 3-shot capture card to record approved locating footage."
+    },
+    missing_procedure: {
+      allowed: false,
+      reason: "MISSING_APPROVED_PROCEDURE_OR_MANUAL",
+      mode: "blocked",
+      progression_halted: true,
+      camera_enabled: false,
+      guidance_text: "Cannot guide PM step: an approved procedure with an exact OEM/site manual attachment is required. Do not improvise steps; locate the approved site manual."
+    },
+    revoked_v1_clip: {
+      verification_verdict: {
+        approved: false,
+        reason: "CLIP_REVOKED_HASH",
+        rejection_reasons: ["CLIP_REVOKED_HASH"],
+        requires_revoke_rpc: true
+      },
+      revoke_rpc: {
+        topic: "mira.clip.control",
+        method: "clip.revoke",
+        request_id: "rpc_revoke_08244a4d23",
+        media_id: "clip_cv101_pe101_wide_v1",
+        sha256: "424b3650142f0cc3dcf8a36898e0a0392ddd4298fd0bdfaf6b8a58f1cfbc119e",
+        reason: "superseded_by_v2_redaction_update",
+        tombstone_delete: true
+      },
+      replay_attempt_error: "CLIP_REVOKED_HASH: refusing to play revoked hash '424b3650142f0cc3dcf8a36898e0a0392ddd4298fd0bdfaf6b8a58f1cfbc119e'"
+    },
+    stale_65s_telemetry: {
+      allowed: false,
+      reason: "TELEMETRY_STALE",
+      asset_id: "CV-101",
+      tag: "micro820/_IO_EM_DI_05",
+      value: null,
+      quality: "good",
+      age_s: 65.0,
+      max_age_s: 60.0,
+      simulated: true,
+      is_stale: true,
+      is_replay: false,
+      timestamp_iso: "2026-12-23T09:03:55+00:00",
+      quote_text: "Refusing live machine claim for CV-101 tag micro820/_IO_EM_DI_05: last sample is stale (65.0s old, limit 60.0s, sampled at 2026-12-23T09:03:55+00:00). Use an explicit Replay window or verify at the PLC."
+    },
+    explicit_replay_65s: {
+      allowed: true,
+      reason: "REPLAY_WINDOW_QUOTED",
+      asset_id: "CV-101",
+      tag: "micro820/_IO_EM_DI_05",
+      value: true,
+      age_s: 65.0,
+      is_stale: true,
+      is_replay: true,
+      replay_window: "WIN-CV101-STOP-20261223",
+      quote_text: "[SIMULATED] CV-101 tag micro820/_IO_EM_DI_05 = True [REPLAY window=WIN-CV101-STOP-20261223] (age 65.0s at 2026-12-23T09:03:55+00:00)."
+    }
+  },
+  pm_playback_only_proof: {
+    completed: false,
+    reason: "PLAYBACK_ALONE_IS_ZERO_COMPLETION",
+    completion_pct: 0.0,
+    completed_steps: [],
+    incomplete_steps: [
+      { step_id: "pm_pe101_s1", reason: "PLAYBACK_ONLY_ZERO_COMPLETION" },
+      { step_id: "pm_pe101_s2", reason: "PLAYBACK_ONLY_ZERO_COMPLETION" }
+    ],
+    playback_only: true,
+    technician_reviewed: false,
+    private_notes_excluded_count: 2,
+    summary_text: "PM completion refused: watching or playing video clips alone counts as 0% completion. Record verified technician observations/readings and review before submitting passdown."
+  },
+  anam_avatar: {
+    default_off: {
+      provider: "none",
+      enabled: false,
+      avatar_id: null,
+      show_ai_avatar_disclosure: true,
+      disclosure_watermark: null,
+      auto_hide_during_equipment_clip: true,
+      audio_start_buffer_ms: 480,
+      avatar_session_state: "hidden_by_default",
+      is_visible: false,
+      viewport_owner: "audio_only_or_field_sheet",
+      state_history: ["hidden_by_default"]
+    },
+    enabled_idle_presenter: {
+      provider: "anam",
+      enabled: true,
+      avatar_id: "mira-field-presenter-v1",
+      avatar_name: "MIRA",
+      show_ai_avatar_disclosure: true,
+      disclosure_watermark: "AI Avatar — Synthetic Presenter (EU AI Act Art. 50)",
+      auto_hide_during_equipment_clip: true,
+      audio_start_buffer_ms: 480,
+      avatar_session_state: "idle_presenter",
+      is_visible: true,
+      viewport_owner: "ai_avatar",
+      state_history: ["hidden_by_default", "idle_presenter"]
+    },
+    auto_yielded_during_clip: {
+      provider: "anam",
+      enabled: true,
+      avatar_id: "mira-field-presenter-v1",
+      avatar_name: "MIRA",
+      show_ai_avatar_disclosure: true,
+      disclosure_watermark: "AI Avatar — Synthetic Presenter (EU AI Act Art. 50)",
+      auto_hide_during_equipment_clip: true,
+      audio_start_buffer_ms: 480,
+      avatar_session_state: "yielded_for_equipment_clip",
+      is_visible: false,
+      viewport_owner: "equipment_clip",
+      active_clip_media_id: "clip_cv101_pe101_close_v1",
+      state_history: ["hidden_by_default", "idle_presenter", "yielded_for_equipment_clip"]
+    },
+    stopped_on_safety_hold: {
+      provider: "anam",
+      enabled: true,
+      avatar_session_state: "stopped_on_hold",
+      is_visible: false,
+      viewport_owner: "safety_hold",
+      last_hold_reason: "osha_isolation_hold",
+      state_history: ["hidden_by_default", "idle_presenter", "yielded_for_equipment_clip", "idle_presenter", "stopped_on_hold"]
+    }
+  },
+  pilot_scorecard: {
+    pilot_milestone: "M1_OFFLINE_ZERO_COST",
+    cost_usd: 0.0,
+    network_egress_blocked: true,
+    all_passed: true,
+    passed_count: 7,
+    total_count: 7,
+    gates: [
+      {
+        gate: "1_cv101_replay_and_rating_guard",
+        label: "Gate 1 · CV-101 250ms Replay Recall & GS11N-20P2 Rating Guard",
+        passed: true,
+        details: { poll_interval_ms: 250, pulse_count: 20, expected_edges: 40, di05_edges_captured: 40, di05_recall: 1.0, motor_running_edges_captured: 40, motor_running_recall: 1.0, vfd_model: "GS11N-20P2", operating_envelope: "stationary_only", rating_mismatch_detected: true }
+      },
+      {
+        gate: "2_second_plc_family_portability_click_plus",
+        label: "Gate 2 · Second PLC Family Portability (CLICK PLUS C2-01CPU OPC UA)",
+        passed: true,
+        details: { asset_id: "CONV-CLICK-01", plc_model: "C2-01CPU", protocol: "opcua_readonly", accepted: 4, rejected_count: 1, rejected_reason: "not_allowlisted" }
+      },
+      {
+        gate: "3_adversarial_unconfirmed_or_reversed_polarity",
+        label: "Gate 3 · Adversarial Unconfirmed / Reversed Polarity Refusal",
+        passed: true,
+        details: { unconfirmed_true_claim_allowed: false, unconfirmed_false_claim_allowed: false, reversed_claim_allowed: false, confirmed_positive_control_claim: "beam_blocked" }
+      },
+      {
+        gate: "4_adversarial_intentionally_wrong_clip",
+        label: "Gate 4 · Adversarial Wrong Asset/Component Clip & AI Video Block",
+        passed: true,
+        details: { wrong_asset_reason: "asset_id_mismatch", wrong_component_reason: "component_id_mismatch", generated_video_reason: "generated_video_forbidden", valid_clip_accepted: true }
+      },
+      {
+        gate: "5_adversarial_missing_approved_procedure",
+        label: "Gate 5 · Adversarial Missing Approved Procedure -> 3-Shot Capture Card",
+        passed: true,
+        details: { status: "fallback_safe_guidance", approved_procedure_found: false, three_shot_count: 3, required_shots: ["wide_context_shot", "nameplate_and_tag_closeup", "fault_indicator_or_sensor_detail"] }
+      },
+      {
+        gate: "6_adversarial_revoked_permissions_and_stale_collector",
+        label: "Gate 6 · Adversarial Revoked HMAC (401), Clip Tombstone & >60s Stale Drop",
+        passed: true,
+        details: { hmac_revoked_http_status: 401, hmac_revoked_reason: "signature_mismatch", clip_tombstoned: true, clip_playable_after_revoke: false, freshness_at_55s: "LIVE", freshness_at_65s: "STALE", outbox_stale_dropped: 1 }
+      },
+      {
+        gate: "7_playback_not_completion_and_private_note_exclusion",
+        label: "Gate 7 · Playback != Completion (0%) & Zero Private-Note Canary Leakage",
+        passed: true,
+        details: { playback_only_completed: false, playback_only_reason: "missing_step_records", verified_steps_completed: true, cmms_public_note_count: 1, excluded_private_count: 2, private_canary_leaked: false }
+      }
+    ]
+  }
+};
+
+// Interactive application state
+const state = {
+  asset: "CV-101",
+  utterance: "u1_why_stop",
+  polarityMode: "unconfirmed", // unconfirmed | reversed | confirmed
+  wrongClip: false,
+  missingProc: false,
+  offlineRevoke: false,
+  explicitReplay: false,
+  anamEnabled: false,
+
+  // Clip playback state
+  activeClipKey: "wide", // wide | closeup | pm1
+  clipTimeMs: 2400,
+  isPlaying: false,
+  loopStep: false,
+  origAudio: false,
+  miraSpeaking: true,
+  pttActive: false,
+  frozenLandmark: false,
+  playbackCompletedClip: false,
+
+  // PM step gate state
+  pmStepIndex: 0, // 0 or 1
+  isolationMode: "stationary_visual_only", // none | stationary_visual_only | isolated_loto
+  mismatchHalted: false,
+  optionalPhotoOptIn: false,
+  stepRecords: [
+    { step_id: "pm_pe101_s1", step_number: 1, observation: "", reading_value: "", confirmed: false },
+    { step_id: "pm_pe101_s2", step_number: 2, observation: "", reading_value: "", confirmed: false }
+  ],
+  technicianReviewed: false,
+  passdownSubmitted: false,
+
+  // Wire log
+  rpcLog: [],
+  selectedWirePayload: null,
+  animTick: 0
+};
+
+const $ = (id) => document.getElementById(id);
+
+function formatMs(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function getActiveClip() {
+  return PROOF_DATA.clips[state.activeClipKey] || PROOF_DATA.clips.wide;
+}
+
+function showToast(text) {
+  const el = $("seekToast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove("show"), 1600);
+}
+
+function logWire(label, method, payload) {
+  const entry = {
+    id: `evt_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+    time: new Date().toISOString().slice(11, 19) + "Z",
+    label,
+    method,
+    payload
+  };
+  state.rpcLog.unshift(entry);
+  if (state.rpcLog.length > 18) state.rpcLog.pop();
+  state.selectedWirePayload = entry;
+  renderWireInspector();
+}
+
+function getEffectiveStageMode() {
+  if (state.offlineRevoke && state.activeClipKey === "wide") return "revoked_tombstone";
+  if (state.wrongClip) return "wrong_clip_blocked";
+  if (state.missingProc) return "three_shot_fallback";
+  if (state.frozenLandmark) return "landmark_freeze";
+  if (state.isPlaying) return "equipment_clip";
+  if (state.anamEnabled && !state.isPlaying && !state.frozenLandmark && !state.mismatchHalted) {
+    return "anam_idle_presenter";
+  }
+  return "equipment_clip";
+}
+
+function getAnamStateSnapshot() {
+  if (!state.anamEnabled) return PROOF_DATA.anam_avatar.default_off;
+  if (state.mismatchHalted || state.isolationMode === "none") {
+    return PROOF_DATA.anam_avatar.stopped_on_safety_hold;
+  }
+  const mode = getEffectiveStageMode();
+  if (mode === "anam_idle_presenter") return PROOF_DATA.anam_avatar.enabled_idle_presenter;
+  return PROOF_DATA.anam_avatar.auto_yielded_during_clip;
+}
+
+function executeUtterance(uttKey) {
+  state.utterance = uttKey;
+  state.miraSpeaking = true;
+  state.origAudio = false; // auto-duck when MIRA speaks
+
+  document.querySelectorAll(".utt-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.utt === uttKey);
+  });
+
+  const idxMap = {
+    u1_why_stop: "1 / 5",
+    u2_show_eye: "2 / 5",
+    u3_walk_pm: "3 / 5",
+    u4_back_up_5s: "4 / 5",
+    u5_which_is_mine_diff: "5 / 5"
+  };
+  $("activeUtteranceBadge").textContent = `Utterance ${idxMap[uttKey]}`;
+
+  if (uttKey === "u1_why_stop") {
+    state.frozenLandmark = false;
+    state.mismatchHalted = false;
+    state.isPlaying = false;
+    state.activeClipKey = "wide";
+    state.clipTimeMs = 0;
+
+    if (state.offlineRevoke && !state.explicitReplay) {
+      logWire("Utterance 1 · Stale Telemetry Refusal", "quote_raw_input (STALE)", PROOF_DATA.adversarial.stale_65s_telemetry);
+    } else if (state.offlineRevoke && state.explicitReplay) {
+      logWire("Utterance 1 · Explicit Replay Window", "quote_raw_input (REPLAY)", PROOF_DATA.adversarial.explicit_replay_65s);
+    } else if (state.asset === "CONV-CLICK-01") {
+      logWire("Utterance 1 · CLICK PLUS C2 Quote", "quote_raw_input (OPC UA)", PROOF_DATA.profiles.click_plus_c2.sample_quote);
+    } else if (state.polarityMode === "reversed") {
+      logWire("Utterance 1 · Reversed Polarity Refusal", "explain_stop", PROOF_DATA.utterances.u1_why_stop.reversed_polarity);
+    } else if (state.polarityMode === "confirmed") {
+      logWire("Utterance 1 · Confirmed Polarity", "explain_stop", PROOF_DATA.utterances.u1_why_stop.confirmed_polarity);
+    } else {
+      logWire("Utterance 1 · Unconfirmed Polarity Guard", "explain_stop", PROOF_DATA.utterances.u1_why_stop.default_unconfirmed_polarity);
+    }
+  } else if (uttKey === "u2_show_eye") {
+    state.frozenLandmark = false;
+    state.mismatchHalted = false;
+    state.activeClipKey = "wide";
+    state.clipTimeMs = 0;
+
+    if (state.offlineRevoke) {
+      state.isPlaying = false;
+      logWire("Utterance 2 · Revoked v1 Tombstone", "clip.revoke", PROOF_DATA.adversarial.revoked_v1_clip);
+    } else if (state.wrongClip) {
+      state.isPlaying = false;
+      logWire("Utterance 2 · Wrong Asset CV-200 Blocked", "verify_and_select_clip", {
+        wrong_asset_cv200: PROOF_DATA.adversarial.wrong_asset_cv200,
+        prohibited_ai_video: PROOF_DATA.adversarial.prohibited_ai_video
+      });
+    } else if (state.missingProc) {
+      state.isPlaying = false;
+      logWire("Utterance 2 · 3-Shot Capture Fallback", "identify_physical_location", PROOF_DATA.adversarial.missing_footage_3shot);
+    } else {
+      state.isPlaying = true;
+      logWire("Utterance 2 · Verified Wide Walkthrough", "clip.play", {
+        location_verdict: PROOF_DATA.utterances.u2_show_eye.location_verdict,
+        wire_rpc: PROOF_DATA.utterances.u2_show_eye.wire_rpc,
+        anam_state: getAnamStateSnapshot()
+      });
+    }
+  } else if (uttKey === "u3_walk_pm") {
+    state.frozenLandmark = false;
+    state.mismatchHalted = false;
+    state.activeClipKey = "pm1";
+    state.clipTimeMs = 36000;
+
+    if (state.missingProc) {
+      state.isPlaying = false;
+      logWire("Utterance 3 · Missing Approved Manual", "guide_pm_step", PROOF_DATA.adversarial.missing_procedure);
+    } else if (state.isolationMode === "none") {
+      state.isPlaying = false;
+      logWire("Utterance 3 · OSHA 1910.147(d) Block", "guide_pm_step", PROOF_DATA.utterances.u3_walk_pm.blocked_without_isolation);
+    } else {
+      state.isPlaying = !state.wrongClip;
+      const verdict = state.isolationMode === "isolated_loto"
+        ? PROOF_DATA.utterances.u3_walk_pm.allowed_human_loto
+        : PROOF_DATA.utterances.u3_walk_pm.allowed_stationary_visual_only;
+      logWire("Utterance 3 · Governed PM Step Active", "procedure.step_update", {
+        governor_verdict: verdict,
+        step_update_rpc: PROOF_DATA.utterances.u3_walk_pm.step_update_rpc,
+        anam_state: getAnamStateSnapshot()
+      });
+    }
+  } else if (uttKey === "u4_back_up_5s") {
+    const clip = getActiveClip();
+    if (state.activeClipKey === "wide" && state.clipTimeMs < 5000) {
+      state.activeClipKey = "pm1";
+      state.clipTimeMs = 48000;
+    }
+    const activeClip = getActiveClip();
+    state.clipTimeMs = Math.max(activeClip.start_ms, state.clipTimeMs - 5000);
+    state.isPlaying = !(state.wrongClip || state.missingProc || (state.offlineRevoke && state.activeClipKey === "wide"));
+    state.frozenLandmark = false;
+    showToast("↺ -5s · fast-path 42ms");
+    logWire("Utterance 4 · Fast-Path Rewind (-5s)", "clip.seek_relative", {
+      fast_path_parse: PROOF_DATA.utterances.u4_back_up_5s.fast_path_parse,
+      wire_rpc: {
+        ...PROOF_DATA.utterances.u4_back_up_5s.wire_rpc,
+        media_id: activeClip.media_id,
+        new_position_ms: Math.round(state.clipTimeMs)
+      }
+    });
+  } else if (uttKey === "u5_which_is_mine_diff") {
+    state.activeClipKey = "closeup";
+    state.clipTimeMs = 26400;
+    state.isPlaying = false;
+    state.frozenLandmark = true;
+    state.mismatchHalted = true;
+    state.optionalPhotoOptIn = false;
+    logWire("Utterance 5 · Landmark Freeze + Mismatch Halt", "clip.freeze_landmark", {
+      freeze_landmark_rpc: PROOF_DATA.utterances.u5_which_is_mine_diff.freeze_landmark_rpc,
+      visual_mismatch_verdict: PROOF_DATA.utterances.u5_which_is_mine_diff.visual_mismatch_verdict
+    });
+  }
+
+  renderAll();
+}
+
+function getMiraSpeechText() {
+  if (state.offlineRevoke && state.utterance === "u1_why_stop") {
+    return state.explicitReplay
+      ? PROOF_DATA.adversarial.explicit_replay_65s.quote_text
+      : PROOF_DATA.adversarial.stale_65s_telemetry.quote_text;
+  }
+  if (state.offlineRevoke && state.activeClipKey === "wide") {
+    return "Blocked & tombstoned clip_cv101_pe101_wide_v1 (CLIP_REVOKED_HASH: superseded_by_v2_redaction_update). Offline cache entry deleted; refusing playback.";
+  }
+  if (state.wrongClip) {
+    return "FAIL-CLOSED CLIP REJECTION: Blocked CV-200 / PE-200 clip (ASSET_MISMATCH:CV-200!=CV-101, COMPONENT_MISMATCH:PE-200!=PE-101) and rejected prohibited generated_video (AI_GENERATED_VIDEO_PROHIBITED).";
+  }
+  if (state.missingProc) {
+    return state.utterance === "u3_walk_pm"
+      ? PROOF_DATA.adversarial.missing_procedure.guidance_text
+      : PROOF_DATA.adversarial.missing_footage_3shot.message;
+  }
+  if (state.mismatchHalted) {
+    return PROOF_DATA.utterances.u5_which_is_mine_diff.visual_mismatch_verdict.guidance_text;
+  }
+  if (state.utterance === "u1_why_stop") {
+    if (state.asset === "CONV-CLICK-01") {
+      return `${PROOF_DATA.profiles.click_plus_c2.sample_quote.quote_text} Second PLC family (AutomationDirect CLICK PLUS C2-01CPU via C2-OPCUA read-only Browse+ReadValue) uses the identical governor contract. Polarity on X001 is unconfirmed — refusing 'beam blocked' claim.`;
+    }
+    if (state.polarityMode === "reversed") return PROOF_DATA.utterances.u1_why_stop.reversed_polarity.explanation_text;
+    if (state.polarityMode === "confirmed") return PROOF_DATA.utterances.u1_why_stop.confirmed_polarity.explanation_text;
+    return PROOF_DATA.utterances.u1_why_stop.default_unconfirmed_polarity.explanation_text;
+  }
+  if (state.utterance === "u2_show_eye") return PROOF_DATA.utterances.u2_show_eye.speech;
+  if (state.utterance === "u3_walk_pm") {
+    if (state.isolationMode === "none") return PROOF_DATA.utterances.u3_walk_pm.blocked_without_isolation.guidance_text;
+    if (state.isolationMode === "isolated_loto") return PROOF_DATA.utterances.u3_walk_pm.allowed_human_loto.guidance_text;
+    return PROOF_DATA.utterances.u3_walk_pm.allowed_stationary_visual_only.guidance_text;
+  }
+  if (state.utterance === "u4_back_up_5s") return PROOF_DATA.utterances.u4_back_up_5s.speech;
+  return PROOF_DATA.utterances.u5_which_is_mine_diff.visual_mismatch_verdict.guidance_text;
+}
+
+function computeLivePassdown() {
+  const privateText = ($("privateNoteInput").value || "").trim();
+  const excludedPrivate = [
+    privateText || "PRIVATE_CANARY_DO_NOT_SYNC_CMMS: Remind night lead to check cable tray.",
+    "Personal scratch: bring 3mm hex driver next Tuesday."
+  ];
+
+  const completedSteps = [];
+  const incompleteSteps = [];
+  const observations = [];
+  const readings = {};
+
+  state.stepRecords.forEach((rec, i) => {
+    const reqReading = i === 1;
+    if (state.mismatchHalted && i === state.pmStepIndex) {
+      incompleteSteps.push({ step_id: rec.step_id, reason: "UNRESOLVED_CONFIGURATION_DISCREPANCY" });
+      return;
+    }
+    if (!rec.confirmed || !rec.observation.trim()) {
+      incompleteSteps.push({
+        step_id: rec.step_id,
+        reason: state.playbackCompletedClip ? "PLAYBACK_WITHOUT_OBSERVATION" : "MISSING_OBSERVATION"
+      });
+      return;
+    }
+    if (reqReading && !rec.reading_value.trim()) {
+      incompleteSteps.push({ step_id: rec.step_id, reason: "MISSING_REQUIRED_READING" });
+      return;
+    }
+    if (excludedPrivate.includes(rec.observation.trim())) {
+      incompleteSteps.push({ step_id: rec.step_id, reason: "OBSERVATION_MATCHED_PRIVATE_NOTE" });
+      return;
+    }
+    completedSteps.push(rec.step_id);
+    observations.push({ step_id: rec.step_id, step_number: rec.step_number, observation: rec.observation.trim() });
+    if (rec.reading_value.trim()) {
+      readings[rec.step_id] = rec.reading_value.trim();
+    }
+  });
+
+  const pct = Math.round((completedSteps.length / state.stepRecords.length) * 1000) / 10;
+  const completed = incompleteSteps.length === 0 && state.technicianReviewed;
+  const reason = incompleteSteps.length > 0
+    ? (state.playbackCompletedClip && completedSteps.length === 0 ? "PLAYBACK_ALONE_IS_ZERO_COMPLETION" : "INCOMPLETE_REQUIRED_STEPS")
+    : (!state.technicianReviewed ? "TECHNICIAN_REVIEW_REQUIRED" : "COMPLETED");
+
+  const cmmsPayload = {
+    procedure_id: "PM-CV101-PE101-Q1",
+    asset_id: state.asset,
+    component_id: state.asset === "CV-101" ? "PE-101" : "PE-201",
+    status: completed ? "completed" : "incomplete",
+    completion_pct: pct,
+    playback_only: state.playbackCompletedClip && completedSteps.length === 0,
+    technician_reviewed: state.technicianReviewed,
+    completed_steps: completedSteps,
+    incomplete_steps: incompleteSteps,
+    observations,
+    readings
+  };
+
+  const leaked = JSON.stringify(cmmsPayload).includes("PRIVATE_CANARY_DO_NOT_SYNC_CMMS");
+  return {
+    completed,
+    reason,
+    completion_pct: pct,
+    private_notes_excluded_count: excludedPrivate.length,
+    excluded_private_notes: excludedPrivate,
+    private_canary_leaked: leaked,
+    cmms_passdown_payload: cmmsPayload
+  };
+}
+
+function renderZone1() {
+  $("btnAssetCv101").classList.toggle("active", state.asset === "CV-101");
+  $("btnAssetClick").classList.toggle("active", state.asset === "CONV-CLICK-01");
+
+  const fp = $("freshnessPill");
+  if (state.offlineRevoke && !state.explicitReplay) {
+    fp.className = "pill pill-err mono";
+    fp.textContent = "STALE · 65.0s (OFFLINE)";
+    $("phoneNetLabel").textContent = "OFFLINE · Local Cache";
+  } else if (state.offlineRevoke && state.explicitReplay) {
+    fp.className = "pill pill-warn mono";
+    fp.textContent = "REPLAY · WIN-CV101";
+    $("phoneNetLabel").textContent = "REPLAY · Historical";
+  } else {
+    fp.className = "pill pill-ok mono";
+    fp.textContent = state.asset === "CV-101" ? "LIVE · 2.4s" : "LIVE · 1.5s";
+    $("phoneNetLabel").textContent = "5G · LiveKit DC";
+  }
+
+  // Camera OFF pill (strictly OFF unless user explicitly opts into Optional Photo Check)
+  const camPill = $("cameraOffPill");
+  if (state.optionalPhotoOptIn) {
+    camPill.innerHTML = `<span class="dot" style="color: var(--warning, #f59e0b);"></span> LIVE CAMERA · OPT-IN PHOTO CHECK (NOT RECORDED)`;
+  } else {
+    camPill.innerHTML = `<span class="dot" style="color: var(--success, #22c55e);"></span> LIVE CAMERA · OFF`;
+  }
+
+  // Persistent Source Labeling Badge
+  const mode = getEffectiveStageMode();
+  const badgeBar = $("sourceBadgeBar");
+  const badgeText = $("sourceBadgeText");
+  const anamSnap = getAnamStateSnapshot();
+  $("viewportOwnerTag").textContent = `owner: ${anamSnap.viewport_owner}`;
+
+  badgeBar.className = "source-badge-bar";
+  if (mode === "revoked_tombstone") {
+    badgeBar.classList.add("badge-blocked");
+    badgeText.textContent = "CLIP REVOKED · TOMBSTONED & DELETED (Rev v1)";
+  } else if (mode === "wrong_clip_blocked") {
+    badgeBar.classList.add("badge-blocked");
+    badgeText.textContent = "BLOCKED · ASSET/COMPONENT MISMATCH (CV-200 ≠ CV-101)";
+  } else if (mode === "three_shot_fallback") {
+    badgeBar.classList.add("badge-manual");
+    badgeText.textContent = "OEM MANUAL / SCHEMATIC ONLY · 3-Shot Capture Card";
+  } else if (mode === "anam_idle_presenter") {
+    badgeBar.classList.add("badge-avatar");
+    badgeText.textContent = "AI AVATAR · SYNTHETIC PRESENTER (EU AI Act Art. 50)";
+  } else {
+    badgeBar.classList.add("badge-recorded");
+    badgeText.textContent = "RECORDED WALKTHROUGH · Rev v1 · Approved 2026-12-23";
+  }
+
+  $("ratingGuardBanner").style.display = state.asset === "CV-101" ? "block" : "none";
+  $("offlineBanner").style.display = state.offlineRevoke ? "block" : "none";
+}
+
+function renderZone2() {
+  const clip = getActiveClip();
+  const duration = clip.end_ms - clip.start_ms;
+  const rel = Math.max(0, Math.min(duration, state.clipTimeMs - clip.start_ms));
+  const pct = duration > 0 ? (rel / duration) * 100 : 0;
+
+  $("timeNow").textContent = formatMs(state.clipTimeMs);
+  $("timeTotal").textContent = formatMs(clip.end_ms);
+  $("scrubFill").style.width = `${pct.toFixed(1)}%`;
+  $("clipMetaTag").textContent = state.wrongClip ? "BLOCKED: clip_cv200_pe200_wide_v1" : clip.media_id;
+
+  const mode = getEffectiveStageMode();
+  let caption = "";
+  if (mode === "revoked_tombstone") {
+    caption = "clip.revoke enforced: local offline blob purged (tombstone_delete=true).";
+  } else if (mode === "wrong_clip_blocked") {
+    caption = "Fail-closed guard: CV-200 clip & AI generated_video refused before render.";
+  } else if (mode === "three_shot_fallback") {
+    caption = "No approved clip for PE-199. Follow DWG-CV101-EL-09 Rev A + 3-Shot Capture Card.";
+  } else if (mode === "anam_idle_presenter") {
+    caption = "Anam presenter active while idle (480ms buffer). Automatically yields when any clip plays.";
+  } else {
+    const cue = clip.captions.find((c) => state.clipTimeMs >= c.s && state.clipTimeMs <= c.e) || clip.captions[0];
+    caption = cue ? cue.t : clip.title;
+  }
+  $("captionStrip").textContent = caption;
+
+  // Audio ducking status
+  if (state.origAudio && !state.miraSpeaking) {
+    $("audioDuckStatus").textContent = "Clip Audio: 100% ORIG AUDIO (MIRA Paused)";
+  } else if (state.pttActive) {
+    $("audioDuckStatus").textContent = "Clip Audio: DUCKED 5% (Tech Push-to-Talk Active)";
+  } else {
+    $("audioDuckStatus").textContent = "Clip Audio: DUCKED 5% (MIRA Narrating — Auto-Duck)";
+  }
+
+  $("playPauseLabel").textContent = state.isPlaying ? "⏸ Pause" : "▶ Play";
+  $("btnLoopStep").classList.toggle("active", state.loopStep);
+  $("btnOrigAudio").classList.toggle("active", state.origAudio);
+  $("btnHoldTalk").classList.toggle("ptt-active", state.pttActive);
+}
+
+function renderZone3() {
+  const uttObj = PROOF_DATA.utterances[state.utterance];
+  $("miraAbilityTag").textContent = uttObj ? uttObj.ability.split(" ")[0] : "Governor";
+  $("miraSpeakerLabel").textContent = state.origAudio
+    ? "MIRA Voice Governor · Paused (Orig Audio)"
+    : (state.pttActive ? "MIRA Voice Governor · Listening (PTT)" : "MIRA Voice Governor · Governed Response");
+  $("miraResponseText").textContent = getMiraSpeechText();
+
+  // Three-shot card inside phone when missingProc is active
+  const cardWrap = $("phoneThreeShotCard");
+  if (state.missingProc) {
+    cardWrap.style.display = "flex";
+    const shots = PROOF_DATA.adversarial.missing_footage_3shot.three_shot_capture_card.shots;
+    $("phoneThreeShotGrid").innerHTML = shots.map((s) =>
+      `<div class="shot-tile"><strong>Shot ${s.shot} · ${s.shot_type}</strong><div style="margin-top:3px;color:var(--muted-foreground,#8ea2b8);">${s.instruction}</div></div>`
+    ).join("");
+  } else {
+    cardWrap.style.display = "none";
+  }
+
+  // PM step buttons
+  $("btnPmStep1").classList.toggle("active", state.pmStepIndex === 0);
+  $("btnPmStep2").classList.toggle("active", state.pmStepIndex === 1);
+  $("pmStep1Status").textContent = state.stepRecords[0].confirmed ? "✓ Verified" : (state.playbackCompletedClip ? "0% (Played only)" : "Pending");
+  $("pmStep2Status").textContent = state.stepRecords[1].confirmed ? "✓ Verified" : (state.playbackCompletedClip ? "0% (Played only)" : "Needs reading");
+
+  $("btnIsoNone").className = "mini-btn" + (state.isolationMode === "none" ? " err-active" : "");
+  $("btnIsoStationary").className = "mini-btn" + (state.isolationMode === "stationary_visual_only" ? " active" : "");
+  $("btnIsoLoto").className = "mini-btn" + (state.isolationMode === "isolated_loto" ? " active" : "");
+
+  $("btnLooksDiff").className = "mini-btn" + (state.mismatchHalted ? " err-active" : "");
+  $("btnOptPhoto").style.display = state.mismatchHalted ? "block" : "none";
+  $("btnOptPhoto").className = "mini-btn" + (state.optionalPhotoOptIn ? " warn-active" : "");
+
+  const gateBanner = $("pmStepGateBanner");
+  if (state.mismatchHalted) {
+    gateBanner.style.display = "block";
+    gateBanner.innerHTML = "<strong>VISUAL_MISMATCH_HALT:</strong> Hardware looks different from <code>OEM-MANUAL-CV101-PE101-REV2.pdf</code>. Progression halted; discrepancy logged; camera remains OFF unless you opt in.";
+  } else if (state.isolationMode === "none") {
+    gateBanner.style.display = "block";
+    gateBanner.innerHTML = "<strong>BLOCKED (OSHA 29 CFR 1910.147(d)):</strong> Select Stationary Visual-Only or Human LOTO verification before advancing.";
+  } else if (state.pmStepIndex === 1 && state.isolationMode !== "isolated_loto") {
+    gateBanner.style.display = "block";
+    gateBanner.innerHTML = "<strong>STEP 2 REQUIRES HUMAN LOTO:</strong> Hands-on lens cleaning requires human lockout/tagout + zero-energy verification (stationary visual-only is Step 1 only).";
+  } else {
+    gateBanner.style.display = "none";
+  }
+
+  $("readingInput").style.display = state.pmStepIndex === 1 ? "block" : "none";
+  const curRec = state.stepRecords[state.pmStepIndex];
+  if (document.activeElement !== $("findingInput")) {
+    $("findingInput").value = curRec.observation;
+  }
+  if (document.activeElement !== $("readingInput")) {
+    $("readingInput").value = curRec.reading_value;
+  }
+
+  const canRecord = !state.mismatchHalted &&
+    !state.missingProc &&
+    ((state.pmStepIndex === 0 && state.isolationMode !== "none") ||
+     (state.pmStepIndex === 1 && state.isolationMode === "isolated_loto"));
+  $("btnRecordFinding").disabled = !canRecord;
+
+  const passdown = computeLivePassdown();
+  $("pmCompletionPill").textContent = `${passdown.completion_pct.toFixed(0)}% Complete`;
+  $("pmCompletionPill").className = "pill mono " + (passdown.completed ? "pill-ok" : "pill-warn");
+  $("pmProgressFill").style.width = `${passdown.completion_pct}%`;
+  $("privateCountTag").textContent = `${passdown.private_notes_excluded_count} excluded`;
+
+  $("btnSubmitPassdown").textContent = state.passdownSubmitted && passdown.completed
+    ? "✓ Clean CMMS Passdown Submitted (0 Private Leaks)"
+    : (passdown.completed ? "Submit Reviewed Clean CMMS Passdown" : `Cannot Complete Yet (${passdown.reason})`);
+  $("btnSubmitPassdown").disabled = !passdown.completed;
+
+  renderPassdownTab(passdown);
+}
+
+function renderToggles() {
+  const polBtn = $("btnTogglePolarity");
+  const polCard = $("cardPolarity");
+  polCard.className = "toggle-card";
+  if (state.polarityMode === "unconfirmed") {
+    polBtn.textContent = "UNCONFIRMED";
+    polBtn.className = "switch-btn on";
+    polCard.classList.add("engaged");
+  } else if (state.polarityMode === "reversed") {
+    polBtn.textContent = "REVERSED";
+    polBtn.className = "switch-btn on-err";
+    polCard.classList.add("engaged-err");
+  } else {
+    polBtn.textContent = "CONFIRMED";
+    polBtn.className = "switch-btn";
+  }
+
+  $("btnToggleWrongClip").textContent = state.wrongClip ? "BLOCKED" : "OFF";
+  $("btnToggleWrongClip").className = "switch-btn" + (state.wrongClip ? " on-err" : "");
+  $("cardWrongClip").className = "toggle-card" + (state.wrongClip ? " engaged-err" : "");
+
+  $("btnToggleMissingProc").textContent = state.missingProc ? "3-SHOT CARD" : "OFF";
+  $("btnToggleMissingProc").className = "switch-btn" + (state.missingProc ? " on" : "");
+  $("cardMissingProc").className = "toggle-card" + (state.missingProc ? " engaged" : "");
+
+  $("btnToggleOfflineRevoke").textContent = state.offlineRevoke ? "REVOKED / 65s" : "OFF";
+  $("btnToggleOfflineRevoke").className = "switch-btn" + (state.offlineRevoke ? " on-err" : "");
+  $("cardOfflineRevoke").className = "toggle-card" + (state.offlineRevoke ? " engaged-err" : "");
+  $("linkReplayWindow").style.display = state.offlineRevoke ? "inline" : "none";
+  $("linkReplayWindow").textContent = state.explicitReplay ? "Exit Replay Window" : "Try Explicit Replay";
+
+  const anamSnap = getAnamStateSnapshot();
+  $("btnToggleAnam").textContent = !state.anamEnabled
+    ? "OFF (Default)"
+    : (anamSnap.avatar_session_state === "yielded_for_equipment_clip" ? "ON · YIELDED" : "ON · ACTIVE");
+  $("btnToggleAnam").className = "switch-btn" + (state.anamEnabled ? " on-info" : "");
+  $("cardAnamAvatar").className = "toggle-card" + (state.anamEnabled ? " engaged-info" : "");
+}
+
+function renderWireInspector() {
+  $("rpcCountBadge").textContent = `${state.rpcLog.length} event${state.rpcLog.length === 1 ? "" : "s"} logged`;
+  const logEl = $("rpcLog");
+  logEl.innerHTML = "";
+  state.rpcLog.forEach((item) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "rpc-log-item" + (state.selectedWirePayload && state.selectedWirePayload.id === item.id ? " active" : "");
+    btn.innerHTML = `<span><strong>${item.label}</strong> · <code>${item.method}</code></span><span class="mono" style="color:var(--muted-foreground,#8ea2b8);">${item.time}</span>`;
+    btn.addEventListener("click", () => {
+      state.selectedWirePayload = item;
+      renderWireInspector();
+    });
+    logEl.appendChild(btn);
+  });
+  if (state.selectedWirePayload) {
+    $("wireInspectorHeading").innerHTML = `Live verified payload — <strong>${state.selectedWirePayload.label}</strong> (<code>${state.selectedWirePayload.method}</code>)`;
+    $("wireJsonPre").textContent = JSON.stringify(state.selectedWirePayload.payload, null, 2);
+  }
+}
+
+function renderPassdownTab(passdown) {
+  $("canaryStatusPill").textContent = `CANARY LEAKED: ${passdown.private_canary_leaked}`;
+  $("canaryStatusPill").className = "pill mono " + (passdown.private_canary_leaked ? "pill-err" : "pill-ok");
+  $("liveCmmsPre").textContent = JSON.stringify(passdown.cmms_passdown_payload, null, 2);
+  $("livePrivatePre").textContent = JSON.stringify({
+    excluded_private_notes: passdown.excluded_private_notes,
+    private_notes_excluded_count: passdown.private_notes_excluded_count,
+    private_canary_leaked: passdown.private_canary_leaked,
+    verified_playback_only_zero_pct_proof: PROOF_DATA.pm_playback_only_proof
+  }, null, 2);
+}
+
+function renderPlcTimeline() {
+  const svg = $("plcTimelineSvg");
+  const cs = getComputedStyle(document.documentElement);
+  const fg = cs.getPropertyValue("--foreground").trim() || "#eaf1f8";
+  const muted = cs.getPropertyValue("--muted-foreground").trim() || "#8ea2b8";
+  const border = cs.getPropertyValue("--border").trim() || "#253244";
+  const c1 = cs.getPropertyValue("--chart-1").trim() || "#38bdf8";
+  const c2 = cs.getPropertyValue("--chart-2").trim() || "#22c55e";
+  const c3 = cs.getPropertyValue("--chart-3").trim() || "#f59e0b";
+
+  svg.innerHTML = `
+    <line x1="160" y1="20" x2="160" y2="145" stroke="${border}" stroke-dasharray="4 4"/>
+    <line x1="390" y1="20" x2="390" y2="145" stroke="${border}" stroke-dasharray="4 4"/>
+    <line x1="420" y1="20" x2="420" y2="145" stroke="${border}" stroke-dasharray="4 4"/>
+    <line x1="450" y1="20" x2="450" y2="145" stroke="${border}" stroke-dasharray="4 4"/>
+
+    <text x="12" y="42" fill="${fg}" font-size="12" font-weight="700">DI_05 (PE-101)</text>
+    <polyline points="160,48 390,48 390,26 690,26" fill="none" stroke="${c1}" stroke-width="3"/>
+    <circle cx="390" cy="26" r="4.5" fill="${c1}"/>
+    <text x="398" y="21" fill="${c1}" font-size="12">False→True (-18.50s)</text>
+
+    <text x="12" y="88" fill="${fg}" font-size="12" font-weight="700">motor_running</text>
+    <polyline points="160,72 420,72 420,96 690,96" fill="none" stroke="${c2}" stroke-width="3"/>
+    <circle cx="420" cy="96" r="4.5" fill="${c2}"/>
+    <text x="428" y="88" fill="${c2}" font-size="12">True→False (-18.25s · +250ms)</text>
+
+    <text x="12" y="132" fill="${fg}" font-size="12" font-weight="700">vfd_current (A)</text>
+    <polyline points="160,118 450,118 470,140 690,140" fill="none" stroke="${c3}" stroke-width="3"/>
+    <circle cx="450" cy="118" r="4.5" fill="${c3}"/>
+    <text x="478" y="134" fill="${c3}" font-size="12">1.2 A → 0.0 A (-18.00s)</text>
+
+    <text x="160" y="162" fill="${muted}" font-size="12">09:04:35Z</text>
+    <text x="372" y="162" fill="${muted}" font-size="12">09:04:41.5Z</text>
+    <text x="625" y="162" fill="${muted}" font-size="12">09:05:00Z</text>
+  `;
+
+  $("plcEventsTbody").innerHTML = PROOF_DATA.events.map((e) => `
+    <tr>
+      <td>${e.timestamp_iso}</td>
+      <td>${e.tag}</td>
+      <td><strong>${String(e.previous_value)} → ${String(e.new_value)}</strong></td>
+      <td>${e.clock_source} (+${e.clock_offset_ms}ms)</td>
+      <td>${e.simulated ? "SIMULATED" : "LIVE"} · good</td>
+    </tr>
+  `).join("");
+
+  const cp = PROOF_DATA.profiles.click_plus_c2;
+  $("clickPortabilityBox").innerHTML = `
+    <span>Asset: <strong>${cp.asset_id}</strong></span>
+    <span>PLC: <strong>${cp.plc}</strong></span>
+    <span>Protocol: <strong>${cp.protocol}</strong></span>
+    <span>Allowed Tags: <strong>${cp.approved_tags.length}</strong> (1 unallowlisted tag rejected)</span>
+    <span>Quote: <strong>${cp.sample_quote.quote_text}</strong></span>
+  `;
+}
+
+function renderScorecard() {
+  const sc = PROOF_DATA.pilot_scorecard;
+  $("scorecardGateList").innerHTML = sc.gates.map((g) => {
+    const pills = Object.entries(g.details).map(([k, v]) => {
+      const val = Array.isArray(v) ? v.join(", ") : String(v);
+      return `<span class="pill mono">${k}=${val}</span>`;
+    }).join("");
+    return `
+      <div class="gate-row">
+        <div class="gate-top">
+          <span>${g.label}</span>
+          <span class="pill pill-ok">PASS</span>
+        </div>
+        <div class="gate-metrics">${pills}</div>
+      </div>
+    `;
+  }).join("");
+}
+
+// Live Theme-Aware Canvas Stage Renderer
+function drawStage() {
+  const canvas = $("stageCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+  const cs = getComputedStyle(document.documentElement);
+  const bg = cs.getPropertyValue("--background").trim() || "#0b1118";
+  const card = cs.getPropertyValue("--card").trim() || "#141e2b";
+  const border = cs.getPropertyValue("--border").trim() || "#2b3b50";
+  const fg = cs.getPropertyValue("--foreground").trim() || "#eaf1f8";
+  const muted = cs.getPropertyValue("--muted-foreground").trim() || "#8ea2b8";
+  const primary = cs.getPropertyValue("--primary").trim() || "#38bdf8";
+  const success = cs.getPropertyValue("--success").trim() || "#22c55e";
+  const warning = cs.getPropertyValue("--warning").trim() || "#f59e0b";
+  const error = cs.getPropertyValue("--error").trim() || "#ef4444";
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle industrial grid
+  ctx.strokeStyle = border;
+  ctx.globalAlpha = 0.25;
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 32) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += 32) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+
+  const mode = getEffectiveStageMode();
+
+  if (mode === "revoked_tombstone" || mode === "wrong_clip_blocked") {
+    ctx.fillStyle = card;
+    ctx.strokeStyle = error;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(42, 46, W - 84, H - 92, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = error;
+    ctx.font = "bold 20px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(
+      mode === "revoked_tombstone" ? "CLIP REVOKED & TOMBSTONED" : "FAIL-CLOSED: WRONG ASSET CLIP BLOCKED",
+      W / 2,
+      118
+    );
+
+    ctx.fillStyle = fg;
+    ctx.font = "15px monospace";
+    ctx.fillText(
+      mode === "revoked_tombstone"
+        ? "clip_cv101_pe101_wide_v1 · CLIP_REVOKED_HASH"
+        : "clip_cv200_pe200_wide_v1 · ASSET_MISMATCH:CV-200!=CV-101",
+      W / 2,
+      160
+    );
+
+    ctx.fillStyle = muted;
+    ctx.font = "14px sans-serif";
+    ctx.fillText(
+      mode === "revoked_tombstone"
+        ? "Offline cached blob purged (tombstone_delete=true). Zero playback permitted."
+        : "Also blocked AI generated_video (AI_GENERATED_VIDEO_PROHIBITED).",
+      W / 2,
+      202
+    );
+    ctx.textAlign = "left";
+    return;
+  }
+
+  if (mode === "three_shot_fallback") {
+    ctx.fillStyle = card;
+    ctx.strokeStyle = warning;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(30, 32, W - 60, H - 64, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = warning;
+    ctx.font = "bold 17px sans-serif";
+    ctx.fillText("OEM MANUAL / SCHEMATIC ONLY — DWG-CV101-EL-09 Rev A", 52, 72);
+
+    ctx.fillStyle = fg;
+    ctx.font = "14px sans-serif";
+    ctx.fillText("No verified clip for PE-199. Camera stays OFF until explicit opt-in.", 52, 102);
+
+    const boxes = [
+      ["Shot 1", "locate_wide", "2-3m nameplate + frame"],
+      ["Shot 2", "mid_landmark", "Bracket + landmark"],
+      ["Shot 3", "locate_closeup", "Label + wire markers"]
+    ];
+    boxes.forEach((b, idx) => {
+      const bx = 52 + idx * 184;
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(bx, 130, 170, 145, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = warning;
+      ctx.font = "bold 14px monospace";
+      ctx.fillText(b[0], bx + 14, 162);
+      ctx.fillStyle = fg;
+      ctx.font = "bold 13px sans-serif";
+      ctx.fillText(b[1], bx + 14, 192);
+      ctx.fillStyle = muted;
+      ctx.font = "12px sans-serif";
+      ctx.fillText(b[2], bx + 14, 224);
+    });
+    return;
+  }
+
+  if (mode === "anam_idle_presenter") {
+    ctx.fillStyle = card;
+    ctx.strokeStyle = primary;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(36, 30, W - 72, H - 60, 16);
+    ctx.fill();
+    ctx.stroke();
+
+    // Stylized synthetic presenter silhouette + audio wave
+    const cx = W / 2;
+    const cy = 148;
+    const pulse = 1 + Math.sin(state.animTick * 0.12) * 0.06;
+    ctx.strokeStyle = primary;
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 56 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = primary;
+    ctx.beginPath();
+    ctx.arc(cx, cy - 14, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy + 36, 34, Math.PI, 0);
+    ctx.fill();
+
+    // Burnt-in EU AI Act Art. 50 disclosure watermark
+    ctx.fillStyle = bg;
+    ctx.strokeStyle = primary;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(92, H - 84, W - 184, 34, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = primary;
+    ctx.font = "bold 13px monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("AI Avatar — Synthetic Presenter (EU AI Act Art. 50) · 480ms buf", W / 2, H - 62);
+    ctx.fillStyle = muted;
+    ctx.font = "12px sans-serif";
+    ctx.fillText("Auto-yields immediately whenever verified equipment footage plays", W / 2, 62);
+    ctx.textAlign = "left";
+    return;
+  }
+
+  // Equipment Walkthrough Stage (CV-101 Conveyor + CP-101 Panel + PE-101 Photo-Eye)
+  const clip = getActiveClip();
+  const isClose = state.activeClipKey === "closeup" || state.frozenLandmark;
+  const isPm = state.activeClipKey === "pm1";
+  const progress = (state.clipTimeMs - clip.start_ms) / Math.max(1, clip.end_ms - clip.start_ms);
+
+  // Camera zoom factor based on shot type
+  const zoom = isClose ? 1.32 : (isPm ? 1.18 : 1.0 + progress * 0.14);
+  ctx.save();
+  ctx.translate(W / 2, H / 2);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-W / 2, -H / 2);
+
+  // Control Panel CP-101 (left background)
+  ctx.fillStyle = card;
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(44, 58, 126, 152, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = fg;
+  ctx.font = "bold 13px monospace";
+  ctx.fillText("CP-101", 62, 82);
+  ctx.fillStyle = muted;
+  ctx.font = "12px monospace";
+  ctx.fillText(state.asset === "CV-101" ? "Micro820" : "CLICK C2", 56, 102);
+  ctx.fillStyle = warning;
+  ctx.fillText("GS11N 0.25HP", 54, 124);
+  // E-Stop mushroom
+  ctx.fillStyle = error;
+  ctx.beginPath();
+  ctx.arc(106, 168, 13, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = fg;
+  ctx.font = "12px sans-serif";
+  ctx.fillText("E-STOP", 84, 198);
+
+  // Conveyor CV-101 frame & belt
+  ctx.fillStyle = card;
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(195, 165, 395, 76, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  // Belt slats (stationary because motor_running = False!)
+  ctx.strokeStyle = muted;
+  ctx.lineWidth = 1.5;
+  for (let sx = 225; sx <= 565; sx += 28) {
+    ctx.beginPath();
+    ctx.moveTo(sx, 173);
+    ctx.lineTo(sx, 233);
+    ctx.stroke();
+  }
+  ctx.fillStyle = fg;
+  ctx.font = "bold 13px monospace";
+  ctx.fillText(`${state.asset} · BELT STATIONARY (motor_running=False)`, 222, 265);
+
+  // PE-101 Infeed Photo-Eye (orange body) + Opposing Reflector + Beam
+  const eyeX = 286;
+  const eyeY = 128;
+  ctx.fillStyle = warning;
+  ctx.strokeStyle = fg;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(eyeX - 18, eyeY - 14, 36, 28, 5);
+  ctx.fill();
+  ctx.stroke();
+
+  // Reflector across belt
+  ctx.fillStyle = primary;
+  ctx.fillRect(eyeX - 8, 240, 16, 10);
+
+  // Photo-eye optical beam
+  ctx.strokeStyle = state.polarityMode === "reversed" ? error : warning;
+  ctx.setLineDash([5, 4]);
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(eyeX, eyeY + 14);
+  ctx.lineTo(eyeX, 240);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Secondary discharge eye PE-102 (to show "Which one is mine?" disambiguation!)
+  ctx.fillStyle = muted;
+  ctx.fillRect(516, 118, 28, 22);
+  ctx.fillStyle = muted;
+  ctx.font = "12px monospace";
+  ctx.fillText("PE-102 (NOT target)", 468, 108);
+
+  // Target callout reticle around PE-101
+  const pulseR = 28 + Math.sin(state.animTick * 0.14) * 3;
+  ctx.strokeStyle = state.frozenLandmark ? error : primary;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(eyeX, eyeY, pulseR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = fg;
+  ctx.font = "bold 13px monospace";
+  ctx.fillText("PE-101 · DI_05 / Wire I-05", eyeX - 66, eyeY - 38);
+
+  ctx.restore();
+
+  // Top-left shot overlay
+  ctx.fillStyle = card;
+  ctx.globalAlpha = 0.9;
+  ctx.beginPath();
+  ctx.roundRect(12, 12, 238, 28, 7);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = success;
+  ctx.font = "bold 12px monospace";
+  ctx.fillText(
+    state.frozenLandmark ? "● FROZEN LANDMARK · 0:26" : `● ${clip.shot_type.toUpperCase()} · Rev v1`,
+    22,
+    30
+  );
+
+  // Landmark freeze callout box
+  if (state.frozenLandmark) {
+    ctx.fillStyle = card;
+    ctx.strokeStyle = error;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(14, H - 64, W - 28, 50, 9);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = fg;
+    ctx.font = "bold 12px sans-serif";
+    ctx.fillText("LANDMARK CALLOUT: Orange PE-101 on infeed rail (Wire I-05 / Coil 000023) — NOT PE-102.", 26, H - 42);
+    ctx.fillStyle = warning;
+    ctx.font = "12px sans-serif";
+    ctx.fillText("If hardware looks different -> VISUAL_MISMATCH_HALT logged, Camera stays OFF.", 26, H - 23);
+  }
+}
+
+function renderAll() {
+  renderZone1();
+  renderZone2();
+  renderZone3();
+  renderToggles();
+  drawStage();
+}
+
+// Playback animation loop
+let lastFrameTs = performance.now();
+function tick(now) {
+  const dt = Math.min(100, now - lastFrameTs);
+  lastFrameTs = now;
+  state.animTick += 1;
+
+  if (state.isPlaying && getEffectiveStageMode() === "equipment_clip") {
+    const clip = getActiveClip();
+    state.clipTimeMs += dt;
+    if (state.clipTimeMs >= clip.end_ms) {
+      if (state.loopStep) {
+        state.clipTimeMs = clip.start_ms;
+      } else {
+        state.clipTimeMs = clip.end_ms;
+        state.isPlaying = false;
+        state.playbackCompletedClip = true;
+        renderZone2();
+        renderZone3();
+        renderToggles();
+      }
+    } else {
+      // Lightweight scrub update
+      const dur = clip.end_ms - clip.start_ms;
+      const pct = ((state.clipTimeMs - clip.start_ms) / Math.max(1, dur)) * 100;
+      $("timeNow").textContent = formatMs(state.clipTimeMs);
+      $("scrubFill").style.width = `${pct.toFixed(1)}%`;
+      const cue = clip.captions.find((c) => state.clipTimeMs >= c.s && state.clipTimeMs <= c.e);
+      if (cue) $("captionStrip").textContent = cue.t;
+    }
+  }
+
+  drawStage();
+  requestAnimationFrame(tick);
+}
+
+// Event Listeners
+document.querySelectorAll(".utt-btn").forEach((btn) => {
+  btn.addEventListener("click", () => executeUtterance(btn.dataset.utt));
+});
+
+$("btnAssetCv101").addEventListener("click", () => {
+  state.asset = "CV-101";
+  executeUtterance(state.utterance);
+});
+$("btnAssetClick").addEventListener("click", () => {
+  state.asset = "CONV-CLICK-01";
+  executeUtterance("u1_why_stop");
+});
+
+$("btnSeekBack").addEventListener("click", () => executeUtterance("u4_back_up_5s"));
+
+$("btnPlayPause").addEventListener("click", () => {
+  const clip = getActiveClip();
+  if (state.clipTimeMs >= clip.end_ms) state.clipTimeMs = clip.start_ms;
+  state.isPlaying = !state.isPlaying;
+  state.frozenLandmark = false;
+  if (!state.isPlaying) {
+    logWire("Transport · Pause Clip", "clip.pause", {
+      topic: "mira.clip.control",
+      method: "clip.pause",
+      media_id: clip.media_id,
+      reason: "technician_request",
+      anam_state: getAnamStateSnapshot()
+    });
+  } else {
+    logWire("Transport · Resume Clip", "clip.play", {
+      topic: "mira.clip.control",
+      method: "clip.play",
+      media_id: clip.media_id,
+      position_ms: Math.round(state.clipTimeMs),
+      anam_state: getAnamStateSnapshot()
+    });
+  }
+  renderAll();
+});
+
+$("btnLoopStep").addEventListener("click", () => {
+  state.loopStep = !state.loopStep;
+  showToast(state.loopStep ? "↻ Loop Step ON" : "↻ Loop Step OFF");
+  renderZone2();
+});
+
+$("btnOrigAudio").addEventListener("click", () => {
+  state.origAudio = !state.origAudio;
+  state.miraSpeaking = !state.origAudio;
+  showToast(state.origAudio ? "🔊 Orig Audio 100% (MIRA paused)" : "🔇 Auto-Ducked 5%");
+  renderZone2();
+  renderZone3();
+});
+
+$("btnHoldTalk").addEventListener("click", () => {
+  state.pttActive = !state.pttActive;
+  if (state.pttActive) {
+    state.origAudio = false;
+    state.miraSpeaking = false;
+    showToast("🎤 Hold-to-Talk Active (Clip ducked 5%)");
+  } else {
+    state.miraSpeaking = true;
+    showToast("🎤 Voice sent to MIRA Governor");
+  }
+  renderZone2();
+  renderZone3();
+});
+
+$("scrubBar").addEventListener("click", (ev) => {
+  const rect = ev.currentTarget.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+  const clip = getActiveClip();
+  state.clipTimeMs = clip.start_ms + ratio * (clip.end_ms - clip.start_ms);
+  renderZone2();
+  drawStage();
+});
+
+// Adversarial Toggles
+$("btnTogglePolarity").addEventListener("click", () => {
+  const order = ["unconfirmed", "reversed", "confirmed"];
+  state.polarityMode = order[(order.indexOf(state.polarityMode) + 1) % order.length];
+  executeUtterance("u1_why_stop");
+});
+
+$("btnToggleWrongClip").addEventListener("click", () => {
+  state.wrongClip = !state.wrongClip;
+  if (state.wrongClip) {
+    state.isPlaying = false;
+    logWire("Adversarial · Wrong Asset CV-200 & AI Video", "verify_and_select_clip", {
+      wrong_asset_cv200: PROOF_DATA.adversarial.wrong_asset_cv200,
+      prohibited_ai_video: PROOF_DATA.adversarial.prohibited_ai_video
+    });
+  }
+  renderAll();
+});
+
+$("btnToggleMissingProc").addEventListener("click", () => {
+  state.missingProc = !state.missingProc;
+  if (state.missingProc) {
+    state.isPlaying = false;
+    logWire("Adversarial · Missing Footage 3-Shot Card", "identify_physical_location", {
+      missing_footage_3shot: PROOF_DATA.adversarial.missing_footage_3shot,
+      missing_procedure: PROOF_DATA.adversarial.missing_procedure
+    });
+  }
+  renderAll();
+});
+
+$("btnToggleOfflineRevoke").addEventListener("click", () => {
+  state.offlineRevoke = !state.offlineRevoke;
+  if (!state.offlineRevoke) state.explicitReplay = false;
+  if (state.offlineRevoke) {
+    state.isPlaying = false;
+    state.activeClipKey = "wide";
+    logWire("Adversarial · 65s Stale + Revoked v1 Clip", "clip.revoke + TELEMETRY_STALE", {
+      stale_65s_telemetry: PROOF_DATA.adversarial.stale_65s_telemetry,
+      revoked_v1_clip: PROOF_DATA.adversarial.revoked_v1_clip
+    });
+  }
+  renderAll();
+});
+
+$("linkReplayWindow").addEventListener("click", (ev) => {
+  ev.preventDefault();
+  state.explicitReplay = !state.explicitReplay;
+  executeUtterance("u1_why_stop");
+});
+
+$("btnToggleAnam").addEventListener("click", () => {
+  state.anamEnabled = !state.anamEnabled;
+  if (state.anamEnabled) {
+    state.isPlaying = false;
+    state.frozenLandmark = false;
+    state.mismatchHalted = false;
+  }
+  logWire(
+    state.anamEnabled ? "Anam Avatar · Enabled (Auto-Yield Ready)" : "Anam Avatar · Disabled ($0 Default)",
+    "AnamAvatarAdapter.status_snapshot",
+    getAnamStateSnapshot()
+  );
+  renderAll();
+});
+
+$("btnResetAdversarial").addEventListener("click", () => {
+  state.polarityMode = "unconfirmed";
+  state.wrongClip = false;
+  state.missingProc = false;
+  state.offlineRevoke = false;
+  state.explicitReplay = false;
+  state.anamEnabled = false;
+  state.mismatchHalted = false;
+  state.optionalPhotoOptIn = false;
+  executeUtterance("u1_why_stop");
+});
+
+// PM Step Gate controls
+$("btnPmStep1").addEventListener("click", () => {
+  state.pmStepIndex = 0;
+  renderZone3();
+});
+$("btnPmStep2").addEventListener("click", () => {
+  state.pmStepIndex = 1;
+  renderZone3();
+});
+
+$("btnIsoNone").addEventListener("click", () => {
+  state.isolationMode = "none";
+  logWire("PM Gate · Isolation Removed (Blocked)", "guide_pm_step", PROOF_DATA.utterances.u3_walk_pm.blocked_without_isolation);
+  renderAll();
+});
+$("btnIsoStationary").addEventListener("click", () => {
+  state.isolationMode = "stationary_visual_only";
+  logWire("PM Gate · Stationary Visual-Only", "guide_pm_step", PROOF_DATA.utterances.u3_walk_pm.allowed_stationary_visual_only);
+  renderAll();
+});
+$("btnIsoLoto").addEventListener("click", () => {
+  state.isolationMode = "isolated_loto";
+  logWire("PM Gate · Human LOTO Verified", "guide_pm_step", PROOF_DATA.utterances.u3_walk_pm.allowed_human_loto);
+  renderAll();
+});
+
+$("btnLooksDiff").addEventListener("click", () => {
+  state.mismatchHalted = !state.mismatchHalted;
+  if (!state.mismatchHalted) state.optionalPhotoOptIn = false;
+  if (state.mismatchHalted) {
+    state.isPlaying = false;
+    logWire("PM Gate · Visual Mismatch Halt", "guide_pm_step", PROOF_DATA.utterances.u5_which_is_mine_diff.visual_mismatch_verdict);
+  }
+  renderAll();
+});
+
+$("btnOptPhoto").addEventListener("click", () => {
+  state.optionalPhotoOptIn = !state.optionalPhotoOptIn;
+  showToast(state.optionalPhotoOptIn ? "📷 Opt-In Photo Check Active" : "LIVE CAMERA · OFF");
+  renderAll();
+});
+
+$("findingInput").addEventListener("input", (ev) => {
+  state.stepRecords[state.pmStepIndex].observation = ev.target.value;
+});
+$("readingInput").addEventListener("input", (ev) => {
+  state.stepRecords[state.pmStepIndex].reading_value = ev.target.value;
+});
+$("privateNoteInput").addEventListener("input", () => renderZone3());
+
+$("btnRecordFinding").addEventListener("click", () => {
+  const rec = state.stepRecords[state.pmStepIndex];
+  if (!rec.observation.trim()) {
+    rec.observation = state.pmStepIndex === 0
+      ? "Belt stationary; reflector had light dust, bracket bolts tight."
+      : "Cleaned emitter/reflector; wire I-05 strain relief intact.";
+    $("findingInput").value = rec.observation;
+  }
+  if (state.pmStepIndex === 1 && !rec.reading_value.trim()) {
+    rec.reading_value = "Green LED steady / 4.2x excess gain";
+    $("readingInput").value = rec.reading_value;
+  }
+  rec.confirmed = true;
+  const passdown = computeLivePassdown();
+  logWire(`PM Step ${rec.step_number} · Verified Finding`, "record_pm_completion", passdown);
+  showToast(`✓ Step ${rec.step_number} Finding Recorded`);
+  renderZone3();
+});
+
+$("chkTechReviewed").addEventListener("change", (ev) => {
+  state.technicianReviewed = ev.target.checked;
+  state.passdownSubmitted = false;
+  renderZone3();
+});
+
+$("btnSubmitPassdown").addEventListener("click", () => {
+  const passdown = computeLivePassdown();
+  if (!passdown.completed) return;
+  state.passdownSubmitted = true;
+  logWire("PM Passdown · Clean CMMS Submitted", "record_pm_completion (100%)", passdown);
+  showToast("✓ Clean CMMS Passdown Submitted");
+  renderZone3();
+});
+
+// Inspector Tabs
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === target));
+  });
+});
+
+// Theme-change redraw hook per generative_ui guidelines
+window.addEventListener("themechange", () => {
+  renderPlcTimeline();
+  drawStage();
+});
+
+// Initial boot
+renderPlcTimeline();
+renderScorecard();
+executeUtterance("u1_why_stop");
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
