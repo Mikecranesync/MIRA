@@ -17,6 +17,7 @@ describe("orderItems", () => {
       item("equipment"),
       item("record-shift-passdown"),
       item("saved-fixes"),
+      item("cv101-hmi"),
       item("guided"),
       item("work-packet"),
       item("part"),
@@ -26,6 +27,7 @@ describe("orderItems", () => {
       "equipment",
       "part",
       "guided",
+      "cv101-hmi",
       "machine-state",
       "saved-fixes",
       "record-shift-passdown",
@@ -39,7 +41,7 @@ describe("orderItems", () => {
   });
 
   it("covers every tool exactly once", () => {
-    expect(new Set(MENU_ORDER).size).toBe(8);
+    expect(new Set(MENU_ORDER).size).toBe(9);
   });
 });
 
@@ -77,6 +79,7 @@ describe("the tools register with the menu instead of drawing their own pills", 
     ["EquipmentNav.tsx", /useMenuItem\(available \? EQUIPMENT_ITEM : null/],
     ["BenchComponents.tsx", /useMenuItem\(available \? PART_ITEM : null/],
     ["GuidedProcedure.tsx", /useMenuItem\(\s*proc \? \{ id: "guided"/],
+    ["Cv101HmiReplayPanel.tsx", /useMenuItem\(enabled \? CV101_HMI_ITEM : null/],
     ["MachineObservations.tsx", /useMenuItem\(enabled \? MACHINE_STATE_ITEM : null/],
     ["SavedFixes.tsx", /useMenuItem\(\s*state && state\.fixes\.length > 0/],
     ["WorkPacketPanel.tsx", /useMenuItem\(\s*avail === null(?: \|\| \([^)]*\))? \? null : \{ id: "work-packet"/],
