@@ -1030,7 +1030,7 @@ class MiraLiveKitAgentSession:
             except Exception:
                 logger.warning("set_audio_input_enabled(%s) failed", flag, exc_info=True)
 
-    async def _call_interrupt(self, *, force: bool = True) -> None:
+    async def _call_interrupt(self, *, force: bool = True, timeout_s: float = 0.5) -> None:
         fn = getattr(self._realtime, "interrupt", None)
         if not callable(fn):
             return
@@ -1044,18 +1044,28 @@ class MiraLiveKitAgentSession:
         try:
             res = fn(force=force) if accepts_force else fn()
             if inspect.isawaitable(res):
-                await res
+                await asyncio.wait_for(res, timeout=max(0.01, float(timeout_s)))
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Realtime interrupt timed out after %.2fs (continuing fail-closed)",
+                timeout_s,
+            )
         except Exception:
             logger.warning("Realtime interrupt failed (continuing fail-closed)", exc_info=True)
 
-    async def _call_clear_audio(self) -> None:
+    async def _call_clear_audio(self, *, timeout_s: float = 0.5) -> None:
         fn = getattr(self._realtime, "clear_audio", None)
         if not callable(fn):
             return
         try:
             res = fn()
             if inspect.isawaitable(res):
-                await res
+                await asyncio.wait_for(res, timeout=max(0.01, float(timeout_s)))
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Realtime clear_audio timed out after %.2fs (continuing fail-closed)",
+                timeout_s,
+            )
         except Exception:
             logger.warning("Realtime clear_audio failed (continuing fail-closed)", exc_info=True)
 
@@ -1094,30 +1104,38 @@ class MiraLiveKitAgentSession:
                 exc_info=True,
             )
 
-    async def _interrupt_and_silence(self) -> None:
-        """Close audio/video gates synchronously BEFORE awaiting interrupt/clear."""
+    async def _interrupt_and_silence(
+        self, *, reason: str = "session_hold_suppressed"
+    ) -> dict[str, Any]:
+        """Close audio/video/avatar gates synchronously BEFORE awaiting interrupt/clear."""
         self._state.hold_suppressed = True
         self._video_gate.set_hold_suppressed(True)
-        self._anam_avatar.stop_on_hold(reason="session_hold_suppressed")
+        self._anam_avatar.stop_on_hold(reason=reason)
         self._set_audio_output_enabled(False)
         self._set_audio_input_enabled(False)
+        avatar_res = await self._anam_avatar.stop_sdk_session_bounded(reason=reason)
         await self._call_interrupt(force=True)
         await self._call_clear_audio()
+        return avatar_res
 
-    async def _silence_playback_output_only(self) -> None:
-        """Close outbound playback synchronously BEFORE awaiting interrupt/clear; keep ingress."""
+    async def _silence_playback_output_only(self, *, reason: str = "user_stop") -> dict[str, Any]:
+        """Close outbound playback & avatar synchronously before interrupt; keep ingress."""
         self._state.hold_suppressed = True
         self._video_gate.set_hold_suppressed(True)
+        self._anam_avatar.stop_on_hold(reason=reason)
         self._set_audio_output_enabled(False)
         self._set_audio_input_enabled(True)
+        avatar_res = await self._anam_avatar.stop_sdk_session_bounded(reason=reason)
         await self._call_interrupt(force=True)
         await self._call_clear_audio()
+        return avatar_res
 
     async def stop_playback(self, *, reason: str = "user_stop") -> dict[str, Any]:
-        """Latch explicit user Stop: close output & invalidate lookup BEFORE any await."""
+        """Latch explicit user Stop: close output/avatar & invalidate lookup BEFORE any await."""
         self._state.user_stopped = True
         self._state.hold_suppressed = True
         self._video_gate.set_hold_suppressed(True)
+        self._anam_avatar.stop_on_hold(reason=reason)
         self._set_audio_output_enabled(False)
         self._set_audio_input_enabled(True)
         # Invalidate durable lookup generation & cancel pending task BEFORE awaiting interrupt.
@@ -1131,7 +1149,7 @@ class MiraLiveKitAgentSession:
             logger.warning("cancel_manual_lookup on stop_playback failed", exc_info=True)
         self._signal_cancel_pending_lookup_task()
 
-        await self._silence_playback_output_only()
+        avatar_res = await self._silence_playback_output_only(reason=reason)
 
         snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
@@ -1155,6 +1173,9 @@ class MiraLiveKitAgentSession:
             "reason": reason,
             "audio_output_enabled": self._state.audio_output_enabled,
             "audio_input_enabled": self._state.audio_input_enabled,
+            "avatar_stopped": True,
+            "avatar_session_state": self._anam_avatar.avatar_session_state.value,
+            "avatar_stop_timed_out": bool(avatar_res.get("timed_out", False)),
             "snapshot": updated_snap,
         }
 
@@ -1174,6 +1195,7 @@ class MiraLiveKitAgentSession:
             self._state.user_stopped = True
             self._state.hold_suppressed = True
             self._video_gate.set_hold_suppressed(True)
+            self._anam_avatar.stop_on_hold(reason="user_stop_playback")
             self._set_audio_output_enabled(False)
             self._set_audio_input_enabled(True)
             try:
@@ -1185,7 +1207,7 @@ class MiraLiveKitAgentSession:
             except Exception:
                 pass
             self._signal_cancel_pending_lookup_task()
-            await self._silence_playback_output_only()
+            await self._silence_playback_output_only(reason="user_stop_playback")
             return
         if reason == "equipment_corrected":
             try:
@@ -1209,9 +1231,9 @@ class MiraLiveKitAgentSession:
         except Exception:
             pass
         if self._state.user_stopped:
-            await self._silence_playback_output_only()
+            await self._silence_playback_output_only(reason=reason)
         else:
-            await self._interrupt_and_silence()
+            await self._interrupt_and_silence(reason=reason)
         if speak_message and not self._state.user_stopped:
             await self._safe_say(speak_message, allow_interruptions=False)
 
@@ -1227,6 +1249,7 @@ class MiraLiveKitAgentSession:
         if self._state.user_stopped:
             self._state.hold_suppressed = True
             self._video_gate.set_hold_suppressed(True)
+            self._anam_avatar.stop_on_hold(reason="user_stop_latched")
             self._set_audio_output_enabled(False)
             self._set_audio_input_enabled(True)
             return False
@@ -1255,6 +1278,7 @@ class MiraLiveKitAgentSession:
         ):
             self._state.hold_suppressed = True
             self._video_gate.set_hold_suppressed(True)
+            self._anam_avatar.stop_on_hold(reason="hold_not_cleared")
             self._set_audio_output_enabled(False)
             self._set_audio_input_enabled(False)
         return False
@@ -1263,6 +1287,8 @@ class MiraLiveKitAgentSession:
         """Fail-closed reconnect: close gates & invalidate lookup generation BEFORE any await."""
         self._state.hold_suppressed = True
         self._video_gate.set_hold_suppressed(True)
+        reconnect_reason = "user_stop_reconnect" if self._state.user_stopped else "room_reconnected"
+        self._anam_avatar.stop_on_hold(reason=reconnect_reason)
         self._set_audio_output_enabled(False)
         self._set_audio_input_enabled(self._state.user_stopped)
 
@@ -1282,9 +1308,9 @@ class MiraLiveKitAgentSession:
         self._signal_cancel_pending_lookup_task()
 
         if self._state.user_stopped:
-            await self._silence_playback_output_only()
+            await self._silence_playback_output_only(reason="user_stop_reconnect")
         else:
-            await self._interrupt_and_silence()
+            await self._interrupt_and_silence(reason="room_reconnected")
 
         if cancel_res is not None:
             snap = cancel_res["snapshot"]
@@ -2817,6 +2843,7 @@ class MiraLiveKitAgentSession:
                 except asyncio.CancelledError:
                     pass
 
+        await self._anam_avatar.stop_sdk_session_bounded(reason=f"close:{end_reason}")
         await self._room.disconnect(reason=end_reason)
 
         duration_seconds = max(0.0, float(self._clock()) - self._state.started_at)

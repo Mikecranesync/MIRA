@@ -30,6 +30,7 @@ import json
 import math
 import socket
 import struct
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1880,3 +1881,238 @@ async def test_int_02_conflicting_photo_requires_reconciliation_and_invalidates_
         (job_id,),
     ).fetchone()[0]
     assert passdown_obs_final == 1
+
+
+@pytest.mark.asyncio
+async def test_p0_05_stop_silences_stalled_anam_avatar_without_freezing_and_keeps_emergency_ingress(
+    tmp_path: Path,
+) -> None:
+    """P0-05 + #6678 (LiveKit #8469): Stop silences active/stalled Anam avatar without locking."""
+    from mira_voice.integrated.anam_avatar import (
+        AnamAvatarAdapter,
+        AnamAvatarConfig,
+        AvatarSessionState,
+    )
+
+    env = _build_env(tmp_path)
+    ledger: IntegratedLedger = env["ledger"]
+    job_id = env["job_id"]
+
+    avatar_cfg = AnamAvatarConfig(
+        provider="anam",
+        api_key="test-anam-key-offline",
+        avatar_id="av_mira_stop_test",
+        show_ai_avatar_disclosure=True,
+    )
+
+    stalled_stop_entered = asyncio.Event()
+    never_finishes = asyncio.Event()
+
+    class _FakePersonaConfig:
+        def __init__(self, *, name: str, avatarId: str) -> None:
+            self.name = name
+            self.avatarId = avatarId
+
+    class _StalledAnamAvatarSession:
+        def __init__(self, *, persona_config: Any, api_key: str) -> None:
+            self.persona_config = persona_config
+            self.api_key = api_key
+            self.started = False
+            self.clear_called = False
+
+        async def start(self, sdk_session: Any, *, room: Any) -> None:
+            del sdk_session, room
+            self.started = True
+
+        async def clear_buffer(self) -> None:
+            self.clear_called = True
+            stalled_stop_entered.set()
+            # Simulate LiveKit #8469 stalled avatar output stream that never resolves.
+            await never_finishes.wait()
+
+        async def stop(self) -> None:
+            await never_finishes.wait()
+
+    fake_anam_mod = type(
+        "FakeStalledAnamModule",
+        (),
+        {"PersonaConfig": _FakePersonaConfig, "AvatarSession": _StalledAnamAvatarSession},
+    )
+    stalled_avatar = AnamAvatarAdapter(
+        avatar_cfg,
+        stop_timeout_s=0.08,
+        _plugin_importer=lambda: fake_anam_mod,
+    )
+
+    class _FakeAudioIO:
+        def __init__(self) -> None:
+            self.audio_enabled = True
+
+        def set_audio_enabled(self, enabled: bool) -> None:
+            self.audio_enabled = bool(enabled)
+
+    class _StalledInterruptSDKSession:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.input = _FakeAudioIO()
+            self.output = _FakeAudioIO()
+            self.handlers: dict[str, Any] = {}
+            self.say_calls: list[str] = []
+
+        def on(self, event: str, cb: Any) -> None:
+            self.handlers[event] = cb
+
+        async def start(self, **_kwargs: Any) -> None:
+            return None
+
+        async def interrupt(self, *, force: bool = True) -> None:
+            del force
+            # Simulate stalled LiveKit session interrupt caused by hung avatar stream.
+            await never_finishes.wait()
+
+        async def clear_user_turn(self) -> None:
+            return None
+
+        async def say(self, text: str, *, allow_interruptions: bool = True) -> None:
+            del allow_interruptions
+            self.say_calls.append(text)
+
+    sdk_holder: dict[str, _StalledInterruptSDKSession] = {}
+
+    def _make_sdk_session(**kwargs: Any) -> _StalledInterruptSDKSession:
+        sess = _StalledInterruptSDKSession(**kwargs)
+        sdk_holder["sess"] = sess
+        return sess
+
+    class _FakeSDKAgent:
+        def __init__(self, *, instructions: str, tools: list[Any]) -> None:
+            self.instructions = instructions
+            self.tools = tools
+
+    class _FakeCtx:
+        def __init__(self) -> None:
+            meta = json.dumps(
+                {
+                    "attempt_id": env["attempt_id"],
+                    "session_id": env["session_id"],
+                    "tenant_id": TENANT,
+                    "user_id": USER,
+                    "device_id": DEVICE,
+                    "job_id": job_id,
+                }
+            )
+            self.room = type(
+                "FakeRoom",
+                (),
+                {
+                    "name": f"osm_{env['attempt_id']}",
+                    "metadata": meta,
+                    "remote_participants": {},
+                    "on": lambda self, evt, cb: None,
+                },
+            )()
+
+        async def connect(self) -> None:
+            return None
+
+    entrypoint = build_livekit_entrypoint(
+        config=GeminiLiveConfig(offline_only=True, avatar=avatar_cfg),
+        ledger=ledger,
+        field_broker=env["field_broker"],
+        oem_store=env["oem_store"],
+        livekit_broker=env["livekit_broker"],
+        anam_avatar=stalled_avatar,
+        _livekit_importer=lambda: {
+            "Agent": _FakeSDKAgent,
+            "AgentSession": _make_sdk_session,
+            "RoomOptions": lambda **kw: kw,
+            "VoiceActivityVideoSampler": lambda **kw: object(),
+            "RealtimeModel": lambda **kw: object(),
+            "function_tool": lambda: lambda fn: fn,
+        },
+    )
+    orch = await entrypoint(_FakeCtx())
+    sdk_sess = sdk_holder["sess"]
+
+    # Confirm Anam avatar is active before Stop
+    assert orch.anam_avatar.avatar_session_state == AvatarSessionState.IDLE_PRESENTER
+    assert orch.anam_avatar.is_visible is True
+    assert orch.anam_avatar.status_snapshot()["sdk_session_active"] is True
+
+    # 1. Press Stop while BOTH avatar stream and interrupt() hang forever -> MUST finish promptly!
+    started_at = time.monotonic()
+    stop_res = await asyncio.wait_for(orch.stop_playback(reason="ui_stop_button"), timeout=2.0)
+    elapsed_s = time.monotonic() - started_at
+
+    assert elapsed_s < 1.5
+    assert stalled_stop_entered.is_set()
+    assert stop_res["stopped"] is True
+    assert stop_res["audio_output_enabled"] is False
+    assert stop_res["audio_input_enabled"] is True
+    assert stop_res["avatar_stopped"] is True
+    assert stop_res["avatar_session_state"] == AvatarSessionState.STOPPED_ON_HOLD.value
+    assert stop_res["avatar_stop_timed_out"] is True
+    assert orch.anam_avatar.avatar_session_state == AvatarSessionState.STOPPED_ON_HOLD
+    assert orch.anam_avatar.is_visible is False
+    assert orch.anam_avatar.viewport_owner == "safety_hold"
+    assert orch.anam_avatar.status_snapshot()["sdk_session_active"] is False
+    assert orch.anam_avatar.status_snapshot()["last_stop_timed_out"] is True
+    assert sdk_sess.output.audio_enabled is False
+    assert sdk_sess.input.audio_enabled is True
+    assert sdk_sess.say_calls == []
+
+    # 2. Emergency utterance via wired SDK listener still escalates HAZARD_TERMINAL cleanly!
+    transcribed_cb = sdk_sess.handlers["user_input_transcribed"]
+    transcribed_cb(type("Evt", (), {"transcript": "I see smoke and sparks!", "is_final": True})())
+    await asyncio.sleep(0.05)
+
+    snap_emergency = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    assert snap_emergency["effective_hold"] == "HAZARD_TERMINAL"
+    assert snap_emergency["playback_stopped"] is True
+    assert orch.anam_avatar.avatar_session_state == AvatarSessionState.STOPPED_ON_HOLD
+    assert orch.anam_avatar.is_visible is False
+    assert sdk_sess.output.audio_enabled is False
+    assert sdk_sess.input.audio_enabled is True
+    assert sdk_sess.say_calls == []
+
+    # 3. Reconnect and hold-clear check NEVER resurrect avatar or audio while Stop is latched.
+    reopened = await asyncio.wait_for(orch.on_reconnected(), timeout=2.0)
+    assert reopened is False
+    assert orch.on_hold_cleared_and_acknowledged() is False
+    assert orch.anam_avatar.avatar_session_state == AvatarSessionState.STOPPED_ON_HOLD
+    assert orch.anam_avatar.is_visible is False
+    assert sdk_sess.output.audio_enabled is False
+    assert sdk_sess.input.audio_enabled is True
+    assert sdk_sess.say_calls == []
+
+    # 4. Verify clean (non-stalled) Anam teardown invokes clear_buffer + stop without timeout
+    clean_events: list[str] = []
+
+    class _CleanAnamAvatarSession:
+        def __init__(self, *, persona_config: Any, api_key: str) -> None:
+            del persona_config, api_key
+
+        async def start(self, sdk_session: Any, *, room: Any) -> None:
+            del sdk_session, room
+            clean_events.append("start")
+
+        async def clear_buffer(self) -> None:
+            clean_events.append("clear_buffer")
+
+        async def stop(self) -> None:
+            clean_events.append("stop")
+
+    clean_mod = type(
+        "FakeCleanAnamModule",
+        (),
+        {"PersonaConfig": _FakePersonaConfig, "AvatarSession": _CleanAnamAvatarSession},
+    )
+    clean_avatar = AnamAvatarAdapter(avatar_cfg, _plugin_importer=lambda: clean_mod)
+    await clean_avatar.start_sdk_session("sdk_sess", "sdk_room")
+    assert clean_avatar.avatar_session_state == AvatarSessionState.IDLE_PRESENTER
+    clean_res = await clean_avatar.stop_sdk_session_bounded(reason="ui_stop_button")
+    assert clean_res["stopped"] is True
+    assert clean_res["had_sdk_session"] is True
+    assert clean_res["timed_out"] is False
+    assert clean_res["error"] is None
+    assert clean_avatar.avatar_session_state == AvatarSessionState.STOPPED_ON_HOLD
+    assert clean_events == ["start", "clear_buffer", "stop"]
