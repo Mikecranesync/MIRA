@@ -420,9 +420,22 @@ export async function lookupPartnerCrosswalk(
   const limitParam = pushParam(params, sqlLimit);
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join("\n        AND ")}` : "";
 
+  // The GS2-M (p. 4-2) and GS10_UMW (PDF p. 139) tables define these first
+  // ramps. Older extractions also assign the concepts to other registers.
+  // Restrict the approved candidates before pairing or applying the result limit.
   return readCatalog(tenantId, async (client) => {
     const result = await client.query<CatalogPairRow>(`
-      WITH concepts AS (
+      WITH audited_first_ramps(doc_id, concept_id, code) AS (
+        VALUES
+          ('automationdirect-gs2', 'param:accel_time_1', 'p1.01'),
+          ('automationdirect-gs2', 'param:decel_time_1', 'p1.02'),
+          ('automationdirect_gs2_direct', 'param:accel_time_1', 'p1.01'),
+          ('automationdirect_gs2_direct', 'param:decel_time_1', 'p1.02'),
+          ('automationdirect-gs10-full', 'param:accel_time_1', 'p01.12'),
+          ('automationdirect-gs10-full', 'param:decel_time_1', 'p01.13'),
+          ('durapulse_gs10', 'param:accel_time_1', 'p01.12'),
+          ('durapulse_gs10', 'param:decel_time_1', 'p01.13')
+      ), concepts AS (
         SELECT concept_id, kind, label
         FROM oem_canonical_concepts
         WHERE ($2::text IS NULL OR lower(concept_id) = lower($2))
@@ -432,9 +445,13 @@ export async function lookupPartnerCrosswalk(
         JOIN oem_concept_mappings m ON m.concept_id = c.concept_id
         JOIN oem_pack_items i ON i.id = m.item_id AND i.doc_id = m.doc_id
         JOIN oem_pack_manifests p ON p.doc_id = i.doc_id
+        LEFT JOIN audited_first_ramps audited_ramp
+          ON audited_ramp.doc_id = lower(trim(i.doc_id))
+          AND audited_ramp.concept_id = c.concept_id
         WHERE ${APPROVED_ITEM}
           AND lower(m.provenance_tier) = ANY($1::text[])
           AND i.kind = c.kind
+          AND (audited_ramp.code IS NULL OR replace(lower(trim(i.code)), ' ', '') = audited_ramp.code)
       )
       SELECT DISTINCT ON (c.concept_id, s.doc_id, t.doc_id, lower(trim(s.code)), lower(trim(t.code)))
         c.concept_id, c.kind, c.label, row_to_json(s) AS source, row_to_json(t) AS target

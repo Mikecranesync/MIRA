@@ -1200,9 +1200,22 @@ def swap_equipment_crosswalk(
             else ""
         )
         sf_out = ", source_structured_facts, target_structured_facts" if has_sf else ""
+        # The GS2-M (p. 4-2) and GS10_UMW (PDF p. 139) tables define these first
+        # ramps. Older extractions also assign the concepts to other registers.
+        # Match the specific source packs on both sides before ranking and limiting.
         rows = conn.execute(
             f"""
-            WITH mappings AS (
+            WITH audited_first_ramps(doc_id, concept_id, code) AS (
+              VALUES
+                ('automationdirect-gs2', 'param:accel_time_1', 'p1.01'),
+                ('automationdirect-gs2', 'param:decel_time_1', 'p1.02'),
+                ('automationdirect_gs2_direct', 'param:accel_time_1', 'p1.01'),
+                ('automationdirect_gs2_direct', 'param:decel_time_1', 'p1.02'),
+                ('automationdirect-gs10-full', 'param:accel_time_1', 'p01.12'),
+                ('automationdirect-gs10-full', 'param:decel_time_1', 'p01.13'),
+                ('durapulse_gs10', 'param:accel_time_1', 'p01.12'),
+                ('durapulse_gs10', 'param:decel_time_1', 'p01.13')
+            ), mappings AS (
               SELECT c.concept_id, c.kind, c.label,
                      s.doc_id AS source_doc_id, s.series AS source_series,
                      s.code AS source_code, s.title AS source_title,
@@ -1221,10 +1234,16 @@ def swap_equipment_crosswalk(
               FROM concept_mappings AS s
               JOIN concept_mappings AS t ON t.concept_id = s.concept_id
               JOIN canonical_concepts AS c ON c.concept_id = s.concept_id
+              LEFT JOIN audited_first_ramps AS sr
+                ON sr.doc_id = lower(trim(s.doc_id)) AND sr.concept_id = c.concept_id
+              LEFT JOIN audited_first_ramps AS tr
+                ON tr.doc_id = lower(trim(t.doc_id)) AND tr.concept_id = c.concept_id
               {sf_join}
               WHERE {src_sql}
                 AND {tgt_sql}
                 AND s.doc_id != t.doc_id
+                AND (sr.code IS NULL OR replace(lower(trim(s.code)), ' ', '') = sr.code)
+                AND (tr.code IS NULL OR replace(lower(trim(t.code)), ' ', '') = tr.code)
                 AND (
                   ? = ''
                   OR instr(' ' || replace(replace(lower(s.code), ',', ' '), '/', ' ') || ' ', ' ' || ? || ' ') > 0

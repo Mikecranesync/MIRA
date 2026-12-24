@@ -26,9 +26,9 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from .generate_oem_mapping_checks import supports_oem_concept
+    from .generate_oem_mapping_checks import reviewed_first_ramp_concept, supports_oem_concept
 else:
-    from generate_oem_mapping_checks import supports_oem_concept
+    from generate_oem_mapping_checks import reviewed_first_ramp_concept, supports_oem_concept
 
 DEFAULT_DB = Path("/Users/charlienode/factorylm/tools/colab/results/mira_offline_packs.db")
 DEFAULT_OUT = (
@@ -467,22 +467,35 @@ def _summarize_pages(pdf_pages: list[str], printed_pages: list[str]) -> str:
     return "Verified manual pages"
 
 
-def _parse_structured_fields(body: str | None) -> tuple[str | None, str | None, str | None]:
-    """Extract ONLY structured factual tokens (Range / Default / Units) — never prose."""
-    raw = body or ""
-    rng = _RANGE_RE.search(raw)
-    dfl = _DEFAULT_RE.search(raw)
-    unt = _UNITS_RE.search(raw)
+def _parse_structured_fields(
+    body: str | None, structured_facts: str | None
+) -> tuple[str | None, str | None, str | None]:
+    """Accept only factual range, default, and unit tokens from either pack format."""
+    try:
+        facts = json.loads(structured_facts or "{}")
+    except json.JSONDecodeError:
+        facts = {}
+    if not isinstance(facts, dict):
+        facts = {}
 
-    def _norm(m: re.Match[str] | None, pattern: re.Pattern[str], limit: int) -> str | None:
-        if not m:
-            return None
-        val = _WS_RE.sub(" ", m.group(1).strip())
-        if len(val) > limit or not pattern.fullmatch(val):
-            return None
-        return val
+    def _norm(
+        keys: tuple[str, ...], legacy: re.Pattern[str], pattern: re.Pattern[str], limit: int
+    ) -> str | None:
+        values = [facts.get(key) for key in keys]
+        if match := legacy.search(body or ""):
+            values.append(match.group(1))
+        for raw in values:
+            if isinstance(raw, str):
+                value = _WS_RE.sub(" ", raw.strip())
+                if len(value) <= limit and pattern.fullmatch(value):
+                    return value
+        return None
 
-    return _norm(rng, _VALUE_RE, 64), _norm(dfl, _VALUE_RE, 40), _norm(unt, _UNIT_RE, 24)
+    return (
+        _norm(("setting_range", "range"), _RANGE_RE, _VALUE_RE, 64),
+        _norm(("default_value", "default"), _DEFAULT_RE, _VALUE_RE, 40),
+        _norm(("units", "unit"), _UNITS_RE, _UNIT_RE, 24),
+    )
 
 
 def _build_clean_room_explanation(
@@ -581,6 +594,9 @@ def generate_parameter_catalog(
         except sqlite3.OperationalError:
             pass
 
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(pack_items)")}
+        facts_column = "structured_facts" if "structured_facts" in columns else "NULL AS structured_facts"
+
         # Keep cited concept associations whose labels agree with the concept.
         doc_code_concept: dict[tuple[str, str], str] = {}
         try:
@@ -601,7 +617,9 @@ def generate_parameter_catalog(
                 if not code_clean:
                     continue
                 cid = r["concept_id"]
-                if supports_oem_concept(cid, r["title"]):
+                if supports_oem_concept(
+                    cid, r["title"], model_slug=CANONICAL_PARAM_META[doc_id].slug, code=code_clean
+                ):
                     doc_code_concept.setdefault((doc_id, code_clean.lower()), cid)
         except sqlite3.OperationalError:
             pass
@@ -619,10 +637,10 @@ def generate_parameter_catalog(
             if meta is None:
                 continue
 
-            # Never select `excerpt` — read only structured fields + body for Range/Default regexes.
+            # Read structured facts and legacy tagged values without the source excerpt.
             rows = conn.execute(
-                """
-                SELECT code, title, body, pdf_page, printed_page, concepts
+                f"""
+                SELECT code, title, body, pdf_page, printed_page, concepts, {facts_column}
                 FROM pack_items
                 WHERE doc_id = ?
                   AND kind = 'parameter'
@@ -649,6 +667,9 @@ def generate_parameter_catalog(
                 code_key = code_val.upper()
                 if not code_val or code_key in seen_codes:
                     continue
+                ramp = reviewed_first_ramp_concept(meta.slug, code_val)
+                if ramp and not supports_oem_concept(ramp, r["title"], model_slug=meta.slug, code=code_val):
+                    continue
                 title = _parameter_label(r["title"], code_val)
                 seen_codes.add(code_key)
                 if r["pdf_page"]:
@@ -656,16 +677,19 @@ def generate_parameter_catalog(
                 if r["printed_page"]:
                     printed_pages.append(str(r["printed_page"]))
 
-                rng, dfl, units = _parse_structured_fields(r["body"])
+                # The GS2 first-ramp table has unconditional ranges and defaults.
+                # Other packs can store a partial range from a conditional table.
+                facts = r["structured_facts"] if meta.slug == "automationdirect-gs2" and ramp else None
+                rng, dfl, units = _parse_structured_fields(r["body"], facts)
                 cid = doc_code_concept.get((doc_id, code_val.lower()))
-                if cid and not supports_oem_concept(cid, r["title"]):
+                if cid and not supports_oem_concept(cid, r["title"], model_slug=meta.slug, code=code_val):
                     cid = None
                 if not cid and r["concepts"]:
                     for tok in str(r["concepts"]).split():
                         if (
                             tok.startswith("param:")
                             and tok in concepts
-                            and supports_oem_concept(tok, r["title"])
+                            and supports_oem_concept(tok, r["title"], model_slug=meta.slug, code=code_val)
                         ):
                             cid = tok
                             break
