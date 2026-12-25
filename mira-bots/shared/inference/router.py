@@ -906,7 +906,18 @@ class InferenceRouter:
                     finish_reason = choice0.get("finish_reason")
                     content = _strip_reasoning(raw_content)
                     is_truncated = finish_reason == "length"
-                    has_reasoning = bool(reasoning_raw) or "<think>" in raw_content.lower()
+                    completion_details = usage.get("completion_tokens_details") or {}
+                    prompt_details = usage.get("prompt_tokens_details") or {}
+                    reasoning_tokens = (
+                        completion_details.get("reasoning_tokens")
+                        if isinstance(completion_details, dict)
+                        else None
+                    )
+                    has_reasoning = (
+                        bool(reasoning_raw)
+                        or "<think>" in raw_content.lower()
+                        or (isinstance(reasoning_tokens, (int, float)) and reasoning_tokens > 0)
+                    )
                     usage_dict = {
                         "input_tokens": usage.get("prompt_tokens", 0),
                         "output_tokens": usage.get("completion_tokens", 0),
@@ -916,17 +927,11 @@ class InferenceRouter:
                         "truncated": is_truncated,
                     }
 
-                    completion_details = usage.get("completion_tokens_details") or {}
-                    prompt_details = usage.get("prompt_tokens_details") or {}
                     chat_span.record_usage(
                         input_tokens=usage_dict["input_tokens"],
                         output_tokens=usage_dict["output_tokens"],
                         total_tokens=usage.get("total_tokens"),
-                        reasoning_output_tokens=(
-                            completion_details.get("reasoning_tokens")
-                            if isinstance(completion_details, dict)
-                            else None
-                        ),
+                        reasoning_output_tokens=reasoning_tokens,
                         cache_read_input_tokens=(
                             prompt_details.get("cached_tokens")
                             if isinstance(prompt_details, dict)
@@ -976,9 +981,12 @@ class InferenceRouter:
                         break
 
                     # Reasoning starvation (empty OR truncated mid-reply with reasoning tokens):
-                    # never silently treat a truncated reasoning stub as a complete answer.
+                    # never silently treat a truncated reasoning stub as a complete answer, and
+                    # never misclassify a plain non-reasoning length truncation as reasoning_burn.
                     retry_cap = _reasoning_retry_max_tokens()
-                    burned = usage_dict["output_tokens"] >= attempt_cap or has_reasoning
+                    burned = has_reasoning or (
+                        not content and usage_dict["output_tokens"] >= attempt_cap
+                    )
                     if not content:
                         chat_span.set_attribute("mira.inference.empty_reply", True)
                     if burned and (not content or is_truncated):
@@ -1068,25 +1076,57 @@ class InferenceRouter:
                                 d2 = r2.json()
                             u2 = d2.get("usage") or {}
                             _settle(u2, retry_cap)
+                            retry_choice0 = d2["choices"][0]
+                            retry_msg = retry_choice0["message"]
+                            retry_raw = retry_msg.get("content") or ""
+                            retry_reasoning_raw = (
+                                retry_msg.get("reasoning_content")
+                                or retry_msg.get("reasoning")
+                                or ""
+                            )
+                            retry_finish = retry_choice0.get("finish_reason")
+                            retry_truncated = retry_finish == "length"
+                            retry_comp_details = u2.get("completion_tokens_details") or {}
+                            retry_reasoning_toks = (
+                                retry_comp_details.get("reasoning_tokens")
+                                if isinstance(retry_comp_details, dict)
+                                else None
+                            )
+                            retry_has_reasoning = (
+                                bool(retry_reasoning_raw)
+                                or "<think>" in retry_raw.lower()
+                                or (
+                                    isinstance(retry_reasoning_toks, (int, float))
+                                    and retry_reasoning_toks > 0
+                                )
+                            )
                             retry_usage = {
                                 "input_tokens": u2.get("prompt_tokens", 0),
                                 "output_tokens": u2.get("completion_tokens", 0),
                                 "provider": provider.name,
+                                "model": f"{provider.name}/{model}",
+                                "finish_reason": retry_finish,
+                                "truncated": retry_truncated,
                             }
-                            retry_text = _strip_reasoning(
-                                d2["choices"][0]["message"]["content"] or ""
-                            )
+                            retry_text = _strip_reasoning(retry_raw)
                             retry_span.record_usage(
                                 input_tokens=retry_usage["input_tokens"],
                                 output_tokens=retry_usage["output_tokens"],
                                 total_tokens=u2.get("total_tokens"),
+                                reasoning_output_tokens=retry_reasoning_toks,
                             )
                             retry_span.record_response(
                                 text=retry_text,
                                 response_model=d2.get("model") or model,
                                 response_id=d2.get("id"),
-                                finish_reason=d2["choices"][0].get("finish_reason"),
+                                finish_reason=retry_finish,
+                                reasoning_text=retry_reasoning_raw or None,
                             )
+                            if retry_truncated:
+                                retry_span.set_attribute("mira.inference.truncated", True)
+                            if retry_truncated and retry_has_reasoning:
+                                retry_span.set_attribute("mira.inference.reasoning_burn", True)
+                                retry_text = ""
                             return retry_text, retry_usage
                     except httpx.HTTPStatusError:
                         _release()  # rejected again: nothing billable ran

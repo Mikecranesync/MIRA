@@ -454,7 +454,7 @@ jobs:
           PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
             pytest mira-mcp/tests/test_oem_pack_tools.py \
                    mira-mcp/tests/test_sentry_mcp_tracing.py \
-                   mira-mcp/tests/test_sentry_mcp_privacy_and_scope.py -v
+                   mira-mcp/tests/test_sentry_mcp_privacy_and_scope.py -v -rs
           PYTHONPATH=mira-mcp:packages/mira-safety-guard/python \
             pytest "mira-mcp/tests/test_oem_pack_tools.py::test_external_readonly_profile_hides_ops_and_write_tools" \
             --collect-only -q > /dev/null \

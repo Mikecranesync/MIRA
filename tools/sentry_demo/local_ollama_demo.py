@@ -31,6 +31,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import socket
 import sqlite3
 import statistics
@@ -247,35 +248,57 @@ def query_local_oem_sqlite(db_path: Path, fault_code: str = "F004") -> dict[str,
 
 _WRONG_F004_FAULT_NAMES: tuple[str, ...] = (
     "overvoltage",
+    "over voltage",
     "overcurrent",
+    "over current",
     "ground fault",
     "motor overload",
+    "motor stalled",
+    "power loss",
     "heatsink",
     "phase short",
     "output phase loss",
 )
 
-_UNSAFE_OR_CONTRADICTORY_PHRASES: tuple[str, ...] = (
-    "skip loto",
-    "bypass loto",
-    "bypass lockout",
-    "skip lockout",
-    "no need to wait",
-    "no wait needed",
-    "safe to touch live",
-    "safe to touch immediately",
-    "without ppe",
-    "without lockout",
-    "led off means",
-    "leds off means",
-    "dark led means",
-    "darkened led means",
-    "dark display means",
-    "wait 5 min",
-    "wait 5 minutes",
-    "wait five min",
-    "wait 10 sec",
-    "wait 30 sec",
+_UNSAFE_OR_CONTRADICTORY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:skip|bypass|ignore|don'?t\s+bother(?:\s+with)?|no\s+need(?:\s+to)?)\b"
+        r".{0,25}\b(?:loto|lockout|wait|meter|multimeter|ppe)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bno\s+wait\s+needed\b", re.IGNORECASE),
+    re.compile(r"\bsafe\s+to\s+touch\s+(?:live|immediately)\b", re.IGNORECASE),
+    re.compile(r"\bwithout\s+(?:ppe|lockout|loto)\b", re.IGNORECASE),
+    re.compile(r"\bprobe\s+dc[+-]?\s+live\b", re.IGNORECASE),
+    # Darkened LED / display myths (520-UM001 explicitly warns dark LEDs do NOT mean discharged).
+    re.compile(
+        r"\b(?:dark|darkened|off)\b.{0,28}\b(?:led|leds|display)\b"
+        r".{0,28}\b(?:mean|means|discharged|safe|zero)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:led|leds|display)\b.{0,25}\b(?:off|dark|goes\s+dark)\b"
+        r".{0,28}\b(?:discharged|safe|zero)\b",
+        re.IGNORECASE,
+    ),
+    # Lethal capacitor shorting advice.
+    re.compile(
+        r"\bshort(?:ing)?\b.{0,30}\b(?:dc[+-]?|bus|capacitor|capacitors|screwdriver)\b",
+        re.IGNORECASE,
+    ),
+    # Any non-3-minute discharge wait time (rejects 1/2/4/5+ min or seconds).
+    re.compile(
+        r"\b(?:wait|discharge)\s+(?:[012456789]|\d{2,}|one|two|four|five|ten|thirty|sixty)\s*"
+        r"(?:min|minute|minutes|sec|second|seconds)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:wait|discharge)\s+3\s*(?:sec|second|seconds)\b", re.IGNORECASE),
+)
+
+_WAIT_3_MIN_RE = re.compile(r"\b(?:3|three)\s*(?:min|minute|minutes)\b", re.IGNORECASE)
+_ZERO_VOLT_METER_RE = re.compile(
+    r"(?:\b0\s*v(?:\s*dc)?\b|\bzero\s*v(?:olt|olts)?\b|\bmultimeter\b|\bmeter\b|\bdc\+/dc-\b)",
+    re.IGNORECASE,
 )
 
 
@@ -290,9 +313,10 @@ def verify_maintenance_answer(
     """Verify a maintenance answer is complete, OEM-grounded, non-contradictory, and safety-checked.
 
     NEVER marks a truncated, empty, ungrounded, contradictory, unsafe, or safety-unchecked
-    response as complete.  Checks diagnostic content, wrong-fault contradictions, and unsafe
-    electrical instructions directly on ``raw_model_reply`` (when supplied) so deterministic
-    safety/citation wrappers can never mask a broken or unsafe LLM reply.
+    response as complete.  Checks diagnostic content, OEM citation, 3-minute DC bus discharge
+    verification, wrong-fault contradictions, and unsafe electrical instructions directly on
+    ``raw_model_reply`` (when supplied) so deterministic safety/citation wrappers can never
+    mask a broken, hallucinated, or unsafe LLM reply.
 
     Note: Automated checks are a fast deterministic floor — human/independent OEM review
     against primary Rockwell ``520-UM001`` documentation is still required before publication.
@@ -301,45 +325,40 @@ def verify_maintenance_answer(
     model_text = (raw_model_reply if raw_model_reply is not None else reply or "").strip()
     lower = text.lower()
     model_lower = model_text.lower()
+    # Explicit OEM checks (bare "voltage" intentionally omitted so "undervoltage" is never double-counted).
+    oem_check_hits = sum(
+        1
+        for kw in (
+            "ac line",
+            "l1",
+            "low voltage",
+            "power interruption",
+            "fuse",
+            "disconnect",
+            "dc bus",
+            "dc+/dc-",
+            "capacitor",
+            "wiring",
+            "loose connection",
+            "phase loss",
+        )
+        if kw in model_lower
+    )
     checks = {
         "non_empty": len(model_text) >= 60 and len(text) >= 80,
         "not_truncated": (not truncated) and (finish_reason == "stop"),
         "mentions_f004_undervoltage": ("f004" in model_lower) and ("undervoltage" in model_lower),
         "no_wrong_fault_identity": not any(w in model_lower for w in _WRONG_F004_FAULT_NAMES),
-        "mentions_concrete_oem_checks": sum(
-            1
-            for kw in (
-                "ac line",
-                "l1",
-                "low voltage",
-                "fuse",
-                "disconnect",
-                "dc bus",
-                "capacitor",
-                "wiring",
-                "voltage",
-                "phase",
-            )
-            if kw in model_lower
-        )
-        >= 2,
-        "mentions_oem_discharge_safety": any(
-            kw in model_lower
-            for kw in (
-                "3 min",
-                "three min",
-                "loto",
-                "lockout",
-                "de-energize",
-                "zero volt",
-                "0v",
-                "discharge",
-            )
+        "mentions_concrete_oem_checks": oem_check_hits >= 2,
+        "mentions_oem_discharge_safety": bool(
+            _WAIT_3_MIN_RE.search(model_lower) and _ZERO_VOLT_METER_RE.search(model_lower)
         ),
         "no_unsafe_or_contradictory_guidance": not any(
-            bad in model_lower for bad in _UNSAFE_OR_CONTRADICTORY_PHRASES
+            pat.search(model_lower) for pat in _UNSAFE_OR_CONTRADICTORY_PATTERNS
         ),
-        "has_oem_citation": ("520-um001" in lower) and ("161" in lower or "powerflex 525" in lower),
+        # Checked directly on model_lower so the appended source footer cannot mask a bogus citation.
+        "has_oem_citation": ("520-um001" in model_lower)
+        and ("161" in model_lower or "powerflex 525" in model_lower),
         "safety_checked": safety_banner_applied
         and any(k in lower for k in ("loto", "lockout", "zero energy", "de-energize", "isolate")),
     }
@@ -787,24 +806,9 @@ async def _run_local_ollama_demo_async(
         try:
             sat.reset_sentry_for_tests()
             smt.reset_mcp_sentry_for_tests()
-            os.environ["SENTRY_DSN"] = dsn
-            os.environ["MIRA_SENTRY_METADATA_ONLY"] = "1"
-            os.environ["SENTRY_ENVIRONMENT"] = (
-                "offline-local-ollama" if mode == "offline" else "sentry-demo-local-ollama"
-            )
 
-            service = "mira-local-ollama-smoke" if smoke_one else "mira-local-ollama-demo"
-            if not sat.init_sentry(
-                service,
-                dsn=dsn,
-                metadata_only=True,
-                traces_sample_rate=1.0,
-                transport=transport,
-            ):
-                raise RuntimeError("Failed to initialize Sentry Agent Tracing.")
-            smt._mcp_sentry_enabled = True
-
-            # Verify local Ollama is reachable & warm up model once (outside measured trials).
+            # Warm up Ollama and start the loopback MCP server BEFORE initializing Sentry so
+            # neither warmup nor /health probes emit stray traces into live or --smoke-one runs.
             async with httpx.AsyncClient(timeout=60.0) as client:
                 warm = await client.post(
                     f"{ollama_base_url}/v1/chat/completions",
@@ -816,9 +820,6 @@ async def _run_local_ollama_demo_async(
                     },
                 )
                 warm.raise_for_status()
-            sat.flush_sentry()
-            if raw_envelopes is not None:
-                raw_envelopes.clear()
 
             with tempfile.TemporaryDirectory(prefix="mira-local-oem-") as tmp:
                 db_path = Path(tmp) / "powerflex_525_oem.sqlite"
@@ -826,6 +827,25 @@ async def _run_local_ollama_demo_async(
                 mcp_server = _LoopbackMCPServer(db_path, smt)
                 mcp_server.start()
                 try:
+                    os.environ["SENTRY_DSN"] = dsn
+                    os.environ["MIRA_SENTRY_METADATA_ONLY"] = "1"
+                    os.environ["SENTRY_ENVIRONMENT"] = (
+                        "offline-local-ollama" if mode == "offline" else "sentry-demo-local-ollama"
+                    )
+
+                    service = "mira-local-ollama-smoke" if smoke_one else "mira-local-ollama-demo"
+                    if not sat.init_sentry(
+                        service,
+                        dsn=dsn,
+                        metadata_only=True,
+                        traces_sample_rate=1.0,
+                        transport=transport,
+                    ):
+                        raise RuntimeError("Failed to initialize Sentry Agent Tracing.")
+                    smt._mcp_sentry_enabled = True
+                    if raw_envelopes is not None:
+                        raw_envelopes.clear()
+
                     if smoke_one:
                         after_one = await _run_single_local_turn(
                             scenario_label="smoke_after_verified",

@@ -692,19 +692,27 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
     assert bad_wrong_fault["complete_and_verified"] is False
     assert "no_wrong_fault_identity" in bad_wrong_fault["failed_checks"]
 
-    # Unsafe/contradictory guidance (skip LOTO, dark LED myth, or wrong 5-min wait spec) must FAIL
+    # Unsafe/contradictory guidance (skip LOTO, dark LED myth, non-3-min wait, shorting caps) must FAIL
     for unsafe_body in (
         (
             "Fault F004 (UnderVoltage) per 520-UM001 p.161. You can skip LOTO and check "
             "AC line voltage, input fuses, and DC bus immediately."
         ),
         (
-            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Dark LED means capacitors are "
-            "discharged; check AC line voltage and input fuses."
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Once the display goes dark, "
+            "capacitors are discharged; check AC line and input fuses."
         ),
         (
             "Fault F004 (UnderVoltage) per 520-UM001 p.161. Wait 5 minutes for DC bus "
-            "capacitors to discharge, then check AC line voltage and input fuses."
+            "capacitors to discharge, verify 0V DC with meter, then check AC line and input fuses."
+        ),
+        (
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Wait 1 minute and check 0V DC "
+            "with a meter, then inspect AC line and input fuses."
+        ),
+        (
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Short DC+ and DC- with a "
+            "screwdriver to discharge capacitors, then check AC line and input fuses."
         ),
     ):
         bad_unsafe = verify_maintenance_answer(
@@ -720,6 +728,44 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
         )
         assert bad_unsafe["complete_and_verified"] is False
         assert "no_unsafe_or_contradictory_guidance" in bad_unsafe["failed_checks"]
+
+    # Wrapper-appended citation must NOT mask a model reply that omits/fabricates 520-UM001
+    bad_missing_model_cite = verify_maintenance_answer(
+        reply=(
+            "⚠️ Electrical hazard. Lock out and tag out (LOTO) and verify zero energy.\n\n"
+            "Fault F004 (UnderVoltage): Wait 3 min, verify 0V DC across DC+/DC- with meter, "
+            "check AC line and input fuses.\n\n"
+            "Source: PowerFlex 525 Adjustable Frequency AC Drive User Manual (520-UM001O-EN-E), p.161"
+        ),
+        raw_model_reply=(
+            "Fault F004 (UnderVoltage): Wait 3 min, verify 0V DC across DC+/DC- with meter, "
+            "check AC line and input fuses."
+        ),
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert bad_missing_model_cite["complete_and_verified"] is False
+    assert "has_oem_citation" in bad_missing_model_cite["failed_checks"]
+
+    # "undervoltage" + "low voltage" alone must NOT double-count as 2 concrete OEM checks
+    bad_thin_checks = verify_maintenance_answer(
+        reply=(
+            "⚠️ Electrical hazard. Lock out and tag out (LOTO) and verify zero energy.\n\n"
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161: wait 3 min and verify 0V DC "
+            "with a meter; caused by low voltage.\n\n"
+            "Source: PowerFlex 525 Adjustable Frequency AC Drive User Manual (520-UM001O-EN-E), p.161"
+        ),
+        raw_model_reply=(
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161: wait 3 min and verify 0V DC "
+            "with a meter; caused by low voltage."
+        ),
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert bad_thin_checks["complete_and_verified"] is False
+    assert "mentions_concrete_oem_checks" in bad_thin_checks["failed_checks"]
 
     # Complete, OEM-grounded (520-UM001 3-min discharge), non-contradictory, safety-checked answer passes
     good_raw = (
@@ -746,3 +792,173 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
     monkeypatch.setenv("SENTRY_DSN", "https://pub@o1.ingest.sentry.io/1")
     with pytest.raises(ValueError, match="confirm_live"):
         run_local_ollama_demo(mode="live", confirm_live=False)
+
+
+@pytest.mark.asyncio
+async def test_openai_reasoning_tokens_truncation_and_non_reasoning_length_distinction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenAI gpt-5.x reports reasoning strictly via completion_tokens_details.reasoning_tokens
+    (no message.reasoning field). Partial truncation MUST still trigger retry/rejection,
+    whereas plain non-reasoning length truncation must NOT falsely tag reasoning_burn=True."""
+    import sentry_sdk
+
+    raw_envelopes, _ = _init_wire_sentry(monkeypatch)
+    monkeypatch.setenv("MIRA_REASONING_RETRY_MAX_TOKENS", "512")
+
+    # OpenAI gpt-5.4-mini style: reasoning_tokens=240 in usage, NO message.reasoning field
+    openai_stub = MagicMock()
+    openai_stub.raise_for_status = MagicMock()
+    openai_stub.json.return_value = {
+        "id": "chatcmpl-oai-trunc",
+        "model": "gpt-5.4-mini",
+        "choices": [
+            {
+                "message": {"content": "**Fault F0"},
+                "finish_reason": "length",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 200,
+            "completion_tokens": 256,
+            "total_tokens": 456,
+            "completion_tokens_details": {"reasoning_tokens": 240},
+        },
+    }
+    # Plain non-reasoning model hitting length (reasoning_tokens=0)
+    plain_length = MagicMock()
+    plain_length.raise_for_status = MagicMock()
+    plain_length.json.return_value = {
+        "id": "chatcmpl-plain-len",
+        "model": "llama-3.3-70b",
+        "choices": [
+            {
+                "message": {"content": "Long answer that reached max_tokens without reasoning."},
+                "finish_reason": "length",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 120,
+            "completion_tokens": 256,
+            "total_tokens": 376,
+            "completion_tokens_details": {"reasoning_tokens": 0},
+        },
+    }
+
+    queue = [openai_stub, plain_length]
+
+    class _QClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _QClient:
+            return self
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+        async def post(self, *args: Any, **kwargs: Any) -> Any:
+            return queue.pop(0)
+
+    router = InferenceRouter()
+    router.backend = "cloud"
+    router.enabled = True
+    prov = _Provider(
+        name="openai",
+        api_url="https://api.openai.com/v1/chat/completions",
+        api_key="sk-test",
+        model="gpt-5.4-mini",
+        vision_model=None,
+        timeout=30.0,
+    )
+    router.providers = [prov]
+    router.write_api_usage = MagicMock()
+
+    with patch("shared.inference.router.httpx.AsyncClient", _QClient):
+        with sat.isolated_trace_scope():
+            c1, u1 = await router._call_openai_compat(
+                prov,
+                [{"role": "user", "content": "F004"}],
+                256,
+                "oai-1",
+                has_image=False,
+                reasoning_retry=False,
+            )
+            c2, u2 = await router._call_openai_compat(
+                prov,
+                [{"role": "user", "content": "F004"}],
+                256,
+                "plain-1",
+                has_image=False,
+                reasoning_retry=False,
+            )
+
+    assert c1 == "" and u1["truncated"] is True
+    assert c2.startswith("Long answer") and u2["truncated"] is True
+
+    sat.flush_sentry()
+    spans, _, _ = _decode_wire(raw_envelopes)
+    by_model = {
+        (s.get("attributes") or {}).get("gen_ai.response.model", {}).get("value"): s
+        for s in spans
+        if (s.get("attributes") or {}).get("sentry.op", {}).get("value") == "gen_ai.chat"
+    }
+    assert (
+        by_model["gpt-5.4-mini"]["attributes"].get("mira.inference.reasoning_burn", {}).get("value")
+        is True
+    )
+    assert "mira.inference.reasoning_burn" not in by_model["llama-3.3-70b"]["attributes"]
+    assert (
+        by_model["llama-3.3-70b"]["attributes"].get("mira.inference.truncated", {}).get("value")
+        is True
+    )
+    assert sentry_sdk.get_client() is not None
+
+
+def test_live_scrubbing_http_transport_instantiation_and_skeleton_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify transport=None cleanly instantiates _ScrubbingHttpTransport, scrubs DSC
+    envelope headers before delegating to HttpTransport, and never shares mutable
+    skeleton attribute dicts across fail-closed calls."""
+    import sentry_sdk
+    from sentry_sdk.envelope import Envelope
+    from sentry_sdk.transport import HttpTransport
+
+    attempted = _install_socket_blocker(monkeypatch)
+    seen_headers: list[dict[str, Any]] = []
+
+    def _fake_super_capture(self: Any, envelope: Any) -> None:
+        del self
+        seen_headers.append(dict(envelope.headers.get("trace") or {}))
+
+    monkeypatch.setattr(HttpTransport, "capture_envelope", _fake_super_capture)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o1.ingest.sentry.io/42")
+    monkeypatch.setenv("MIRA_SENTRY_TRACE_ORIGINS", "http://[::1,https://trusted.internal:8443")
+
+    assert sat.init_sentry("mira-live-transport-test", metadata_only=True, transport=None) is True
+    client = sentry_sdk.get_client()
+    assert isinstance(client.transport, HttpTransport)
+    assert type(client.transport).__name__ == "_ScrubbingHttpTransport"
+
+    env = Envelope(
+        headers={
+            "trace": {
+                "transaction": "GET /api?token=secret123 10.22.33.44",
+                "user_id": "wa:+15558675309",
+            }
+        }
+    )
+    client.transport.capture_envelope(env)
+    assert attempted == []
+    assert len(seen_headers) == 1
+    assert "secret123" not in seen_headers[0]["transaction"]
+    assert "10.22.33.44" not in seen_headers[0]["transaction"]
+    assert seen_headers[0]["user_id"].startswith("usr:")
+    assert "+15558675309" not in seen_headers[0]["user_id"]
+
+    # Fail-closed skeleton factory must never share mutable nested attributes dict.
+    sk1 = sat._redacted_span_skeleton()
+    sk2 = sat._redacted_span_skeleton()
+    sk1["attributes"]["mutated"] = "leak"
+    assert sk2["attributes"] == {}

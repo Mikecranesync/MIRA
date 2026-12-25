@@ -157,10 +157,18 @@ _SECRET_VALUE_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://[^/\s:@]+):[^/\s@]+@", re.IGNORECASE)
-_URL_QUERY_RE = re.compile(r"(https?://[^\s?]+)\?[^\s\"'<>]+", re.IGNORECASE)
+_URL_QUERY_RE = re.compile(
+    r"((?:https?|wss?|postgres(?:ql)?|rediss?)://[^\s?]+)\?[^\s\"'<>]+",
+    re.IGNORECASE,
+)
 _PATH_QUERY_RE = re.compile(r"(?:^|(?<=\s))(/[A-Za-z0-9._/~-]+)\?[^\s\"'<>]*=[^\s\"'<>]*")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_REDACTED_SPAN_SKELETON: dict[str, Any] = {"name": "[REDACTED_SPAN]", "attributes": {}}
+
+
+def _redacted_span_skeleton() -> dict[str, Any]:
+    """Return a fresh fail-closed skeleton dict (never share a mutable attributes dict)."""
+    return {"name": "[REDACTED_SPAN]", "attributes": {}}
+
 
 _DEFAULT_TRUSTED_TRACE_ORIGIN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
@@ -198,7 +206,11 @@ def build_trusted_trace_origins(raw_origins: str | None = None) -> list[re.Patte
         origin = item.strip()
         if not origin:
             continue
-        parsed = urlsplit(origin)
+        try:
+            parsed = urlsplit(origin)
+        except ValueError:
+            logger.warning("Ignoring malformed MIRA_SENTRY_TRACE_ORIGINS entry: %r", origin)
+            continue
         if (
             parsed.scheme.lower() not in ("http", "https")
             or not parsed.hostname
@@ -283,21 +295,23 @@ def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
                 filtered_tags[key_str] = scrub_value(v, key=key_str)
         event["tags"] = filtered_tags
 
-    exc_block = event.get("exception")
-    if isinstance(exc_block, dict) and isinstance(exc_block.get("values"), list):
-        for exc_val in exc_block["values"]:
-            if not isinstance(exc_val, dict):
-                continue
-            exc_val["value"] = _REDACTED_METADATA_ONLY
-            stacktrace = exc_val.get("stacktrace")
-            if isinstance(stacktrace, dict) and isinstance(stacktrace.get("frames"), list):
-                for frame in stacktrace["frames"]:
-                    if isinstance(frame, dict):
-                        frame.pop("vars", None)
-                        frame.pop("pre_context", None)
-                        frame.pop("context_line", None)
-                        frame.pop("post_context", None)
-                        frame.pop("abs_path", None)
+    for container_key in ("exception", "threads"):
+        block = event.get(container_key)
+        if isinstance(block, dict) and isinstance(block.get("values"), list):
+            for entry in block["values"]:
+                if not isinstance(entry, dict):
+                    continue
+                if container_key == "exception":
+                    entry["value"] = _REDACTED_METADATA_ONLY
+                stacktrace = entry.get("stacktrace")
+                if isinstance(stacktrace, dict) and isinstance(stacktrace.get("frames"), list):
+                    for frame in stacktrace["frames"]:
+                        if isinstance(frame, dict):
+                            frame.pop("vars", None)
+                            frame.pop("pre_context", None)
+                            frame.pop("context_line", None)
+                            frame.pop("post_context", None)
+                            frame.pop("abs_path", None)
 
     if event.get("message"):
         event["message"] = _REDACTED_METADATA_ONLY
@@ -528,11 +542,11 @@ def init_mcp_sentry(
             if extra_before_send_span is not None:
                 result = extra_before_send_span(span, hint)
                 if result is None:
-                    return dict(_REDACTED_SPAN_SKELETON)
+                    return _redacted_span_skeleton()
                 return result
             return span
         except Exception:
-            return dict(_REDACTED_SPAN_SKELETON)
+            return _redacted_span_skeleton()
 
     def _before_breadcrumb(crumb: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | None:
         try:
