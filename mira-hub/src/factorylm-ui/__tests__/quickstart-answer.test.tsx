@@ -18,19 +18,19 @@ import {
 const MAGNETEK_CITATION: QuickstartCitation = {
   index: 1,
   title: "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual",
-  url: "https://cdn.magnetek.example/impulse-g-vg-series-4-manual.pdf",
-  page: 354,
-  edition: { publication: "144-42000", revision: "Rev. F" },
+  url: "https://cdn.columbusmckinnon.com/manuals/impulse-g-vg-series-4-144-23910-r8.pdf",
+  page: 206,
+  edition: { publication: "144-23910", revision: "R8, Nov 2022" },
   verified: true,
 };
 
 const INTERNAL_CITATION: QuickstartCitation = {
   index: 2,
-  title: "PowerFlex 525 Adjustable Frequency AC Drive User Manual",
-  url: "gdrive://powerflex-525-520-um001.pdf",
-  page: 142,
-  pageLabel: "5-18",
-  verified: true,
+  title: "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)",
+  url: "gdrive://drives-g-vg-4-manual.pdf",
+  page: null,
+  verified: false,
+  unverifiedReason: "unresolved_source_locator",
 };
 
 describe("QuickstartAnswer — Markdown rendering", () => {
@@ -38,7 +38,7 @@ describe("QuickstartAnswer — Markdown rendering", () => {
     const md = [
       "## Most likely cause",
       "",
-      "**BE1 (Brake Release Encoder Feedback Fault)** occurs when encoder pulses exceed `C08-05` during *BE1 detection time* (`C08-04`) [1].",
+      "**BE1 Rollback Detect (Torque Proving Fault)** occurs when encoder pulses exceed `C08-05` during *Rollback Timer* (`C08-04`) [1].",
       "",
       "- Verify **motor and drive torque capacity** for the hoist load [1]",
       "- Inspect encoder coupling and cable shielding",
@@ -52,10 +52,10 @@ describe("QuickstartAnswer — Markdown rendering", () => {
 
     // Bold & italic rendered semantically — zero literal **bold** asterisks
     expect(html).toContain("<strong");
-    expect(html).toContain("BE1 (Brake Release Encoder Feedback Fault)</strong>");
+    expect(html).toContain("BE1 Rollback Detect (Torque Proving Fault)</strong>");
     expect(html).toContain("motor and drive torque capacity</strong>");
     expect(html).toContain("<em");
-    expect(html).toContain("BE1 detection time</em>");
+    expect(html).toContain("Rollback Timer</em>");
     expect(html).not.toContain("**BE1");
     expect(html).not.toContain("**motor");
 
@@ -161,26 +161,28 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
     expect(html).toContain('data-testid="quickstart-citation-pill-1"');
     expect(html).toContain('href="#quickstart-source-1"');
     expect(html).toContain(
-      'aria-label="Source 1: Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual, p.354"',
+      'aria-label="Source 1: Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual, p.206"',
     );
     expect(html).toContain('data-testid="quickstart-citation-pill-2"');
     expect(html).toContain(
-      'aria-label="Source 2: PowerFlex 525 Adjustable Frequency AC Drive User Manual, p.5-18 (PDF p.142)"',
+      'aria-label="Source 2: Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022) (unverified source)"',
     );
     // Unmatched [9] never becomes a pill
     expect(html).toContain("Unmatched [9] stays plain.");
     expect(html).not.toContain("quickstart-citation-pill-9");
 
-    // Source footnotes display full OEM manual title + edition + page
+    // Source footnotes display full OEM manual title + exact edition + page
     expect(html).toContain('id="quickstart-source-1"');
     expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual");
-    expect(html).toContain("144-42000 (Rev. F)");
-    expect(html).toContain("p.354");
-    expect(html).toContain('href="https://cdn.magnetek.example/impulse-g-vg-series-4-manual.pdf"');
+    expect(html).toContain("144-23910 (R8, Nov 2022)");
+    expect(html).toContain("p.206");
+    expect(html).toContain('href="https://cdn.columbusmckinnon.com/manuals/impulse-g-vg-series-4-144-23910-r8.pdf"');
+    expect(html).not.toContain('data-testid="quickstart-citation-unverified-1"');
 
-    // Internal gdrive:// citation renders title as plain text (no dead anchor), still with full title + page
-    expect(html).toContain("PowerFlex 525 Adjustable Frequency AC Drive User Manual");
-    expect(html).toContain("p.5-18 (PDF p.142)");
+    // Unresolved gdrive:// citation renders plain text (no dead anchor) + explicit "Unverified source" badge
+    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)");
+    expect(html).toContain('data-testid="quickstart-citation-unverified-2"');
+    expect(html).toContain("Unverified source");
     expect(html).not.toContain('href="gdrive://');
   });
 
@@ -189,7 +191,7 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
       index: 1,
       title: "",
       url: "gdrive://drives-g-vg-4-manual.pdf",
-      page: 354,
+      page: 206,
     };
     const completelyBlankCite: QuickstartCitation = {
       index: 2,
@@ -201,7 +203,7 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
     expect(displayCitationTitle(bareUrlCite)).toBe("drives g vg 4 manual");
     expect(displayCitationTitle(completelyBlankCite)).toBe("OEM Manual");
     expect(displayCitationEdition({ publication: "520-UM001", revision: "" })).toBe("520-UM001");
-    expect(displayCitationPage({ page: 354, pageLabel: "354" })).toBe("p.354");
+    expect(displayCitationPage({ page: 206, pageLabel: "206" })).toBe("p.206");
 
     const html = renderToStaticMarkup(
       <QuickstartAnswer
@@ -212,8 +214,11 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
     );
 
     expect(html).toContain("drives g vg 4 manual");
-    expect(html).toContain("p.354");
+    expect(html).toContain("p.206");
     expect(html).toContain("OEM Manual");
     expect(html).toContain("p.12");
+    expect(html).toContain('data-testid="quickstart-citation-unverified-1"');
+    expect(html).toContain('data-testid="quickstart-citation-unverified-2"');
+    expect(html).not.toContain('href="gdrive://');
   });
 });

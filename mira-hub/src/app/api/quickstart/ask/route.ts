@@ -74,7 +74,12 @@ interface AskPayload {
 
 interface AskResponse {
   answer: string;
-  citations: Array<ManualSource & Partial<OemPackCitation>>;
+  citations: Array<
+    ManualSource &
+      Partial<OemPackCitation> & {
+        unverifiedReason?: "unresolved_source_locator" | "unverified_corpus_row";
+      }
+  >;
   provider: string | null;
 }
 
@@ -355,15 +360,28 @@ export async function POST(req: Request) {
   const uniquePageKeys = [...firstChunkByKey.keys()];
   const allSources = chunksToSources(chunks).map((source, i) => {
     const key = uniquePageKeys[i];
+    const firstChunk = firstChunkByKey.get(key);
     const oemCitation = oemCitations.get(key);
     const merged = {
       ...source,
       ...oemCitation,
     };
-    return {
+    const hasResolvedPublicUrl = Boolean(merged.url && /^https?:\/\//i.test(merged.url.trim()));
+    const verified = Boolean(oemCitation) || (merged.verified === true && hasResolvedPublicUrl);
+    const base = {
       ...merged,
-      title: resolveQuickstartCitationTitle(firstChunkByKey.get(key), merged.title, oemCitation),
+      title: resolveQuickstartCitationTitle(firstChunk, merged.title, oemCitation),
+      verified,
     };
+    if (!verified) {
+      return {
+        ...base,
+        unverifiedReason: (hasResolvedPublicUrl
+          ? "unverified_corpus_row"
+          : "unresolved_source_locator") as "unresolved_source_locator" | "unverified_corpus_row",
+      };
+    }
+    return base;
   });
   const availableCitations = allSources.map(({ index }) => ({ citationId: String(index) }));
   const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {

@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -76,7 +77,7 @@ TARGET_DOC_ID = "neon_fc_automationdirect_drives_g_vg_4_manual"
 TARGET_SOURCE_SUBSTR = "drives-g-vg-4-manual"
 TARGET_MANUFACTURER = "Magnetek"
 TARGET_SERIES = "IMPULSE G+/VG+ Series 4"
-TARGET_KB_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual"
+TARGET_KB_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)"
 MIGRATION_TAG = "20261223_fix_neon_be1_magnetek_mislabel"
 JOURNAL_TABLE = "migration_relabel_before_images"
 
@@ -1761,10 +1762,150 @@ def deterministic_be1_lookup_pg(cur: Any) -> dict[str, Any]:
     return out
 
 
-def export_verified_backup_pg(
-    cur: Any, backup_path: Path, *, target_info: dict[str, Any]
+def _write_exclusive_json(path: Path, payload: dict[str, Any]) -> tuple[bytes, str]:
+    """Atomically write + link a new JSON file (never overwrites existing files; no half-written file on crash)."""
+    encoded = json.dumps(payload, indent=2, sort_keys=True, default=str).encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.path.lexists(str(path)):
+        raise TargetVerificationError(
+            f"ABORT: refusing to overwrite existing backup file {str(path)!r}"
+        )
+    tmp_path = path.parent / f".{path.name}.tmp.{os.getpid()}.{time.time_ns()}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    fd = os.open(str(tmp_path), flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(encoded)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.link(str(tmp_path), str(path))
+        except FileExistsError as exc:
+            raise TargetVerificationError(
+                f"ABORT: refusing to overwrite existing backup file {str(path)!r}"
+            ) from exc
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    try:
+        dir_fd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
+    written_sha256 = sha256_file(path)
+    expected_sha256 = hashlib.sha256(encoded).hexdigest()
+    if written_sha256 != expected_sha256:
+        raise RuntimeError(f"Backup SHA-256 verification failed for {path}")
+    return encoded, written_sha256
+
+
+def verify_existing_backup_file(
+    backup_path: Path, *, target_info: dict[str, Any]
 ) -> dict[str, Any]:
-    """Write a canonical row-by-row pre-mutation JSON backup and verify its SHA-256 on disk."""
+    """Verify integrity, schema, rows_sha256, and target match of an existing backup without modifying it."""
+    try:
+        raw_bytes = backup_path.read_bytes()
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise TargetVerificationError(
+            f"ABORT: existing backup file {str(backup_path)!r} is unreadable or corrupt JSON: {exc}"
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise TargetVerificationError(
+            f"ABORT: existing backup file {str(backup_path)!r} must contain a JSON object"
+        )
+    if payload.get("schema") != "factorylm.be1-relabel-backup/1":
+        raise TargetVerificationError(
+            f"ABORT: backup schema mismatch in {str(backup_path)!r}: {payload.get('schema')!r}"
+        )
+    if payload.get("migration_tag") != MIGRATION_TAG:
+        raise TargetVerificationError(
+            f"ABORT: backup migration_tag mismatch in {str(backup_path)!r}: {payload.get('migration_tag')!r}"
+        )
+    capture_state = payload.get("capture_state")
+    if capture_state not in ("unapplied", "partial_resume"):
+        raise TargetVerificationError(
+            f"ABORT: invalid backup capture_state in {str(backup_path)!r}: {capture_state!r}"
+        )
+
+    rows = payload.get("rows")
+    if not isinstance(rows, dict) or not all(
+        tbl in rows and isinstance(rows[tbl], list) for tbl in REQUIRED_TABLES
+    ):
+        raise TargetVerificationError(
+            f"ABORT: backup {str(backup_path)!r} is missing required table row arrays"
+        )
+
+    recomputed_rows_sha256 = _sha256_obj(rows)
+    stored_rows_sha256 = payload.get("rows_sha256")
+    if stored_rows_sha256 != recomputed_rows_sha256:
+        raise TargetVerificationError(
+            f"ABORT: backup integrity failure in {str(backup_path)!r}: "
+            f"stored rows_sha256={stored_rows_sha256!r} != computed {recomputed_rows_sha256!r}"
+        )
+
+    if "active_journal_before_images" in payload:
+        journal_rows = payload.get("active_journal_before_images")
+        if not isinstance(journal_rows, dict) or not all(
+            isinstance(v, dict) for v in journal_rows.values()
+        ):
+            raise TargetVerificationError(
+                f"ABORT: backup {str(backup_path)!r} has invalid active_journal_before_images"
+            )
+        recomputed_j_sha = _sha256_obj(journal_rows)
+        if payload.get("journal_before_images_sha256") != recomputed_j_sha:
+            raise TargetVerificationError(
+                f"ABORT: backup integrity failure in {str(backup_path)!r}: "
+                f"stored journal_before_images_sha256={payload.get('journal_before_images_sha256')!r} "
+                f"!= computed {recomputed_j_sha!r}"
+            )
+
+    actual_counts = {tbl: len(rows[tbl]) for tbl in REQUIRED_TABLES}
+    if payload.get("row_counts") != actual_counts:
+        raise TargetVerificationError(
+            f"ABORT: backup row_counts mismatch in {str(backup_path)!r}: "
+            f"stored={payload.get('row_counts')!r} != actual={actual_counts!r}"
+        )
+
+    bk_target = payload.get("target")
+    if not isinstance(bk_target, dict):
+        raise TargetVerificationError(
+            f"ABORT: backup {str(backup_path)!r} is missing target metadata"
+        )
+    for key in ("url_host", "database", "neon_project_id", "neon_branch_id"):
+        if bk_target.get(key) != target_info.get(key):
+            raise TargetVerificationError(
+                f"ABORT: backup target mismatch on {key!r} in {str(backup_path)!r}: "
+                f"backup={bk_target.get(key)!r} != current={target_info.get(key)!r}"
+            )
+
+    return {
+        "status": "preserved_existing_verified",
+        "written": False,
+        "preserved_existing": True,
+        "capture_state": capture_state,
+        "path": str(backup_path),
+        "bytes": len(raw_bytes),
+        "file_sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "rows_sha256": recomputed_rows_sha256,
+        "row_counts": actual_counts,
+    }
+
+
+def export_verified_backup_pg(
+    cur: Any,
+    backup_path: Path,
+    *,
+    target_info: dict[str, Any],
+    capture_state: str = "unapplied",
+) -> dict[str, Any]:
+    """Write a canonical row-by-row pre-mutation JSON backup via O_CREAT|O_EXCL and verify SHA-256."""
     rows: dict[str, list[dict[str, Any]]] = {t: [] for t in REQUIRED_TABLES}
 
     if _table_exists_pg(cur, "oem_pack_manifests"):
@@ -1843,28 +1984,73 @@ def export_verified_backup_pg(
             for r in cur.fetchall()
         ]
 
-    payload = {
+    payload: dict[str, Any] = {
         "schema": "factorylm.be1-relabel-backup/1",
         "migration_tag": MIGRATION_TAG,
+        "capture_state": capture_state,
         "captured_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "target": target_info,
         "row_counts": {k: len(v) for k, v in rows.items()},
         "rows_sha256": _sha256_obj(rows),
         "rows": rows,
     }
-    encoded = json.dumps(payload, indent=2, sort_keys=True, default=str).encode("utf-8")
-    backup_path.parent.mkdir(parents=True, exist_ok=True)
-    backup_path.write_bytes(encoded)
-    written_sha256 = sha256_file(backup_path)
-    expected_sha256 = hashlib.sha256(encoded).hexdigest()
-    if written_sha256 != expected_sha256:
-        raise RuntimeError(f"Backup SHA-256 verification failed for {backup_path}")
+    if capture_state == "partial_resume":
+        journal_rows = _load_active_journal_pg(cur)
+        payload["active_journal_before_images"] = journal_rows
+        payload["journal_before_images_sha256"] = _sha256_obj(journal_rows)
+
+    encoded, written_sha256 = _write_exclusive_json(backup_path, payload)
+    verified = verify_existing_backup_file(backup_path, target_info=target_info)
+    if verified["file_sha256"] != written_sha256:
+        raise RuntimeError(f"Post-write backup verification mismatch for {backup_path}")
     return {
+        "status": "created_verified",
+        "written": True,
+        "preserved_existing": False,
+        "capture_state": capture_state,
         "path": str(backup_path),
         "bytes": len(encoded),
         "file_sha256": written_sha256,
         "rows_sha256": payload["rows_sha256"],
         "row_counts": payload["row_counts"],
+    }
+
+
+def handle_apply_backup_pg(
+    cur: Any,
+    backup_path: Path,
+    *,
+    initial_state_name: str,
+    target_info: dict[str, Any],
+) -> dict[str, Any]:
+    """Never overwrite an existing backup; enforce integrity on resume/no-op and O_EXCL on initial apply."""
+    exists = os.path.lexists(str(backup_path))
+    if initial_state_name == "unapplied":
+        if exists:
+            raise TargetVerificationError(
+                f"ABORT: backup file {str(backup_path)!r} already exists before initial apply; "
+                "refusing to overwrite existing backup — pass a fresh --backup-file path."
+            )
+        return export_verified_backup_pg(
+            cur, backup_path, target_info=target_info, capture_state="unapplied"
+        )
+
+    if initial_state_name == "partial":
+        if exists:
+            return verify_existing_backup_file(backup_path, target_info=target_info)
+        return export_verified_backup_pg(
+            cur, backup_path, target_info=target_info, capture_state="partial_resume"
+        )
+
+    # initial_state_name in ("applied", "empty"): no-op MUST NEVER overwrite or create a fake pre-apply backup
+    if exists:
+        return verify_existing_backup_file(backup_path, target_info=target_info)
+    return {
+        "status": "skipped_noop_no_mutation",
+        "written": False,
+        "preserved_existing": False,
+        "capture_state": initial_state_name,
+        "path": str(backup_path),
     }
 
 
@@ -2351,18 +2537,21 @@ def run_postgres_operation(
         }
 
     # mode == "apply"
-    # Step 2: Write verified pre-mutation backup if requested (mandatory on staging).
+    # Step 2: Enforce non-overwrite pre-mutation backup & integrity verification.
+    initial_state_name = rehearsal["initial_state"]["state"]
     backup_receipt: dict[str, Any] | None = None
     if backup_file is not None:
         with connector(database_url) as conn:
             conn.autocommit = True
             with conn.cursor() as cur:
-                backup_receipt = export_verified_backup_pg(
-                    cur, backup_file, target_info=target_info
+                backup_receipt = handle_apply_backup_pg(
+                    cur,
+                    backup_file,
+                    initial_state_name=initial_state_name,
+                    target_info=target_info,
                 )
 
     # Step 3: If already applied / empty, complete cleanly as verified 0-row no-op.
-    initial_state_name = rehearsal["initial_state"]["state"]
     if initial_state_name in ("applied", "empty"):
         with connector(database_url) as conn:
             conn.autocommit = True

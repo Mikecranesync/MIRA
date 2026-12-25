@@ -3,11 +3,12 @@
 --            / `gdrive://drives-g-vg-4-manual.pdf`, which was incorrectly tagged as
 --            `AutomationDirect` (`drives g vg 4 manual`) when the source document is the
 --            Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual
---            (verified verbatim in chunk 113: www.columbusmckinnon.com/magnetek;
---            defines BE1 Rollback Detect / Brake Release Encoder Feedback Fault,
---            C08-04 / C08-05, Section 6.2.3 printed page 206, chunks 1030 & 1106;
---            note legacy `fault_codes.page_num = 354` is left untouched by this
---            metadata-only relabel).
+--            (verified verbatim in front-matter chunk 0: Part Number 144-23910 R8,
+--            November 2022, VFD Firmware 14707 & 14750, © Copyright 2022 Magnetek;
+--            chunk 113: www.columbusmckinnon.com/magnetek; defines BE1 Rollback
+--            Detect / BE1-Rollback Fault, C08-04 / C08-05, Section 6.2.3 printed
+--            page 206, chunks 102, 1030 & 1106; note legacy `fault_codes.page_num = 354`
+--            is an unverified prior-ingest artifact left untouched by this relabel).
 --
 -- Scope:     Data-only relabeling across the 5 shared OEM/KB Neon tables (each guarded by
 --            `to_regclass(...) IS NOT NULL` so partial schemas never fail):
@@ -312,7 +313,7 @@ BEGIN
        SET manufacturer = 'Magnetek',
            model_number = 'IMPULSE G+/VG+ Series 4',
            metadata     = coalesce(ke.metadata, '{}'::jsonb) || jsonb_build_object(
-             'title', 'Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual'
+             'title', 'Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)'
            )
       FROM journaled j
      WHERE ke.id = j.row_pk::uuid

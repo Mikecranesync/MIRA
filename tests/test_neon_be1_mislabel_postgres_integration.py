@@ -337,7 +337,7 @@ def _seed_torture_schema_and_data(db_url: str) -> dict[str, Any]:
                         ids["fc_be1"],
                         SHARED_TENANT_ID,
                         "BE1",
-                        "Brake Release Encoder Feedback Fault",
+                        "BE1 Rollback Detect",
                         "drives g vg 4 manual",
                         "AutomationDirect",
                         "gdrive://drives-g-vg-4-manual.pdf",
@@ -1033,3 +1033,147 @@ def test_real_postgres_write_time_predicate_recheck_and_cli_modes(
     rb_payload = json.loads(capsys.readouterr().out)
     assert rb_payload["postgres_operation"]["committed"] is True
     assert rb_payload["postgres_operation"]["post_state"]["journal_active_total"] == 0
+
+
+def test_real_postgres_backup_never_overwritten_on_interrupt_resume_or_noop_and_checks_integrity(
+    disposable_pg_url: str, tmp_path: Path
+) -> None:
+    """Prove backup filename reuse, O_EXCL non-overwrite, integrity checks, and no-op preservation."""
+    mod = _load_verifier()
+    _seed_torture_schema_and_data(disposable_pg_url)
+    initial_snap = _full_db_snapshot(disposable_pg_url)
+    target = mod.TargetSpec(
+        target_env="disposable-test",
+        expected_host="127.0.0.1",
+        expected_database="postgres" if disposable_pg_url.endswith("/postgres") else None,
+    )
+
+    # 1. Refuses to overwrite an existing file on initial (unapplied) apply; DB stays untouched
+    preexisting_file = tmp_path / "existing_sentinel.json"
+    preexisting_file.write_text('{"sentinel": "do_not_clobber"}', encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="already exists before initial apply"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=3,
+            backup_file=preexisting_file,
+        )
+    assert preexisting_file.read_text(encoding="utf-8") == '{"sentinel": "do_not_clobber"}'
+    assert _full_db_snapshot(disposable_pg_url) == initial_snap
+
+    # 2. Initial apply creates verified original backup, then interrupts after batch 1
+    orig_backup = tmp_path / "orig_pre_apply_backup.json"
+    with pytest.raises(mod.PartialMigrationError):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=3,
+            backup_file=orig_backup,
+            fail_after_kb_batches=1,
+        )
+    assert orig_backup.is_file()
+    orig_bytes = orig_backup.read_bytes()
+    orig_sha256 = mod.sha256_file(orig_backup)
+    orig_payload = json.loads(orig_bytes.decode("utf-8"))
+    assert orig_payload["capture_state"] == "unapplied"
+    assert any(
+        r["manufacturer"] == "AutomationDirect" for r in orig_payload["rows"]["knowledge_entries"]
+    )
+
+    # 3. Corrupted / tampered backup on resume MUST fail closed before touching DB
+    tampered_backup = tmp_path / "tampered_backup.json"
+    tampered_doc = json.loads(orig_bytes.decode("utf-8"))
+    tampered_doc["rows"]["fault_codes"][0]["manufacturer"] = "TAMPERED_VENDOR"
+    tampered_backup.write_text(json.dumps(tampered_doc), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="backup integrity failure"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=3,
+            backup_file=tampered_backup,
+        )
+
+    # 3b. Wrong-target backup on resume MUST fail closed
+    wrong_target_backup = tmp_path / "wrong_target_backup.json"
+    wrong_target_doc = json.loads(orig_bytes.decode("utf-8"))
+    wrong_target_doc["target"]["url_host"] = "other-host.neon.tech"
+    wrong_target_backup.write_text(json.dumps(wrong_target_doc), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="backup target mismatch"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=3,
+            backup_file=wrong_target_backup,
+        )
+
+    # 4. Resume with the SAME original backup path preserves original bytes & SHA-256 bit-for-bit!
+    resumed = mod.run_postgres_operation(
+        disposable_pg_url,
+        mode="apply",
+        target=target,
+        batch_size=3,
+        backup_file=orig_backup,
+    )
+    assert resumed["mode"] == "applied_resumed"
+    assert resumed["committed"] is True
+    assert resumed["backup"]["status"] == "preserved_existing_verified"
+    assert resumed["backup"]["written"] is False
+    assert resumed["backup"]["preserved_existing"] is True
+    assert resumed["backup"]["file_sha256"] == orig_sha256
+    assert orig_backup.read_bytes() == orig_bytes
+
+    # 5. Post-apply no-op with the SAME original backup path preserves it untouched!
+    noop_same = mod.run_postgres_operation(
+        disposable_pg_url,
+        mode="apply",
+        target=target,
+        batch_size=3,
+        backup_file=orig_backup,
+    )
+    assert noop_same["mode"] == "applied_noop"
+    assert noop_same["backup"]["status"] == "preserved_existing_verified"
+    assert noop_same["backup"]["written"] is False
+    assert orig_backup.read_bytes() == orig_bytes
+
+    # 6. Post-apply no-op with a brand-new path MUST NOT create a fake pre-migration backup
+    unused_noop_path = tmp_path / "should_not_be_created.json"
+    noop_new = mod.run_postgres_operation(
+        disposable_pg_url,
+        mode="apply",
+        target=target,
+        batch_size=3,
+        backup_file=unused_noop_path,
+    )
+    assert noop_new["mode"] == "applied_noop"
+    assert noop_new["backup"]["status"] == "skipped_noop_no_mutation"
+    assert noop_new["backup"]["written"] is False
+    assert not unused_noop_path.exists()
+
+    # 7. Tampered backup on post-apply no-op ALSO fails closed
+    with pytest.raises(mod.TargetVerificationError, match="backup integrity failure"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=3,
+            backup_file=tampered_backup,
+        )
+
+    # 8. After rollback returns DB to unapplied, reusing orig_backup MUST still fail closed (never overwrite!)
+    rb = mod.run_postgres_operation(disposable_pg_url, mode="rollback", target=target, batch_size=3)
+    assert rb["committed"] is True
+    assert _full_db_snapshot(disposable_pg_url) == initial_snap
+    with pytest.raises(mod.TargetVerificationError, match="already exists before initial apply"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=3,
+            backup_file=orig_backup,
+        )
+    assert orig_backup.read_bytes() == orig_bytes
+    assert _full_db_snapshot(disposable_pg_url) == initial_snap

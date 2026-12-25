@@ -8,8 +8,10 @@
  *
  * Run: cd mira-hub && ./node_modules/.bin/vitest run src/capabilities/__tests__/quickstart-retrieval-fallback.test.ts
  */
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManualChunk } from "@/lib/manual-rag";
+import { QuickstartAnswer, type QuickstartCitation } from "@/factorylm-ui/QuickstartAnswer";
 import {
   evaluateQuickstartFallback,
   extractQuickstartAlphanumericCodes,
@@ -45,7 +47,8 @@ import { POST } from "@/app/api/quickstart/ask/route";
 const PDF = "d".repeat(64);
 const EXTRACTION = "e".repeat(64);
 const IMPULSE_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual";
-const IMPULSE_URL = "https://cdn.columbusmckinnon.com/manuals/impulse-g-vg-series-4.pdf";
+const IMPULSE_EDITION_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)";
+const IMPULSE_URL = "https://cdn.columbusmckinnon.com/manuals/impulse-g-vg-series-4-144-23910-r8.pdf";
 
 const FLEX_RADIO_PENDANT_CHUNK: ManualChunk = {
   content: "Flex-6EX2 radio control transmitter operates overhead crane hoist bridge and trolley motions.",
@@ -67,21 +70,21 @@ function magnetekBe1PackRow(overrides: Record<string, unknown> = {}) {
     series: "IMPULSE G+/VG+ Series 4",
     kind: "fault",
     code: "BE1",
-    title: "Brake Release Encoder Feedback Fault",
-    body: "The VFD released the brake but detected more encoder feedback pulses during C08-04 than expected (C08-05).",
-    pdf_page: "354",
-    printed_page: "354",
-    excerpt: "BE1 Brake Release Encoder Feedback Fault",
+    title: "BE1 Rollback Detect",
+    body: "Torque Proving Fault (Section 6.2.3 BE1-Rollback Fault, p. 206). The VFD released the brake but detected more encoder feedback pulses during C08-04 than expected (C08-05).",
+    pdf_page: "206",
+    printed_page: "206",
+    excerpt: "BE1 Rollback Detect — Torque Proving Fault (Section 6.2.3, p. 206)",
     provenance_tier: "manual_cited",
     manifest_trust_tier: "manual_cited",
     manifest_pdf_sha256: PDF,
     manifest_extraction_sha256: EXTRACTION,
     approved_revision: true,
-    canonical_pack_ref: "approved/magnetek-impulse-g-vg-4@2026-12",
+    canonical_pack_ref: "approved/magnetek-impulse-g-vg-4@144-23910-r8",
     source_file: JSON.stringify({
       kind: "public_oem_source",
-      publication: "144-42000",
-      revision: "Rev. F",
+      publication: "144-23910",
+      revision: "R8, Nov 2022",
       title: IMPULSE_TITLE,
       url: IMPULSE_URL,
     }),
@@ -106,7 +109,7 @@ beforeEach(() => {
   mocks.retrieve.mockResolvedValue([]);
   mocks.query.mockResolvedValue({ rows: [] });
   mocks.complete.mockResolvedValue({
-    content: "**BE1** is Brake Release Encoder Feedback Fault — check C08-04 and C08-05 [1].",
+    content: "**BE1 Rollback Detect** (`BE1-Rollback Fault`, Section 6.2.3) — check `C08-04` and `C08-05` [1].",
     provider: "groq",
   });
 });
@@ -114,7 +117,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("POST /api/quickstart/ask — sequential early-stop regression (Magnetek BE1)", () => {
-  it("does NOT stop early on 1 unrelated Flex-6EX2 radio pendant chunk; queries structured OEM packs for BE1 and cites full manual title + p.354", async () => {
+  it("proves exact OEM edition (144-23910 R8, Nov 2022) and BE1 Rollback Detect / p.206 end-to-end across structured API and UI", async () => {
     // Primary BM25 returns 1 loosely matched Magnetek radio pendant chunk (no BE1!)
     mocks.retrieve.mockResolvedValueOnce([FLEX_RADIO_PENDANT_CHUNK]);
     // Structured OEM pack query returns the Magnetek IMPULSE G+/VG+ Series 4 BE1 record
@@ -130,43 +133,63 @@ describe("POST /api/quickstart/ask — sequential early-stop regression (Magnete
     expect(sql).toContain("lower(trim(i.code)) = ANY(");
     expect(params).toContainEqual(["be1"]);
 
-    // Context sent to LLM must carry BE1 (IMPULSE G+/VG+ Series 4), NOT the unrelated Flex-6EX2 radio pendant
+    // Context sent to LLM must carry BE1 Rollback Detect (IMPULSE G+/VG+ Series 4), NOT Flex-6EX2
     const promptText = JSON.stringify(mocks.complete.mock.calls[0][0]);
-    expect(promptText).toContain("Brake Release Encoder Feedback Fault");
+    expect(promptText).toContain("BE1 Rollback Detect");
     expect(promptText).toContain("C08-04");
     expect(promptText).not.toContain("Flex-6EX2 radio control transmitter");
 
-    // Returned citation carries the full OEM manual title alongside page 354
+    // Returned citation carries exact OEM edition 144-23910 (R8, Nov 2022) + page 206 + verified: true
     expect(body.citations).toEqual([
       expect.objectContaining({
         index: 1,
         title: IMPULSE_TITLE,
         url: IMPULSE_URL,
-        page: 354,
+        page: 206,
         verified: true,
-        edition: { publication: "144-42000", revision: "Rev. F" },
+        edition: { publication: "144-23910", revision: "R8, Nov 2022" },
       }),
     ]);
+
+    // End-to-end UI rendering proof ($0 deterministic): exact edition, label, p.206, verified link, no unverified badge
+    const html = renderToStaticMarkup(
+      QuickstartAnswer({
+        answer: body.answer,
+        citations: body.citations as QuickstartCitation[],
+        provider: body.provider,
+      }),
+    );
+    expect(html).toContain("BE1 Rollback Detect");
+    expect(html).toContain(IMPULSE_TITLE);
+    expect(html).toContain("144-23910 (R8, Nov 2022)");
+    expect(html).toContain("p.206");
+    expect(html).toContain(`href="${IMPULSE_URL}"`);
+    expect(html).not.toContain("Unverified source");
   });
 
-  it("falls back to a terse BE1 code pass against knowledge_entries when OEM packs return empty, displacing Flex-6EX2", async () => {
+  it("withholds structured OEM pack rows whose locator is unresolved (gdrive://), suppresses legacy chunk-ordinal page stamps, and marks fallback gdrive:// source explicitly unverified across API and UI", async () => {
+    // Mirrors exact staging Neon knowledge_entries shape: source_page == chunk_index (1106) and verified == true on gdrive://
     const impulseBe1Chunk: ManualChunk = {
-      content: "BE1 — Brake Release Encoder Feedback Fault. Pulses during C08-04 exceeded C08-05.",
+      content: "BE1 Rollback Detect, Description = Torque Proving Fault (Section 6.2.3 BE1-Rollback Fault, p. 206). Pulses during C08-04 exceeded C08-05.",
       manufacturer: "Magnetek",
       modelNumber: "IMPULSE G+/VG+ Series 4",
       sourceUrl: "gdrive://drives-g-vg-4-manual.pdf",
-      sourcePage: 354,
-      title: IMPULSE_TITLE,
+      sourcePage: 1106,
+      chunkIndex: 1106,
+      title: IMPULSE_EDITION_TITLE,
       rank: 2.0,
       verified: true,
     };
 
     // Call 1 (verbose query): returns loose Flex-6EX2 radio pendant chunk
-    // Call 2 (terse code pass "BE1"): returns the exact BE1 chunk from IMPULSE G+/VG+ Series 4
+    // Call 2 (terse code pass "BE1"): returns the relabeled BE1 chunk from unresolved gdrive:// source
     mocks.retrieve
       .mockResolvedValueOnce([FLEX_RADIO_PENDANT_CHUNK])
       .mockResolvedValueOnce([impulseBe1Chunk]);
-    mocks.query.mockResolvedValueOnce({ rows: [] });
+    // Structured pack returns a row with an unresolved gdrive:// source_file -> MUST be withheld by requirePublicSource!
+    mocks.query.mockResolvedValueOnce({
+      rows: [magnetekBe1PackRow({ source_file: "gdrive://drives-g-vg-4-manual.pdf" })],
+    });
 
     const res = await ask("i have BE1 on a crane hoist", "Magnetek");
     expect(res.status).toBe(200);
@@ -176,18 +199,88 @@ describe("POST /api/quickstart/ask — sequential early-stop regression (Magnete
     expect(mocks.retrieve.mock.calls[1][2]).toBe("BE1");
 
     const promptText = JSON.stringify(mocks.complete.mock.calls[0][0]);
-    expect(promptText).toContain("Brake Release Encoder Feedback Fault");
+    expect(promptText).toContain("BE1 Rollback Detect");
     expect(promptText).not.toContain("Flex-6EX2 radio control transmitter");
 
+    // Unresolved gdrive:// source MUST stay explicitly unverified (verified: false + unverifiedReason),
+    // suppress chunk-ordinal mis-stamp 1106 to page: null, and never fabricate approved_oem_pack provenance.
     expect(body.citations).toEqual([
       {
         index: 1,
-        title: IMPULSE_TITLE,
+        title: IMPULSE_EDITION_TITLE,
         url: "gdrive://drives-g-vg-4-manual.pdf",
-        page: 354,
+        page: null,
+        verified: false,
+        unverifiedReason: "unresolved_source_locator",
+      },
+    ]);
+
+    // End-to-end UI proof ($0 deterministic): renders full edition title + explicit "Unverified source" badge + zero dead gdrive:// links
+    const html = renderToStaticMarkup(
+      QuickstartAnswer({
+        answer: body.answer,
+        citations: body.citations as QuickstartCitation[],
+        provider: body.provider,
+      }),
+    );
+    expect(html).toContain("BE1 Rollback Detect");
+    expect(html).toContain(IMPULSE_EDITION_TITLE);
+    expect(html).toContain('data-testid="quickstart-citation-unverified-1"');
+    expect(html).toContain("Unverified source");
+    expect(html).toContain("(unverified source)");
+    expect(html).not.toContain('href="gdrive://');
+    expect(html).not.toContain("p.1106");
+    expect(html).not.toContain("p.354");
+  });
+
+  it("proves exact OEM edition (144-23910 R8, Nov 2022) and BE1 Rollback Detect / p.206 through the fallback knowledge_entries API and UI path when backed by a resolved public source", async () => {
+    const resolvedFallbackChunk: ManualChunk = {
+      content: "BE1 Rollback Detect — Torque Proving Fault (Section 6.2.3 BE1-Rollback Fault, p. 206). Check C08-04 and C08-05.",
+      manufacturer: "Magnetek",
+      modelNumber: "IMPULSE G+/VG+ Series 4",
+      sourceUrl: IMPULSE_URL,
+      sourcePage: 206,
+      chunkIndex: null,
+      title: IMPULSE_EDITION_TITLE,
+      rank: 2.1,
+      verified: true,
+    };
+
+    mocks.retrieve
+      .mockResolvedValueOnce([FLEX_RADIO_PENDANT_CHUNK])
+      .mockResolvedValueOnce([resolvedFallbackChunk]);
+    // No approved structured pack row -> route must resolve via terse code fallback pass ("BE1")
+    mocks.query.mockResolvedValueOnce({ rows: [] });
+
+    const res = await ask("i have BE1 on a crane hoist", "Magnetek");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(mocks.retrieve).toHaveBeenCalledTimes(2);
+    expect(mocks.retrieve.mock.calls[1][2]).toBe("BE1");
+    expect(body.citations).toEqual([
+      {
+        index: 1,
+        title: IMPULSE_EDITION_TITLE,
+        url: IMPULSE_URL,
+        page: 206,
         verified: true,
       },
     ]);
+
+    const html = renderToStaticMarkup(
+      QuickstartAnswer({
+        answer: body.answer,
+        citations: body.citations as QuickstartCitation[],
+        provider: body.provider,
+      }),
+    );
+    expect(html).toContain("BE1 Rollback Detect");
+    expect(html).toContain(IMPULSE_EDITION_TITLE);
+    expect(html).toContain("p.206");
+    expect(html).toContain(`href="${IMPULSE_URL}"`);
+    expect(html).not.toContain("Unverified source");
+    expect(html).not.toContain("p.354");
   });
 
   it("does NOT stop early on a weak/low-rank BM25 chunk even without an alphanumeric fault code", async () => {
@@ -314,11 +407,11 @@ describe("quickstart-retrieval pure helpers & Magnetek vendor relevance", () => 
 
   it("mergeQuickstartChunks drops loose non-code chunks when exact-code structured hits exist", () => {
     const be1Chunk: ManualChunk = {
-      content: "BE1 — Brake Release Encoder Feedback Fault.",
+      content: "BE1 Rollback Detect — Torque Proving Fault (Section 6.2.3, p. 206).",
       manufacturer: "Magnetek",
       modelNumber: "IMPULSE G+/VG+ Series 4",
       sourceUrl: IMPULSE_URL,
-      sourcePage: 354,
+      sourcePage: 206,
       title: IMPULSE_TITLE,
       rank: 2.5,
       verified: true,

@@ -34,6 +34,7 @@ export interface QuickstartCitation {
     revision?: string | null;
   } | null;
   verified?: boolean;
+  unverifiedReason?: string | null;
 }
 
 export interface QuickstartAnswerProps {
@@ -104,7 +105,7 @@ export function displayCitationEdition(edition: QuickstartCitation["edition"]): 
   return pub || rev || null;
 }
 
-/** Format page indicator (e.g. "p.354" or "p.4-9 (PDF p.33)"). */
+/** Format page indicator (e.g. "p.206" or "p.4-9 (PDF p.33)"). */
 export function displayCitationPage(c: Pick<QuickstartCitation, "page" | "pageLabel">): string | null {
   const label = (c.pageLabel ?? "").trim();
   if (label && c.page != null && label !== String(c.page)) {
@@ -129,7 +130,10 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
         if (cite) {
           const fullTitle = displayCitationTitle(cite);
           const pageText = displayCitationPage(cite);
-          const label = pageText ? `${fullTitle}, ${pageText}` : fullTitle;
+          const isResolvedHttp = Boolean(cite.url && SAFE_EXTERNAL_URL_RE.test(cite.url.trim()));
+          const isUnverified = cite.verified === false || !isResolvedHttp;
+          const baseLabel = pageText ? `${fullTitle}, ${pageText}` : fullTitle;
+          const label = isUnverified ? `${baseLabel} (unverified source)` : baseLabel;
           return (
             <a
               href={`#quickstart-source-${cite.index}`}
@@ -265,6 +269,7 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
               const editionText = displayCitationEdition(c.edition);
               const pageText = displayCitationPage(c);
               const isHttpUrl = Boolean(c.url && SAFE_EXTERNAL_URL_RE.test(c.url.trim()));
+              const isUnverified = c.verified === false || !isHttpUrl;
               return (
                 <li
                   key={c.index}
@@ -316,6 +321,19 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
                         data-testid={`quickstart-citation-page-${c.index}`}
                       >
                         {" "}· {pageText}
+                      </span>
+                    )}
+                    {isUnverified && (
+                      <span
+                        className="ml-1.5 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: "#2A1F12",
+                          color: "#FBBF24",
+                          border: "1px solid #78350F",
+                        }}
+                        data-testid={`quickstart-citation-unverified-${c.index}`}
+                      >
+                        Unverified source
                       </span>
                     )}
                   </span>

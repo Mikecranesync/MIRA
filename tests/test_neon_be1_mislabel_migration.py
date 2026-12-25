@@ -201,3 +201,72 @@ def test_iter_batches_and_small_tables_sql_extraction() -> None:
         assert "UPDATE oem_pack_manifests" in snippet
         assert "UPDATE fault_codes" in snippet
         assert "UPDATE knowledge_entries" not in snippet
+
+
+def test_backup_exclusive_write_and_integrity_verification_offline(tmp_path: Path) -> None:
+    mod = _load_verifier()
+    target_info = {
+        "url_host": "ep-polished-hall-ahcqtcxe-pooler.c-3.us-east-1.aws.neon.tech",
+        "database": "neondb",
+        "neon_project_id": "divine-heart-77277150",
+        "neon_branch_id": "br-small-term-ahtkz61d",
+    }
+    rows = {tbl: [] for tbl in mod.REQUIRED_TABLES}
+    rows["fault_codes"] = [{"id": "fc-1", "code": "BE1", "manufacturer": "AutomationDirect"}]
+    valid_payload = {
+        "schema": "factorylm.be1-relabel-backup/1",
+        "migration_tag": mod.MIGRATION_TAG,
+        "capture_state": "unapplied",
+        "captured_at_utc": "2026-12-25T00:00:00Z",
+        "target": target_info,
+        "row_counts": {tbl: len(rows[tbl]) for tbl in mod.REQUIRED_TABLES},
+        "rows_sha256": mod._sha256_obj(rows),
+        "rows": rows,
+    }
+
+    bk = tmp_path / "backup_excl.json"
+    raw, digest = mod._write_exclusive_json(bk, valid_payload)
+    assert bk.is_file()
+    assert mod.sha256_file(bk) == digest
+
+    # Refuses to overwrite existing file
+    with pytest.raises(mod.TargetVerificationError, match="refusing to overwrite"):
+        mod._write_exclusive_json(bk, {"overwrite": True})
+    assert bk.read_bytes() == raw
+
+    # Valid backup passes integrity check without modifying bytes
+    verified = mod.verify_existing_backup_file(bk, target_info=target_info)
+    assert verified["status"] == "preserved_existing_verified"
+    assert verified["written"] is False
+    assert verified["file_sha256"] == digest
+
+    # Corrupt JSON fails closed
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text("{not-json", encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="unreadable or corrupt JSON"):
+        mod.verify_existing_backup_file(corrupt, target_info=target_info)
+
+    # Tampered row payload fails rows_sha256 check
+    tampered = tmp_path / "tampered.json"
+    bad_rows = json.loads(raw.decode("utf-8"))
+    bad_rows["rows"]["fault_codes"][0]["manufacturer"] = "Tampered"
+    tampered.write_text(json.dumps(bad_rows), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="backup integrity failure"):
+        mod.verify_existing_backup_file(tampered, target_info=target_info)
+
+    # Tampered partial_resume journal fails journal_before_images_sha256 check
+    partial_bk = tmp_path / "partial_tampered.json"
+    bad_journal = json.loads(raw.decode("utf-8"))
+    bad_journal["capture_state"] = "partial_resume"
+    bad_journal["active_journal_before_images"] = {
+        "fault_codes": {"fc-1": {"manufacturer": "AutomationDirect"}}
+    }
+    bad_journal["journal_before_images_sha256"] = "0" * 64
+    partial_bk.write_text(json.dumps(bad_journal), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="journal_before_images_sha256"):
+        mod.verify_existing_backup_file(partial_bk, target_info=target_info)
+
+    # Wrong target project fails closed
+    wrong_proj = dict(target_info, neon_project_id="other-project")
+    with pytest.raises(mod.TargetVerificationError, match="backup target mismatch"):
+        mod.verify_existing_backup_file(bk, target_info=wrong_proj)
