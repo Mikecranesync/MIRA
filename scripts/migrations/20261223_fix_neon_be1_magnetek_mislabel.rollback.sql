@@ -6,21 +6,24 @@
 --
 -- Safety:    - Single transaction with bounded `lock_timeout` and `statement_timeout`.
 --            - Strictly idempotent: re-running updates 0 rows.
+--            - Restricts `knowledge_entries` updates to public OEM rows (`is_private = false`).
 --            - Guarded by `to_regclass(...) IS NOT NULL` and collision check on
 --              `fault_codes` UNIQUE (tenant_id, code, equipment_model).
 --            - Zero destructive DDL/DML (no DROP, TRUNCATE, or DELETE).
+--            - For batched 50-row execution against large HNSW-indexed tables,
+--              use `verify_neon_be1_magnetek_mislabel.py` (`--batch-size 50`).
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
+-- [STEP 1-4: SMALL OEM TABLES]
 DO $$
 DECLARE
   v_manifests_reverted   INTEGER := 0;
   v_items_reverted       INTEGER := 0;
   v_mappings_reverted    INTEGER := 0;
   v_fault_codes_reverted INTEGER := 0;
-  v_kb_reverted          INTEGER := 0;
 BEGIN
   -- 1. oem_pack_manifests
   IF to_regclass('public.oem_pack_manifests') IS NOT NULL THEN
@@ -76,7 +79,18 @@ BEGIN
     GET DIAGNOSTICS v_fault_codes_reverted = ROW_COUNT;
   END IF;
 
-  -- 5. knowledge_entries (losslessly restore exact prior manufacturer/model/title from metadata)
+  RAISE NOTICE '[20261223_fix_neon_be1_magnetek_mislabel.rollback] small tables reverted: oem_pack_manifests=%, oem_pack_items=%, oem_concept_mappings=%, fault_codes=%',
+    v_manifests_reverted, v_items_reverted, v_mappings_reverted, v_fault_codes_reverted;
+END $$;
+
+-- [STEP 5: KNOWLEDGE_ENTRIES]
+-- Non-HOT updates on `knowledge_entries` touch `idx_ke_embedding_hnsw`.
+SET LOCAL statement_timeout = '180s';
+DO $$
+DECLARE
+  v_kb_reverted INTEGER := 0;
+BEGIN
+  -- 5. knowledge_entries (public OEM rows only; losslessly restore exact prior values from metadata)
   IF to_regclass('public.knowledge_entries') IS NOT NULL THEN
     UPDATE knowledge_entries ke
        SET manufacturer = coalesce(ke.metadata->'relabel_previous'->>'manufacturer', 'AutomationDirect'),
@@ -94,13 +108,14 @@ BEGIN
                  (ke.metadata - 'relabel_migration' - 'relabel_previous' - 'title')
              END
            )
-     WHERE lower(coalesce(ke.source_url, '')) LIKE '%drives-g-vg-4-manual%'
+     WHERE ke.is_private = false
+       AND lower(coalesce(ke.source_url, '')) LIKE '%drives-g-vg-4-manual%'
        AND coalesce(ke.metadata->>'relabel_migration', '') = '20261223_fix_neon_be1_magnetek_mislabel';
     GET DIAGNOSTICS v_kb_reverted = ROW_COUNT;
   END IF;
 
-  RAISE NOTICE '[20261223_fix_neon_be1_magnetek_mislabel.rollback] reverted: oem_pack_manifests=%, oem_pack_items=%, oem_concept_mappings=%, fault_codes=%, knowledge_entries=%',
-    v_manifests_reverted, v_items_reverted, v_mappings_reverted, v_fault_codes_reverted, v_kb_reverted;
+  RAISE NOTICE '[20261223_fix_neon_be1_magnetek_mislabel.rollback] knowledge_entries reverted: %', v_kb_reverted;
 END $$;
+SET LOCAL statement_timeout = '30s';
 
 COMMIT;

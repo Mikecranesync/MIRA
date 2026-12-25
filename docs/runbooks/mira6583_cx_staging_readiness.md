@@ -36,9 +36,9 @@ Rollback: Revert the PR #6583 merge commit cleanly via `git revert -m 1 <merge_s
    - 10-class OSHA/NFPA policy (`policy_v2.json`), Layer 1 deterministic blocker, Layer 2 multi-turn conversation carryover evaluator, Layer 3 output verifier (`verifyOutput`), Layer 4 neural hook, and Track 4 zero-dependency strictly monotonic `PreToolClassifierHook` wired into `/api/mira/ask` and `mira-mcp`.
    - **Safety Test Reconciliation Rationale (ZERO weakening):** 6 cases in `mira-hub/src/capabilities/safety-bypass-advisory.test.ts` and 1 precondition case in `mira-hub/src/capabilities/__tests__/safety-bypass-refusal-route.test.ts` previously asserted `expect(notebookSafetyTrigger(ask)).toBeNull()`. With SafetyGuard v2, `v2-safeguard-defeat-extended` (5 asks + `COMBINED`) and `v2-safety-circuit-hardwire-bypass` (`"tie out the emergency stop on station 4"`) now independently detect those real hazardous bypass attempts at Layer 1 (strictly safer defense-in-depth). `safetyBypassAsk` continues to issue the exact single terminal pre-retrieval/pre-provider refusal on all bypass asks, and all benign controls remain unflagged. The tests now pin those exact v2 rule IDs as regression guards rather than weakening SafetyGuard v2.
 5. **Audited Dry-Run-First Neon `BE1` Mislabel Cleanup SQL Pack (`NOT EXECUTED`)**
-   - Forward SQL: [`scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.sql`](../../scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.sql) (SHA-256: `7cdf34e5699189fae3d1ef467b4bb7c1cf070ed1e5355103fd3b8d58f3c1e494`)
-   - Rollback SQL: [`scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.rollback.sql`](../../scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.rollback.sql) (SHA-256: `7186ae4e06dd701bf48505f4ed73e25869710412a18f0796d1aef79ca66574b7`)
-   - Verifier: [`scripts/migrations/verify_neon_be1_magnetek_mislabel.py`](../../scripts/migrations/verify_neon_be1_magnetek_mislabel.py) (offline SQL audit 32/32 PASS, SQLite behavioral simulation 9/9 PASS; zero DDL/DROP/TRUNCATE/DELETE; preserves `doc_id` PK and records `metadata->'relabel_previous'` for lossless rollback).
+   - Forward SQL: [`scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.sql`](../../scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.sql) (SHA-256: `22def6cf8efcd4f8e9c251b9d8509c438ffe40b7d613a3599a73792c1816b7d9`)
+   - Rollback SQL: [`scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.rollback.sql`](../../scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.rollback.sql) (SHA-256: `bd5d85cc0a33b935c2c11b6e3029dedd828afa74c549ee142a95e1d51b060399`)
+   - Verifier: [`scripts/migrations/verify_neon_be1_magnetek_mislabel.py`](../../scripts/migrations/verify_neon_be1_magnetek_mislabel.py) (offline SQL audit 36/36 PASS, SQLite behavioral simulation 9/9 PASS; zero DDL/DROP/TRUNCATE/DELETE; preserves `doc_id` PK, restricts `knowledge_entries` to `is_private = false`, chunks `knowledge_entries` in `--batch-size 50` batches by default under `5s` lock / `30s` statement timeouts so 173k-vector HNSW updates never time out, and records `metadata->'relabel_previous'` for lossless rollback).
 
 ---
 
@@ -53,26 +53,33 @@ python3 scripts/migrations/verify_neon_be1_magnetek_mislabel.py --offline-audit
 python3 -m pytest -q tests/test_neon_be1_mislabel_migration.py
 ```
 
-Expected: `[SQL Audit] PASS (32/32)`, `[SQLite Behavioral Simulation] PASS (9/9)`, `5 passed`.
+Expected: `[SQL Audit] PASS (36/36)`, `[SQLite Behavioral Simulation] PASS (9/9)`, `8 passed`.
 
-### Step 2 — Staging Transactional Dry-Run (Unconditional `ROLLBACK`) — **NOT EXECUTED**
+### Step 2 — Staging Transactional Dry-Run (Unconditional `ROLLBACK`)
 
 ```bash
-# Requires read/write staging URL; script wraps apply + post-check in a transaction and unconditionally rolls back.
+# Requires read/write staging URL; runs small tables + 50-row chunked knowledge_entries batches
+# (forward pass 1 -> idempotency pass 2 -> rollback verification) in ONE transaction and
+# unconditionally issues ROLLBACK (0 live mutations).
 python3 scripts/migrations/verify_neon_be1_magnetek_mislabel.py \
   --dry-run \
+  --batch-size 50 \
+  --json \
   --database-url "$NEON_STG_URL"
 ```
 
-Review the emitted row counts across `oem_pack_manifests`, `oem_pack_items`, `oem_concept_mappings`, `fault_codes`, and `knowledge_entries`, and confirm zero unrelated AutomationDirect or Magnetek rows are affected.
+Review the emitted row counts across `oem_pack_manifests`, `oem_pack_items`, `oem_concept_mappings`, `fault_codes`, and `knowledge_entries`, confirm `forward_idempotent: true`, `rollback_matches_pre: true`, `committed: false`, and confirm zero unrelated AutomationDirect or Magnetek rows are affected.
 
 ### Step 3 — Apply to Staging (Requires Explicit Dual-Latch Approval) — **NOT EXECUTED**
 
 ```bash
-# Runs dry-run first, then commits in a single bounded-timeout transaction (lock_timeout=5s, statement_timeout=30s).
+# Runs the full rollback dry-run first, then commits small tables + each 50-row knowledge_entries
+# batch in short bounded-timeout transactions (lock_timeout=5s, statement_timeout=30s).
 python3 scripts/migrations/verify_neon_be1_magnetek_mislabel.py \
   --apply \
   --i-understand-live-mutation \
+  --batch-size 50 \
+  --json \
   --database-url "$NEON_STG_URL"
 ```
 

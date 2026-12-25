@@ -31,9 +31,21 @@ import json
 import re
 import sqlite3
 import sys
+import time
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
+
+T = TypeVar("T")
+
+DEFAULT_BATCH_SIZE = 50
+MIN_BATCH_SIZE = 1
+MAX_BATCH_SIZE = 500
+BATCH_LOCK_TIMEOUT = "5s"
+BATCH_STATEMENT_TIMEOUT = "30s"
+SMALL_TABLES_MARKER = "-- [STEP 1-4: SMALL OEM TABLES]"
+KB_STEP_MARKER = "-- [STEP 5: KNOWLEDGE_ENTRIES]"
 
 MIGRATION_DIR = Path(__file__).resolve().parent
 FORWARD_SQL_PATH = MIGRATION_DIR / "20261223_fix_neon_be1_magnetek_mislabel.sql"
@@ -153,6 +165,16 @@ def audit_sql_files(
             "IS DISTINCT FROM" in executable.upper(),
             "Uses IS DISTINCT FROM predicates so re-runs update 0 rows",
         )
+        report.record(
+            f"{label}.public_only_kb_guard",
+            bool(re.search(r"ke\.is_private\s*=\s*false", executable, re.IGNORECASE)),
+            "Restricts knowledge_entries updates to public OEM rows (is_private = false)",
+        )
+        report.record(
+            f"{label}.step_section_markers",
+            SMALL_TABLES_MARKER in raw and KB_STEP_MARKER in raw,
+            "Separates small-table updates (Steps 1-4) from batched knowledge_entries (Step 5)",
+        )
 
     if forward_path.is_file():
         fwd_exec = _strip_sql_comments(forward_path.read_text(encoding="utf-8"))
@@ -185,7 +207,30 @@ def audit_sql_files(
     return report
 
 
-def _apply_forward_sqlite(conn: sqlite3.Connection) -> dict[str, int]:
+def _iter_batches(items: Sequence[T], batch_size: int) -> Iterator[list[T]]:
+    """Yield deterministic fixed-size slices of `items`."""
+    if not (MIN_BATCH_SIZE <= batch_size <= MAX_BATCH_SIZE):
+        raise ValueError(
+            f"batch_size must be between {MIN_BATCH_SIZE} and {MAX_BATCH_SIZE}, got {batch_size}"
+        )
+    for start in range(0, len(items), batch_size):
+        yield list(items[start : start + batch_size])
+
+
+def _extract_small_tables_sql(sql: str) -> str:
+    """Extract Steps 1-4 (small tables) from an audited SQL file, excluding Step 5."""
+    if SMALL_TABLES_MARKER not in sql or KB_STEP_MARKER not in sql:
+        raise ValueError("SQL file is missing required step section markers")
+    start_idx = sql.index(SMALL_TABLES_MARKER)
+    end_idx = sql.index(KB_STEP_MARKER)
+    if end_idx <= start_idx:
+        raise ValueError("Invalid step section marker order in SQL file")
+    return sql[start_idx:end_idx].strip()
+
+
+def _apply_forward_sqlite(
+    conn: sqlite3.Connection, *, batch_size: int = DEFAULT_BATCH_SIZE
+) -> dict[str, int]:
     """SQLite behavioral equivalent of the audited forward SQL migration."""
     counts: dict[str, int] = {}
     cur = conn.cursor()
@@ -267,32 +312,35 @@ def _apply_forward_sqlite(conn: sqlite3.Connection) -> dict[str, int]:
         (f"%{TARGET_SOURCE_SUBSTR}%",),
     ).fetchall()
     kb_updated = 0
-    for row_id, mfr, model_num, raw_meta in kb_rows:
-        meta = json.loads(raw_meta) if raw_meta else {}
-        if (
-            mfr == TARGET_MANUFACTURER
-            and model_num == TARGET_SERIES
-            and meta.get("relabel_migration") == MIGRATION_TAG
-        ):
-            continue
-        if "relabel_previous" not in meta:
-            meta["relabel_previous"] = {
-                "manufacturer": mfr,
-                "model_number": model_num,
-                "title": meta.get("title"),
-            }
-        meta["title"] = TARGET_KB_TITLE
-        meta["relabel_migration"] = MIGRATION_TAG
-        cur.execute(
-            "UPDATE knowledge_entries SET manufacturer = ?, model_number = ?, metadata = ? WHERE id = ?",
-            (TARGET_MANUFACTURER, TARGET_SERIES, json.dumps(meta, sort_keys=True), row_id),
-        )
-        kb_updated += cur.rowcount
+    for batch in _iter_batches(kb_rows, batch_size):
+        for row_id, mfr, model_num, raw_meta in batch:
+            meta = json.loads(raw_meta) if raw_meta else {}
+            if (
+                mfr == TARGET_MANUFACTURER
+                and model_num == TARGET_SERIES
+                and meta.get("relabel_migration") == MIGRATION_TAG
+            ):
+                continue
+            if "relabel_previous" not in meta:
+                meta["relabel_previous"] = {
+                    "manufacturer": mfr,
+                    "model_number": model_num,
+                    "title": meta.get("title"),
+                }
+            meta["title"] = TARGET_KB_TITLE
+            meta["relabel_migration"] = MIGRATION_TAG
+            cur.execute(
+                "UPDATE knowledge_entries SET manufacturer = ?, model_number = ?, metadata = ? WHERE id = ? AND is_private = false",
+                (TARGET_MANUFACTURER, TARGET_SERIES, json.dumps(meta, sort_keys=True), row_id),
+            )
+            kb_updated += cur.rowcount
     counts["knowledge_entries"] = kb_updated
     return counts
 
 
-def _apply_rollback_sqlite(conn: sqlite3.Connection) -> dict[str, int]:
+def _apply_rollback_sqlite(
+    conn: sqlite3.Connection, *, batch_size: int = DEFAULT_BATCH_SIZE
+) -> dict[str, int]:
     """SQLite behavioral equivalent of the audited rollback SQL script."""
     counts: dict[str, int] = {}
     cur = conn.cursor()
@@ -367,26 +415,27 @@ def _apply_rollback_sqlite(conn: sqlite3.Connection) -> dict[str, int]:
         (f"%{TARGET_SOURCE_SUBSTR}%",),
     ).fetchall()
     kb_reverted = 0
-    for row_id, raw_meta in kb_rows:
-        meta = json.loads(raw_meta) if raw_meta else {}
-        if meta.get("relabel_migration") != MIGRATION_TAG:
-            continue
-        prev = meta.pop("relabel_previous", {}) or {}
-        meta.pop("relabel_migration", None)
-        if prev.get("title") is not None:
-            meta["title"] = prev["title"]
-        else:
-            meta.pop("title", None)
-        cur.execute(
-            "UPDATE knowledge_entries SET manufacturer = ?, model_number = ?, metadata = ? WHERE id = ?",
-            (
-                prev.get("manufacturer", OLD_MANUFACTURER),
-                prev.get("model_number", OLD_EQUIPMENT_MODEL),
-                json.dumps(meta, sort_keys=True),
-                row_id,
-            ),
-        )
-        kb_reverted += cur.rowcount
+    for batch in _iter_batches(kb_rows, batch_size):
+        for row_id, raw_meta in batch:
+            meta = json.loads(raw_meta) if raw_meta else {}
+            if meta.get("relabel_migration") != MIGRATION_TAG:
+                continue
+            prev = meta.pop("relabel_previous", {}) or {}
+            meta.pop("relabel_migration", None)
+            if prev.get("title") is not None:
+                meta["title"] = prev["title"]
+            else:
+                meta.pop("title", None)
+            cur.execute(
+                "UPDATE knowledge_entries SET manufacturer = ?, model_number = ?, metadata = ? WHERE id = ? AND is_private = false",
+                (
+                    prev.get("manufacturer", OLD_MANUFACTURER),
+                    prev.get("model_number", OLD_EQUIPMENT_MODEL),
+                    json.dumps(meta, sort_keys=True),
+                    row_id,
+                ),
+            )
+            kb_reverted += cur.rowcount
     counts["knowledge_entries"] = kb_reverted
     return counts
 
@@ -732,48 +781,269 @@ def _strip_outer_tx(sql: str) -> str:
     return re.sub(r"\bCOMMIT\s*;\s*$", "", text, count=1, flags=re.IGNORECASE)
 
 
-def run_postgres_verification(database_url: str, *, apply: bool = False) -> dict[str, Any]:
-    """Execute transactional dry-run verification (and optional guarded apply) on Postgres."""
+_PG_KB_SELECT_FORWARD_IDS = """
+SELECT ke.id
+  FROM knowledge_entries ke
+ WHERE ke.is_private = false
+   AND lower(coalesce(ke.source_url, '')) LIKE %s
+   AND (
+     lower(btrim(coalesce(ke.manufacturer, ''))) IN ('automationdirect', 'automation direct', '')
+     OR lower(coalesce(ke.model_number, '')) LIKE '%%drives%%g%%vg%%4%%'
+   )
+   AND (
+     ke.manufacturer IS DISTINCT FROM %s
+     OR ke.model_number IS DISTINCT FROM %s
+     OR coalesce(ke.metadata->>'relabel_migration', '') <> %s
+   )
+ ORDER BY ke.id
+"""
+
+_PG_KB_UPDATE_FORWARD_BATCH = """
+UPDATE knowledge_entries ke
+   SET manufacturer = %s,
+       model_number = %s,
+       metadata = (
+         CASE
+           WHEN coalesce(ke.metadata, '{}'::jsonb) ? 'relabel_previous' THEN
+             coalesce(ke.metadata, '{}'::jsonb)
+           ELSE
+             coalesce(ke.metadata, '{}'::jsonb) || jsonb_build_object(
+               'relabel_previous',
+               jsonb_build_object(
+                 'manufacturer', ke.manufacturer,
+                 'model_number', ke.model_number,
+                 'title',        ke.metadata->>'title'
+               )
+             )
+         END
+       ) || jsonb_build_object(
+         'title',             %s::text,
+         'relabel_migration', %s::text
+       )
+ WHERE ke.id = ANY(%s)
+   AND ke.is_private = false
+   AND lower(coalesce(ke.source_url, '')) LIKE %s::text
+   AND (
+     ke.manufacturer IS DISTINCT FROM %s::text
+     OR ke.model_number IS DISTINCT FROM %s::text
+     OR coalesce(ke.metadata->>'relabel_migration', '') <> %s::text
+   )
+"""
+
+_PG_KB_SELECT_ROLLBACK_IDS = """
+SELECT ke.id
+  FROM knowledge_entries ke
+ WHERE ke.is_private = false
+   AND lower(coalesce(ke.source_url, '')) LIKE %s
+   AND coalesce(ke.metadata->>'relabel_migration', '') = %s
+ ORDER BY ke.id
+"""
+
+_PG_KB_UPDATE_ROLLBACK_BATCH = """
+UPDATE knowledge_entries ke
+   SET manufacturer = coalesce(ke.metadata->'relabel_previous'->>'manufacturer', %s::text),
+       model_number = coalesce(ke.metadata->'relabel_previous'->>'model_number', %s::text),
+       metadata = (
+         CASE
+           WHEN (ke.metadata->'relabel_previous'->>'title') IS NOT NULL THEN
+             jsonb_set(
+               (ke.metadata - 'relabel_migration' - 'relabel_previous'),
+               '{title}',
+               to_jsonb(ke.metadata->'relabel_previous'->>'title'),
+               true
+             )
+           ELSE
+             (ke.metadata - 'relabel_migration' - 'relabel_previous' - 'title')
+         END
+       )
+ WHERE ke.id = ANY(%s)
+   AND ke.is_private = false
+   AND lower(coalesce(ke.source_url, '')) LIKE %s::text
+   AND coalesce(ke.metadata->>'relabel_migration', '') = %s::text
+"""
+
+
+def _set_bounded_timeouts_pg(cur: Any) -> None:
+    cur.execute(f"SET LOCAL lock_timeout = '{BATCH_LOCK_TIMEOUT}'")
+    cur.execute(f"SET LOCAL statement_timeout = '{BATCH_STATEMENT_TIMEOUT}'")
+
+
+def _table_exists_pg(cur: Any, table_name: str) -> bool:
+    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table_name}",))
+    return bool(cur.fetchone()[0])
+
+
+def _select_kb_forward_ids_pg(cur: Any) -> list[Any]:
+    if not _table_exists_pg(cur, "knowledge_entries"):
+        return []
+    _set_bounded_timeouts_pg(cur)
+    cur.execute(
+        _PG_KB_SELECT_FORWARD_IDS,
+        (f"%{TARGET_SOURCE_SUBSTR}%", TARGET_MANUFACTURER, TARGET_SERIES, MIGRATION_TAG),
+    )
+    return [row[0] for row in cur.fetchall()]
+
+
+def _select_kb_rollback_ids_pg(cur: Any) -> list[Any]:
+    if not _table_exists_pg(cur, "knowledge_entries"):
+        return []
+    _set_bounded_timeouts_pg(cur)
+    cur.execute(
+        _PG_KB_SELECT_ROLLBACK_IDS,
+        (f"%{TARGET_SOURCE_SUBSTR}%", MIGRATION_TAG),
+    )
+    return [row[0] for row in cur.fetchall()]
+
+
+def _run_kb_batches_pg(
+    cur: Any,
+    ids: Sequence[Any],
+    *,
+    batch_size: int,
+    direction: str,
+    per_batch_commit_conn: Any | None = None,
+) -> dict[str, Any]:
+    """Execute bounded-timeout `knowledge_entries` updates in fixed-size ID batches."""
+    t_total_start = time.monotonic()
+    batches_run = 0
+    rows_updated = 0
+    max_batch_s = 0.0
+
+    for batch_ids in _iter_batches(ids, batch_size):
+        t0 = time.monotonic()
+        _set_bounded_timeouts_pg(cur)
+        if direction == "forward":
+            cur.execute(
+                _PG_KB_UPDATE_FORWARD_BATCH,
+                (
+                    TARGET_MANUFACTURER,
+                    TARGET_SERIES,
+                    TARGET_KB_TITLE,
+                    MIGRATION_TAG,
+                    batch_ids,
+                    f"%{TARGET_SOURCE_SUBSTR}%",
+                    TARGET_MANUFACTURER,
+                    TARGET_SERIES,
+                    MIGRATION_TAG,
+                ),
+            )
+        elif direction == "rollback":
+            cur.execute(
+                _PG_KB_UPDATE_ROLLBACK_BATCH,
+                (
+                    OLD_MANUFACTURER,
+                    OLD_EQUIPMENT_MODEL,
+                    batch_ids,
+                    f"%{TARGET_SOURCE_SUBSTR}%",
+                    MIGRATION_TAG,
+                ),
+            )
+        else:
+            raise ValueError(f"Unknown direction: {direction}")
+        rows_updated += max(0, int(cur.rowcount or 0))
+        if per_batch_commit_conn is not None:
+            per_batch_commit_conn.commit()
+        elapsed = time.monotonic() - t0
+        if elapsed > max_batch_s:
+            max_batch_s = elapsed
+        batches_run += 1
+
+    return {
+        "candidate_ids": len(ids),
+        "batch_size": batch_size,
+        "batches_run": batches_run,
+        "rows_updated": rows_updated,
+        "max_batch_seconds": round(max_batch_s, 3),
+        "total_seconds": round(time.monotonic() - t_total_start, 3),
+    }
+
+
+def _connect_postgres(database_url: str) -> Any:
     try:
         import psycopg  # type: ignore[import-not-found]
 
-        connect = psycopg.connect
+        return psycopg.connect(database_url)
     except ImportError:
         try:
             import psycopg2  # type: ignore[import-not-found]
 
-            connect = psycopg2.connect
+            return psycopg2.connect(database_url)
         except ImportError as exc:
             raise RuntimeError(
                 "Neither psycopg nor psycopg2 is installed; install one to run Postgres dry-run."
             ) from exc
 
-    forward_inner = _strip_outer_tx(FORWARD_SQL_PATH.read_text(encoding="utf-8"))
-    rollback_inner = _strip_outer_tx(ROLLBACK_SQL_PATH.read_text(encoding="utf-8"))
 
-    # Step 1: ALWAYS run a full transactional dry-run with unconditional ROLLBACK.
-    with connect(database_url) as conn:
+def run_postgres_verification(
+    database_url: str,
+    *,
+    apply: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    connect_fn: Any | None = None,
+) -> dict[str, Any]:
+    """Execute batched transactional dry-run verification (and optional guarded apply) on Postgres."""
+    if not (MIN_BATCH_SIZE <= batch_size <= MAX_BATCH_SIZE):
+        raise ValueError(
+            f"batch_size must be between {MIN_BATCH_SIZE} and {MAX_BATCH_SIZE}, got {batch_size}"
+        )
+
+    connector = connect_fn or _connect_postgres
+    forward_small_sql = _extract_small_tables_sql(FORWARD_SQL_PATH.read_text(encoding="utf-8"))
+    rollback_small_sql = _extract_small_tables_sql(ROLLBACK_SQL_PATH.read_text(encoding="utf-8"))
+
+    # Step 1: ALWAYS run a full batched transactional dry-run with unconditional ROLLBACK.
+    # Each 100-row batch is a separate top-level statement so Postgres resets its
+    # 30s statement_timeout per batch while the entire dry-run stays inside ONE
+    # rolled-back transaction (zero live mutation).
+    with connector(database_url) as conn:
         conn.autocommit = False
         try:
             with conn.cursor() as cur:
                 pre = _snapshot_postgres(cur)
-                cur.execute(forward_inner)
+
+                # Forward pass 1: small tables + chunked knowledge_entries
+                _set_bounded_timeouts_pg(cur)
+                cur.execute(forward_small_sql)
+                fwd1_kb_ids = _select_kb_forward_ids_pg(cur)
+                fwd1_kb_stats = _run_kb_batches_pg(
+                    cur, fwd1_kb_ids, batch_size=batch_size, direction="forward"
+                )
                 post_forward = _snapshot_postgres(cur)
-                # Idempotent second forward pass
-                cur.execute(forward_inner)
+
+                # Forward pass 2: idempotency check (must select 0 KB IDs & change 0 rows)
+                _set_bounded_timeouts_pg(cur)
+                cur.execute(forward_small_sql)
+                fwd2_kb_ids = _select_kb_forward_ids_pg(cur)
+                fwd2_kb_stats = _run_kb_batches_pg(
+                    cur, fwd2_kb_ids, batch_size=batch_size, direction="forward"
+                )
                 post_forward_second = _snapshot_postgres(cur)
-                # Rollback verification inside the same rolled-back dry-run transaction
-                cur.execute(rollback_inner)
+
+                # Batched rollback verification inside the same rolled-back dry-run transaction
+                _set_bounded_timeouts_pg(cur)
+                cur.execute(rollback_small_sql)
+                rb_kb_ids = _select_kb_rollback_ids_pg(cur)
+                rb_kb_stats = _run_kb_batches_pg(
+                    cur, rb_kb_ids, batch_size=batch_size, direction="rollback"
+                )
                 post_rollback = _snapshot_postgres(cur)
         finally:
             conn.rollback()
 
-    idempotent_ok = post_forward == post_forward_second
+    idempotent_ok = (post_forward == post_forward_second) and (fwd2_kb_stats["rows_updated"] == 0)
     rollback_ok = post_rollback == pre
     result: dict[str, Any] = {
         "mode": "dry_run_rolled_back" if not apply else "applied",
+        "batch_size": batch_size,
+        "lock_timeout": BATCH_LOCK_TIMEOUT,
+        "statement_timeout_per_batch": BATCH_STATEMENT_TIMEOUT,
         "pre": pre,
         "post_forward": post_forward,
+        "kb_batches": {
+            "forward_pass_1": fwd1_kb_stats,
+            "forward_pass_2_idempotency": fwd2_kb_stats,
+            "rollback_verification": rb_kb_stats,
+        },
         "forward_idempotent": idempotent_ok,
         "rollback_matches_pre": rollback_ok,
         "committed": False,
@@ -784,11 +1054,28 @@ def run_postgres_verification(database_url: str, *, apply: bool = False) -> dict
         )
 
     if apply:
-        with connect(database_url) as conn:
+        # Commit small tables in one short transaction, then each KB chunk in its own
+        # short idempotent transaction so row locks never stay open across 1,400+ rows.
+        with connector(database_url) as conn:
             conn.autocommit = False
             try:
                 with conn.cursor() as cur:
-                    cur.execute(forward_inner)
+                    _set_bounded_timeouts_pg(cur)
+                    cur.execute(forward_small_sql)
+                conn.commit()
+
+                with conn.cursor() as cur:
+                    apply_kb_ids = _select_kb_forward_ids_pg(cur)
+                    apply_kb_stats = _run_kb_batches_pg(
+                        cur,
+                        apply_kb_ids,
+                        batch_size=batch_size,
+                        direction="forward",
+                        per_batch_commit_conn=conn,
+                    )
+                    remaining_kb_ids = _select_kb_forward_ids_pg(cur)
+                    result["apply_kb_batches"] = apply_kb_stats
+                    result["remaining_kb_ids_after_apply"] = len(remaining_kb_ids)
                     result["post_commit_snapshot"] = _snapshot_postgres(cur)
                 conn.commit()
                 result["committed"] = True
@@ -829,6 +1116,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Explicit safety latch required alongside --apply.",
     )
     parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=DEFAULT_BATCH_SIZE,
+        help=(
+            f"Rows per bounded knowledge_entries UPDATE statement ({MIN_BATCH_SIZE}-{MAX_BATCH_SIZE}, "
+            f"default {DEFAULT_BATCH_SIZE}) to avoid HNSW index statement_timeout."
+        ),
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Emit machine-readable JSON output.",
@@ -840,6 +1136,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if not (MIN_BATCH_SIZE <= args.batch_size <= MAX_BATCH_SIZE):
+        parser.error(f"--batch-size must be between {MIN_BATCH_SIZE} and {MAX_BATCH_SIZE}")
     if args.apply and not args.i_understand_live_mutation:
         parser.error("--apply requires --i-understand-live-mutation and --database-url")
     if args.apply and not args.database_url:
@@ -869,7 +1167,11 @@ def main(argv: list[str] | None = None) -> int:
     overall_ok = sql_audit.ok and sim_audit.ok
 
     if overall_ok and args.database_url and (args.dry_run or args.apply):
-        pg_result = run_postgres_verification(args.database_url, apply=bool(args.apply))
+        pg_result = run_postgres_verification(
+            args.database_url,
+            apply=bool(args.apply),
+            batch_size=args.batch_size,
+        )
         output["postgres_verification"] = pg_result
 
     if args.json:

@@ -17,31 +17,37 @@
 --
 -- Safety:    - DRY-RUN FIRST: Validate via
 --                `python scripts/migrations/verify_neon_be1_magnetek_mislabel.py --offline-audit`
---              and against staging with transactional rollback via
---                `python scripts/migrations/verify_neon_be1_magnetek_mislabel.py --dry-run --database-url "$NEON_STG_URL"`
+--              and against staging with batched transactional rollback via
+--                `python scripts/migrations/verify_neon_be1_magnetek_mislabel.py --dry-run --batch-size 50 --database-url "$NEON_STG_URL"`
 --            - Strictly idempotent: re-running updates 0 rows.
 --            - Preserves `doc_id` PK so all FK references (`oem_pack_items`,
 --              `oem_concept_mappings`, `oem_pack_approvals`) remain 100% intact.
+--            - Restricts `knowledge_entries` updates to public OEM rows (`is_private = false`).
 --            - Zero destructive DDL/DML (no DROP, TRUNCATE, or DELETE).
---            - Single transaction with bounded `lock_timeout` and `statement_timeout`.
+--            - Recommended runner is `verify_neon_be1_magnetek_mislabel.py --batch-size 50`,
+--              which chunks `knowledge_entries` into 50-row batches (each bounded by
+--              `lock_timeout = '5s'` and `statement_timeout = '30s'`) so non-HOT HNSW
+--              vector-index updates (`idx_ke_embedding_hnsw`) never stall or time out.
+--              Direct `psql -f` execution uses a bounded 180s statement timeout solely
+--              for Step 5 while keeping Steps 1-4 at 30s.
 --
 -- Rollback script: scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.rollback.sql
 -- ROLLBACK-BEGIN
 --   Run `scripts/migrations/20261223_fix_neon_be1_magnetek_mislabel.rollback.sql`
---   in a single transaction to restore manufacturer/series/equipment_model/metadata.
+--   (or `verify_neon_be1_magnetek_mislabel.py`) to restore manufacturer/series/equipment_model/metadata.
 -- ROLLBACK-END
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
+-- [STEP 1-4: SMALL OEM TABLES]
 DO $$
 DECLARE
   v_manifests_updated   INTEGER := 0;
   v_items_updated       INTEGER := 0;
   v_mappings_updated    INTEGER := 0;
   v_fault_codes_updated INTEGER := 0;
-  v_kb_updated          INTEGER := 0;
 BEGIN
   -- 1. oem_pack_manifests (keep doc_id stable so FK/approval references stay valid)
   IF to_regclass('public.oem_pack_manifests') IS NOT NULL THEN
@@ -103,7 +109,19 @@ BEGIN
     GET DIAGNOSTICS v_fault_codes_updated = ROW_COUNT;
   END IF;
 
-  -- 5. knowledge_entries (record previous values once in metadata->'relabel_previous' for lossless rollback)
+  RAISE NOTICE '[20261223_fix_neon_be1_magnetek_mislabel] small tables updated: oem_pack_manifests=%, oem_pack_items=%, oem_concept_mappings=%, fault_codes=%',
+    v_manifests_updated, v_items_updated, v_mappings_updated, v_fault_codes_updated;
+END $$;
+
+-- [STEP 5: KNOWLEDGE_ENTRIES]
+-- Non-HOT updates on `knowledge_entries` touch `idx_ke_embedding_hnsw`; prefer
+-- `verify_neon_be1_magnetek_mislabel.py --batch-size 50` for per-batch 30s limits.
+SET LOCAL statement_timeout = '180s';
+DO $$
+DECLARE
+  v_kb_updated INTEGER := 0;
+BEGIN
+  -- 5. knowledge_entries (public OEM rows only; record previous values once for lossless rollback)
   IF to_regclass('public.knowledge_entries') IS NOT NULL THEN
     UPDATE knowledge_entries ke
        SET manufacturer = 'Magnetek',
@@ -126,7 +144,8 @@ BEGIN
              'title',             'Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual',
              'relabel_migration', '20261223_fix_neon_be1_magnetek_mislabel'
            )
-     WHERE lower(coalesce(ke.source_url, '')) LIKE '%drives-g-vg-4-manual%'
+     WHERE ke.is_private = false
+       AND lower(coalesce(ke.source_url, '')) LIKE '%drives-g-vg-4-manual%'
        AND (
          lower(btrim(coalesce(ke.manufacturer, ''))) IN ('automationdirect', 'automation direct', '')
          OR lower(coalesce(ke.model_number, '')) LIKE '%drives%g%vg%4%'
@@ -139,8 +158,8 @@ BEGIN
     GET DIAGNOSTICS v_kb_updated = ROW_COUNT;
   END IF;
 
-  RAISE NOTICE '[20261223_fix_neon_be1_magnetek_mislabel] updated: oem_pack_manifests=%, oem_pack_items=%, oem_concept_mappings=%, fault_codes=%, knowledge_entries=%',
-    v_manifests_updated, v_items_updated, v_mappings_updated, v_fault_codes_updated, v_kb_updated;
+  RAISE NOTICE '[20261223_fix_neon_be1_magnetek_mislabel] knowledge_entries updated: %', v_kb_updated;
 END $$;
+SET LOCAL statement_timeout = '30s';
 
 COMMIT;
