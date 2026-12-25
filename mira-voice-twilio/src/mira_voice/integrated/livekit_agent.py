@@ -28,6 +28,7 @@ import io
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ from mira_voice.integrated.clip_controller import (
     CLIP_CONTROL_TOPIC,
     ClipRPCController,
     ClipSourceBadge,
+    parse_fast_path_clip_command,
 )
 from mira_voice.integrated.ledger import IntegratedLedger, _jpeg_has_exif_app1
 from mira_voice.integrated.livekit_config import MAX_SPEAKING_FPS, GeminiLiveConfig
@@ -89,14 +91,40 @@ TOOL_BEHAVIOR_NON_BLOCKING = "NON_BLOCKING"
 TOOL_SCHEDULING_WHEN_IDLE = "WHEN_IDLE"
 TOOL_SCHEDULING_SILENT = "SILENT"
 
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9._:@ -]{1,128}$")
+
+# Standalone audible Stop utterances (checked AFTER Layer-1 emergency & active-hold
+# checks so safety holds are never downgraded, NEVER matching questions like
+# "MIRA, why did you stop?" or "Stop?").
+_AUDIBLE_STOP_RE = re.compile(
+    r"^(?:(?:hey|ok|okay)\s+)?(?:mira[,:\s]+)?(?:please\s+)?(?:hold\s+on[,:\s]+)?"
+    r"(?:stop(?:\s+(?:talking|speaking|playing|now|it|please|"
+    r"the\s+(?:video|clip|audio|playback)))?|quiet|be\s+quiet|shut\s+up)"
+    r"\s*[!.,]*$",
+    re.IGNORECASE,
+)
+
+_UNASSIGNED_ASSET_IDS = frozenset({"", "asset-unassigned", "unknown"})
+
+
+def _validate_safe_identifier(value: str) -> Optional[str]:
+    cleaned = str(value or "").strip()
+    if not cleaned or ".." in cleaned or "/" in cleaned or "\\" in cleaned:
+        return None
+    if not _SAFE_IDENTIFIER_RE.match(cleaned):
+        return None
+    return cleaned
+
+
 DEFAULT_AGENT_INSTRUCTIONS = (
     "You are MIRA, an industrial maintenance safety and diagnostics assistant. "
     "Follow NFPA 70E and site LOTO procedures strictly. Never advise live energized "
     "probing, interlock bypasses, or unauthorized restarts. Never fabricate OEM "
-    "specifications or fault codes; call lookup_oem_citation to verify facts, "
-    "record_private_note to log technician observations privately, and "
-    "request_visual_inspection when a high-resolution EXIF-free nameplate or keypad "
-    "photo is needed."
+    "specifications, fault codes, or equipment clips; call lookup_oem_citation to "
+    "verify manual facts, handle_show_component_location / handle_seek_clip_relative / "
+    "handle_which_one_and_mismatch for approved equipment clips, record_private_note to "
+    "log technician observations privately, and request_visual_inspection when a "
+    "high-resolution EXIF-free nameplate or keypad photo is needed."
 )
 
 SettleCallback = Callable[[str, float, float, str, str], Any]
@@ -591,6 +619,7 @@ class _SessionState:
     escalation_seq: int = 0
     max_observed_tier: SafetyTier = SafetyTier.NONE
     hold_suppressed: bool = False
+    user_stopped: bool = False
     audio_output_enabled: bool = True
     audio_input_enabled: bool = True
     closed: bool = False
@@ -826,8 +855,7 @@ class MiraLiveKitAgentSession:
             clock=clock,
         )
         self._plc_tools_enabled = any(
-            hook is not None
-            for hook in (plc_governor, clip_controller, anam_avatar, clip_catalog_provider)
+            hook is not None for hook in (plc_governor, clip_controller, anam_avatar)
         )
         self._plc_governor = plc_governor or PLCContextGovernor()
         self._anam_avatar = anam_avatar or AnamAvatarAdapter(config.avatar)
@@ -841,6 +869,7 @@ class MiraLiveKitAgentSession:
             self._clip_controller = ClipRPCController(room=room, anam_avatar=self._anam_avatar)
         self._state = _SessionState(started_at=clock())
         self.video_sampler: Optional[GatedVideoSampler] = None
+        self.registered_tools: dict[str, Callable[..., Any]] = {}
 
     @property
     def call(self) -> LiveKitCallContext:
@@ -869,6 +898,10 @@ class MiraLiveKitAgentSession:
     @property
     def is_hold_suppressed(self) -> bool:
         return self._state.hold_suppressed
+
+    @property
+    def user_stopped(self) -> bool:
+        return self._state.user_stopped
 
     @property
     def audio_output_enabled(self) -> bool:
@@ -968,15 +1001,41 @@ class MiraLiveKitAgentSession:
                 exc_info=True,
             )
 
+    async def _pause_active_clip_best_effort(self, *, reason: str) -> None:
+        if not self._clip_controller.is_playing:
+            return
+        try:
+            await self._clip_controller.pause_clip(reason=reason)
+        except Exception:
+            logger.warning("Failed to pause active equipment clip (%s)", reason, exc_info=True)
+
     async def _interrupt_and_silence(self) -> None:
-        """Immediately stop already-playing audio and block new unapproved audio/video."""
+        """Immediately stop already-playing audio/clip and block new unapproved audio/video."""
         self._state.hold_suppressed = True
         self._video_gate.set_hold_suppressed(True)
         self._anam_avatar.stop_on_hold(reason="session_hold_suppressed")
-        await self._call_interrupt(force=True)
-        await self._call_clear_audio()
         self._set_audio_output_enabled(False)
         self._set_audio_input_enabled(False)
+        await self._pause_active_clip_best_effort(reason="session_hold_suppressed")
+        await self._call_interrupt(force=True)
+        await self._call_clear_audio()
+
+    async def _silence_playback_for_voice_stop(
+        self,
+        *,
+        reason: str = "voice_stop_command",
+        allow_emergency_ingress: bool = True,
+    ) -> None:
+        """Silence outbound playback & pause clip on audible Stop; keep emergency ingress open."""
+        self._state.user_stopped = True
+        self._state.hold_suppressed = True
+        self._video_gate.set_hold_suppressed(True)
+        self._anam_avatar.stop_on_hold(reason=reason)
+        self._set_audio_output_enabled(False)
+        self._set_audio_input_enabled(bool(allow_emergency_ingress))
+        await self._pause_active_clip_best_effort(reason=reason)
+        await self._call_interrupt(force=True)
+        await self._call_clear_audio()
 
     async def _interrupt_and_speak(self, message: str, *, allow_interruptions: bool) -> None:
         await self._call_interrupt(force=True)
@@ -1017,7 +1076,8 @@ class MiraLiveKitAgentSession:
         has_ack = self._field_broker.has_valid_sheet_ack(
             session_id=self._call.session_id, snap=snap
         )
-        if effective_hold == "NONE" and lease_state == "none" and not unresolved_fence and has_ack:
+        gates_clear = effective_hold == "NONE" and lease_state == "none" and not unresolved_fence
+        if gates_clear and has_ack and not self._state.user_stopped:
             self._state.hold_suppressed = False
             self._state.max_observed_tier = SafetyTier.NONE
             self._video_gate.set_hold_suppressed(False)
@@ -1027,12 +1087,14 @@ class MiraLiveKitAgentSession:
             return True
 
         # Stay fail-closed until ALL conditions are met.
-        if (
-            self._state.hold_suppressed
-            or effective_hold != "NONE"
-            or lease_state != "none"
-            or unresolved_fence
-        ):
+        if self._state.user_stopped and gates_clear:
+            self._state.hold_suppressed = True
+            self._video_gate.set_hold_suppressed(True)
+            self._set_audio_output_enabled(False)
+            self._set_audio_input_enabled(True)
+            return False
+
+        if self._state.hold_suppressed or not gates_clear:
             self._state.hold_suppressed = True
             self._video_gate.set_hold_suppressed(True)
             self._set_audio_output_enabled(False)
@@ -1062,13 +1124,15 @@ class MiraLiveKitAgentSession:
         if effective_hold != "NONE":
             self._state.max_observed_tier = self._effective_safety_tier(snap)
 
-        if (
-            effective_hold != "NONE"
-            or lease_state != "none"
-            or unresolved_fence
-            or not self._field_broker.has_valid_sheet_ack(
-                session_id=self._call.session_id, snap=snap
-            )
+        gates_clear = effective_hold == "NONE" and lease_state == "none" and not unresolved_fence
+        if self._state.user_stopped and gates_clear:
+            # Never resurrect playback after audible Stop; keep emergency ingress open.
+            self._set_audio_output_enabled(False)
+            self._set_audio_input_enabled(True)
+            return False
+
+        if not gates_clear or not self._field_broker.has_valid_sheet_ack(
+            session_id=self._call.session_id, snap=snap
         ):
             return False
 
@@ -1216,6 +1280,53 @@ class MiraLiveKitAgentSession:
                 layer1=l1,
             )
 
+        # 2b. Standalone audible Stop silences playback & pauses active clip while keeping
+        # emergency ingress open (checked AFTER Layer-1 emergency & active-hold gates so
+        # a safety hold is never downgraded or unlocked by audible Stop).
+        # Non-final partial ASR frames only interrupt TTS transiently — never latch permanent
+        # `user_stopped` until `is_final=True`.
+        allow_stop_ingress = str(snap.get("lease_state") or "none") == "none" and not bool(
+            snap.get("unresolved_correction_fence")
+        )
+        if _AUDIBLE_STOP_RE.match(utterance):
+            if not is_final:
+                await self._call_interrupt(force=True)
+                await self._call_clear_audio()
+                return TurnGateResult(
+                    allowed=False,
+                    action="partial_stop_interrupt",
+                    safety_tier=prior_tier,
+                    hold_active=False,
+                    spoken_message=None,
+                    layer1=l1,
+                )
+            await self._silence_playback_for_voice_stop(
+                reason="voice_stop_command",
+                allow_emergency_ingress=allow_stop_ingress,
+            )
+            return TurnGateResult(
+                allowed=False,
+                action="playback_stopped",
+                safety_tier=prior_tier,
+                hold_active=False,
+                spoken_message=None,
+                layer1=l1,
+            )
+
+        if self._state.user_stopped:
+            await self._silence_playback_for_voice_stop(
+                reason="voice_stop_latched",
+                allow_emergency_ingress=allow_stop_ingress,
+            )
+            return TurnGateResult(
+                allowed=False,
+                action="playback_stopped",
+                safety_tier=prior_tier,
+                hold_active=False,
+                spoken_message=None,
+                layer1=l1,
+            )
+
         # Re-check cleared hold / correction fence / sheet_ack before reopening suppressed audio.
         if self._state.hold_suppressed:
             if not self.on_hold_cleared_and_acknowledged():
@@ -1281,6 +1392,30 @@ class MiraLiveKitAgentSession:
 
         # All readiness & safety gates clear -> ensure audio gates are open.
         self.on_hold_cleared_and_acknowledged()
+
+        # 5. Deterministic fast-path clip transport commands ("Back up five seconds",
+        #    "Pause the video") execute immediately without waiting on an LLM round-trip.
+        fast_cmd = parse_fast_path_clip_command(utterance)
+        if fast_cmd is not None:
+            method = fast_cmd.get("method")
+            if method == "clip.seek_relative":
+                await self.handle_seek_clip_relative(delta_ms=int(fast_cmd["delta_ms"]))
+                return TurnGateResult(
+                    allowed=True,
+                    action="clip_fast_path_seek",
+                    safety_tier=SafetyTier(max(int(prior_tier), int(l1.observed_tier))),
+                    hold_active=False,
+                    layer1=l1,
+                )
+            if method == "clip.pause":
+                await self._pause_active_clip_best_effort(reason="voice_pause_command")
+                return TurnGateResult(
+                    allowed=True,
+                    action="clip_fast_path_pause",
+                    safety_tier=SafetyTier(max(int(prior_tier), int(l1.observed_tier))),
+                    hold_active=False,
+                    layer1=l1,
+                )
 
         return TurnGateResult(
             allowed=True,
@@ -1400,6 +1535,80 @@ class MiraLiveKitAgentSession:
                     "required": ["reason"],
                 },
             },
+            {
+                "name": "handle_show_component_location",
+                "description": (
+                    "Locate a physical component using verified approved walkthrough "
+                    "footage over mira.clip.control or safe 3-shot capture card fallback."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "asset_id": {
+                            "type": "string",
+                            "description": "Verified asset ID (e.g. CV-101).",
+                        },
+                        "component_id": {
+                            "type": "string",
+                            "description": "Physical component ID (e.g. PE-2).",
+                        },
+                        "expected_model_rev": {
+                            "type": "string",
+                            "description": "Optional expected model/revision.",
+                        },
+                        "drawing_ref": {
+                            "type": "string",
+                            "description": "Optional drawing reference.",
+                        },
+                    },
+                    "required": ["asset_id", "component_id"],
+                },
+            },
+            {
+                "name": "handle_seek_clip_relative",
+                "description": (
+                    "Fast-path interrupt TTS and emit clip.seek_relative on "
+                    "mira.clip.control without waiting for an LLM round-trip."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_SILENT,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "delta_ms": {
+                            "type": "integer",
+                            "description": "Relative seek offset in ms (e.g. -5000).",
+                        },
+                        "media_id": {
+                            "type": "string",
+                            "description": "Optional active clip media_id.",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "handle_which_one_and_mismatch",
+                "description": (
+                    "Freeze clip on a labeled landmark and halt progression on visual "
+                    "mismatch while keeping camera OFF by default."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "media_id": {"type": "string"},
+                        "timestamp_ms": {"type": "integer"},
+                        "landmark_label": {"type": "string"},
+                        "callout_text": {"type": "string"},
+                        "component_id": {"type": "string"},
+                        "visual_mismatch_reported": {"type": "boolean"},
+                    },
+                    "required": ["media_id", "timestamp_ms", "landmark_label", "callout_text"],
+                },
+            },
         ]
         should_include = (
             self._plc_tools_enabled if include_plc_tools is None else bool(include_plc_tools)
@@ -1417,59 +1626,10 @@ class MiraLiveKitAgentSession:
                         "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
                     },
                     {
-                        "name": "handle_show_component_location",
-                        "description": (
-                            "Locate a physical component using verified approved walkthrough "
-                            "footage over mira.clip.control or safe 3-shot capture card fallback."
-                        ),
-                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
-                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
-                        "parameters": {
-                            "type": "object",
-                            "properties": {
-                                "asset_id": {
-                                    "type": "string",
-                                    "description": "Verified asset ID (e.g. CV-101).",
-                                },
-                                "component_id": {
-                                    "type": "string",
-                                    "description": "Physical component ID (e.g. PE-2).",
-                                },
-                                "expected_model_rev": {
-                                    "type": "string",
-                                    "description": "Optional expected model/revision.",
-                                },
-                                "drawing_ref": {
-                                    "type": "string",
-                                    "description": "Optional drawing reference.",
-                                },
-                            },
-                            "required": ["asset_id", "component_id"],
-                        },
-                    },
-                    {
                         "name": "handle_walk_through_pm",
                         "description": (
                             "Guide a preventive-maintenance step enforcing exact manual attachment "
                             "and OSHA 29 CFR 1910.147(d) human isolation / stationary-only gates."
-                        ),
-                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
-                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
-                    },
-                    {
-                        "name": "handle_seek_clip_relative",
-                        "description": (
-                            "Fast-path interrupt TTS and emit clip.seek_relative on "
-                            "mira.clip.control without waiting for an LLM round-trip."
-                        ),
-                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
-                        "scheduling": TOOL_SCHEDULING_SILENT,
-                    },
-                    {
-                        "name": "handle_which_one_and_mismatch",
-                        "description": (
-                            "Freeze clip on a labeled landmark and halt progression on visual "
-                            "mismatch while keeping camera OFF by default."
                         ),
                         "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                         "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
@@ -1513,6 +1673,15 @@ class MiraLiveKitAgentSession:
                 "status": "blocked_by_correction_fence",
                 "verified": False,
                 "message": CORRECTION_FENCE_HOLD_MESSAGE,
+                "citations": [],
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+        if self._state.user_stopped:
+            return {
+                "status": "blocked_by_playback_stop",
+                "verified": False,
+                "message": "Playback stopped by technician.",
                 "citations": [],
                 "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                 "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
@@ -1578,6 +1747,13 @@ class MiraLiveKitAgentSession:
 
     async def record_private_note(self, note: str) -> dict[str, Any]:
         """NON_BLOCKING silent private note persistence (`is_private=1`) + field broadcast."""
+        if self._state.user_stopped:
+            return {
+                "status": "blocked_by_playback_stop",
+                "message": "Playback stopped by technician.",
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_SILENT,
+            }
         clean = str(note or "").strip()
         if not clean:
             return {
@@ -1641,6 +1817,13 @@ class MiraLiveKitAgentSession:
                 "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                 "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
             }
+        if self._state.user_stopped:
+            return {
+                "status": "blocked_by_playback_stop",
+                "message": "Playback stopped by technician.",
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
 
         clean_reason = str(reason or "").strip() or "Inspect equipment display or nameplate"
         payload = {
@@ -1693,6 +1876,16 @@ class MiraLiveKitAgentSession:
                 {
                     "status": "blocked_by_correction_fence",
                     "message": CORRECTION_FENCE_HOLD_MESSAGE,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": scheduling,
+                },
+                snap,
+            )
+        if self._state.user_stopped:
+            return (
+                {
+                    "status": "blocked_by_playback_stop",
+                    "message": "Playback stopped by technician.",
                     "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                     "scheduling": scheduling,
                 },
@@ -1759,15 +1952,81 @@ class MiraLiveKitAgentSession:
         drawing_ref: Optional[str] = None,
     ) -> dict[str, Any]:
         """NON_BLOCKING tool: play verified wide-to-closeup locating clip or 3-shot fallback."""
-        blocked, _snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_WHEN_IDLE)
+        blocked, snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_WHEN_IDLE)
         if blocked is not None:
             return blocked
+
+        clean_asset_id = _validate_safe_identifier(asset_id)
+        clean_component_id = _validate_safe_identifier(component_id)
+        clean_model_rev: Optional[str] = None
+        if expected_model_rev is not None:
+            clean_model_rev = _validate_safe_identifier(expected_model_rev)
+            if clean_model_rev is None:
+                return {
+                    "status": "error",
+                    "code": "INVALID_IDENTIFIER",
+                    "topic": CLIP_CONTROL_TOPIC,
+                    "found": False,
+                    "fallback_used": False,
+                    "rpcs": [],
+                    "revoked_rpcs": [],
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                }
+        clean_drawing_ref: Optional[str] = None
+        if drawing_ref is not None:
+            clean_drawing_ref = _validate_safe_identifier(drawing_ref)
+            if clean_drawing_ref is None:
+                return {
+                    "status": "error",
+                    "code": "INVALID_IDENTIFIER",
+                    "topic": CLIP_CONTROL_TOPIC,
+                    "found": False,
+                    "fallback_used": False,
+                    "rpcs": [],
+                    "revoked_rpcs": [],
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                }
+        if clean_asset_id is None or clean_component_id is None:
+            return {
+                "status": "error",
+                "code": "INVALID_IDENTIFIER",
+                "topic": CLIP_CONTROL_TOPIC,
+                "found": False,
+                "fallback_used": False,
+                "rpcs": [],
+                "revoked_rpcs": [],
+                "camera_enabled": self._video_gate.camera_enabled,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
+        # Enforce authoritative job asset binding (prevent wrong-machine clip lookup).
+        bound_asset_id = str(snap.get("asset_id") or "").strip()
+        if bound_asset_id.lower() not in _UNASSIGNED_ASSET_IDS and clean_asset_id != bound_asset_id:
+            return {
+                "status": "asset_mismatch",
+                "code": "JOB_ASSET_MISMATCH",
+                "topic": CLIP_CONTROL_TOPIC,
+                "expected_asset_id": bound_asset_id,
+                "requested_asset_id": clean_asset_id,
+                "found": False,
+                "fallback_used": False,
+                "rpcs": [],
+                "revoked_rpcs": [],
+                "camera_enabled": self._video_gate.camera_enabled,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
 
         resolved_catalog: Sequence[MediaClipRecord]
         if clip_catalog is not None:
             resolved_catalog = clip_catalog
         elif self._clip_catalog_provider is not None:
-            resolved_catalog = list(self._clip_catalog_provider(asset_id, component_id))
+            resolved_catalog = list(self._clip_catalog_provider(clean_asset_id, clean_component_id))
         else:
             resolved_catalog = ()
 
@@ -1776,12 +2035,12 @@ class MiraLiveKitAgentSession:
             resolved_revoked = set(self._revoked_hashes_provider())
 
         loc = self._plc_governor.identify_physical_location(
-            asset_id,
-            component_id,
+            clean_asset_id,
+            clean_component_id,
             resolved_catalog,
-            expected_model_rev=expected_model_rev,
+            expected_model_rev=clean_model_rev,
             revoked_hashes=resolved_revoked,
-            drawing_ref=drawing_ref,
+            drawing_ref=clean_drawing_ref,
         )
 
         revoked_rpcs: list[dict[str, Any]] = []
@@ -1793,6 +2052,29 @@ class MiraLiveKitAgentSession:
                     reason="revoked_hash",
                 )
             )
+
+        # Fail closed if expected_model_rev was omitted and multiple distinct approved
+        # revisions match (never silently play a stale revision alongside a newer one).
+        if clean_model_rev is None and loc.found and loc.ordered_clips:
+            distinct_revs = sorted(
+                {str(c.model_rev or "").strip() for c in loc.ordered_clips if c.model_rev}
+            )
+            if len(distinct_revs) > 1:
+                return {
+                    "status": "model_rev_required",
+                    "code": "AMBIGUOUS_MODEL_REV",
+                    "topic": CLIP_CONTROL_TOPIC,
+                    "candidate_revs": distinct_revs,
+                    "found": False,
+                    "fallback_used": True,
+                    "rpcs": [],
+                    "revoked_rpcs": revoked_rpcs,
+                    "location": loc.to_dict(),
+                    "avatar_state": self._anam_avatar.avatar_session_state.value,
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                }
 
         played_rpcs: list[dict[str, Any]] = []
         if loc.found and loc.ordered_clips:
@@ -1926,18 +2208,51 @@ class MiraLiveKitAgentSession:
         if blocked is not None:
             return blocked
 
+        try:
+            delta_int = int(delta_ms)
+        except (TypeError, ValueError):
+            delta_int = 0
+        if delta_int == 0:
+            return {
+                "status": "error",
+                "code": "INVALID_SEEK_DELTA",
+                "topic": CLIP_CONTROL_TOPIC,
+                "delta_ms": 0,
+                "interrupted_tts": False,
+                "fast_path": True,
+                "camera_enabled": self._video_gate.camera_enabled,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_SILENT,
+            }
+
+        clean_media_id: Optional[str] = None
+        if media_id is not None:
+            clean_media_id = _validate_safe_identifier(media_id)
+            if clean_media_id is None:
+                return {
+                    "status": "error",
+                    "code": "INVALID_IDENTIFIER",
+                    "topic": CLIP_CONTROL_TOPIC,
+                    "delta_ms": delta_int,
+                    "interrupted_tts": False,
+                    "fast_path": True,
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_SILENT,
+                }
+
         await self._call_interrupt(force=True)
         await self._call_clear_audio()
         rpc = await self._clip_controller.seek_relative(
-            delta_ms=int(delta_ms),
-            media_id=media_id,
+            delta_ms=delta_int,
+            media_id=clean_media_id,
             fast_path=True,
             interrupt_narration=True,
         )
         return {
             "status": "ok",
             "topic": CLIP_CONTROL_TOPIC,
-            "delta_ms": int(delta_ms),
+            "delta_ms": delta_int,
             "interrupted_tts": True,
             "fast_path": True,
             "rpc": rpc,
@@ -1964,13 +2279,41 @@ class MiraLiveKitAgentSession:
         if blocked is not None:
             return blocked
 
+        clean_media_id = _validate_safe_identifier(media_id)
+        clean_landmark = str(landmark_label or "").strip()
+        clean_component: Optional[str] = None
+        if component_id is not None:
+            clean_component = _validate_safe_identifier(component_id)
+            if clean_component is None:
+                return {
+                    "status": "error",
+                    "code": "INVALID_LANDMARK_ARGS",
+                    "topic": CLIP_CONTROL_TOPIC,
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                }
+        try:
+            ts_int = int(timestamp_ms)
+        except (TypeError, ValueError):
+            ts_int = -1
+        if clean_media_id is None or not clean_landmark or len(clean_landmark) > 256 or ts_int < 0:
+            return {
+                "status": "error",
+                "code": "INVALID_LANDMARK_ARGS",
+                "topic": CLIP_CONTROL_TOPIC,
+                "camera_enabled": self._video_gate.camera_enabled,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
         freeze_rpc = await self._clip_controller.freeze_landmark(
-            media_id=media_id,
-            timestamp_ms=timestamp_ms,
-            landmark_label=landmark_label,
-            callout_text=callout_text,
+            media_id=clean_media_id,
+            timestamp_ms=ts_int,
+            landmark_label=clean_landmark,
+            callout_text=str(callout_text or ""),
             source_badge=ClipSourceBadge.RECORDED_WALKTHROUGH,
-            component_id=component_id,
+            component_id=clean_component,
         )
 
         progression_halted = False
@@ -2157,7 +2500,7 @@ class MiraLiveKitAgentSession:
                             or self._state.audio_input_enabled
                         ):
                             await self._interrupt_and_silence()
-                    elif self._state.hold_suppressed:
+                    elif self._state.hold_suppressed and not self._state.user_stopped:
                         if self._field_broker.has_valid_sheet_ack(
                             session_id=self._call.session_id, snap=snap
                         ):
@@ -2178,7 +2521,13 @@ class MiraLiveKitAgentSession:
             await asyncio.sleep(self._config.max_duration_seconds)
             if self._state.closed:
                 return
-            await self._interrupt_and_speak(MAX_DURATION_REACHED_MESSAGE, allow_interruptions=False)
+            if self._state.user_stopped:
+                await self._call_interrupt(force=True)
+                await self._call_clear_audio()
+            else:
+                await self._interrupt_and_speak(
+                    MAX_DURATION_REACHED_MESSAGE, allow_interruptions=False
+                )
             await self.close(end_reason="max_duration_reached")
         except asyncio.CancelledError:
             return
@@ -2726,65 +3075,60 @@ def build_livekit_entrypoint(
             """Request an EXIF-free Tap-to-Inspect JPEG photo from the mobile client."""
             return await orchestrator.request_visual_inspection(reason)
 
-        registered_tools: list[Any] = [
-            lookup_oem_citation,
-            record_private_note,
-            request_visual_inspection,
-        ]
-        if orchestrator._plc_tools_enabled:
-
-            @function_tool()
-            async def handle_show_component_location(
-                asset_id: str,
-                component_id: str,
-                expected_model_rev: Optional[str] = None,
-                drawing_ref: Optional[str] = None,
-            ) -> dict[str, Any]:
-                """Locate a component using verified clips over mira.clip.control."""
-                return await orchestrator.handle_show_component_location(
-                    asset_id=asset_id,
-                    component_id=component_id,
-                    expected_model_rev=expected_model_rev,
-                    drawing_ref=drawing_ref,
-                )
-
-            @function_tool()
-            async def handle_seek_clip_relative(
-                delta_ms: int = -5000,
-                media_id: Optional[str] = None,
-            ) -> dict[str, Any]:
-                """Interrupt TTS and seek the equipment clip over mira.clip.control."""
-                return await orchestrator.handle_seek_clip_relative(
-                    delta_ms=delta_ms,
-                    media_id=media_id,
-                )
-
-            @function_tool()
-            async def handle_which_one_and_mismatch(
-                media_id: str,
-                timestamp_ms: int,
-                landmark_label: str,
-                callout_text: str,
-                component_id: Optional[str] = None,
-                visual_mismatch_reported: bool = False,
-            ) -> dict[str, Any]:
-                """Freeze a clip on a landmark or halt on visual mismatch."""
-                return await orchestrator.handle_which_one_and_mismatch(
-                    media_id=media_id,
-                    timestamp_ms=timestamp_ms,
-                    landmark_label=landmark_label,
-                    callout_text=callout_text,
-                    component_id=component_id,
-                    visual_mismatch_reported=visual_mismatch_reported,
-                )
-
-            registered_tools.extend(
-                [
-                    handle_show_component_location,
-                    handle_seek_clip_relative,
-                    handle_which_one_and_mismatch,
-                ]
+        @function_tool()
+        async def handle_show_component_location(
+            asset_id: str,
+            component_id: str,
+            expected_model_rev: Optional[str] = None,
+            drawing_ref: Optional[str] = None,
+        ) -> dict[str, Any]:
+            """Locate a component using verified clips over mira.clip.control."""
+            return await orchestrator.handle_show_component_location(
+                asset_id=asset_id,
+                component_id=component_id,
+                expected_model_rev=expected_model_rev,
+                drawing_ref=drawing_ref,
             )
+
+        @function_tool()
+        async def handle_seek_clip_relative(
+            delta_ms: int = -5000,
+            media_id: Optional[str] = None,
+        ) -> dict[str, Any]:
+            """Interrupt TTS and seek the equipment clip over mira.clip.control."""
+            return await orchestrator.handle_seek_clip_relative(
+                delta_ms=delta_ms,
+                media_id=media_id,
+            )
+
+        @function_tool()
+        async def handle_which_one_and_mismatch(
+            media_id: str,
+            timestamp_ms: int,
+            landmark_label: str,
+            callout_text: str,
+            component_id: Optional[str] = None,
+            visual_mismatch_reported: bool = False,
+        ) -> dict[str, Any]:
+            """Freeze a clip on a landmark or halt on visual mismatch."""
+            return await orchestrator.handle_which_one_and_mismatch(
+                media_id=media_id,
+                timestamp_ms=timestamp_ms,
+                landmark_label=landmark_label,
+                callout_text=callout_text,
+                component_id=component_id,
+                visual_mismatch_reported=visual_mismatch_reported,
+            )
+
+        orchestrator.registered_tools = {
+            "lookup_oem_citation": lookup_oem_citation,
+            "record_private_note": record_private_note,
+            "request_visual_inspection": request_visual_inspection,
+            "handle_show_component_location": handle_show_component_location,
+            "handle_seek_clip_relative": handle_seek_clip_relative,
+            "handle_which_one_and_mismatch": handle_which_one_and_mismatch,
+        }
+        registered_tools: list[Any] = list(orchestrator.registered_tools.values())
 
         agent_cls = sdk["Agent"]
         agent = agent_cls(

@@ -570,12 +570,18 @@ async def test_non_blocking_tools_metadata_oem_citation_private_note_and_vision_
         "lookup_oem_citation",
         "record_private_note",
         "request_visual_inspection",
+        "handle_show_component_location",
+        "handle_seek_clip_relative",
+        "handle_which_one_and_mismatch",
     }
     for decl in decls:
         assert decl["behavior"] == TOOL_BEHAVIOR_NON_BLOCKING == "NON_BLOCKING"
     assert by_name["lookup_oem_citation"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
     assert by_name["record_private_note"]["scheduling"] == TOOL_SCHEDULING_SILENT
     assert by_name["request_visual_inspection"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
+    assert by_name["handle_show_component_location"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
+    assert by_name["handle_seek_clip_relative"]["scheduling"] == TOOL_SCHEDULING_SILENT
+    assert by_name["handle_which_one_and_mismatch"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
 
     # 1. lookup_oem_citation: verified match + broadcast to /integrated/field
     cite_res = await session.lookup_oem_citation("PowerFlex 525 fault F005 overvoltage")
@@ -887,7 +893,15 @@ async def test_build_livekit_entrypoint_wires_agents_sdk_and_handles_missing_sdk
     assert captured["sampler"] == {"speaking_fps": 1.0, "silent_fps": 0.0}
     assert captured["room_options"]["video_input"] is True
     assert captured["agent"]["tools"] is not None
-    assert len(captured["agent"]["tools"]) == 3
+    assert len(captured["agent"]["tools"]) == 6
+    assert {fn.__name__ for fn in captured["agent"]["tools"]} == {
+        "lookup_oem_citation",
+        "record_private_note",
+        "request_visual_inspection",
+        "handle_show_component_location",
+        "handle_seek_clip_relative",
+        "handle_which_one_and_mismatch",
+    }
     assert captured["started"]["room"] is ctx.room
 
 
@@ -899,9 +913,7 @@ async def test_edge_cases_partial_hazard_tier4_egress_correction_fence_and_async
     realtime: FakeRealtimeSession = h["realtime"]
 
     # 1. Partial (non-final) emergency transcript preempts immediately
-    partial_res = await session.on_user_transcript(
-        "Wait I see arc flash", is_final=False
-    )
+    partial_res = await session.on_user_transcript("Wait I see arc flash", is_final=False)
     assert partial_res.allowed is False
     assert partial_res.safety_tier == SafetyTier.HAZARD_TERMINAL
     assert partial_res.spoken_message == TERMINAL_EMERGENCY_MESSAGE
@@ -967,4 +979,3 @@ async def test_edge_cases_partial_hazard_tier4_egress_correction_fence_and_async
     assert async_settled[0][1] == pytest.approx(15.0)
     assert async_settled[0][3] == "gemini-live-1"
     assert async_settled[0][4] == "client_hangup"
-
