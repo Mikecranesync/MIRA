@@ -13,8 +13,25 @@ import {
   type ManufacturerSqlFilter,
   type SeriesSqlFilter,
 } from "@/lib/partner-api/equipment-identity";
+import {
+  classifyCrosswalkPairSemantics,
+  DEFAULT_CROSSWALK_REPLACEMENT_WARNING,
+  isValidatedReplacementCompatible,
+  type CrosswalkRelationshipType,
+  type CrosswalkSemantics,
+  type CrosswalkVerificationMetadata,
+} from "@/lib/partner-api/crosswalk-semantics";
 import { withTenantContext } from "@/lib/tenant-context";
 import type { PoolClient } from "pg";
+
+export {
+  classifyCrosswalkPairSemantics,
+  DEFAULT_CROSSWALK_REPLACEMENT_WARNING,
+  isValidatedReplacementCompatible,
+  type CrosswalkRelationshipType,
+  type CrosswalkSemantics,
+  type CrosswalkVerificationMetadata,
+};
 
 export interface PartnerItem {
   doc_id: string;
@@ -39,6 +56,10 @@ export interface PartnerCrosswalkPair {
   concept_id: string;
   kind: string;
   label: string;
+  relationship_type: CrosswalkRelationshipType;
+  validated_replacement_compatible: boolean;
+  replacement_warning: string;
+  scaling_caveats: string[];
   source: PartnerItem;
   target: PartnerItem;
 }
@@ -78,7 +99,7 @@ type CatalogItemRow = Omit<
   source_file: string;
 };
 
-type CatalogPairRow = Omit<PartnerCrosswalkPair, "source" | "target"> & {
+type CatalogPairRow = Pick<PartnerCrosswalkPair, "concept_id" | "kind" | "label"> & {
   source: CatalogItemRow;
   target: CatalogItemRow;
 };
@@ -457,10 +478,17 @@ export async function lookupPartnerCrosswalk(
       const source = toPartnerItem(row.source);
       const target = toPartnerItem(row.target);
       if (source && target) {
+        const semantics = classifyCrosswalkPairSemantics({
+          concept_id: row.concept_id,
+          kind: row.kind,
+          source,
+          target,
+        });
         pairs.push({
           concept_id: row.concept_id,
           kind: row.kind,
           label: row.label,
+          ...semantics,
           source,
           target,
         });

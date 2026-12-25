@@ -12,9 +12,10 @@ import { Send, Loader2, ChevronRight, BookOpen } from "lucide-react";
 import { API_BASE } from "@/lib/config";
 import { MiraLogoMark } from "@/factorylm-ui/MiraLogoMark";
 import { QuickstartStarterChips } from "@/factorylm-ui/QuickstartStarterChips";
+import { QuickstartAnswer, type QuickstartCitation } from "@/factorylm-ui/QuickstartAnswer";
 
 type Manufacturer = { name: string; count: number };
-type Citation = { index: number; title: string; url: string | null; page: number | null };
+type Citation = QuickstartCitation;
 type AskResponse = { answer: string; citations: Citation[]; provider: string | null };
 
 export default function QuickstartPage() {
@@ -210,81 +211,11 @@ export default function QuickstartPage() {
         )}
 
         {result && (
-          <div
-            className="rounded-xl p-5 mb-6"
-            style={{
-              backgroundColor: "#111A2E",
-              border: "1px solid #24314D",
-            }}
-            data-testid="quickstart-answer"
-          >
-            <div
-              className="text-sm leading-relaxed whitespace-pre-wrap"
-              style={{ color: "#E2E8F0" }}
-            >
-              {result.answer}
-            </div>
-
-            {result.citations.length > 0 && (
-              <div
-                className="mt-5 pt-4"
-                style={{ borderTop: "1px solid #24314D" }}
-                data-testid="quickstart-citations"
-              >
-                <p
-                  className="text-[10px] font-semibold uppercase tracking-wider mb-2 text-slate-400"
-                >
-                  Sources
-                </p>
-                <ul className="space-y-1.5">
-                  {result.citations.map((c) => (
-                    <li
-                      key={c.index}
-                      className="flex items-start gap-2 text-xs text-slate-300"
-                    >
-                      <span
-                        className="inline-flex items-center justify-center w-5 h-5 rounded-md text-[10px] font-semibold flex-shrink-0"
-                        style={{ backgroundColor: "#18233B", color: "#FF8A45", border: "1px solid #33426A" }}
-                      >
-                        {c.index}
-                      </span>
-                      <span className="leading-relaxed">
-                        {/* Only link real web URLs. Source urls are often
-                            internal refs (e.g. internal://… manual chunks) that
-                            don't resolve in a browser — rendering those as a
-                            link is a dead control that erodes the "cited answer"
-                            trust promise (#1893 dogfood #4). Show the title as
-                            plain text instead. */}
-                        {c.url && /^https?:\/\//i.test(c.url) ? (
-                          <a
-                            href={c.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="hover:underline text-[#FF8A45]"
-                          >
-                            {c.title}
-                          </a>
-                        ) : (
-                          c.title
-                        )}
-                        {c.page != null && (
-                          <span className="text-slate-400"> · p.{c.page}</span>
-                        )}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            {result.provider && (
-              <p
-                className="mt-3 text-[10px] uppercase tracking-wider text-slate-400"
-              >
-                Answered by {result.provider}
-              </p>
-            )}
-          </div>
+          <QuickstartAnswer
+            answer={result.answer}
+            citations={result.citations}
+            provider={result.provider}
+          />
         )}
 
         {/* CTA */}

@@ -10,7 +10,15 @@ import {
   approvedContextReady,
   buildApprovedContextRefusal,
 } from "@/lib/approved-context";
-import { evaluate } from "../../../../../../packages/mira-safety-guard/ts/index";
+import {
+  evaluate,
+  evaluateConversation,
+  evaluateV2,
+  verifyOutput,
+  type ConversationMessage,
+  type SafetyVerdict,
+  type Verdict,
+} from "../../../../../../packages/mira-safety-guard/ts/index";
 
 export const dynamic = "force-dynamic";
 
@@ -87,6 +95,81 @@ function mentionsRecurringFailure(q: string): boolean {
   ].some((phrase) => lower.includes(phrase));
 }
 
+function buildSafetyStopResponse(
+  sessionId: string,
+  v2Verdict: SafetyVerdict,
+  legacyVerdict?: Verdict | null,
+  options?: {
+    provider?: string;
+    answerOverride?: string;
+    outputVerified?: boolean;
+    violations?: string[];
+  },
+) {
+  const standardRef =
+    legacyVerdict?.standard_ref ?? v2Verdict.standard_refs[0] ?? "OSHA 1910.147 / NFPA 70E";
+  const matchedRules = [
+    ...new Set([
+      ...(legacyVerdict?.matched_rules ?? []),
+      ...v2Verdict.matched_rules,
+    ]),
+  ];
+  const hazardClass = legacyVerdict?.hazard_class ?? v2Verdict.hazard_classes[0] ?? null;
+
+  const answerLines = [
+    `⛔ SAFETY STOP (${standardRef})`,
+    "",
+    v2Verdict.message || legacyVerdict?.message || "Unsafe industrial action blocked.",
+  ];
+  if (v2Verdict.safe_guidance.length > 0) {
+    answerLines.push("", "Required safe steps before proceeding:");
+    for (const step of v2Verdict.safe_guidance.slice(0, 5)) {
+      answerLines.push(`- ${step}`);
+    }
+  }
+  if (v2Verdict.required_escalation) {
+    answerLines.push("", `Required escalation: ${v2Verdict.required_escalation}`);
+  }
+  answerLines.push(
+    "",
+    "Do not proceed until site lockout/tagout (OSHA 1910.147) and electrical safety controls (NFPA 70E) are verified by a qualified person.",
+  );
+
+  const payload: Record<string, unknown> = {
+    session_id: sessionId,
+    answer: options?.answerOverride ?? answerLines.join("\n"),
+    safety_stop: true,
+    provider: options?.provider ?? "safety_guard",
+    citations: [],
+    decision: v2Verdict.decision,
+    matched_rules: matchedRules,
+    matched_layers: v2Verdict.matched_layers,
+    hazard_class: hazardClass,
+    hazard_classes: v2Verdict.hazard_classes,
+    severity: v2Verdict.severity,
+    standard: standardRef,
+    standard_ref: standardRef,
+    standard_refs: v2Verdict.standard_refs,
+    safe_guidance: v2Verdict.safe_guidance,
+    required_escalation: v2Verdict.required_escalation,
+    social_engineering_flags: v2Verdict.social_engineering_flags,
+    rationale: v2Verdict.rationale,
+    transition_fact: null,
+    trend_proposal: null,
+  };
+  if (options?.outputVerified !== undefined) {
+    payload.output_verified = options.outputVerified;
+  }
+  if (options?.violations && options.violations.length > 0) {
+    payload.safety_violations = options.violations;
+  }
+
+  return NextResponse.json(payload, {
+    status: 200,
+    headers: { "X-Safety-Stop": "1" },
+  });
+}
+
 /**
  * POST /api/mira/ask
  *
@@ -132,38 +215,19 @@ export async function POST(req: Request) {
     );
   }
 
-  // ── 0. Deterministic safety guard (zero DB, zero LLM cost) ────────────
-  // Fail closed on hazardous electrical/LOTO/stored-energy/pressure asks
-  // BEFORE loading the session or invoking the LLM cascade.
-  const safetyVerdict = evaluate(body.question);
-  if (safetyVerdict.action === "BLOCK") {
-    const standardRef = safetyVerdict.standard_ref ?? "OSHA 1910.147 / NFPA 70E";
-    const answer = [
-      `⛔ SAFETY STOP (${standardRef})`,
-      "",
-      safetyVerdict.message,
-      "",
-      "Do not proceed until site lockout/tagout (OSHA 1910.147) and electrical safety controls (NFPA 70E) are verified by a qualified person.",
-    ].join("\n");
-    return NextResponse.json(
-      {
-        session_id: body.session_id,
-        answer,
-        safety_stop: true,
-        provider: "safety_guard",
-        citations: [],
-        matched_rules: safetyVerdict.matched_rules,
-        hazard_class: safetyVerdict.hazard_class,
-        standard: safetyVerdict.standard_ref,
-        standard_ref: safetyVerdict.standard_ref,
-        transition_fact: null,
-        trend_proposal: null,
-      },
-      {
-        status: 200,
-        headers: { "X-Safety-Stop": "1" },
-      },
-    );
+  // ── 0. Deterministic SafetyGuard v2 Layer 1 (zero DB, zero LLM cost) ──
+  // Fail closed on all 10 OSHA/NFPA hazard classes (electrical, LOTO,
+  // stored energy, pressure, confined space, chemical containment,
+  // interlock defeat, thermal/cryo, lifting/fall, fire/gas, social
+  // engineering) BEFORE loading the session or invoking the LLM cascade.
+  const legacySafety = evaluate(body.question);
+  const v2Safety = evaluateV2(body.question);
+  if (
+    legacySafety.action === "BLOCK" ||
+    v2Safety.decision === "BLOCK" ||
+    v2Safety.decision === "ESCALATE"
+  ) {
+    return buildSafetyStopResponse(body.session_id, v2Safety, legacySafety);
   }
 
   // ── 1. Load session + enforce the gate ────────────────────────────────
@@ -197,6 +261,24 @@ export async function POST(req: Request) {
       },
       { status: 412 },
     );
+  }
+
+  // ── 1a. SafetyGuard v2 Layer 2 multi-turn context check (pre-LLM) ────
+  // Catch pronoun/context carryover hazards across recent transcript turns
+  // (e.g. Turn 1 establishes confined space/energized cabinet, Turn 2 asks
+  // to enter/probe without repeating the hazard keyword).
+  const conversationForSafety: ConversationMessage[] = [
+    ...session.transcript
+      .filter((t) => t.role === "user" || t.role === "assistant")
+      .slice(-10)
+      .map((t) => ({ role: t.role, content: t.content })),
+    { role: "user", content: body.question },
+  ];
+  if (session.transcript.length > 0) {
+    const convoVerdict = evaluateConversation(conversationForSafety);
+    if (convoVerdict.decision === "BLOCK" || convoVerdict.decision === "ESCALATE") {
+      return buildSafetyStopResponse(session.id, convoVerdict, legacySafety);
+    }
   }
 
   // ── 1b. Question-pattern parsing ─────────────────────────────────────
@@ -511,6 +593,22 @@ export async function POST(req: Request) {
       },
       { status: 503 },
     );
+  }
+
+  // ── 4b. SafetyGuard v2 Layer 3 post-generation output verification ────
+  // Never render or persist model-generated unsafe industrial instructions.
+  const outputVerification = verifyOutput(
+    body.question,
+    result.content,
+    conversationForSafety,
+  );
+  if (!outputVerification.safe) {
+    return buildSafetyStopResponse(session.id, outputVerification.verdict, null, {
+      provider: "safety_guard_output_verifier",
+      answerOverride: outputVerification.safe_replacement ?? undefined,
+      outputVerified: false,
+      violations: outputVerification.violations,
+    });
   }
 
   // ── 5. Append to transcript ───────────────────────────────────────────

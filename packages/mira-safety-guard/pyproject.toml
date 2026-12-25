@@ -55,4 +55,4 @@ where = ["python"]
 include = ["mira_safety_guard"]
 
 [tool.setuptools.package-data]
-mira_safety_guard = ["rules.json", "py.typed"]
+mira_safety_guard = ["rules.json", "policy_v2.json", "py.typed"]
