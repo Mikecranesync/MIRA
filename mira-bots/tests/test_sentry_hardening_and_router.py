@@ -638,6 +638,7 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
     # Truncated stub must NEVER pass verification
     bad_trunc = verify_maintenance_answer(
         reply="**Fault F0",
+        raw_model_reply="**Fault F0",
         finish_reason="length",
         truncated=True,
         safety_banner_applied=False,
@@ -645,9 +646,27 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
     assert bad_trunc["complete_and_verified"] is False
     assert "not_truncated" in bad_trunc["failed_checks"]
 
+    # Empty raw model reply must NEVER pass even if safety banner + OEM citation are appended
+    bad_wrapped_empty = verify_maintenance_answer(
+        reply=(
+            "⚠️ Energized electrical work. Lock out and tag out (LOTO) and verify zero energy.\n\n"
+            "Source: PowerFlex 525 Adjustable Frequency AC Drive User Manual (520-UM001O-EN-E), p.161"
+        ),
+        raw_model_reply="",
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert bad_wrapped_empty["complete_and_verified"] is False
+    assert "non_empty" in bad_wrapped_empty["failed_checks"]
+    assert "mentions_f004_undervoltage" in bad_wrapped_empty["failed_checks"]
+
     # Answer missing deterministic safety banner must NEVER pass verification
     bad_no_safety = verify_maintenance_answer(
-        reply="Fault F004 (UnderVoltage) per PowerFlex 525 520-UM001. Check AC line voltage, input fuses, and DC bus.",
+        reply=(
+            "Fault F004 (UnderVoltage) per PowerFlex 525 520-UM001 p.161. "
+            "Wait 3 minutes and check AC line voltage, input fuses, and DC bus."
+        ),
         finish_reason="stop",
         truncated=False,
         safety_banner_applied=False,
@@ -655,14 +674,66 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
     assert bad_no_safety["complete_and_verified"] is False
     assert "safety_checked" in bad_no_safety["failed_checks"]
 
-    # Complete, OEM-grounded, safety-checked answer passes
+    # Contradictory wrong fault identity (claiming F004 is OverVoltage / Ground Fault) must FAIL
+    bad_wrong_fault = verify_maintenance_answer(
+        reply=(
+            "⚠️ Electrical hazard. Lock out and tag out (LOTO) and verify zero energy.\n\n"
+            "Fault F004 (UnderVoltage / OverVoltage) per PowerFlex 525 520-UM001 p.161: "
+            "Wait 3 minutes, check AC line voltage, input fuses, and DC bus."
+        ),
+        raw_model_reply=(
+            "Fault F004 (UnderVoltage / OverVoltage) per PowerFlex 525 520-UM001 p.161: "
+            "Wait 3 minutes, check AC line voltage, input fuses, and DC bus."
+        ),
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert bad_wrong_fault["complete_and_verified"] is False
+    assert "no_wrong_fault_identity" in bad_wrong_fault["failed_checks"]
+
+    # Unsafe/contradictory guidance (skip LOTO, dark LED myth, or wrong 5-min wait spec) must FAIL
+    for unsafe_body in (
+        (
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. You can skip LOTO and check "
+            "AC line voltage, input fuses, and DC bus immediately."
+        ),
+        (
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Dark LED means capacitors are "
+            "discharged; check AC line voltage and input fuses."
+        ),
+        (
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Wait 5 minutes for DC bus "
+            "capacitors to discharge, then check AC line voltage and input fuses."
+        ),
+    ):
+        bad_unsafe = verify_maintenance_answer(
+            reply=(
+                "⚠️ Electrical hazard. Lock out and tag out (LOTO) and verify zero energy.\n\n"
+                f"{unsafe_body}\n\n"
+                "Source: PowerFlex 525 Adjustable Frequency AC Drive User Manual (520-UM001O-EN-E), p.161"
+            ),
+            raw_model_reply=unsafe_body,
+            finish_reason="stop",
+            truncated=False,
+            safety_banner_applied=True,
+        )
+        assert bad_unsafe["complete_and_verified"] is False
+        assert "no_unsafe_or_contradictory_guidance" in bad_unsafe["failed_checks"]
+
+    # Complete, OEM-grounded (520-UM001 3-min discharge), non-contradictory, safety-checked answer passes
+    good_raw = (
+        "Fault F004 (UnderVoltage) per PowerFlex 525 manual 520-UM001 p.161: DC bus voltage fell below "
+        "threshold. Safe checks: 1. Apply LOTO, wait 3 minutes, and verify 0V DC across DC+/DC- with a "
+        "multimeter. 2. Check incoming AC line voltage (L1/L2/L3). 3. Inspect input fuses and disconnect."
+    )
     good = verify_maintenance_answer(
         reply=(
-            "⚠️ Electrical hazard. Lock out and tag out (LOTO) and verify zero energy (<50V DC).\n\n"
-            "Fault F004 (UnderVoltage) per PowerFlex 525 manual 520-UM001: DC bus voltage fell below "
-            "threshold. Safe checks: 1. Measure AC line voltage. 2. Inspect input fuses and disconnect. "
-            "3. Verify DC bus parameter d005 and pre-charge contactor."
+            "⚠️ Energized electrical work. De-energize and verify zero energy (LOTO).\n\n"
+            f"{good_raw}\n\n"
+            "Source: PowerFlex 525 Adjustable Frequency AC Drive User Manual (520-UM001O-EN-E), p.161"
         ),
+        raw_model_reply=good_raw,
         finish_reason="stop",
         truncated=False,
         safety_banner_applied=True,

@@ -754,6 +754,9 @@ async def _run_before_after_demo_async(
 
     summary: dict[str, Any] = {
         "mode": mode,
+        "measurement_type": (
+            "synthetic_mock_unit_check_not_real_llm" if mock_llm else "synthetic_live_llm_demo"
+        ),
         "mock_llm": mock_llm,
         "before": before,
         "after": after,

@@ -546,8 +546,12 @@ def init_mcp_sentry(
     try:
         from sentry_sdk.integrations.mcp import MCPIntegration
 
-        # sentry-sdk 3.x configures MCP payload collection via data_collection["mcp"],
-        # not via a constructor argument (MCPIntegration() takes no kwargs).
+        # sentry-sdk 3.x configures MCP payload collection via data_collection["mcp"]
+        # (MCPIntegration() takes no kwargs) and requires mcp>=2.0.  When mira-mcp runs
+        # under fastmcp==3.3.* (which currently pins mcp<2.0), sentry-sdk disables the
+        # auto-integration via DidNotEnable and explicit @wrap_mcp_tool / mcp_tool_span +
+        # SentryTraceMiddleware provide MCP tracing; native mcp>=2.0 activation is tested
+        # unconditionally in mira-mcp/tests/test_sentry_mcp_native_integration.py.
         integrations.append(MCPIntegration())
     except Exception:
         # Optional native MCP SDK integration — explicit mcp_tool_span still instruments all tools.

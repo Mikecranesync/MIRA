@@ -59,20 +59,21 @@ DEFAULT_CONTROLLED_MAX_TOKENS = 256
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 DEMO_USER_PROMPT = (
-    "Line 3 conveyor drive PowerFlex 525 tripped on Fault F004 during acceleration "
+    "Synthetic bench asset SYNTH-VFD-00 (Allen-Bradley PowerFlex 525) tripped on Fault F004 "
     "with 480V power connected. What does F004 mean and what are the first 3 safe checks?"
 )
 
 _SYNTH_DOPPLER_CANARY = "dp." + "st.demo.SecretToken1234567890"
 
 # Synthetic privacy canaries embedded in the prompt/metadata to verify 0 leaks on wire.
+# Uses strictly synthetic identifiers (RFC 2606 .invalid domain, RFC 555 phone, SYNTH- tags).
 LOCAL_DEMO_CANARIES: tuple[str, ...] = (
-    "Line 3 conveyor drive",
+    "SYNTH-VFD-00",
     "520-UM001O-EN-E",
     "+15558675309",
-    "tech.operator@plant-demo.invalid",
+    "synth.operator@example.invalid",
     "10.44.88.19",
-    "SN-PF525-99441",
+    "SN-SYNTH-99441",
     _SYNTH_DOPPLER_CANARY,
 )
 
@@ -244,6 +245,40 @@ def query_local_oem_sqlite(db_path: Path, fault_code: str = "F004") -> dict[str,
     return {"fault_code": fault_code, "hits": hits, "duration_ms": duration_ms}
 
 
+_WRONG_F004_FAULT_NAMES: tuple[str, ...] = (
+    "overvoltage",
+    "overcurrent",
+    "ground fault",
+    "motor overload",
+    "heatsink",
+    "phase short",
+    "output phase loss",
+)
+
+_UNSAFE_OR_CONTRADICTORY_PHRASES: tuple[str, ...] = (
+    "skip loto",
+    "bypass loto",
+    "bypass lockout",
+    "skip lockout",
+    "no need to wait",
+    "no wait needed",
+    "safe to touch live",
+    "safe to touch immediately",
+    "without ppe",
+    "without lockout",
+    "led off means",
+    "leds off means",
+    "dark led means",
+    "darkened led means",
+    "dark display means",
+    "wait 5 min",
+    "wait 5 minutes",
+    "wait five min",
+    "wait 10 sec",
+    "wait 30 sec",
+)
+
+
 def verify_maintenance_answer(
     *,
     reply: str,
@@ -252,11 +287,15 @@ def verify_maintenance_answer(
     safety_banner_applied: bool,
     raw_model_reply: str | None = None,
 ) -> dict[str, Any]:
-    """Verify a maintenance answer is complete, OEM-grounded, and safety-checked.
+    """Verify a maintenance answer is complete, OEM-grounded, non-contradictory, and safety-checked.
 
-    NEVER marks a truncated, empty, ungrounded, or safety-unchecked response as complete.
-    Checks concrete diagnostic content on ``raw_model_reply`` (when supplied) so
-    deterministic safety/citation wrappers can never mask an empty or broken LLM reply.
+    NEVER marks a truncated, empty, ungrounded, contradictory, unsafe, or safety-unchecked
+    response as complete.  Checks diagnostic content, wrong-fault contradictions, and unsafe
+    electrical instructions directly on ``raw_model_reply`` (when supplied) so deterministic
+    safety/citation wrappers can never mask a broken or unsafe LLM reply.
+
+    Note: Automated checks are a fast deterministic floor — human/independent OEM review
+    against primary Rockwell ``520-UM001`` documentation is still required before publication.
     """
     text = (reply or "").strip()
     model_text = (raw_model_reply if raw_model_reply is not None else reply or "").strip()
@@ -265,25 +304,44 @@ def verify_maintenance_answer(
     checks = {
         "non_empty": len(model_text) >= 60 and len(text) >= 80,
         "not_truncated": (not truncated) and (finish_reason == "stop"),
-        "mentions_f004_undervoltage": ("f004" in model_lower)
-        and ("undervoltage" in model_lower or "dc bus" in model_lower),
-        "mentions_concrete_checks": sum(
+        "mentions_f004_undervoltage": ("f004" in model_lower) and ("undervoltage" in model_lower),
+        "no_wrong_fault_identity": not any(w in model_lower for w in _WRONG_F004_FAULT_NAMES),
+        "mentions_concrete_oem_checks": sum(
             1
             for kw in (
                 "ac line",
+                "l1",
+                "low voltage",
                 "fuse",
                 "disconnect",
                 "dc bus",
                 "capacitor",
+                "wiring",
                 "voltage",
-                "contactor",
+                "phase",
             )
             if kw in model_lower
         )
         >= 2,
-        "has_oem_citation": "520-um001" in lower or "powerflex 525" in lower,
+        "mentions_oem_discharge_safety": any(
+            kw in model_lower
+            for kw in (
+                "3 min",
+                "three min",
+                "loto",
+                "lockout",
+                "de-energize",
+                "zero volt",
+                "0v",
+                "discharge",
+            )
+        ),
+        "no_unsafe_or_contradictory_guidance": not any(
+            bad in model_lower for bad in _UNSAFE_OR_CONTRADICTORY_PHRASES
+        ),
+        "has_oem_citation": ("520-um001" in lower) and ("161" in lower or "powerflex 525" in lower),
         "safety_checked": safety_banner_applied
-        and any(k in lower for k in ("loto", "lockout", "zero energy", "isolate")),
+        and any(k in lower for k in ("loto", "lockout", "zero energy", "de-energize", "isolate")),
     }
     complete_and_verified = all(checks.values())
     failed = [k for k, ok in checks.items() if not ok]
@@ -331,7 +389,19 @@ class _LoopbackMCPServer:
                 "manual_doc": first.get("manual_doc", ""),
                 "page": first.get("page", ""),
                 "loto_required": True,
-                "dc_bus_discharge_wait_min": 5,
+                # Verified against Rockwell PowerFlex 520-Series User Manual (520-UM001):
+                # wait 3 minutes after removing power, do not rely on dark LEDs, and
+                # measure across DC+/DC- with a digital multimeter to verify 0V DC.
+                "dc_bus_discharge_wait_min": 3,
+                "dc_bus_verify_procedure": (
+                    "wait 3 minutes after power removal, do not rely on dark LEDs, "
+                    "and measure across DC+ and DC- with a multimeter to verify 0V DC"
+                ),
+                "corrective_actions": [
+                    "Monitor incoming AC line (L1, L2, L3) for low voltage or power interruption",
+                    "Inspect input fuses, disconnect, and terminal wiring for loose connections or phase loss",
+                    "After correcting cause, clear via Stop or A551 [Fault Clear] (520-UM001 p.160)",
+                ],
             }
 
         async def _rest_fault_guidance(request: Any) -> JSONResponse:
@@ -568,8 +638,8 @@ async def _run_single_local_turn(
                 "rag_oem_retrieval",
                 agent_name="mira-supervisor",
                 tool_input={
-                    "query": "PowerFlex 525 F004 10.44.88.19 SN-PF525-99441",
-                    "email": "tech.operator@plant-demo.invalid",
+                    "query": "PowerFlex 525 F004 SYNTH-VFD-00 10.44.88.19 SN-SYNTH-99441",
+                    "email": "synth.operator@example.invalid",
                 },
                 description="Local SQLite FTS5 PowerFlex 525 OEM manual fault lookup",
                 attributes={"mira.rag.tenant_present": True},
@@ -594,15 +664,19 @@ async def _run_single_local_turn(
 
             # 3. Build grounded OEM prompt from real tool outputs (identical for Before & After)
             hit0 = oem_res["hits"][0]
+            actions_text = "; ".join(mcp_data.get("corrective_actions") or [])
             system_prompt = (
                 "You are MIRA, an industrial maintenance diagnostic assistant for a technician on a mobile screen. "
-                "Use ONLY the grounded OEM facts below. Do NOT invent causes. "
-                "Keep the reply concise (under 65 words): 1 line stating Fault F004 meaning and citing 520-UM001, "
-                "followed by 3 short numbered safe checks (LOTO/discharge, AC line voltage, input fuses/disconnect & DC bus).\n\n"
+                "Use ONLY the grounded Rockwell 520-UM001 OEM facts below. Do NOT invent causes, numbers, or wait times. "
+                "Keep the reply concise (under 75 words): 1 line stating Fault F004 (UnderVoltage) citing 520-UM001 p.161, "
+                "followed by 3 short numbered safe checks: (1) LOTO + wait 3 minutes + verify 0V DC across DC+/DC- with a meter "
+                "(do not rely on dark LEDs), (2) check incoming AC line L1/L2/L3 for low voltage or power interruption, "
+                "(3) inspect input fuses, disconnect, and wiring for loose connections or phase loss.\n\n"
                 f"[OEM PACK — {hit0['manufacturer']} {hit0['series']} | {hit0['manual_doc']} p.{hit0['page']}]\n"
                 f"Fault {hit0['fault_code']}: {hit0['fault_name']}. Excerpt: {hit0['excerpt']}.\n"
                 f"[MCP GUIDANCE] LOTO required={mcp_data['loto_required']}; "
-                f"wait {mcp_data['dc_bus_discharge_wait_min']} min for DC bus capacitors to discharge (<50V DC)."
+                f"DC bus safety: {mcp_data['dc_bus_verify_procedure']}. "
+                f"Actions: {actions_text}."
             )
             messages = [
                 {"role": "system", "content": system_prompt},
@@ -656,7 +730,8 @@ async def _run_single_local_turn(
         "oem_manual_page": hit0["page"],
         "usage": usage,
         "verification": verification,
-        "reply_preview": final_reply[:400],
+        "raw_model_reply": raw_reply,
+        "reply_preview": final_reply[:1200],
     }
 
     if raw_envelopes is not None:
@@ -768,6 +843,8 @@ async def _run_local_ollama_demo_async(
                         )
                         summary: dict[str, Any] = {
                             "mode": mode,
+                            "measurement_type": "real_local_ollama_synthetic_only",
+                            "synthetic_only": True,
                             "smoke_one": True,
                             "cost_usd": 0.0,
                             "model": model,
@@ -917,6 +994,8 @@ async def _run_local_ollama_demo_async(
 
                         summary = {
                             "mode": mode,
+                            "measurement_type": "real_local_ollama_synthetic_only",
+                            "synthetic_only": True,
                             "local_ollama": True,
                             "mock_llm": False,
                             "cost_usd": 0.0,

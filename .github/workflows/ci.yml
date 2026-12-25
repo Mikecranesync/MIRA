@@ -464,6 +464,24 @@ jobs:
             --collect-only -q > /dev/null \
             || { echo "::error::MCP Sentry privacy guard test not collected — it is not gating anything"; exit 1; }
 
+      - name: Native Sentry MCPIntegration guard tests (mcp>=2.0 isolated venv)
+        # sentry-sdk 3.x MCPIntegration requires mcp>=2.0 (which requires pydantic>=2.12),
+        # whereas mira-bots/telegram pins pydantic<2.12. Running in a tiny isolated venv
+        # verifies real native MCPIntegration() activation + Server middleware wire-scrubbing
+        # unconditionally with zero skips and zero DidNotEnable bypasses.
+        run: |
+          set -euo pipefail
+          python -m venv /tmp/sentry-mcp-native-venv
+          /tmp/sentry-mcp-native-venv/bin/pip install --quiet \
+            "mcp>=2.0,<3" "sentry-sdk>=3.0.0,<4.0" "starlette>=0.27" "httpx>=0.27" \
+            pytest pytest-asyncio
+          PYTHONPATH=mira-mcp /tmp/sentry-mcp-native-venv/bin/pytest \
+            mira-mcp/tests/test_sentry_mcp_native_integration.py -v -rs
+          PYTHONPATH=mira-mcp /tmp/sentry-mcp-native-venv/bin/pytest \
+            "mira-mcp/tests/test_sentry_mcp_native_integration.py::test_native_mcp_integration_registers_and_strips_tool_payloads_on_wire" \
+            --collect-only -q > /dev/null \
+            || { echo "::error::Native MCP Sentry integration test not collected — it is not gating anything"; exit 1; }
+
       - name: Competitive advantage MCP benchmark, 4-arm & Arm E KG guards (run by name)
         # Guards mira-mcp/stdio_alldata_server.py, mira-mcp/kg_sqlite_store.py,
         # tools/benchmarks/compile_deterministic_kg.py, tools/benchmarks/competitive_advantage_eval.py,

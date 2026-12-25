@@ -440,19 +440,14 @@ def test_mcp_hardening_exact_origins_data_collection_mcp_integration_and_fail_cl
     assert dc["stack_frame_variables"] is False
     assert dc["frame_context_lines"] == 0
 
-    # 3. MCPIntegration() constructor works cleanly in SDK 3.x (no removed include_prompts kwarg)
+    # 3. init_mcp_sentry() never passes the removed sentry-sdk 2.x include_prompts kwarg.
+    # Full runtime MCPIntegration() registration & wire-scrubbing under mcp>=2.0 runs
+    # unconditionally (zero skips, zero DidNotEnable catch) in
+    # mira-mcp/tests/test_sentry_mcp_native_integration.py.
     import inspect
 
-    from sentry_sdk.integrations import DidNotEnable
-
     assert "MCPIntegration(include_prompts=" not in inspect.getsource(smt.init_mcp_sentry)
-    try:
-        from sentry_sdk.integrations.mcp import MCPIntegration
-
-        assert isinstance(MCPIntegration(), MCPIntegration)
-    except DidNotEnable:
-        # Clean CI unit runner without optional `mcp` package installed.
-        pass
+    assert "MCPIntegration()" in inspect.getsource(smt.init_mcp_sentry)
 
     # 4. Keyed HMAC pseudonym (never unsalted SHA-256)
     raw_phone = "whatsapp:+15558675309"
