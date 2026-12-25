@@ -13,6 +13,7 @@ import math
 import socket
 import struct
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ import pytest
 
 from mira_voice.integrated.clip_controller import CLIP_CONTROL_TOPIC
 from mira_voice.integrated.livekit_worker import (
+    _make_cached_catalog_loader,
     build_worker_components,
     load_clip_catalog_from_env,
 )
@@ -651,6 +653,8 @@ async def test_cra288_real_sdk_normal_worker_exposes_clip_tools_without_injectio
     assert ambig_rev_res["code"] == "AMBIGUOUS_MODEL_REV"
     assert ambig_rev_res["candidate_revs"] == ["RevA", "RevD"]
     assert ambig_rev_res["rpcs"] == []
+    assert ambig_rev_res["location"]["found"] is False
+    assert ambig_rev_res["location"]["ordered_clips"] == []
 
     bad_seek = await tools_by_name["handle_seek_clip_relative"](delta_ms=0)
     assert bad_seek["status"] == "error"
@@ -1034,6 +1038,39 @@ def test_cra288_clip_manifest_loader_fails_closed_on_malformed_or_null_entries(
     assert len(clips) == 1
     assert clips[0].media_id == "expired-lower-z"
     assert clips[0].status == "expired"
+
+    # Cached loader MUST invalidate once a future expires_at passes (no frozen approvals)
+    expiring_path = tmp_path / "expiring_catalog.json"
+    expiring_path.write_text(
+        json.dumps(
+            {
+                "clips": [
+                    {
+                        "media_id": "expiring-clip",
+                        "version": "1.0",
+                        "sha256": WIDE_SHA,
+                        "asset_id": "CV-101",
+                        "component_id": "PE-2",
+                        "model_rev": "RevD",
+                        "shot_type": "locate_wide",
+                        "status": "approved",
+                        "source_type": "recorded_walkthrough",
+                        "expires_at": "2026-12-25T12:00:00Z",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    now_box = [datetime(2026, 12, 25, 11, 59, 0, tzinfo=timezone.utc)]
+    loader = _make_cached_catalog_loader(
+        {"MIRA_CLIP_CATALOG_PATH": str(expiring_path)}, clock=lambda: now_box[0]
+    )
+    c1, _ = loader()
+    assert c1[0].status == "approved"
+    now_box[0] = datetime(2026, 12, 25, 12, 0, 1, tzinfo=timezone.utc)
+    c2, _ = loader()
+    assert c2[0].status == "expired"
 
 
 @pytest.mark.asyncio

@@ -53,18 +53,12 @@ def _require_nonempty_str(entry: Mapping[str, Any], key: str) -> str:
     return val.strip()
 
 
-def load_clip_catalog_from_env(
+def _load_clip_catalog_with_expiry(
     env: Optional[Mapping[str, str]] = None,
-) -> tuple[tuple[MediaClipRecord, ...], frozenset[str]]:
-    """Load verified equipment clip manifest and revoked SHA-256 hashes from env.
-
-    Reads optional `MIRA_CLIP_CATALOG_PATH` (JSON regular file <= 2 MiB with
-    `{"clips": [...], "revoked_hashes": [...]}` or a bare list of clip dicts)
-    and optional `MIRA_CLIP_REVOKED_HASHES` (comma-separated 64-hex hashes).
-    Fails closed to an empty catalog when unset, missing, oversized, or
-    malformed, and requires explicit non-null string fields (never defaulting
-    omitted `status` to `"approved"` or coercing JSON `null` to `"None"`).
-    """
+    *,
+    now: Optional[datetime] = None,
+) -> tuple[tuple[MediaClipRecord, ...], frozenset[str], Optional[datetime]]:
+    """Internal loader returning `(clips, revoked_hashes, earliest_future_expiry_utc)`."""
     source = os.environ if env is None else env
     revoked: set[str] = set()
     raw_env_revoked = (source.get("MIRA_CLIP_REVOKED_HASHES") or "").strip()
@@ -76,20 +70,20 @@ def load_clip_catalog_from_env(
 
     raw_path = (source.get("MIRA_CLIP_CATALOG_PATH") or "").strip()
     if not raw_path:
-        return (), frozenset(revoked)
+        return (), frozenset(revoked), None
 
     catalog_path = Path(raw_path)
     try:
         if not catalog_path.is_file():
             logger.warning("Clip catalog path %s is not a regular file", catalog_path)
-            return (), frozenset(revoked)
+            return (), frozenset(revoked), None
         if catalog_path.stat().st_size > MAX_CLIP_CATALOG_BYTES:
             logger.warning(
                 "Clip catalog at %s exceeds %d byte cap (failing closed)",
                 catalog_path,
                 MAX_CLIP_CATALOG_BYTES,
             )
-            return (), frozenset(revoked)
+            return (), frozenset(revoked), None
         payload = json.loads(catalog_path.read_text(encoding="utf-8"))
     except Exception:
         logger.warning(
@@ -97,7 +91,7 @@ def load_clip_catalog_from_env(
             catalog_path,
             exc_info=True,
         )
-        return (), frozenset(revoked)
+        return (), frozenset(revoked), None
 
     raw_clips: Any
     if isinstance(payload, dict):
@@ -110,10 +104,11 @@ def load_clip_catalog_from_env(
     elif isinstance(payload, list):
         raw_clips = payload
     else:
-        return (), frozenset(revoked)
+        return (), frozenset(revoked), None
 
     clips: list[MediaClipRecord] = []
-    now_utc = datetime.now(timezone.utc)
+    now_utc = now if now is not None else datetime.now(timezone.utc)
+    earliest_expiry: Optional[datetime] = None
     if isinstance(raw_clips, list):
         for entry in raw_clips:
             if not isinstance(entry, dict):
@@ -141,6 +136,9 @@ def load_clip_catalog_from_env(
                         exp_dt = exp_dt.replace(tzinfo=timezone.utc)
                     if exp_dt <= now_utc and raw_status.lower() == "approved":
                         raw_status = "expired"
+                    elif exp_dt > now_utc and raw_status.lower() == "approved":
+                        if earliest_expiry is None or exp_dt < earliest_expiry:
+                            earliest_expiry = exp_dt
 
                 raw_landmark = entry.get("landmark_label")
                 if raw_landmark is not None and not isinstance(raw_landmark, str):
@@ -178,14 +176,36 @@ def load_clip_catalog_from_env(
                 revoked.add(rec.sha256)
             clips.append(rec)
 
-    return tuple(clips), frozenset(revoked)
+    return tuple(clips), frozenset(revoked), earliest_expiry
+
+
+def load_clip_catalog_from_env(
+    env: Optional[Mapping[str, str]] = None,
+) -> tuple[tuple[MediaClipRecord, ...], frozenset[str]]:
+    """Load verified equipment clip manifest and revoked SHA-256 hashes from env.
+
+    Reads optional `MIRA_CLIP_CATALOG_PATH` (JSON regular file <= 2 MiB with
+    `{"clips": [...], "revoked_hashes": [...]}` or a bare list of clip dicts)
+    and optional `MIRA_CLIP_REVOKED_HASHES` (comma-separated 64-hex hashes).
+    Fails closed to an empty catalog when unset, missing, oversized, or
+    malformed, and requires explicit non-null string fields (never defaulting
+    omitted `status` to `"approved"` or coercing JSON `null` to `"None"`).
+    """
+    clips, revoked, _next_exp = _load_clip_catalog_with_expiry(env)
+    return clips, revoked
 
 
 def _make_cached_catalog_loader(
     env: Mapping[str, str],
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> Callable[[], tuple[tuple[MediaClipRecord, ...], frozenset[str]]]:
-    """Cache parsed manifest by `(path, mtime_ns, size, env_revoked)` to avoid double reads."""
-    cache_state: dict[str, Any] = {"key": None, "value": ((), frozenset())}
+    """Cache parsed manifest by `(path, mtime_ns, size, env_revoked)` AND expiry deadline."""
+    cache_state: dict[str, Any] = {
+        "key": None,
+        "value": ((), frozenset()),
+        "next_expiry_utc": None,
+    }
 
     def _load() -> tuple[tuple[MediaClipRecord, ...], frozenset[str]]:
         raw_path = (env.get("MIRA_CLIP_CATALOG_PATH") or "").strip()
@@ -200,8 +220,13 @@ def _make_cached_catalog_loader(
             except OSError:
                 stat_sig = None
         key = (raw_path, stat_sig, raw_rev)
-        if cache_state["key"] != key:
-            cache_state["value"] = load_clip_catalog_from_env(env)
+        now_utc = clock()
+        next_exp: Optional[datetime] = cache_state["next_expiry_utc"]
+        expired = next_exp is not None and now_utc >= next_exp
+        if cache_state["key"] != key or expired:
+            clips, revoked, next_expiry = _load_clip_catalog_with_expiry(env, now=now_utc)
+            cache_state["value"] = (clips, revoked)
+            cache_state["next_expiry_utc"] = next_expiry
             cache_state["key"] = key
         return cache_state["value"]
 

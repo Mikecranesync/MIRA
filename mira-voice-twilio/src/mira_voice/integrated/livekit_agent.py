@@ -1088,6 +1088,8 @@ class MiraLiveKitAgentSession:
 
         # Stay fail-closed until ALL conditions are met.
         if self._state.user_stopped and gates_clear:
+            if has_ack:
+                self._state.max_observed_tier = SafetyTier.NONE
             self._state.hold_suppressed = True
             self._video_gate.set_hold_suppressed(True)
             self._set_audio_output_enabled(False)
@@ -1127,6 +1129,8 @@ class MiraLiveKitAgentSession:
         gates_clear = effective_hold == "NONE" and lease_state == "none" and not unresolved_fence
         if self._state.user_stopped and gates_clear:
             # Never resurrect playback after audible Stop; keep emergency ingress open.
+            if self._field_broker.has_valid_sheet_ack(session_id=self._call.session_id, snap=snap):
+                self._state.max_observed_tier = SafetyTier.NONE
             self._set_audio_output_enabled(False)
             self._set_audio_input_enabled(True)
             return False
@@ -2060,6 +2064,20 @@ class MiraLiveKitAgentSession:
                 {str(c.model_rev or "").strip() for c in loc.ordered_clips if c.model_rev}
             )
             if len(distinct_revs) > 1:
+                ambiguous_loc = {
+                    "found": False,
+                    "asset_id": clean_asset_id,
+                    "component_id": clean_component_id,
+                    "selected_clip": None,
+                    "ordered_clips": [],
+                    "fallback_used": True,
+                    "candidate_revs": distinct_revs,
+                    "message": (
+                        f"Multiple approved revisions ({', '.join(distinct_revs)}) exist for "
+                        f"{clean_asset_id} {clean_component_id}; confirm model revision before "
+                        "playing footage."
+                    ),
+                }
                 return {
                     "status": "model_rev_required",
                     "code": "AMBIGUOUS_MODEL_REV",
@@ -2069,7 +2087,7 @@ class MiraLiveKitAgentSession:
                     "fallback_used": True,
                     "rpcs": [],
                     "revoked_rpcs": revoked_rpcs,
-                    "location": loc.to_dict(),
+                    "location": ambiguous_loc,
                     "avatar_state": self._anam_avatar.avatar_session_state.value,
                     "camera_enabled": self._video_gate.camera_enabled,
                     "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
@@ -2321,7 +2339,7 @@ class MiraLiveKitAgentSession:
         discrepancy_record: Optional[dict[str, Any]] = None
         step_rpc: Optional[dict[str, Any]] = None
         guidance_text = (
-            f"Frozen at {timestamp_ms} ms on landmark {landmark_label!r}: {callout_text}"
+            f"Frozen at {ts_int} ms on landmark {clean_landmark!r}: {str(callout_text or '')}"
         )
 
         if visual_mismatch_reported:
@@ -2352,21 +2370,21 @@ class MiraLiveKitAgentSession:
             else:
                 discrepancy_record = {
                     "event": "configuration_discrepancy",
-                    "media_id": media_id,
-                    "component_id": component_id,
-                    "landmark_label": landmark_label,
+                    "media_id": clean_media_id,
+                    "component_id": clean_component,
+                    "landmark_label": clean_landmark,
                     "camera_kept_off": True,
                     "optional_photo_check_offered": True,
                 }
                 guidance_text = (
-                    f"Halted progression due to visual mismatch on {landmark_label}. "
+                    f"Halted progression due to visual mismatch on {clean_landmark}. "
                     "Configuration discrepancy logged; camera remains OFF by default. "
                     "Optional Photo Check is available if you explicitly opt in."
                 )
 
             await self.record_private_note(
-                f"Configuration discrepancy logged on {component_id or landmark_label} "
-                f"(media={media_id}@{timestamp_ms}ms); PM progression halted, camera kept OFF."
+                f"Configuration discrepancy logged on {clean_component or clean_landmark} "
+                f"(media={clean_media_id}@{ts_int}ms); PM progression halted, camera kept OFF."
             )
 
         return {
