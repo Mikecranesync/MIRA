@@ -20,6 +20,8 @@ in-memory ``transport``).
 from __future__ import annotations
 
 import functools
+import hashlib
+import hmac
 import inspect
 import json
 import logging
@@ -28,6 +30,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -36,6 +39,8 @@ logger = logging.getLogger("mira-mcp-sentry")
 F = TypeVar("F", bound=Callable[..., Any])
 
 _mcp_sentry_enabled: bool = False
+_mcp_metadata_only_active: bool = True
+_mcp_ephemeral_pseudonym_key: bytes | None = None
 _MAX_ATTR_CHARS = 8192
 
 # Strict operational metadata allowlist for default metadata-only mode (#6667).
@@ -48,6 +53,12 @@ ALLOWED_SPAN_ATTR_KEYS: frozenset[str] = frozenset(
         "sentry.exclusive_time",
         "sentry.sdk.name",
         "sentry.sdk.version",
+        "sentry.segment.id",
+        "sentry.segment.name",
+        "sentry.segment.name.source",
+        "sentry.trace_lifecycle",
+        "sentry.environment",
+        "sentry.release",
         "gen_ai.operation.name",
         "gen_ai.agent.name",
         "gen_ai.provider.name",
@@ -93,6 +104,8 @@ ALLOWED_SPAN_ATTR_KEYS: frozenset[str] = frozenset(
         "mira.inference.reasoning_burn",
         "mira.inference.reasoning_retry_triggered",
         "mira.inference.rate_limit_retry",
+        "mira.inference.quota_exhausted",
+        "mira.inference.truncated",
         "error.type",
         "demo.scenario",
     }
@@ -135,9 +148,94 @@ _SECRET_KEY_RE = re.compile(
 )
 _SECRET_VALUE_RE = re.compile(
     r"(?:Bearer\s+[A-Za-z0-9._~+/=-]+|Basic\s+[A-Za-z0-9+/=]+"
-    r"|\b(?:sk-(?:proj-|live-)?|pk-lf-|sk-lf-|gsk_|csk-)[A-Za-z0-9._-]{4,})",
+    r"|\b(?:sk-(?:proj-|live-|or-v1-)?|pk-lf-|sk-lf-|gsk_|csk-)[A-Za-z0-9._-]{4,}"
+    r"|\bdp\.st\.[A-Za-z0-9._-]{8,}"
+    r"|\bgh[pousr]_[A-Za-z0-9]{20,}"
+    r"|\bsntrys_[A-Za-z0-9._=-]{12,}"
+    r"|\bAIza[0-9A-Za-z_-]{20,}"
+    r"|\bxox[baprs]-[A-Za-z0-9-]{10,})",
     re.IGNORECASE,
 )
+_URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://[^/\s:@]+):[^/\s@]+@", re.IGNORECASE)
+_URL_QUERY_RE = re.compile(r"(https?://[^\s?]+)\?[^\s\"'<>]+", re.IGNORECASE)
+_PATH_QUERY_RE = re.compile(r"(?:^|(?<=\s))(/[A-Za-z0-9._/~-]+)\?[^\s\"'<>]*=[^\s\"'<>]*")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_REDACTED_SPAN_SKELETON: dict[str, Any] = {"name": "[REDACTED_SPAN]", "attributes": {}}
+
+_DEFAULT_TRUSTED_TRACE_ORIGIN_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:/|\?|$)", re.IGNORECASE
+    ),
+    re.compile(r"^https?://mira-[a-z0-9-]+(?::\d{1,5})?(?:/|\?|$)", re.IGNORECASE),
+)
+
+
+def _get_pseudonym_key() -> bytes:
+    """Return keyed HMAC secret for pseudonymizing IDs (never unsalted SHA-256)."""
+    global _mcp_ephemeral_pseudonym_key
+    env_key = os.getenv("MIRA_SENTRY_PSEUDONYM_KEY", "").strip()
+    if env_key:
+        return env_key.encode("utf-8")
+    if _mcp_ephemeral_pseudonym_key is None:
+        _mcp_ephemeral_pseudonym_key = os.urandom(32)
+    return _mcp_ephemeral_pseudonym_key
+
+
+def pseudonymize_identifier(value: str, *, prefix: str) -> str:
+    """Return a keyed HMAC-SHA256 pseudonym ``<prefix>:<16-hex>`` (idempotent)."""
+    clean = str(value).strip()
+    if re.fullmatch(rf"{re.escape(prefix)}:[0-9a-f]{{16}}", clean):
+        return clean
+    digest = hmac.new(_get_pseudonym_key(), clean.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+    return f"{prefix}:{digest}"
+
+
+def build_trusted_trace_origins(raw_origins: str | None = None) -> list[re.Pattern[str]]:
+    """Build strictly anchored exact-origin regexes for Sentry ``trace_propagation_targets``."""
+    patterns: list[re.Pattern[str]] = list(_DEFAULT_TRUSTED_TRACE_ORIGIN_PATTERNS)
+    raw = raw_origins if raw_origins is not None else os.getenv("MIRA_SENTRY_TRACE_ORIGINS", "")
+    for item in raw.split(","):
+        origin = item.strip()
+        if not origin:
+            continue
+        parsed = urlsplit(origin)
+        if (
+            parsed.scheme.lower() not in ("http", "https")
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+            or "*" in origin
+        ):
+            logger.warning("Ignoring invalid MIRA_SENTRY_TRACE_ORIGINS entry: %r", origin)
+            continue
+        patterns.append(
+            re.compile(
+                rf"^{re.escape(parsed.scheme.lower())}://{re.escape(parsed.netloc)}(?:/|\?|$)",
+                re.IGNORECASE,
+            )
+        )
+    return patterns
+
+
+def _build_data_collection(eff_prompts: bool) -> dict[str, Any]:
+    """Explicitly lock down all sentry-sdk 3.x data_collection buckets."""
+    return {
+        "user_info": False,
+        "cookies": {"mode": "off"},
+        "http_headers": {"request": {"mode": "off"}},
+        "http_bodies": [],
+        "url_query_params": {"mode": "off"},
+        "graphql": {"document": False, "variables": False},
+        "gen_ai": {"inputs": eff_prompts, "outputs": eff_prompts},
+        "mcp": {"inputs": eff_prompts, "outputs": eff_prompts},
+        "database_query_data": False,
+        "queues": False,
+        "stack_frame_variables": False,
+        "frame_context_lines": 0,
+    }
 
 
 def _clamp_degraded_reason(value: Any) -> str:
@@ -153,6 +251,10 @@ def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
     event.pop("breadcrumbs", None)
     event.pop("request", None)
     event.pop("server_name", None)
+    event.pop("modules", None)
+
+    if isinstance(event.get("transaction"), str):
+        event["transaction"] = scrub_text(event["transaction"])
 
     contexts = event.get("contexts")
     if isinstance(contexts, dict):
@@ -161,8 +263,8 @@ def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
     user = event.get("user")
     if isinstance(user, dict):
         user_id = user.get("id")
-        if user_id is not None:
-            event["user"] = {"id": scrub_text(str(user_id))}
+        if user_id is not None and str(user_id).strip():
+            event["user"] = {"id": pseudonymize_identifier(str(user_id), prefix="usr")}
         else:
             event.pop("user", None)
 
@@ -175,6 +277,8 @@ def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
                 continue
             if key_str == "mira.tool.degraded_reason":
                 filtered_tags[key_str] = _clamp_degraded_reason(v)
+            elif key_str == "gen_ai.conversation.id" and v is not None:
+                filtered_tags[key_str] = pseudonymize_identifier(str(v), prefix="conv")
             else:
                 filtered_tags[key_str] = scrub_value(v, key=key_str)
         event["tags"] = filtered_tags
@@ -193,6 +297,7 @@ def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
                         frame.pop("pre_context", None)
                         frame.pop("context_line", None)
                         frame.pop("post_context", None)
+                        frame.pop("abs_path", None)
 
     if event.get("message"):
         event["message"] = _REDACTED_METADATA_ONLY
@@ -207,10 +312,14 @@ def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def scrub_text(value: Any) -> Any:
-    """Strip plant IPs, MACs, serial numbers, and credentials from text."""
+    """Strip plant IPs, MACs, serial numbers, credentials, URL queries/creds, and emails."""
     if not isinstance(value, str):
         return value
-    cleaned = _IPV4_RE.sub("[IP]", value)
+    cleaned = _URL_CREDS_RE.sub(r"\1:[REDACTED]@", value)
+    cleaned = _URL_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
+    cleaned = _PATH_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
+    cleaned = _EMAIL_RE.sub("[EMAIL]", cleaned)
+    cleaned = _IPV4_RE.sub("[IP]", cleaned)
     cleaned = _MAC_RE.sub("[MAC]", cleaned)
     cleaned = _SERIAL_RE.sub("[SN]", cleaned)
     cleaned = _SECRET_VALUE_RE.sub("[REDACTED]", cleaned)
@@ -286,11 +395,15 @@ def is_mcp_sentry_enabled() -> bool:
 
 def reset_mcp_sentry_for_tests() -> None:
     """Tear down module state cleanly between unit tests."""
-    global _mcp_sentry_enabled
+    global _mcp_sentry_enabled, _mcp_metadata_only_active, _mcp_ephemeral_pseudonym_key
     _mcp_sentry_enabled = False
+    _mcp_metadata_only_active = True
+    _mcp_ephemeral_pseudonym_key = None
     try:
         import sentry_sdk
 
+        sentry_sdk.get_isolation_scope().clear()
+        sentry_sdk.get_current_scope().clear()
         sentry_sdk.init(dsn="")
     except Exception:
         pass
@@ -312,7 +425,7 @@ def init_mcp_sentry(
     | None = None,
 ) -> bool:
     """Initialize zero-egress-by-default Sentry MCP monitoring once."""
-    global _mcp_sentry_enabled
+    global _mcp_sentry_enabled, _mcp_metadata_only_active
 
     if _mcp_sentry_enabled:
         return True
@@ -362,73 +475,153 @@ def init_mcp_sentry(
         )
     )
 
+    def _unwrap_attr_val(raw_val: Any) -> Any:
+        if (
+            isinstance(raw_val, dict)
+            and "value" in raw_val
+            and set(raw_val.keys()) <= {"value", "type"}
+        ):
+            return raw_val["value"]
+        return raw_val
+
     def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
-        scrubbed = scrub_value(event)
-        if eff_metadata_only and isinstance(scrubbed, dict):
-            scrubbed = _apply_metadata_only_event(scrubbed)
-        if extra_before_send is not None:
-            return extra_before_send(scrubbed, hint)
-        return scrubbed
+        try:
+            scrubbed = scrub_value(event)
+            if eff_metadata_only and isinstance(scrubbed, dict):
+                scrubbed = _apply_metadata_only_event(scrubbed)
+            if extra_before_send is not None:
+                return extra_before_send(scrubbed, hint)
+            return scrubbed
+        except Exception:
+            return None
 
     def _before_send_span(span: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
-        if isinstance(span, dict):
-            attrs = span.get("attributes")
-            if isinstance(attrs, dict):
-                if eff_metadata_only:
-                    filtered: dict[str, Any] = {}
-                    for k, v in attrs.items():
-                        key_str = str(k)
-                        if key_str not in ALLOWED_SPAN_ATTR_KEYS:
-                            continue
-                        if key_str == "mira.tool.degraded_reason":
-                            filtered[key_str] = _clamp_degraded_reason(v)
-                        else:
-                            filtered[key_str] = scrub_value(v, key=key_str)
-                    span["attributes"] = filtered
-                else:
-                    span["attributes"] = {
-                        str(k): scrub_value(v, key=str(k)) for k, v in attrs.items()
-                    }
-            if isinstance(span.get("name"), str):
-                span["name"] = scrub_text(span["name"])
-        if extra_before_send_span is not None:
-            return extra_before_send_span(span, hint)
-        return span
+        try:
+            if isinstance(span, dict):
+                attrs = span.get("attributes")
+                if isinstance(attrs, dict):
+                    if eff_metadata_only:
+                        filtered: dict[str, Any] = {}
+                        for k, v in attrs.items():
+                            key_str = str(k)
+                            if key_str not in ALLOWED_SPAN_ATTR_KEYS:
+                                continue
+                            unwrapped = _unwrap_attr_val(v)
+                            if key_str == "mira.tool.degraded_reason":
+                                filtered[key_str] = _clamp_degraded_reason(unwrapped)
+                            elif key_str == "gen_ai.conversation.id" and unwrapped is not None:
+                                filtered[key_str] = pseudonymize_identifier(
+                                    str(unwrapped), prefix="conv"
+                                )
+                            elif key_str == "sentry.segment.name" and isinstance(unwrapped, str):
+                                filtered[key_str] = scrub_text(unwrapped)
+                            else:
+                                filtered[key_str] = scrub_value(unwrapped, key=key_str)
+                        span["attributes"] = filtered
+                    else:
+                        span["attributes"] = {
+                            str(k): scrub_value(_unwrap_attr_val(v), key=str(k))
+                            for k, v in attrs.items()
+                        }
+                if isinstance(span.get("name"), str):
+                    span["name"] = scrub_text(span["name"])
+            if extra_before_send_span is not None:
+                result = extra_before_send_span(span, hint)
+                if result is None:
+                    return dict(_REDACTED_SPAN_SKELETON)
+                return result
+            return span
+        except Exception:
+            return dict(_REDACTED_SPAN_SKELETON)
 
     def _before_breadcrumb(crumb: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any] | None:
-        if eff_metadata_only:
+        try:
+            if eff_metadata_only:
+                return None
+            return scrub_value(crumb)
+        except Exception:
             return None
-        return scrub_value(crumb)
 
     integrations: list[Any] = []
     try:
         from sentry_sdk.integrations.mcp import MCPIntegration
 
-        integrations.append(MCPIntegration(include_prompts=eff_prompts))
+        # sentry-sdk 3.x configures MCP payload collection via data_collection["mcp"],
+        # not via a constructor argument (MCPIntegration() takes no kwargs).
+        integrations.append(MCPIntegration())
     except Exception:
         # Optional native MCP SDK integration — explicit mcp_tool_span still instruments all tools.
         pass
+
+    def _make_scrubbing_transport(inner_transport: Any) -> Any:
+        from sentry_sdk.transport import HttpTransport, Transport
+
+        def _sanitize_envelope_headers(envelope: Any) -> None:
+            headers = getattr(envelope, "headers", None)
+            if not isinstance(headers, dict):
+                return
+            trace_hdr = headers.get("trace")
+            if isinstance(trace_hdr, dict):
+                if isinstance(trace_hdr.get("transaction"), str):
+                    trace_hdr["transaction"] = scrub_text(trace_hdr["transaction"])
+                if eff_metadata_only and isinstance(trace_hdr.get("user_id"), str):
+                    trace_hdr["user_id"] = pseudonymize_identifier(
+                        trace_hdr["user_id"], prefix="usr"
+                    )
+
+        if inner_transport is not None:
+
+            class _WrappedTransport(Transport):
+                def __init__(self, wrapped: Any) -> None:
+                    self._wrapped = wrapped
+
+                def capture_envelope(self, envelope: Any) -> None:
+                    try:
+                        _sanitize_envelope_headers(envelope)
+                        self._wrapped.capture_envelope(envelope)
+                    except Exception:
+                        return
+
+                def flush(self, timeout: float = 2.0, callback: Any = None) -> None:
+                    self._wrapped.flush(timeout=timeout, callback=callback)
+
+                def kill(self) -> None:
+                    if hasattr(self._wrapped, "kill"):
+                        self._wrapped.kill()
+
+            return _WrappedTransport(inner_transport)
+
+        class _ScrubbingHttpTransport(HttpTransport):
+            def capture_envelope(self, envelope: Any) -> None:
+                try:
+                    _sanitize_envelope_headers(envelope)
+                    super().capture_envelope(envelope)
+                except Exception:
+                    return
+
+        return _ScrubbingHttpTransport
 
     init_kwargs: dict[str, Any] = {
         "dsn": eff_dsn,
         "environment": eff_env,
         "traces_sample_rate": eff_rate,
-        "data_collection": {"gen_ai": {"inputs": eff_prompts, "outputs": eff_prompts}},
+        "data_collection": _build_data_collection(eff_prompts),
+        "trace_propagation_targets": build_trusted_trace_origins(),
         "before_send": _before_send,
         "before_send_span": _before_send_span,
         "before_breadcrumb": _before_breadcrumb,
+        "transport": _make_scrubbing_transport(transport),
     }
     if integrations:
         init_kwargs["integrations"] = integrations
     if eff_release:
         init_kwargs["release"] = eff_release
-    if transport is not None:
-        init_kwargs["transport"] = transport
 
     try:
         sentry_sdk.init(**init_kwargs)
         sentry_sdk.set_tag("mira.service", service_name)
         _mcp_sentry_enabled = True
+        _mcp_metadata_only_active = eff_metadata_only
         logger.info(
             "Sentry MCP monitoring initialized (service=%s env=%s sample_rate=%.2f metadata_only=%s)",
             service_name,

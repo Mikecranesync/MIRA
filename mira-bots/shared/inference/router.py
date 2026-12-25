@@ -224,6 +224,34 @@ def get_system_prompt() -> str:
     return prompt
 
 
+def _is_quota_exhausted_429(response: httpx.Response) -> bool:
+    """Return True when an HTTP 429 indicates permanent quota/credit exhaustion.
+
+    Unlike transient rate limits (RPM/TPM bursts), an account with
+    ``credit_balance_exhausted`` or ``insufficient_quota`` will never recover
+    after a 5-second sleep — sleeping and retrying just adds 5–10s of dead wait
+    per turn and emits a doomed duplicate ``gen_ai.chat`` span.
+    """
+    if getattr(response, "status_code", None) != 429:
+        return False
+    try:
+        body_json = response.json()
+    except Exception:
+        body_json = None
+    if isinstance(body_json, dict):
+        err = body_json.get("error")
+        if isinstance(err, dict):
+            err_type = str(err.get("type") or "").strip().lower()
+            err_code = str(err.get("code") or "").strip().lower()
+            if err_type == "insufficient_quota" or err_code in (
+                "credit_balance_exhausted",
+                "insufficient_quota",
+            ):
+                return True
+    raw_text = str(getattr(response, "text", "") or "").lower()
+    return "credit_balance_exhausted" in raw_text or "insufficient_quota" in raw_text
+
+
 def _classify_http_error(status_code: int) -> str:
     if status_code == 429:
         return "rate_limit"
@@ -859,6 +887,8 @@ class InferenceRouter:
                     t0 = time.monotonic()
                     async with httpx.AsyncClient(timeout=provider.timeout) as client:
                         resp = await client.post(provider.api_url, headers=headers, json=payload)
+                        if _is_quota_exhausted_429(resp):
+                            chat_span.set_attribute("mira.inference.quota_exhausted", True)
                         resp.raise_for_status()
                         data = resp.json()
                     elapsed_ms = int((time.monotonic() - t0) * 1000)
@@ -870,12 +900,20 @@ class InferenceRouter:
                     choice0 = data["choices"][0]
                     message = choice0["message"]
                     raw_content = message.get("content") or ""
+                    reasoning_raw = (
+                        message.get("reasoning_content") or message.get("reasoning") or ""
+                    )
+                    finish_reason = choice0.get("finish_reason")
                     content = _strip_reasoning(raw_content)
+                    is_truncated = finish_reason == "length"
+                    has_reasoning = bool(reasoning_raw) or "<think>" in raw_content.lower()
                     usage_dict = {
                         "input_tokens": usage.get("prompt_tokens", 0),
                         "output_tokens": usage.get("completion_tokens", 0),
                         "provider": provider.name,
                         "model": f"{provider.name}/{model}",
+                        "finish_reason": finish_reason,
+                        "truncated": is_truncated,
                     }
 
                     completion_details = usage.get("completion_tokens_details") or {}
@@ -899,8 +937,8 @@ class InferenceRouter:
                         text=content,
                         response_model=data.get("model") or model,
                         response_id=data.get("id"),
-                        finish_reason=choice0.get("finish_reason"),
-                        reasoning_text=message.get("reasoning_content") or None,
+                        finish_reason=finish_reason,
+                        reasoning_text=reasoning_raw or None,
                     )
 
                     logger.info(
@@ -928,31 +966,57 @@ class InferenceRouter:
                         response_time_ms=elapsed_ms,
                     )
 
-                    if content:
+                    if is_truncated:
+                        chat_span.set_attribute("mira.inference.truncated", True)
+
+                    # Complete (non-truncated) non-empty answer — accept immediately.
+                    if content and not is_truncated:
                         if has_image and _is_gibberish(content):
                             chat_span.set_attribute("mira.inference.vision_gibberish", True)
                         break
 
+                    # Reasoning starvation (empty OR truncated mid-reply with reasoning tokens):
+                    # never silently treat a truncated reasoning stub as a complete answer.
                     retry_cap = _reasoning_retry_max_tokens()
-                    burned = (
-                        usage_dict["output_tokens"] >= attempt_cap
-                        or bool(message.get("reasoning_content"))
-                        or "<think>" in raw_content.lower()
-                    )
-                    chat_span.set_attribute("mira.inference.empty_reply", True)
-                    chat_span.set_attribute("mira.inference.reasoning_burn", bool(burned))
-                    if reasoning_retry and attempt_idx == 0 and burned and retry_cap > attempt_cap:
+                    burned = usage_dict["output_tokens"] >= attempt_cap or has_reasoning
+                    if not content:
+                        chat_span.set_attribute("mira.inference.empty_reply", True)
+                    if burned and (not content or is_truncated):
+                        chat_span.set_attribute("mira.inference.reasoning_burn", True)
+                    if (
+                        reasoning_retry
+                        and attempt_idx == 0
+                        and burned
+                        and (not content or (is_truncated and has_reasoning))
+                        and retry_cap > attempt_cap
+                    ):
                         chat_span.set_attribute("mira.inference.reasoning_retry_triggered", True)
                         logger.warning(
-                            "REASONING_BURN provider=%s model=%s output=%d cap=%d — "
-                            "retrying once with max_tokens=%d",
+                            "REASONING_BURN provider=%s model=%s output=%d cap=%d "
+                            "finish_reason=%s — retrying once with max_tokens=%d",
                             provider.name,
                             model,
                             usage_dict["output_tokens"],
                             attempt_cap,
+                            finish_reason,
                             retry_cap,
                         )
                         attempt_caps.append(retry_cap)
+                        continue
+
+                    # Never serve a reasoning-truncated stub as a complete answer:
+                    # return empty so callers cascade/fail honestly rather than delivering
+                    # cut-off maintenance advice.
+                    if is_truncated and has_reasoning:
+                        logger.warning(
+                            "TRUNCATED_REASONING_REJECTED provider=%s model=%s output=%d cap=%d",
+                            provider.name,
+                            model,
+                            usage_dict["output_tokens"],
+                            attempt_cap,
+                        )
+                        content = ""
+                    break
 
             return content, usage_dict
 
@@ -960,7 +1024,11 @@ class InferenceRouter:
             # The provider answered with a rejection: nothing billable ran.
             _release()
             status = e.response.status_code
-            error_type = _classify_http_error(status)
+            error_type = (
+                "quota_exhausted"
+                if _is_quota_exhausted_429(e.response)
+                else _classify_http_error(status)
+            )
             body = e.response.text[:300]
             logger.warning(
                 "%s HTTP %d (%s): %s",

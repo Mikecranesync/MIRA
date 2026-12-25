@@ -1,0 +1,677 @@
+"""Adversarial privacy, exact-origin trace propagation, fail-closed serialization,
+keyed-pseudonym, and InferenceRouter 429/truncation hardening tests.
+
+Covers all findings from the Dec 25 independent privacy & router review:
+1. Exact trusted-origin trace propagation (rejects substring bypasses like
+   ``https://evil.com/?q=localhost``, ``https://localhost.evil.com/``,
+   ``https://127.0.0.1.nip.io/``, ``https://localhost:80@evil.com/``,
+   ``https://mira-mcp.evil.com/``).
+2. Keyed HMAC-SHA256 pseudonyms (never raw phone numbers or unsalted SHA-256).
+3. Fail-closed serialized telemetry envelopes when ``before_send_span`` or
+   ``before_send`` raises an unexpected exception.
+4. Full sentry-sdk 3.x ``data_collection`` opt-outs + preserved streaming-span
+   structural attributes (``sentry.segment.*``, ``sentry.trace_lifecycle``,
+   ``sentry.environment``, ``sentry.release``).
+5. Extended scrubbing (URL query strings, URL creds, emails, Doppler/GitHub/
+   Sentry/Google/Slack secrets, ``event.modules``, ``abs_path``, ``transaction``)
+   without corrupting industrial prose like ``L1/L2? check voltage``.
+6. ``InferenceRouter`` fast-fails permanent HTTP 429 ``credit_balance_exhausted``
+   / ``insufficient_quota`` with 0 sleep and 0 retry spans, tagging
+   ``mira.inference.quota_exhausted=True`` inside ``llm_span``.
+7. ``InferenceRouter`` never silently returns a reasoning-truncated stub
+   (``finish_reason="length"`` + reasoning content) as a complete answer.
+8. Real local PowerFlex 525 OEM SQLite lookup (>0ms) + answer verification gate.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import socket
+import sys
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+_MIRA_BOTS_DIR = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _MIRA_BOTS_DIR.parent
+for _p in (str(_REPO_ROOT), str(_MIRA_BOTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import tools as _tools_pkg  # noqa: E402
+
+_REPO_TOOLS_DIR = str(_REPO_ROOT / "tools")
+if _REPO_TOOLS_DIR not in _tools_pkg.__path__:
+    _tools_pkg.__path__.append(_REPO_TOOLS_DIR)
+
+from shared import sentry_agent_tracing as sat  # noqa: E402
+from shared.inference.router import InferenceRouter, _Provider  # noqa: E402
+from tools.sentry_demo.local_ollama_demo import (  # noqa: E402
+    build_local_oem_sqlite_index,
+    query_local_oem_sqlite,
+    run_local_ollama_demo,
+    verify_maintenance_answer,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch: pytest.MonkeyPatch) -> Any:
+    sat.reset_sentry_for_tests()
+    for key in (
+        "SENTRY_DSN",
+        "SENTRY_ENVIRONMENT",
+        "SENTRY_RELEASE",
+        "SENTRY_TRACES_SAMPLE_RATE",
+        "MIRA_SENTRY_ENABLED",
+        "MIRA_SENTRY_METADATA_ONLY",
+        "MIRA_SENTRY_INCLUDE_PROMPTS",
+        "MIRA_SENTRY_PSEUDONYM_KEY",
+        "MIRA_SENTRY_TRACE_ORIGINS",
+        "MIRA_OFFLINE_ONLY",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    yield
+    sat.reset_sentry_for_tests()
+
+
+def _install_socket_blocker(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    attempted: list[Any] = []
+
+    def _blocked_connect(self: Any, address: Any) -> None:
+        del self
+        attempted.append(address)
+        raise AssertionError(f"Unexpected outbound socket connect attempted: {address!r}")
+
+    monkeypatch.setattr(socket.socket, "connect", _blocked_connect)
+    return attempted
+
+
+def _init_wire_sentry(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    metadata_only: bool | None = None,
+) -> tuple[list[bytes], list[Any]]:
+    import sentry_sdk
+
+    attempted = _install_socket_blocker(monkeypatch)
+    raw_envelopes: list[bytes] = []
+
+    class _WireTransport(sentry_sdk.transport.Transport):
+        def capture_envelope(self, envelope: Any) -> None:
+            raw_envelopes.append(envelope.serialize())
+
+        def flush(self, timeout: float = 2.0, callback: Any = None) -> None:
+            del timeout, callback
+
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o1.ingest.sentry.io/42")
+    monkeypatch.setenv("SENTRY_ENVIRONMENT", "hardening-test")
+    monkeypatch.setenv("MIRA_GIT_COMMIT_SHA", "deadbeef99")
+    assert (
+        sat.init_sentry(
+            "mira-hardening-test",
+            metadata_only=metadata_only,
+            transport=_WireTransport(),
+        )
+        is True
+    )
+    return raw_envelopes, attempted
+
+
+def _decode_wire(
+    raw_envelopes: list[bytes],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    spans: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    texts: list[str] = []
+    for raw in raw_envelopes:
+        text = raw.decode("utf-8", errors="replace")
+        texts.append(text)
+        lines = text.splitlines()
+        i = 1
+        while i < len(lines):
+            hdr = json.loads(lines[i])
+            if i + 1 >= len(lines):
+                break
+            payload = json.loads(lines[i + 1])
+            if hdr.get("type") == "span":
+                items = (
+                    payload.get("items") if isinstance(payload.get("items"), list) else [payload]
+                )
+                spans.extend(items)
+            elif hdr.get("type") == "event":
+                events.append(payload)
+            i += 2
+    return spans, events, "\n".join(texts)
+
+
+# ---------------------------------------------------------------------------
+# 1. Exact trusted-origin trace propagation (no substring bypass!)
+# ---------------------------------------------------------------------------
+
+
+def test_trace_propagation_targets_reject_substring_bypasses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sentry_sdk
+    from sentry_sdk.tracing_utils import should_propagate_trace
+
+    monkeypatch.setenv(
+        "MIRA_SENTRY_TRACE_ORIGINS",
+        "https://mcp.internal.factorylm.test:8443,https://bad.*.wildcard.test,https://user:pass@evil.test,https://evil.test/path",
+    )
+    _envelopes, attempted = _init_wire_sentry(monkeypatch)
+    client = sentry_sdk.get_client()
+
+    # Every malicious substring/spoofed URL MUST return False
+    untrusted_urls = [
+        "https://evil.com/?next=http://localhost:8001",
+        "https://evil.com/?host=127.0.0.1",
+        "https://evil.com/localhost/v1/chat",
+        "https://evil.com/127.0.0.1/v1/chat",
+        "https://localhost.evil.com/v1/chat",
+        "https://127.0.0.1.nip.io/v1/chat",
+        "https://localhost@evil.com/api",
+        "https://localhost:8001@evil.com/api",
+        "https://127.0.0.1:8001@evil.com/api",
+        "https://mira-mcp.evil.com/api/cmms",
+        "https://api.openai.com/v1/chat/completions",
+        "https://openrouter.ai/api/v1/chat/completions",
+        "https://mcp.internal.factorylm.test.evil.com:8443/api",
+        "http://mcp.internal.factorylm.test:8443/api",  # wrong scheme!
+        "https://mcp.internal.factorylm.test:9999/api",  # wrong port!
+        "https://bad.sub.wildcard.test/api",  # wildcard rejected!
+        "https://evil.test/path",  # path-bearing origin rejected!
+    ]
+    for url in untrusted_urls:
+        assert should_propagate_trace(client, url) is False, f"LEAKED trace headers to {url}"
+        assert sat.is_trusted_trace_url(url) is False
+
+    # Exact trusted origins MUST return True
+    trusted_urls = [
+        "http://127.0.0.1:8001/api/cmms/health",
+        "http://localhost:8001/api/cmms/health",
+        "http://[::1]:8001/api/cmms/health",
+        "http://mira-mcp:8001/api/cmms/work-orders",
+        "https://mcp.internal.factorylm.test:8443/api/v1/tools",
+    ]
+    for url in trusted_urls:
+        assert should_propagate_trace(client, url) is True, f"Rejected valid trusted URL {url}"
+        assert sat.is_trusted_trace_url(url) is True
+
+    assert attempted == []
+
+
+# ---------------------------------------------------------------------------
+# 2. Keyed HMAC pseudonyms (never raw phone numbers or unsalted SHA-256)
+# ---------------------------------------------------------------------------
+
+
+def test_keyed_pseudonyms_never_emit_raw_phone_or_unsalted_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    phone = "+15558675309"
+    raw_conv = f"whatsapp:{phone}"
+    raw_user = f"wa:{phone}"
+    unsalted_conv = f"conv:{hashlib.sha256(raw_conv.encode()).hexdigest()[:16]}"
+    unsalted_user = f"usr:{hashlib.sha256(raw_user.encode()).hexdigest()[:16]}"
+
+    # Run 1: ephemeral per-process random key (no MIRA_SENTRY_PSEUDONYM_KEY set)
+    env1, attempted1 = _init_wire_sentry(monkeypatch)
+    with sat.isolated_trace_scope():
+        sat.set_conversation_context(raw_conv, user_id=raw_user)
+        with sat.agent_span("mira-supervisor", conversation_id=raw_conv):
+            sat.capture_agent_error(RuntimeError("boom"))
+    sat.flush_sentry()
+    spans1, events1, wire1 = _decode_wire(env1)
+
+    assert phone not in wire1
+    assert unsalted_conv not in wire1
+    assert unsalted_user not in wire1
+    conv1 = spans1[0]["attributes"]["gen_ai.conversation.id"]["value"]
+    user1 = events1[0]["user"]["id"]
+    assert conv1.startswith("conv:") and len(conv1) == 21
+    assert user1.startswith("usr:") and len(user1) == 20
+    assert attempted1 == []
+
+    # Run 2: after reset with no fixed key, ephemeral key rotates -> different pseudonym!
+    sat.reset_sentry_for_tests()
+    env2, _ = _init_wire_sentry(monkeypatch)
+    with sat.isolated_trace_scope():
+        sat.set_conversation_context(raw_conv, user_id=raw_user)
+        with sat.agent_span("mira-supervisor", conversation_id=raw_conv):
+            sat.capture_agent_error(RuntimeError("boom"))
+    sat.flush_sentry()
+    spans2, events2, _ = _decode_wire(env2)
+    conv2 = spans2[0]["attributes"]["gen_ai.conversation.id"]["value"]
+    user2 = events2[0]["user"]["id"]
+    assert conv2 != conv1
+    assert user2 != user1
+
+    # Run 3: explicit MIRA_SENTRY_PSEUDONYM_KEY -> deterministic keyed HMAC (still != unsalted)
+    sat.reset_sentry_for_tests()
+    monkeypatch.setenv("MIRA_SENTRY_PSEUDONYM_KEY", "test-hmac-key-0123456789abcdef")
+    p_a = sat.pseudonymize_identifier(raw_conv, prefix="conv")
+    p_b = sat.pseudonymize_identifier(raw_conv, prefix="conv")
+    assert p_a == p_b
+    assert p_a != unsalted_conv
+    # Idempotency check
+    assert sat.pseudonymize_identifier(p_a, prefix="conv") == p_a
+
+
+# ---------------------------------------------------------------------------
+# 3. Fail-closed serialized telemetry envelopes when callbacks throw
+# ---------------------------------------------------------------------------
+
+
+def test_fail_closed_serialized_envelopes_when_callbacks_raise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_envelopes, attempted = _init_wire_sentry(monkeypatch)
+
+    # Force scrub_value to throw inside BOTH before_send_span and before_send!
+    monkeypatch.setattr(
+        sat, "scrub_value", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("scrubber crash"))
+    )
+
+    with sat.isolated_trace_scope():
+        with sat.agent_span(
+            "mira-supervisor",
+            conversation_id="whatsapp:+15559990000",
+            attributes={"mira.route": "SECRET_FAILOPEN_CANARY_ALPHA"},
+        ):
+            sat.capture_agent_error(RuntimeError("SECRET_FAILOPEN_EVENT_BETA"))
+    sat.flush_sentry()
+
+    spans, events, full_wire = _decode_wire(raw_envelopes)
+    assert attempted == []
+    assert "SECRET_FAILOPEN_CANARY_ALPHA" not in full_wire
+    assert "SECRET_FAILOPEN_EVENT_BETA" not in full_wire
+    assert "+15559990000" not in full_wire
+    # Error event MUST be dropped completely (fail closed)
+    assert events == []
+    # Span MUST serialize as minimal stripped skeleton (never unfiltered original!)
+    assert len(spans) >= 1
+    for sp in spans:
+        assert sp["name"] == "[REDACTED_SPAN]"
+        assert (sp.get("attributes") or {}) == {} or set((sp.get("attributes") or {}).keys()) <= {
+            "sentry.sdk.name",
+            "sentry.sdk.version",
+        }
+
+
+# ---------------------------------------------------------------------------
+# 4. SDK 3.1.0 full data_collection lockdown, segment keys & extended scrubber
+# ---------------------------------------------------------------------------
+
+
+def test_sdk_v3_data_collection_segment_keys_and_extended_scrubber(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sentry_sdk
+
+    raw_envelopes, attempted = _init_wire_sentry(monkeypatch)
+    dc = sentry_sdk.get_client().options["data_collection"]
+
+    assert dc["user_info"] is False
+    assert dc["cookies"]["mode"] == "off"
+    assert dc["http_headers"]["request"]["mode"] == "off"
+    assert dc["http_bodies"] == []
+    assert dc["url_query_params"]["mode"] == "off"
+    assert dc["graphql"] == {"document": False, "variables": False}
+    assert dc["gen_ai"] == {"inputs": False, "outputs": False}
+    assert dc["mcp"] == {"inputs": False, "outputs": False}
+    assert dc["database_query_data"] is False
+    assert dc["queues"] is False
+    assert dc["stack_frame_variables"] is False
+    assert dc["frame_context_lines"] == 0
+
+    # Construct synthetic secret-shaped canaries dynamically so static secret
+    # scanners (gitleaks) never flag test fixtures as real leaked credentials.
+    tok_doppler = "dp." + "st.prd.SuperSecretDoppler123456"
+    tok_github = "ghp" + "_1234567890ABCDEFGHIJKLMNOP"
+    tok_sentry = "sntrys" + "_abcdef1234567890"
+    tok_google = "AIza" + "SyDummySecretKey1234567890abc"
+    tok_slack = "xoxb" + "-12345678901-secret"
+    tok_pg = "postgres://admin:" + "PgPass99!@db.neon.tech/mira"
+
+    with sat.isolated_trace_scope():
+        with sentry_sdk.start_span(
+            name="POST /api/chat?api_key=SecretQuery99&email=op@plant.example",
+            attributes={
+                "sentry.op": "http.server",
+                "mira.route": " ".join(
+                    [tok_doppler, tok_github, tok_sentry, tok_google, tok_slack, tok_pg]
+                ),
+            },
+        ):
+            sat.capture_agent_error(RuntimeError("fail"))
+    sat.flush_sentry()
+
+    spans, events, wire = _decode_wire(raw_envelopes)
+    assert attempted == []
+
+    # None of the extended secret/PII patterns may appear on the wire
+    for leaked in (
+        "SecretQuery99",
+        "op@plant.example",
+        tok_doppler,
+        tok_github,
+        tok_sentry,
+        tok_google,
+        tok_slack,
+        "PgPass99!",
+    ):
+        assert leaked not in wire, f"Leaked {leaked} onto wire!"
+
+    # Error event strips modules & abs_path and scrubs transaction
+    assert len(events) == 1
+    ev = events[0]
+    assert "modules" not in ev
+    assert "SecretQuery99" not in (ev.get("transaction") or "")
+    for exc_val in (ev.get("exception") or {}).get("values") or []:
+        for frame in (exc_val.get("stacktrace") or {}).get("frames") or []:
+            assert "abs_path" not in frame
+
+    # Streaming-span structural attributes survive allowlist for Sentry UI aggregation
+    assert len(spans) >= 1
+    root_attrs = set((spans[0].get("attributes") or {}).keys())
+    assert root_attrs.issubset(sat.ALLOWED_SPAN_ATTR_KEYS)
+    assert "sentry.environment" in sat.ALLOWED_SPAN_ATTR_KEYS
+    assert "sentry.segment.id" in sat.ALLOWED_SPAN_ATTR_KEYS
+    assert "sentry.trace_lifecycle" in sat.ALLOWED_SPAN_ATTR_KEYS
+
+    # Prose with "/" and "?" (no "=" query string) must NOT be corrupted
+    assert sat.scrub_text("Check L1/L2? verify 480V phase balance") == (
+        "Check L1/L2? verify 480V phase balance"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 5. InferenceRouter 429 credit_balance_exhausted fast-fail (0 sleep, 0 retry)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_router_fast_fails_429_credit_balance_exhausted_without_sleeping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_envelopes, attempted = _init_wire_sentry(monkeypatch)
+
+    req_429 = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    resp_429 = httpx.Response(
+        429,
+        request=req_429,
+        json={
+            "error": {
+                "message": "You have no credits remaining.",
+                "type": "insufficient_quota",
+                "code": "credit_balance_exhausted",
+            }
+        },
+    )
+    req_ok = httpx.Request("POST", "http://127.0.0.1:11434/v1/chat/completions")
+    resp_ok = httpx.Response(
+        200,
+        request=req_ok,
+        json={
+            "id": "chatcmpl-backup",
+            "model": "qwen3:1.7b",
+            "choices": [
+                {
+                    "message": {"content": "PowerFlex 525 F004 is UnderVoltage."},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+        },
+    )
+
+    posts: list[str] = []
+
+    class _FakeClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _FakeClient:
+            return self
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+        async def post(self, url: str, headers: Any = None, json: Any = None) -> httpx.Response:
+            del headers, json
+            posts.append(url)
+            if "openai.com" in url:
+                return resp_429
+            return resp_ok
+
+    router = InferenceRouter()
+    router.backend = "cloud"
+    router.enabled = True
+    router.providers = [
+        _Provider(
+            name="openai",
+            api_url="https://api.openai.com/v1/chat/completions",
+            api_key="sk-test",
+            model="gpt-5.4-mini",
+            vision_model="gpt-5.4-mini",
+            timeout=10.0,
+        ),
+        _Provider(
+            name="ollama_local",
+            api_url="http://127.0.0.1:11434/v1/chat/completions",
+            api_key="ollama",
+            model="qwen3:1.7b",
+            vision_model=None,
+            timeout=10.0,
+        ),
+    ]
+    router.write_api_usage = MagicMock()
+
+    sleep_mock = AsyncMock()
+    with (
+        patch("shared.inference.router.httpx.AsyncClient", _FakeClient),
+        patch("shared.inference.router.asyncio.sleep", sleep_mock),
+    ):
+        with sat.isolated_trace_scope():
+            content, usage = await router.complete(
+                [{"role": "user", "content": "What is PowerFlex 525 F004?"}],
+                max_tokens=256,
+            )
+
+    sat.flush_sentry()
+    assert content == "PowerFlex 525 F004 is UnderVoltage."
+    assert usage["provider"] == "ollama_local"
+    # Zero sleep and exactly 1 OpenAI attempt (no doomed retry!) + 1 fallback attempt
+    assert sleep_mock.await_count == 0
+    assert posts == [
+        "https://api.openai.com/v1/chat/completions",
+        "http://127.0.0.1:11434/v1/chat/completions",
+    ]
+    spans, _events, _wire = _decode_wire(raw_envelopes)
+    openai_spans = [s for s in spans if s.get("name") == "chat gpt-5.4-mini"]
+    assert len(openai_spans) == 1
+    assert openai_spans[0]["attributes"]["mira.inference.quota_exhausted"]["value"] is True
+    assert attempted == []
+
+
+# ---------------------------------------------------------------------------
+# 6. InferenceRouter never returns truncated reasoning stub as a complete answer
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_router_retries_or_rejects_partial_reasoning_truncation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw_envelopes, _ = _init_wire_sentry(monkeypatch)
+
+    stub_resp = MagicMock()
+    stub_resp.status_code = 200
+    stub_resp.raise_for_status = MagicMock()
+    stub_resp.json.return_value = {
+        "model": "qwen3:1.7b",
+        "choices": [
+            {
+                "message": {
+                    "content": "**Fault F0",
+                    "reasoning": "Analyzing PowerFlex 525 fault F004 undervoltage...",
+                },
+                "finish_reason": "length",
+            }
+        ],
+        "usage": {"prompt_tokens": 180, "completion_tokens": 256, "total_tokens": 436},
+    }
+
+    complete_resp = MagicMock()
+    complete_resp.status_code = 200
+    complete_resp.raise_for_status = MagicMock()
+    complete_resp.json.return_value = {
+        "model": "qwen3:1.7b",
+        "choices": [
+            {
+                "message": {
+                    "content": "Fault F004 is UnderVoltage. Apply LOTO and check AC input voltage.",
+                    "reasoning": "short check",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 180, "completion_tokens": 90, "total_tokens": 270},
+    }
+
+    queue: list[Any] = [stub_resp, complete_resp]
+
+    class _QueueClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _QueueClient:
+            return self
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+        async def post(self, *args: Any, **kwargs: Any) -> Any:
+            return queue.pop(0)
+
+    router = InferenceRouter()
+    router.backend = "cloud"
+    router.enabled = True
+    prov = _Provider(
+        name="ollama_local",
+        api_url="http://127.0.0.1:11434/v1/chat/completions",
+        api_key="ollama",
+        model="qwen3:1.7b",
+        vision_model=None,
+        timeout=30.0,
+    )
+    router.providers = [prov]
+    router.write_api_usage = MagicMock()
+
+    # Case A: reasoning_retry=True -> retries and delivers complete "stop" answer
+    with patch("shared.inference.router.httpx.AsyncClient", _QueueClient):
+        with sat.isolated_trace_scope():
+            content, usage = await router._call_openai_compat(
+                prov,
+                [{"role": "user", "content": "F004?"}],
+                256,
+                "s1",
+                has_image=False,
+                reasoning_retry=True,
+            )
+    assert content.startswith("Fault F004 is UnderVoltage.")
+    assert usage["finish_reason"] == "stop"
+    assert usage["truncated"] is False
+
+    # Case B: reasoning_retry=False -> NEVER returns "**Fault F0" as a complete answer!
+    queue.append(stub_resp)
+    with patch("shared.inference.router.httpx.AsyncClient", _QueueClient):
+        with sat.isolated_trace_scope():
+            content_b, usage_b = await router._call_openai_compat(
+                prov,
+                [{"role": "user", "content": "F004?"}],
+                256,
+                "s2",
+                has_image=False,
+                reasoning_retry=False,
+            )
+    assert content_b == ""
+    assert usage_b["finish_reason"] == "length"
+    assert usage_b["truncated"] is True
+
+    sat.flush_sentry()
+    spans, _, _ = _decode_wire(raw_envelopes)
+    truncated_spans = [
+        s
+        for s in spans
+        if (s.get("attributes") or {}).get("mira.inference.truncated", {}).get("value") is True
+    ]
+    assert len(truncated_spans) >= 2
+
+
+# ---------------------------------------------------------------------------
+# 7. Real local OEM SQLite lookup (>0ms), answer verifier, & live fail-closed
+# ---------------------------------------------------------------------------
+
+
+def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "pf525.sqlite"
+    info = build_local_oem_sqlite_index(db_path)
+    assert info["pack_id"] == "powerflex_525"
+    assert info["indexed_fault_codes"] >= 30
+
+    res = query_local_oem_sqlite(db_path, fault_code="F004")
+    assert res["duration_ms"] > 0.0
+    assert len(res["hits"]) >= 1
+    assert res["hits"][0]["fault_code"] == "F004"
+    assert res["hits"][0]["fault_name"] == "UnderVoltage"
+    assert "520-UM001" in res["hits"][0]["manual_doc"]
+
+    # Truncated stub must NEVER pass verification
+    bad_trunc = verify_maintenance_answer(
+        reply="**Fault F0",
+        finish_reason="length",
+        truncated=True,
+        safety_banner_applied=False,
+    )
+    assert bad_trunc["complete_and_verified"] is False
+    assert "not_truncated" in bad_trunc["failed_checks"]
+
+    # Answer missing deterministic safety banner must NEVER pass verification
+    bad_no_safety = verify_maintenance_answer(
+        reply="Fault F004 (UnderVoltage) per PowerFlex 525 520-UM001. Check AC line voltage, input fuses, and DC bus.",
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=False,
+    )
+    assert bad_no_safety["complete_and_verified"] is False
+    assert "safety_checked" in bad_no_safety["failed_checks"]
+
+    # Complete, OEM-grounded, safety-checked answer passes
+    good = verify_maintenance_answer(
+        reply=(
+            "⚠️ Electrical hazard. Lock out and tag out (LOTO) and verify zero energy (<50V DC).\n\n"
+            "Fault F004 (UnderVoltage) per PowerFlex 525 manual 520-UM001: DC bus voltage fell below "
+            "threshold. Safe checks: 1. Measure AC line voltage. 2. Inspect input fuses and disconnect. "
+            "3. Verify DC bus parameter d005 and pre-charge contactor."
+        ),
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert good["complete_and_verified"] is True
+
+    # Local demo live mode & non-loopback Ollama URL fail closed
+    with pytest.raises(ValueError, match="loopback"):
+        run_local_ollama_demo(mode="offline", ollama_base_url="https://api.openai.com")
+    monkeypatch.setenv("SENTRY_DSN", "https://pub@o1.ingest.sentry.io/1")
+    with pytest.raises(ValueError, match="confirm_live"):
+        run_local_ollama_demo(mode="live", confirm_live=False)

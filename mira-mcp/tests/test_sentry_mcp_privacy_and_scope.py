@@ -398,3 +398,80 @@ async def test_sentry_trace_middleware_isolates_sequential_requests(
     while root_a2.get("parent_span_id") in by_id:
         root_a2 = by_id[root_a2["parent_span_id"]]
     assert root_a2.get("parent_span_id") is None
+
+
+def test_mcp_hardening_exact_origins_data_collection_mcp_integration_and_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify exact origin trace propagation, SDK 3.x data_collection lockdown,
+    live MCPIntegration() registration, keyed pseudonyms, and fail-closed wire serialization."""
+    import hashlib
+
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+    from sentry_sdk.tracing_utils import should_propagate_trace
+
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+    client = sentry_sdk.get_client()
+
+    # 1. Exact trusted-origin matching (no substring bypasses!)
+    for bad_url in (
+        "https://evil.com/?q=localhost",
+        "https://localhost.evil.com/api",
+        "https://127.0.0.1.nip.io/api",
+        "https://localhost:8001@evil.com/api",
+        "https://mira-mcp.evil.com/api",
+        "https://api.openai.com/v1/chat/completions",
+    ):
+        assert should_propagate_trace(client, bad_url) is False, f"Leaked to {bad_url}"
+    assert should_propagate_trace(client, "http://127.0.0.1:8001/api/cmms/health") is True
+    assert should_propagate_trace(client, "http://mira-mcp:8001/api/cmms/health") is True
+
+    # 2. Full SDK 3.x data_collection lockdown
+    dc = client.options["data_collection"]
+    assert dc["user_info"] is False
+    assert dc["cookies"]["mode"] == "off"
+    assert dc["http_headers"]["request"]["mode"] == "off"
+    assert dc["http_bodies"] == []
+    assert dc["url_query_params"]["mode"] == "off"
+    assert dc["gen_ai"] == {"inputs": False, "outputs": False}
+    assert dc["mcp"] == {"inputs": False, "outputs": False}
+    assert dc["database_query_data"] is False
+    assert dc["stack_frame_variables"] is False
+    assert dc["frame_context_lines"] == 0
+
+    # 3. MCPIntegration() constructor works cleanly in SDK 3.x (no TypeError!)
+    from sentry_sdk.integrations.mcp import MCPIntegration
+
+    assert isinstance(MCPIntegration(), MCPIntegration)
+
+    # 4. Keyed HMAC pseudonym (never unsalted SHA-256)
+    raw_phone = "whatsapp:+15558675309"
+    pseudo = smt.pseudonymize_identifier(raw_phone, prefix="conv")
+    unsalted = f"conv:{hashlib.sha256(raw_phone.encode()).hexdigest()[:16]}"
+    assert pseudo.startswith("conv:") and len(pseudo) == 21
+    assert pseudo != unsalted
+
+    # 5. Fail-closed wire serialization when scrubber throws inside before_send_span/before_send
+    with sentry_sdk.start_span(
+        name="execute_tool mcp.secret_tool",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": "CANARY_FAILCLOSED_MCP_SECRET",
+        },
+    ):
+        monkeypatch.setattr(
+            smt,
+            "scrub_value",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("forced mcp scrubber error")),
+        )
+        smt.capture_mcp_error(RuntimeError("CANARY_FAILCLOSED_MCP_EVENT"), tool_name="secret_tool")
+    smt.flush_mcp_sentry()
+
+    wire_spans, wire_events, wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert attempted == []
+    assert "CANARY_FAILCLOSED_MCP_SECRET" not in wire_text
+    assert "CANARY_FAILCLOSED_MCP_EVENT" not in wire_text
+    assert wire_events == []
+    assert len(wire_spans) >= 1
+    assert all(sp["name"] == "[REDACTED_SPAN]" for sp in wire_spans)
