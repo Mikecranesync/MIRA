@@ -440,10 +440,19 @@ def test_mcp_hardening_exact_origins_data_collection_mcp_integration_and_fail_cl
     assert dc["stack_frame_variables"] is False
     assert dc["frame_context_lines"] == 0
 
-    # 3. MCPIntegration() constructor works cleanly in SDK 3.x (no TypeError!)
-    from sentry_sdk.integrations.mcp import MCPIntegration
+    # 3. MCPIntegration() constructor works cleanly in SDK 3.x (no removed include_prompts kwarg)
+    import inspect
 
-    assert isinstance(MCPIntegration(), MCPIntegration)
+    from sentry_sdk.integrations import DidNotEnable
+
+    assert "MCPIntegration(include_prompts=" not in inspect.getsource(smt.init_mcp_sentry)
+    try:
+        from sentry_sdk.integrations.mcp import MCPIntegration
+
+        assert isinstance(MCPIntegration(), MCPIntegration)
+    except DidNotEnable:
+        # Clean CI unit runner without optional `mcp` package installed.
+        pass
 
     # 4. Keyed HMAC pseudonym (never unsalted SHA-256)
     raw_phone = "whatsapp:+15558675309"
