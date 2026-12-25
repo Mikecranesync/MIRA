@@ -12,7 +12,7 @@ from typing import Callable, Optional, Sequence, Union
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response, WebSocket
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from mira_voice.acl_auth import SQLiteACLStore
 from mira_voice.db import init_db
@@ -58,6 +58,168 @@ def _build_budget_denial_twiml() -> str:
     )
     ET.SubElement(response, "Hangup")
     return '<?xml version="1.0" encoding="UTF-8"?>' + ET.tostring(response, encoding="unicode")
+
+
+_ROOT_LANDING_HTML = """<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>MIRA Voice — Industrial Maintenance AI</title>
+    <style>
+      :root {
+        --fl-bg: #f3f4f6;
+        --fl-surface: #ffffff;
+        --fl-header: #111827;
+        --fl-header-ink: #ffffff;
+        --fl-ink: #1f2937;
+        --fl-muted: #6b7280;
+        --fl-line: #e5e7eb;
+        --fl-accent: #4f46e5;
+        --fl-accent-hover: #4338ca;
+        --fl-ok-bg: #f0fdf4;
+        --fl-ok-ink: #15803d;
+        --fl-font: "Segoe UI", system-ui, -apple-system, sans-serif;
+        --fl-radius: 10px;
+        --fl-radius-card: 16px;
+        --fl-radius-pill: 999px;
+        --fl-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+      }
+      *, *::before, *::after { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        font-family: var(--fl-font);
+        font-size: 15px;
+        line-height: 1.5;
+        color: var(--fl-ink);
+        background: var(--fl-bg);
+        -webkit-font-smoothing: antialiased;
+      }
+      .topbar {
+        background: var(--fl-header);
+        color: var(--fl-header-ink);
+        padding: 14px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .topbar-title {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 10px;
+        border-radius: var(--fl-radius-pill);
+        font-size: 12px;
+        font-weight: 600;
+        background: var(--fl-ok-bg);
+        color: var(--fl-ok-ink);
+      }
+      main {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 16px;
+      }
+      .card {
+        width: 100%;
+        max-width: 460px;
+        background: var(--fl-surface);
+        border: 1px solid var(--fl-line);
+        border-radius: var(--fl-radius-card);
+        box-shadow: var(--fl-shadow);
+        padding: 24px;
+      }
+      .card h2 {
+        margin: 0 0 8px;
+        font-size: 20px;
+        font-weight: 600;
+      }
+      .card p {
+        margin: 0 0 16px;
+        color: var(--fl-muted);
+      }
+      .actions {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        margin-top: 20px;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 10px 16px;
+        border-radius: var(--fl-radius);
+        font-weight: 600;
+        text-decoration: none;
+        border: 1px solid var(--fl-line);
+        color: var(--fl-ink);
+        background: var(--fl-surface);
+      }
+      .btn.primary {
+        background: var(--fl-accent);
+        border-color: var(--fl-accent);
+        color: var(--fl-header-ink);
+      }
+      .btn.primary:hover {
+        background: var(--fl-accent-hover);
+        border-color: var(--fl-accent-hover);
+      }
+      .btn:hover:not(.primary) {
+        background: var(--fl-bg);
+      }
+      .links-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .safety-note {
+        margin-top: 18px;
+        padding-top: 14px;
+        border-top: 1px solid var(--fl-line);
+        font-size: 13px;
+        color: var(--fl-muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <h1 class="topbar-title">MIRA Voice</h1>
+      <span class="pill">Service Ready</span>
+    </header>
+    <main>
+      <section class="card" aria-label="MIRA Voice Landing">
+        <h2>Industrial Maintenance Voice Assistant</h2>
+        <p>
+          Pair your browser with an active MIRA Voice call to view live field sheets,
+          OEM citations, and shift passdown notes.
+        </p>
+        <div class="actions">
+          <a class="btn primary" href="/companion/join">Open Field Companion</a>
+          <div class="links-row">
+            <a class="btn" href="/health">Service Health</a>
+            <a class="btn" href="https://factorylm.com" rel="noopener noreferrer">FactoryLM</a>
+          </div>
+        </div>
+        <p class="safety-note">
+          Always follow your site lockout/tagout (LOTO) and safety procedures.
+        </p>
+      </section>
+    </main>
+  </body>
+</html>
+"""
 
 
 def _build_twilio_candidate_urls(request: Request) -> list[str]:
@@ -221,6 +383,11 @@ def create_app(
     app.state.gateways = gateways_list
     app.include_router(create_field_router(field_state))
 
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def root_landing() -> HTMLResponse:
+        """Serve the MIRA Voice landing card at / instead of 404."""
+        return HTMLResponse(content=_ROOT_LANDING_HTML)
+
     # Integrated One-Touch Service Manager (strictly isolated from public competition routes)
     init_integrated_db(db_conn)
     int_clock = integrated_clock or (lambda: datetime.now(timezone.utc))
@@ -273,9 +440,7 @@ def create_app(
     )
     int_broker.set_on_sheet_ack_granted(int_relay_broker.maybe_send_greeting)
     effective_nameplate_extractor: NameplateExtractor = (
-        nameplate_extractor
-        if nameplate_extractor is not None
-        else OfflineNameplateExtractor()
+        nameplate_extractor if nameplate_extractor is not None else OfflineNameplateExtractor()
     )
     integrated_state = IntegratedAppState(
         devices=int_devices,
