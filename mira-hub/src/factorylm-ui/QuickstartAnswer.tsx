@@ -43,14 +43,100 @@ export interface QuickstartAnswerProps {
   provider: string | null;
 }
 
-const SAFE_EXTERNAL_URL_RE = /^https?:\/\//i;
-const SAFE_LINK_HREF_RE = /^(?:https?:|mailto:)/i;
+const BLOCKED_HOST_NAMES = new Set([
+  "localhost",
+  "metadata.google.internal",
+  "metadata",
+  "instance-data",
+]);
+const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".localdomain"];
 
-/** Return a safe external URL or null (blocks javascript:, data:, vbscript:, internal://, etc.). */
+function parseIpv4Octets(host: string): number[] | null {
+  const parts = host.split(".");
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n > 255) return null;
+    octets.push(n);
+  }
+  return octets;
+}
+
+function isBlockedIpv4(o: number[]): boolean {
+  const [a, b] = o;
+  if (a === 0 || a === 127 || a === 10 || a >= 224) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+function isBlockedCitationHost(rawHostname: string): boolean {
+  const stripped = rawHostname.startsWith("[") && rawHostname.endsWith("]")
+    ? rawHostname.slice(1, -1)
+    : rawHostname;
+  const host = stripped.trim().toLowerCase().replace(/\.$/, "");
+  if (!host) return true;
+  if (BLOCKED_HOST_NAMES.has(host)) return true;
+  if (BLOCKED_HOST_SUFFIXES.some((s) => host.endsWith(s))) return true;
+  const v4 = parseIpv4Octets(host);
+  if (v4) return isBlockedIpv4(v4);
+  if (host.includes(":")) {
+    const clean = host.split("%")[0] ?? host;
+    if (clean === "::" || clean === "::1" || clean.startsWith("fe80:") || clean.startsWith("fc") || clean.startsWith("fd") || clean.startsWith("ff")) {
+      return true;
+    }
+    const mappedV4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(clean);
+    if (mappedV4) {
+      const octets = parseIpv4Octets(mappedV4[1]);
+      return !octets || isBlockedIpv4(octets);
+    }
+    return true;
+  }
+  if (!host.includes(".")) return true;
+  return false;
+}
+
+/**
+ * Validate a verified public HTTPS OEM citation URL (matches server-side
+ * `safe-download.ts` policy without Node built-in imports): valid HTTPS URL,
+ * default port only, no embedded credentials, dotted non-private public host.
+ */
+export function isVerifiedPublicHttpsUrl(url: string | null | undefined): boolean {
+  const trimmed = (url ?? "").trim();
+  if (!trimmed) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+  if (parsed.port !== "" && parsed.port !== "443") return false;
+  if (isBlockedCitationHost(parsed.hostname)) return false;
+  return true;
+}
+
+/** Return a safe external URL or null (blocks javascript:, data:, vbscript:, internal://, malformed URLs, credentials, and private/loopback hosts). */
 export function safeExternalHref(url: string | null | undefined): string | null {
   const trimmed = (url ?? "").trim();
   if (!trimmed) return null;
-  if (!SAFE_LINK_HREF_RE.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol === "mailto:") {
+    return parsed.pathname.trim().length > 0 ? trimmed : null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (parsed.username !== "" || parsed.password !== "") return null;
+  if (isBlockedCitationHost(parsed.hostname)) return null;
   return trimmed;
 }
 
@@ -130,8 +216,8 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
         if (cite) {
           const fullTitle = displayCitationTitle(cite);
           const pageText = displayCitationPage(cite);
-          const isResolvedHttp = Boolean(cite.url && SAFE_EXTERNAL_URL_RE.test(cite.url.trim()));
-          const isUnverified = cite.verified === false || !isResolvedHttp;
+          const isResolvedHttps = isVerifiedPublicHttpsUrl(cite.url);
+          const isUnverified = cite.verified === false || !isResolvedHttps;
           const baseLabel = pageText ? `${fullTitle}, ${pageText}` : fullTitle;
           const label = isUnverified ? `${baseLabel} (unverified source)` : baseLabel;
           return (
@@ -268,8 +354,8 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
               const fullTitle = displayCitationTitle(c);
               const editionText = displayCitationEdition(c.edition);
               const pageText = displayCitationPage(c);
-              const isHttpUrl = Boolean(c.url && SAFE_EXTERNAL_URL_RE.test(c.url.trim()));
-              const isUnverified = c.verified === false || !isHttpUrl;
+              const verifiedPublicHref = isVerifiedPublicHttpsUrl(c.url) ? c.url!.trim() : null;
+              const isUnverified = c.verified === false || !verifiedPublicHref;
               return (
                 <li
                   key={c.index}
@@ -285,11 +371,11 @@ export function QuickstartAnswer({ answer, citations, provider }: QuickstartAnsw
                     {c.index}
                   </span>
                   <span className="leading-relaxed">
-                    {/* Only link real web URLs. Source urls are often internal refs
-                        (e.g. internal:// or gdrive://) that don't resolve in a browser. */}
-                    {isHttpUrl ? (
+                    {/* Only link verified public HTTPS URLs. Internal refs (e.g. gdrive://)
+                        and invalid/plaintext/private HTTP URLs render as plain text. */}
+                    {verifiedPublicHref ? (
                       <a
-                        href={c.url!.trim()}
+                        href={verifiedPublicHref}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="font-medium hover:underline"

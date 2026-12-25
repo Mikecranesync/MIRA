@@ -44,11 +44,11 @@ vi.mock("@/lib/manual-rag", async (importActual) => ({
 
 import { POST } from "@/app/api/quickstart/ask/route";
 
-const PDF = "d".repeat(64);
+const IMPULSE_PDF_SHA256 = "87ca240e0208e1da4c57cce2a55f8caa9ff80cda9acd490f5b3dce6aa1450c20";
 const EXTRACTION = "e".repeat(64);
-const IMPULSE_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual";
-const IMPULSE_EDITION_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)";
-const IMPULSE_URL = "https://cdn.columbusmckinnon.com/manuals/impulse-g-vg-series-4-144-23910-r8.pdf";
+const IMPULSE_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual";
+const IMPULSE_EDITION_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)";
+const IMPULSE_URL = "https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf";
 
 const FLEX_RADIO_PENDANT_CHUNK: ManualChunk = {
   content: "Flex-6EX2 radio control transmitter operates overhead crane hoist bridge and trolley motions.",
@@ -71,13 +71,13 @@ function magnetekBe1PackRow(overrides: Record<string, unknown> = {}) {
     kind: "fault",
     code: "BE1",
     title: "BE1 Rollback Detect",
-    body: "Torque Proving Fault (Section 6.2.3 BE1-Rollback Fault, p. 206). The VFD released the brake but detected more encoder feedback pulses during C08-04 than expected (C08-05).",
+    body: "Torque Proving Fault (Section 6.2.3 BE1–Rollback Fault, p. 206). The VFD released the brake but detected more encoder feedback pulses during C08-04 than expected (C08-05).",
     pdf_page: "206",
     printed_page: "206",
-    excerpt: "BE1 Rollback Detect — Torque Proving Fault (Section 6.2.3, p. 206)",
+    excerpt: "6.2.3 BE1–Rollback Fault — Torque Proving Fault (Section 6.1 p. 191, Section 6.2.3 p. 206)",
     provenance_tier: "manual_cited",
     manifest_trust_tier: "manual_cited",
-    manifest_pdf_sha256: PDF,
+    manifest_pdf_sha256: IMPULSE_PDF_SHA256,
     manifest_extraction_sha256: EXTRACTION,
     approved_revision: true,
     canonical_pack_ref: "approved/magnetek-impulse-g-vg-4@144-23910-r8",
@@ -139,7 +139,7 @@ describe("POST /api/quickstart/ask — sequential early-stop regression (Magnete
     expect(promptText).toContain("C08-04");
     expect(promptText).not.toContain("Flex-6EX2 radio control transmitter");
 
-    // Returned citation carries exact OEM edition 144-23910 (R8, Nov 2022) + page 206 + verified: true
+    // Returned citation carries exact OEM R8 PDF SHA-256 + official magnetekdrives.com URL + edition 144-23910 (R8, Nov 2022) + page 206 + verified: true
     expect(body.citations).toEqual([
       expect.objectContaining({
         index: 1,
@@ -148,6 +148,13 @@ describe("POST /api/quickstart/ask — sequential early-stop regression (Magnete
         page: 206,
         verified: true,
         edition: { publication: "144-23910", revision: "R8, Nov 2022" },
+        provenance: {
+          kind: "approved_oem_pack",
+          docId: "MAGNETEK_IMPULSE_G_VG_4",
+          pdfSha256: IMPULSE_PDF_SHA256,
+          extractionSha256: EXTRACTION,
+          canonicalPackRef: "approved/magnetek-impulse-g-vg-4@144-23910-r8",
+        },
       }),
     ]);
 
@@ -283,6 +290,185 @@ describe("POST /api/quickstart/ask — sequential early-stop regression (Magnete
     expect(html).not.toContain("p.354");
   });
 
+  it("rejects wrong/unapproved OEM editions and binds verified BE1 citations exclusively to the verified R8 PDF/page 206", async () => {
+    const wrongEditionR6Row = magnetekBe1PackRow({
+      id: 6100,
+      pdf_page: "198",
+      printed_page: "198",
+      body: "Legacy R6 wrong-edition text (p. 198) that must never reach the prompt or citations.",
+      manifest_pdf_sha256: "a".repeat(64),
+      manifest_extraction_sha256: "b".repeat(64),
+      approved_revision: false,
+      canonical_pack_ref: "unapproved/magnetek-impulse-g-vg-4@144-23910-r6",
+      source_file: JSON.stringify({
+        kind: "public_oem_source",
+        publication: "144-23910",
+        revision: "R6, May 2018",
+        title: IMPULSE_TITLE,
+        url: IMPULSE_URL,
+      }),
+    });
+    const missingEditionRow = magnetekBe1PackRow({
+      id: 6101,
+      body: "Pack row missing publication/revision metadata must be withheld.",
+      source_file: JSON.stringify({
+        kind: "public_oem_source",
+        publication: "",
+        revision: "",
+        title: IMPULSE_TITLE,
+        url: IMPULSE_URL,
+      }),
+    });
+
+    mocks.retrieve.mockResolvedValueOnce([FLEX_RADIO_PENDANT_CHUNK]);
+    mocks.query.mockResolvedValueOnce({
+      rows: [wrongEditionR6Row, missingEditionRow, magnetekBe1PackRow()],
+    });
+
+    const res = await ask("i have BE1 on a crane hoist", "Magnetek");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    const promptText = JSON.stringify(mocks.complete.mock.calls[0][0]);
+    expect(promptText).toContain("BE1 Rollback Detect");
+    expect(promptText).not.toContain("Legacy R6 wrong-edition text");
+    expect(promptText).not.toContain("missing publication/revision metadata");
+
+    expect(body.citations).toEqual([
+      {
+        index: 1,
+        title: IMPULSE_TITLE,
+        url: IMPULSE_URL,
+        page: 206,
+        verified: true,
+        edition: { publication: "144-23910", revision: "R8, Nov 2022" },
+        provenance: {
+          kind: "approved_oem_pack",
+          docId: "MAGNETEK_IMPULSE_G_VG_4",
+          pdfSha256: IMPULSE_PDF_SHA256,
+          extractionSha256: EXTRACTION,
+          canonicalPackRef: "approved/magnetek-impulse-g-vg-4@144-23910-r8",
+        },
+      },
+    ]);
+
+    // When ONLY an unapproved wrong edition exists (no verified R8 row and no fallback), nothing is cited as verified
+    mocks.retrieve.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    mocks.query.mockResolvedValueOnce({ rows: [wrongEditionR6Row, missingEditionRow] });
+    const resOnlyWrong = await ask("i have BE1 on a crane hoist", "Magnetek");
+    expect(resOnlyWrong.status).toBe(200);
+    const bodyOnlyWrong = await resOnlyWrong.json();
+    expect(bodyOnlyWrong.citations).toEqual([]);
+
+    // Unverified corpus fallback row (verified: false) stays explicitly unverified even with the real R8 HTTPS URL
+    const unverifiedCorpusChunk: ManualChunk = {
+      content: "BE1 Rollback Detect (unverified draft import).",
+      manufacturer: "Magnetek",
+      modelNumber: "IMPULSE G+/VG+ Series 4",
+      sourceUrl: IMPULSE_URL,
+      sourcePage: 206,
+      chunkIndex: null,
+      title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R6, May 2018)",
+      rank: 2.0,
+      verified: false,
+    };
+    mocks.retrieve.mockResolvedValueOnce([]).mockResolvedValueOnce([unverifiedCorpusChunk]);
+    mocks.query.mockResolvedValueOnce({ rows: [] });
+    const resUnverifiedRow = await ask("i have BE1 on a crane hoist", "Magnetek");
+    const bodyUnverifiedRow = await resUnverifiedRow.json();
+    expect(bodyUnverifiedRow.citations).toEqual([
+      {
+        index: 1,
+        title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R6, May 2018)",
+        url: IMPULSE_URL,
+        page: 206,
+        verified: false,
+        unverifiedReason: "unverified_corpus_row",
+      },
+    ]);
+    const unverifiedHtml = renderToStaticMarkup(
+      QuickstartAnswer({
+        answer: bodyUnverifiedRow.answer,
+        citations: bodyUnverifiedRow.citations as QuickstartCitation[],
+        provider: bodyUnverifiedRow.provider,
+      }),
+    );
+    expect(unverifiedHtml).toContain('data-testid="quickstart-citation-unverified-1"');
+    expect(unverifiedHtml).toContain("Unverified source");
+  });
+
+  it("withholds structured packs and marks fallback citations explicitly unverified for every invalid HTTP(S) URL across API and UI", async () => {
+    const invalidHttpUrls = [
+      "http://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://",
+      "https://bad host/drives-g-vg-4-manual.pdf",
+      "https://127.0.0.1/drives-g-vg-4-manual.pdf",
+      "https://localhost/drives-g-vg-4-manual.pdf",
+      "https://169.254.169.254/latest/meta-data",
+      "https://10.0.0.12/drives-g-vg-4-manual.pdf",
+      "https://user:pass@www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://www.magnetekdrives.com:8443/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://intranet/drives-g-vg-4-manual.pdf",
+    ];
+
+    for (const badUrl of invalidHttpUrls) {
+      const badPackRow = magnetekBe1PackRow({
+        source_file: JSON.stringify({
+          kind: "public_oem_source",
+          publication: "144-23910",
+          revision: "R8, Nov 2022",
+          title: IMPULSE_TITLE,
+          url: badUrl,
+        }),
+      });
+      const badFallbackChunk: ManualChunk = {
+        content: "BE1 Rollback Detect — Torque Proving Fault (Section 6.2.3, p. 206).",
+        manufacturer: "Magnetek",
+        modelNumber: "IMPULSE G+/VG+ Series 4",
+        sourceUrl: badUrl,
+        sourcePage: 206,
+        chunkIndex: null,
+        title: IMPULSE_EDITION_TITLE,
+        rank: 2.0,
+        verified: true,
+      };
+
+      mocks.retrieve.mockResolvedValueOnce([FLEX_RADIO_PENDANT_CHUNK]).mockResolvedValueOnce([badFallbackChunk]);
+      mocks.query.mockResolvedValueOnce({ rows: [badPackRow] });
+
+      const res = await ask("i have BE1 on a crane hoist", "Magnetek");
+      expect(res.status).toBe(200);
+      const body = await res.json();
+
+      // Structured pack with invalid HTTP URL MUST be withheld (no approved_oem_pack provenance),
+      // and fallback chunk MUST be explicitly downgraded to verified: false + unresolved_source_locator.
+      expect(body.citations).toEqual([
+        {
+          index: 1,
+          title: IMPULSE_EDITION_TITLE,
+          url: badUrl,
+          page: 206,
+          verified: false,
+          unverifiedReason: "unresolved_source_locator",
+        },
+      ]);
+
+      // UI MUST NOT render an <a href> for any invalid/plaintext/blocked HTTP URL and MUST display Unverified source
+      const html = renderToStaticMarkup(
+        QuickstartAnswer({
+          answer: body.answer,
+          citations: body.citations as QuickstartCitation[],
+          provider: body.provider,
+        }),
+      );
+      expect(html).toContain('data-testid="quickstart-citation-unverified-1"');
+      expect(html).toContain("Unverified source");
+      expect(html).toContain("(unverified source)");
+      expect(html).not.toContain(`href="${badUrl}"`);
+      expect(html).toContain(`<span class="font-medium" style="color:#E2E8F0" data-testid="quickstart-citation-title-1">${IMPULSE_EDITION_TITLE}</span>`);
+    }
+  });
+
   it("does NOT stop early on a weak/low-rank BM25 chunk even without an alphanumeric fault code", async () => {
     const weakChunk: ManualChunk = {
       content: "General overview of crane drive mounting.",
@@ -311,7 +497,7 @@ describe("POST /api/quickstart/ask — sequential early-stop regression (Magnete
           printed_page: "4-9",
           provenance_tier: "manual_cited",
           manifest_trust_tier: "manual_cited",
-          manifest_pdf_sha256: PDF,
+          manifest_pdf_sha256: IMPULSE_PDF_SHA256,
           manifest_extraction_sha256: EXTRACTION,
           approved_revision: true,
           canonical_pack_ref: "approved/gs10@2026-12",
@@ -441,14 +627,14 @@ describe("quickstart-retrieval pure helpers & Magnetek vendor relevance", () => 
     expect(
       resolveQuickstartCitationTitle(
         {
-          title: "IMPULSE G+/VG+ Series 4 Instruction Manual",
+          title: "IMPULSE G+/VG+ Series 4 Technical Manual",
           manufacturer: "Magnetek",
           modelNumber: "IMPULSE G+/VG+ Series 4",
           sourceUrl: IMPULSE_URL,
         },
         "Magnetek IMPULSE G+/VG+ Series 4",
       ),
-    ).toBe("IMPULSE G+/VG+ Series 4 Instruction Manual");
+    ).toBe("IMPULSE G+/VG+ Series 4 Technical Manual");
   });
 
   it("resolves Magnetek / Columbus McKinnon in vendor-relevance and strips mislabeled AutomationDirect chunks", () => {

@@ -2,12 +2,15 @@
 -- Purpose:   Losslessly relabel Neon OEM metadata for `neon_fc_automationdirect_drives_g_vg_4_manual`
 --            / `gdrive://drives-g-vg-4-manual.pdf`, which was incorrectly tagged as
 --            `AutomationDirect` (`drives g vg 4 manual`) when the source document is the
---            Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual
---            (verified verbatim in front-matter chunk 0: Part Number 144-23910 R8,
---            November 2022, VFD Firmware 14707 & 14750, © Copyright 2022 Magnetek;
---            chunk 113: www.columbusmckinnon.com/magnetek; defines BE1 Rollback
---            Detect / BE1-Rollback Fault, C08-04 / C08-05, Section 6.2.3 printed
---            page 206, chunks 102, 1030 & 1106; note legacy `fault_codes.page_num = 354`
+--            Magnetek IMPULSE G+/VG+ Series 4 Technical Manual
+--            (verified verbatim against official Magnetek OEM PDF
+--            https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf,
+--            SHA-256 87ca240e0208e1da4c57cce2a55f8caa9ff80cda9acd490f5b3dce6aa1450c20,
+--            248 pages with 1-to-1 PDF/printed page numbering, AND staging chunk 0/113:
+--            Part Number 144-23910 R8, November 2022, VFD Firmware 14707 & 14750,
+--            © Copyright 2022 Magnetek; defines BE1 Rollback Detect in Section 6.1
+--            Table 6-3 on PDF/printed page 191 and Section 6.2.3 BE1-Rollback Fault
+--            on PDF/printed page 206, C08-04 / C08-05; note legacy `fault_codes.page_num = 354`
 --            is an unverified prior-ingest artifact left untouched by this relabel).
 --
 -- Scope:     Data-only relabeling across the 5 shared OEM/KB Neon tables (each guarded by
@@ -313,7 +316,7 @@ BEGIN
        SET manufacturer = 'Magnetek',
            model_number = 'IMPULSE G+/VG+ Series 4',
            metadata     = coalesce(ke.metadata, '{}'::jsonb) || jsonb_build_object(
-             'title', 'Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)'
+             'title', 'Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)'
            )
       FROM journaled j
      WHERE ke.id = j.row_pk::uuid

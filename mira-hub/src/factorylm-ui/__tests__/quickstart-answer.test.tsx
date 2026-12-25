@@ -11,14 +11,15 @@ import {
   displayCitationEdition,
   displayCitationPage,
   displayCitationTitle,
+  isVerifiedPublicHttpsUrl,
   safeExternalHref,
   type QuickstartCitation,
 } from "../QuickstartAnswer";
 
 const MAGNETEK_CITATION: QuickstartCitation = {
   index: 1,
-  title: "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual",
-  url: "https://cdn.columbusmckinnon.com/manuals/impulse-g-vg-series-4-144-23910-r8.pdf",
+  title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual",
+  url: "https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
   page: 206,
   edition: { publication: "144-23910", revision: "R8, Nov 2022" },
   verified: true,
@@ -26,7 +27,7 @@ const MAGNETEK_CITATION: QuickstartCitation = {
 
 const INTERNAL_CITATION: QuickstartCitation = {
   index: 2,
-  title: "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)",
+  title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
   url: "gdrive://drives-g-vg-4-manual.pdf",
   page: null,
   verified: false,
@@ -137,13 +138,40 @@ describe("QuickstartAnswer — XSS & egress sanitization", () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
-  it("safeExternalHref permits only http(s) and mailto", () => {
+  it("safeExternalHref and isVerifiedPublicHttpsUrl reject invalid, plaintext, credentialed, and private HTTP(S) URLs", () => {
     expect(safeExternalHref("https://example.com/manual.pdf")).toBe("https://example.com/manual.pdf");
     expect(safeExternalHref("http://example.com")).toBe("http://example.com");
     expect(safeExternalHref("mailto:support@factorylm.com")).toBe("mailto:support@factorylm.com");
     expect(safeExternalHref("javascript:alert(1)")).toBeNull();
     expect(safeExternalHref("data:text/html;base64,PHNjcmlwdD4=")).toBeNull();
     expect(safeExternalHref("gdrive://drives-g-vg-4-manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://")).toBeNull();
+    expect(safeExternalHref("https://bad host/manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://127.0.0.1/manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://localhost/manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://user:pass@www.magnetekdrives.com/manual.pdf")).toBeNull();
+
+    expect(
+      isVerifiedPublicHttpsUrl(
+        "https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      ),
+    ).toBe(true);
+    for (const bad of [
+      "http://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://",
+      "https://bad host/drives-g-vg-4-manual.pdf",
+      "https://127.0.0.1/drives-g-vg-4-manual.pdf",
+      "https://localhost/drives-g-vg-4-manual.pdf",
+      "https://[::1]/drives-g-vg-4-manual.pdf",
+      "https://169.254.169.254/latest/meta-data",
+      "https://10.0.0.1/drives-g-vg-4-manual.pdf",
+      "https://user:pass@www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://www.magnetekdrives.com:8443/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://intranet/drives-g-vg-4-manual.pdf",
+      "gdrive://drives-g-vg-4-manual.pdf",
+    ]) {
+      expect(isVerifiedPublicHttpsUrl(bad)).toBe(false);
+    }
   });
 });
 
@@ -161,11 +189,11 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
     expect(html).toContain('data-testid="quickstart-citation-pill-1"');
     expect(html).toContain('href="#quickstart-source-1"');
     expect(html).toContain(
-      'aria-label="Source 1: Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual, p.206"',
+      'aria-label="Source 1: Magnetek IMPULSE G+/VG+ Series 4 Technical Manual, p.206"',
     );
     expect(html).toContain('data-testid="quickstart-citation-pill-2"');
     expect(html).toContain(
-      'aria-label="Source 2: Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022) (unverified source)"',
+      'aria-label="Source 2: Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022) (unverified source)"',
     );
     // Unmatched [9] never becomes a pill
     expect(html).toContain("Unmatched [9] stays plain.");
@@ -173,17 +201,59 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
 
     // Source footnotes display full OEM manual title + exact edition + page
     expect(html).toContain('id="quickstart-source-1"');
-    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual");
+    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Technical Manual");
     expect(html).toContain("144-23910 (R8, Nov 2022)");
     expect(html).toContain("p.206");
-    expect(html).toContain('href="https://cdn.columbusmckinnon.com/manuals/impulse-g-vg-series-4-144-23910-r8.pdf"');
+    expect(html).toContain('href="https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf"');
     expect(html).not.toContain('data-testid="quickstart-citation-unverified-1"');
 
     // Unresolved gdrive:// citation renders plain text (no dead anchor) + explicit "Unverified source" badge
-    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)");
+    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)");
     expect(html).toContain('data-testid="quickstart-citation-unverified-2"');
     expect(html).toContain("Unverified source");
     expect(html).not.toContain('href="gdrive://');
+  });
+
+  it("renders invalid/plaintext/loopback HTTP citation URLs as plain text with explicit Unverified source badges", () => {
+    const invalidCitations: QuickstartCitation[] = [
+      {
+        index: 1,
+        title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
+        url: "http://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+        page: 206,
+        verified: true,
+      },
+      {
+        index: 2,
+        title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
+        url: "https://127.0.0.1/drives-g-vg-4-manual.pdf",
+        page: 206,
+        verified: true,
+      },
+      {
+        index: 3,
+        title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
+        url: "https://",
+        page: 206,
+        verified: true,
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      <QuickstartAnswer
+        answer="BE1 fault details [1] [2] [3]."
+        citations={invalidCitations}
+        provider="groq"
+      />,
+    );
+
+    for (const i of [1, 2, 3]) {
+      expect(html).toContain(`data-testid="quickstart-citation-unverified-${i}"`);
+      expect(html).toContain(`aria-label="Source ${i}: Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022), p.206 (unverified source)"`);
+    }
+    expect(html).not.toContain('href="http://');
+    expect(html).not.toContain('href="https://127.0.0.1');
+    expect(html).not.toContain('href="https://"');
   });
 
   it("never renders an orphaned page number without a manual title when citation.title is empty or a raw URL", () => {

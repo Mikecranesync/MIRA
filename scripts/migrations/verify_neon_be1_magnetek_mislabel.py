@@ -77,7 +77,7 @@ TARGET_DOC_ID = "neon_fc_automationdirect_drives_g_vg_4_manual"
 TARGET_SOURCE_SUBSTR = "drives-g-vg-4-manual"
 TARGET_MANUFACTURER = "Magnetek"
 TARGET_SERIES = "IMPULSE G+/VG+ Series 4"
-TARGET_KB_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual (144-23910 R8, Nov 2022)"
+TARGET_KB_TITLE = "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)"
 MIGRATION_TAG = "20261223_fix_neon_be1_magnetek_mislabel"
 JOURNAL_TABLE = "migration_relabel_before_images"
 
@@ -1804,10 +1804,58 @@ def _write_exclusive_json(path: Path, payload: dict[str, Any]) -> tuple[bytes, s
     return encoded, written_sha256
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _compute_backup_integrity_sha256(payload: dict[str, Any]) -> str:
+    """Compute canonical manifest digest binding schema, capture_state, target, row counts, and data/journal digests."""
+    envelope = {
+        "schema": payload.get("schema"),
+        "migration_tag": payload.get("migration_tag"),
+        "capture_state": payload.get("capture_state"),
+        "target": payload.get("target"),
+        "row_counts": payload.get("row_counts"),
+        "rows_sha256": payload.get("rows_sha256"),
+        "journal_before_images_sha256": payload.get("journal_before_images_sha256"),
+    }
+    return _sha256_obj(envelope)
+
+
+def _validate_journal_map_structure(
+    journal_rows: Any, *, backup_path: Path
+) -> dict[str, dict[str, dict[str, Any]]]:
+    if not isinstance(journal_rows, dict) or not all(
+        tbl in journal_rows and isinstance(journal_rows[tbl], dict) for tbl in REQUIRED_TABLES
+    ):
+        raise TargetVerificationError(
+            f"ABORT: backup {str(backup_path)!r} has invalid or incomplete active_journal_before_images"
+        )
+    if set(journal_rows.keys()) != set(REQUIRED_TABLES):
+        raise TargetVerificationError(
+            f"ABORT: backup {str(backup_path)!r} has unexpected tables in active_journal_before_images"
+        )
+    total_entries = 0
+    for tbl in REQUIRED_TABLES:
+        for pk, before_row in journal_rows[tbl].items():
+            if not isinstance(pk, str) or not pk or not isinstance(before_row, dict):
+                raise TargetVerificationError(
+                    f"ABORT: backup {str(backup_path)!r} has malformed journal before-image entry in {tbl!r}"
+                )
+            total_entries += 1
+    if total_entries == 0:
+        raise TargetVerificationError(
+            f"ABORT: partial_resume backup {str(backup_path)!r} contains zero active journal before-images"
+        )
+    return journal_rows
+
+
 def verify_existing_backup_file(
-    backup_path: Path, *, target_info: dict[str, Any]
+    backup_path: Path,
+    *,
+    target_info: dict[str, Any],
+    live_journal: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
-    """Verify integrity, schema, rows_sha256, and target match of an existing backup without modifying it."""
+    """Verify integrity, schema, rows_sha256, partial-recovery journal & digest, manifest digest, and target match without modifying the file."""
     try:
         raw_bytes = backup_path.read_bytes()
         payload = json.loads(raw_bytes.decode("utf-8"))
@@ -1844,26 +1892,59 @@ def verify_existing_backup_file(
 
     recomputed_rows_sha256 = _sha256_obj(rows)
     stored_rows_sha256 = payload.get("rows_sha256")
-    if stored_rows_sha256 != recomputed_rows_sha256:
+    if (
+        not isinstance(stored_rows_sha256, str)
+        or not _SHA256_HEX_RE.match(stored_rows_sha256)
+        or stored_rows_sha256 != recomputed_rows_sha256
+    ):
         raise TargetVerificationError(
             f"ABORT: backup integrity failure in {str(backup_path)!r}: "
             f"stored rows_sha256={stored_rows_sha256!r} != computed {recomputed_rows_sha256!r}"
         )
 
-    if "active_journal_before_images" in payload:
-        journal_rows = payload.get("active_journal_before_images")
-        if not isinstance(journal_rows, dict) or not all(
-            isinstance(v, dict) for v in journal_rows.values()
-        ):
+    verified_journal_sha256: str | None = None
+    if capture_state == "partial_resume":
+        if "active_journal_before_images" not in payload:
             raise TargetVerificationError(
-                f"ABORT: backup {str(backup_path)!r} has invalid active_journal_before_images"
+                f"ABORT: partial_resume backup {str(backup_path)!r} is missing required active_journal_before_images"
+            )
+        journal_rows = _validate_journal_map_structure(
+            payload.get("active_journal_before_images"), backup_path=backup_path
+        )
+        stored_j_sha = payload.get("journal_before_images_sha256")
+        if not isinstance(stored_j_sha, str) or not _SHA256_HEX_RE.match(stored_j_sha):
+            raise TargetVerificationError(
+                f"ABORT: partial_resume backup {str(backup_path)!r} is missing valid journal_before_images_sha256"
             )
         recomputed_j_sha = _sha256_obj(journal_rows)
-        if payload.get("journal_before_images_sha256") != recomputed_j_sha:
+        if stored_j_sha != recomputed_j_sha:
             raise TargetVerificationError(
                 f"ABORT: backup integrity failure in {str(backup_path)!r}: "
-                f"stored journal_before_images_sha256={payload.get('journal_before_images_sha256')!r} "
-                f"!= computed {recomputed_j_sha!r}"
+                f"stored journal_before_images_sha256={stored_j_sha!r} != computed {recomputed_j_sha!r}"
+            )
+        verified_journal_sha256 = recomputed_j_sha
+
+        if live_journal is not None:
+            live_total = sum(len(live_journal.get(tbl, {})) for tbl in REQUIRED_TABLES)
+            if live_total == 0:
+                raise TargetVerificationError(
+                    f"ABORT: live DB has zero active journal before-images while resuming with partial_resume backup {str(backup_path)!r}"
+                )
+            for tbl in REQUIRED_TABLES:
+                live_tbl = live_journal.get(tbl, {})
+                for pk, expected_before in journal_rows[tbl].items():
+                    if pk not in live_tbl or live_tbl[pk] != expected_before:
+                        raise TargetVerificationError(
+                            f"ABORT: partial_resume backup journal mismatch in {str(backup_path)!r} "
+                            f"for {tbl}.{pk} against live migration_relabel_before_images"
+                        )
+    else:
+        if (
+            "active_journal_before_images" in payload
+            or payload.get("journal_before_images_sha256") is not None
+        ):
+            raise TargetVerificationError(
+                f"ABORT: unapplied backup {str(backup_path)!r} must not carry partial_resume journal metadata"
             )
 
     actual_counts = {tbl: len(rows[tbl]) for tbl in REQUIRED_TABLES}
@@ -1885,6 +1966,18 @@ def verify_existing_backup_file(
                 f"backup={bk_target.get(key)!r} != current={target_info.get(key)!r}"
             )
 
+    stored_manifest_sha = payload.get("backup_integrity_sha256")
+    recomputed_manifest_sha = _compute_backup_integrity_sha256(payload)
+    if (
+        not isinstance(stored_manifest_sha, str)
+        or not _SHA256_HEX_RE.match(stored_manifest_sha)
+        or stored_manifest_sha != recomputed_manifest_sha
+    ):
+        raise TargetVerificationError(
+            f"ABORT: backup integrity failure in {str(backup_path)!r}: "
+            f"stored backup_integrity_sha256={stored_manifest_sha!r} != computed {recomputed_manifest_sha!r}"
+        )
+
     return {
         "status": "preserved_existing_verified",
         "written": False,
@@ -1894,6 +1987,8 @@ def verify_existing_backup_file(
         "bytes": len(raw_bytes),
         "file_sha256": hashlib.sha256(raw_bytes).hexdigest(),
         "rows_sha256": recomputed_rows_sha256,
+        "journal_before_images_sha256": verified_journal_sha256,
+        "backup_integrity_sha256": recomputed_manifest_sha,
         "row_counts": actual_counts,
     }
 
@@ -1992,15 +2087,27 @@ def export_verified_backup_pg(
         "target": target_info,
         "row_counts": {k: len(v) for k, v in rows.items()},
         "rows_sha256": _sha256_obj(rows),
+        "journal_before_images_sha256": None,
         "rows": rows,
     }
+    live_journal: dict[str, dict[str, dict[str, Any]]] | None = None
     if capture_state == "partial_resume":
         journal_rows = _load_active_journal_pg(cur)
+        if sum(len(v) for v in journal_rows.values()) == 0:
+            raise TargetVerificationError(
+                "ABORT: cannot create partial_resume backup without active journal before-images "
+                f"in public.{JOURNAL_TABLE}"
+            )
         payload["active_journal_before_images"] = journal_rows
         payload["journal_before_images_sha256"] = _sha256_obj(journal_rows)
+        live_journal = journal_rows
+
+    payload["backup_integrity_sha256"] = _compute_backup_integrity_sha256(payload)
 
     encoded, written_sha256 = _write_exclusive_json(backup_path, payload)
-    verified = verify_existing_backup_file(backup_path, target_info=target_info)
+    verified = verify_existing_backup_file(
+        backup_path, target_info=target_info, live_journal=live_journal
+    )
     if verified["file_sha256"] != written_sha256:
         raise RuntimeError(f"Post-write backup verification mismatch for {backup_path}")
     return {
@@ -2012,6 +2119,8 @@ def export_verified_backup_pg(
         "bytes": len(encoded),
         "file_sha256": written_sha256,
         "rows_sha256": payload["rows_sha256"],
+        "journal_before_images_sha256": payload["journal_before_images_sha256"],
+        "backup_integrity_sha256": payload["backup_integrity_sha256"],
         "row_counts": payload["row_counts"],
     }
 
@@ -2037,7 +2146,11 @@ def handle_apply_backup_pg(
 
     if initial_state_name == "partial":
         if exists:
-            return verify_existing_backup_file(backup_path, target_info=target_info)
+            return verify_existing_backup_file(
+                backup_path,
+                target_info=target_info,
+                live_journal=_load_active_journal_pg(cur),
+            )
         return export_verified_backup_pg(
             cur, backup_path, target_info=target_info, capture_state="partial_resume"
         )

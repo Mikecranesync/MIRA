@@ -221,8 +221,10 @@ def test_backup_exclusive_write_and_integrity_verification_offline(tmp_path: Pat
         "target": target_info,
         "row_counts": {tbl: len(rows[tbl]) for tbl in mod.REQUIRED_TABLES},
         "rows_sha256": mod._sha256_obj(rows),
+        "journal_before_images_sha256": None,
         "rows": rows,
     }
+    valid_payload["backup_integrity_sha256"] = mod._compute_backup_integrity_sha256(valid_payload)
 
     bk = tmp_path / "backup_excl.json"
     raw, digest = mod._write_exclusive_json(bk, valid_payload)
@@ -234,17 +236,26 @@ def test_backup_exclusive_write_and_integrity_verification_offline(tmp_path: Pat
         mod._write_exclusive_json(bk, {"overwrite": True})
     assert bk.read_bytes() == raw
 
-    # Valid backup passes integrity check without modifying bytes
+    # Valid unapplied backup passes integrity check without modifying bytes
     verified = mod.verify_existing_backup_file(bk, target_info=target_info)
     assert verified["status"] == "preserved_existing_verified"
     assert verified["written"] is False
     assert verified["file_sha256"] == digest
+    assert verified["backup_integrity_sha256"] == valid_payload["backup_integrity_sha256"]
 
     # Corrupt JSON fails closed
     corrupt = tmp_path / "corrupt.json"
     corrupt.write_text("{not-json", encoding="utf-8")
     with pytest.raises(mod.TargetVerificationError, match="unreadable or corrupt JSON"):
         mod.verify_existing_backup_file(corrupt, target_info=target_info)
+
+    # Missing backup_integrity_sha256 fails closed
+    no_manifest = tmp_path / "no_manifest.json"
+    doc_no_manifest = json.loads(raw.decode("utf-8"))
+    doc_no_manifest.pop("backup_integrity_sha256")
+    no_manifest.write_text(json.dumps(doc_no_manifest), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="backup_integrity_sha256"):
+        mod.verify_existing_backup_file(no_manifest, target_info=target_info)
 
     # Tampered row payload fails rows_sha256 check
     tampered = tmp_path / "tampered.json"
@@ -254,17 +265,89 @@ def test_backup_exclusive_write_and_integrity_verification_offline(tmp_path: Pat
     with pytest.raises(mod.TargetVerificationError, match="backup integrity failure"):
         mod.verify_existing_backup_file(tampered, target_info=target_info)
 
-    # Tampered partial_resume journal fails journal_before_images_sha256 check
-    partial_bk = tmp_path / "partial_tampered.json"
-    bad_journal = json.loads(raw.decode("utf-8"))
-    bad_journal["capture_state"] = "partial_resume"
-    bad_journal["active_journal_before_images"] = {
-        "fault_codes": {"fc-1": {"manufacturer": "AutomationDirect"}}
+    # Valid partial_resume backup requires full 5-table non-empty journal + journal digest + manifest digest
+    journal_map = {tbl: {} for tbl in mod.REQUIRED_TABLES}
+    journal_map["fault_codes"]["fc-1"] = {
+        "manufacturer": "AutomationDirect",
+        "equipment_model": "drives g vg 4 manual",
     }
-    bad_journal["journal_before_images_sha256"] = "0" * 64
-    partial_bk.write_text(json.dumps(bad_journal), encoding="utf-8")
+    valid_partial = json.loads(raw.decode("utf-8"))
+    valid_partial["capture_state"] = "partial_resume"
+    valid_partial["active_journal_before_images"] = journal_map
+    valid_partial["journal_before_images_sha256"] = mod._sha256_obj(journal_map)
+    valid_partial["backup_integrity_sha256"] = mod._compute_backup_integrity_sha256(valid_partial)
+    partial_ok = tmp_path / "partial_ok.json"
+    partial_ok.write_text(json.dumps(valid_partial), encoding="utf-8")
+    verified_partial = mod.verify_existing_backup_file(
+        partial_ok, target_info=target_info, live_journal=journal_map
+    )
+    assert verified_partial["capture_state"] == "partial_resume"
+    assert (
+        verified_partial["journal_before_images_sha256"]
+        == valid_partial["journal_before_images_sha256"]
+    )
+
+    # partial_resume MISSING active_journal_before_images fails closed
+    partial_missing_j = tmp_path / "partial_missing_journal.json"
+    d_missing = dict(valid_partial)
+    d_missing.pop("active_journal_before_images")
+    partial_missing_j.write_text(json.dumps(d_missing), encoding="utf-8")
+    with pytest.raises(
+        mod.TargetVerificationError, match="missing required active_journal_before_images"
+    ):
+        mod.verify_existing_backup_file(partial_missing_j, target_info=target_info)
+
+    # partial_resume with EMPTY active_journal_before_images fails closed (even with recomputed digests)
+    partial_empty_j = tmp_path / "partial_empty_journal.json"
+    empty_j = {tbl: {} for tbl in mod.REQUIRED_TABLES}
+    d_empty = dict(valid_partial)
+    d_empty["active_journal_before_images"] = empty_j
+    d_empty["journal_before_images_sha256"] = mod._sha256_obj(empty_j)
+    d_empty["backup_integrity_sha256"] = mod._compute_backup_integrity_sha256(d_empty)
+    partial_empty_j.write_text(json.dumps(d_empty), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="zero active journal before-images"):
+        mod.verify_existing_backup_file(partial_empty_j, target_info=target_info)
+
+    # partial_resume MISSING journal_before_images_sha256 fails closed
+    partial_missing_sha = tmp_path / "partial_missing_jsha.json"
+    d_missing_sha = dict(valid_partial)
+    d_missing_sha["journal_before_images_sha256"] = None
+    partial_missing_sha.write_text(json.dumps(d_missing_sha), encoding="utf-8")
+    with pytest.raises(
+        mod.TargetVerificationError, match="missing valid journal_before_images_sha256"
+    ):
+        mod.verify_existing_backup_file(partial_missing_sha, target_info=target_info)
+
+    # partial_resume TAMPERED journal fails journal_before_images_sha256 check
+    partial_tampered_j = tmp_path / "partial_tampered.json"
+    d_tampered = json.loads(json.dumps(valid_partial))
+    d_tampered["active_journal_before_images"]["fault_codes"]["fc-1"]["manufacturer"] = "FORGED"
+    partial_tampered_j.write_text(json.dumps(d_tampered), encoding="utf-8")
     with pytest.raises(mod.TargetVerificationError, match="journal_before_images_sha256"):
-        mod.verify_existing_backup_file(partial_bk, target_info=target_info)
+        mod.verify_existing_backup_file(partial_tampered_j, target_info=target_info)
+
+    # partial_resume forged with recomputed digests still fails live_journal cross-check
+    d_forged = json.loads(json.dumps(d_tampered))
+    d_forged["journal_before_images_sha256"] = mod._sha256_obj(
+        d_forged["active_journal_before_images"]
+    )
+    d_forged["backup_integrity_sha256"] = mod._compute_backup_integrity_sha256(d_forged)
+    partial_forged = tmp_path / "partial_forged.json"
+    partial_forged.write_text(json.dumps(d_forged), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="partial_resume backup journal mismatch"):
+        mod.verify_existing_backup_file(
+            partial_forged, target_info=target_info, live_journal=journal_map
+        )
+
+    # Downgrade attack (rewriting partial_resume -> unapplied and stripping journal) fails backup_integrity_sha256
+    downgraded = tmp_path / "partial_downgraded.json"
+    d_down = json.loads(json.dumps(valid_partial))
+    d_down["capture_state"] = "unapplied"
+    d_down.pop("active_journal_before_images")
+    d_down["journal_before_images_sha256"] = None
+    downgraded.write_text(json.dumps(d_down), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="backup_integrity_sha256"):
+        mod.verify_existing_backup_file(downgraded, target_info=target_info)
 
     # Wrong target project fails closed
     wrong_proj = dict(target_info, neon_project_id="other-project")

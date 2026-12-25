@@ -1177,3 +1177,213 @@ def test_real_postgres_backup_never_overwritten_on_interrupt_resume_or_noop_and_
         )
     assert orig_backup.read_bytes() == orig_bytes
     assert _full_db_snapshot(disposable_pg_url) == initial_snap
+
+
+def test_real_postgres_partial_recovery_backup_requires_original_journal_and_integrity_digest(
+    disposable_pg_url: str, tmp_path: Path
+) -> None:
+    """Prove partial_resume backups require non-empty original journal + digests and reject missing/tampered/forged journals."""
+    mod = _load_verifier()
+    _seed_torture_schema_and_data(disposable_pg_url)
+    target = mod.TargetSpec(
+        target_env="disposable-test",
+        expected_host="127.0.0.1",
+        expected_database="postgres" if disposable_pg_url.endswith("/postgres") else None,
+    )
+
+    # 1. Interrupt initial apply without a backup file so DB enters `partial` with active journal rows
+    with pytest.raises(mod.PartialMigrationError):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            fail_after_kb_batches=1,
+        )
+
+    # 2. First resume creates a `partial_resume` backup carrying active journal + digests, then interrupts again
+    partial_bk = tmp_path / "partial_recovery_backup.json"
+    with pytest.raises(mod.PartialMigrationError):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=partial_bk,
+            fail_after_kb_batches=1,
+        )
+    assert partial_bk.is_file()
+    orig_bytes = partial_bk.read_bytes()
+    orig_sha256 = mod.sha256_file(partial_bk)
+    partial_doc = json.loads(orig_bytes.decode("utf-8"))
+    assert partial_doc["capture_state"] == "partial_resume"
+    assert len(partial_doc["active_journal_before_images"]["knowledge_entries"]) == 2
+    assert len(partial_doc["active_journal_before_images"]["fault_codes"]) == 4
+    assert len(partial_doc["journal_before_images_sha256"]) == 64
+    assert len(partial_doc["backup_integrity_sha256"]) == 64
+
+    # 3. Missing active_journal_before_images MUST fail closed on partial resume
+    missing_journal = tmp_path / "missing_journal.json"
+    doc_missing_j = json.loads(orig_bytes.decode("utf-8"))
+    doc_missing_j.pop("active_journal_before_images")
+    missing_journal.write_text(json.dumps(doc_missing_j), encoding="utf-8")
+    with pytest.raises(
+        mod.TargetVerificationError, match="missing required active_journal_before_images"
+    ):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=missing_journal,
+        )
+
+    # 4. Missing journal_before_images_sha256 MUST fail closed
+    missing_j_sha = tmp_path / "missing_j_sha.json"
+    doc_missing_sha = json.loads(orig_bytes.decode("utf-8"))
+    doc_missing_sha["journal_before_images_sha256"] = None
+    missing_j_sha.write_text(json.dumps(doc_missing_sha), encoding="utf-8")
+    with pytest.raises(
+        mod.TargetVerificationError, match="missing valid journal_before_images_sha256"
+    ):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=missing_j_sha,
+        )
+
+    # 5. Empty active_journal_before_images MUST fail closed even with recomputed digests
+    empty_journal = tmp_path / "empty_journal.json"
+    doc_empty = json.loads(orig_bytes.decode("utf-8"))
+    empty_map = {tbl: {} for tbl in mod.REQUIRED_TABLES}
+    doc_empty["active_journal_before_images"] = empty_map
+    doc_empty["journal_before_images_sha256"] = mod._sha256_obj(empty_map)
+    doc_empty["backup_integrity_sha256"] = mod._compute_backup_integrity_sha256(doc_empty)
+    empty_journal.write_text(json.dumps(doc_empty), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="zero active journal before-images"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=empty_journal,
+        )
+
+    # 6. Tampered journal entry (stale digest) MUST fail closed
+    tampered_journal = tmp_path / "tampered_journal.json"
+    doc_tampered = json.loads(orig_bytes.decode("utf-8"))
+    first_ke_pk = next(iter(doc_tampered["active_journal_before_images"]["knowledge_entries"]))
+    doc_tampered["active_journal_before_images"]["knowledge_entries"][first_ke_pk][
+        "manufacturer"
+    ] = "TAMPERED"
+    tampered_journal.write_text(json.dumps(doc_tampered), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="journal_before_images_sha256"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=tampered_journal,
+        )
+
+    # 7. Forged journal with recomputed journal + manifest digests MUST STILL fail live DB journal cross-check!
+    forged_journal = tmp_path / "forged_journal.json"
+    doc_forged = json.loads(json.dumps(doc_tampered))
+    doc_forged["journal_before_images_sha256"] = mod._sha256_obj(
+        doc_forged["active_journal_before_images"]
+    )
+    doc_forged["backup_integrity_sha256"] = mod._compute_backup_integrity_sha256(doc_forged)
+    forged_journal.write_text(json.dumps(doc_forged), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="partial_resume backup journal mismatch"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=forged_journal,
+        )
+
+    # 8. Downgrade attack (rewriting capture_state -> unapplied and stripping journal) fails backup_integrity_sha256
+    downgraded = tmp_path / "downgraded_partial.json"
+    doc_down = json.loads(orig_bytes.decode("utf-8"))
+    doc_down["capture_state"] = "unapplied"
+    doc_down.pop("active_journal_before_images")
+    doc_down["journal_before_images_sha256"] = None
+    downgraded.write_text(json.dumps(doc_down), encoding="utf-8")
+    with pytest.raises(mod.TargetVerificationError, match="backup_integrity_sha256"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=downgraded,
+        )
+
+    # 9. Valid untouched partial_bk succeeds on final resume and preserves original bytes & SHA-256 bit-for-bit!
+    resumed = mod.run_postgres_operation(
+        disposable_pg_url,
+        mode="apply",
+        target=target,
+        batch_size=2,
+        backup_file=partial_bk,
+    )
+    assert resumed["mode"] == "applied_resumed"
+    assert resumed["committed"] is True
+    assert resumed["post_state"]["eligible_total"] == 0
+    assert resumed["backup"]["status"] == "preserved_existing_verified"
+    assert resumed["backup"]["written"] is False
+    assert resumed["backup"]["preserved_existing"] is True
+    assert resumed["backup"]["file_sha256"] == orig_sha256
+    assert (
+        resumed["backup"]["journal_before_images_sha256"]
+        == partial_doc["journal_before_images_sha256"]
+    )
+    assert resumed["backup"]["backup_integrity_sha256"] == partial_doc["backup_integrity_sha256"]
+    assert partial_bk.read_bytes() == orig_bytes
+
+    # 10. On post-apply no-op, missing/tampered partial_resume copies STILL fail closed while valid partial_bk passes untouched
+    with pytest.raises(
+        mod.TargetVerificationError, match="missing required active_journal_before_images"
+    ):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=missing_journal,
+        )
+    with pytest.raises(mod.TargetVerificationError, match="journal_before_images_sha256"):
+        mod.run_postgres_operation(
+            disposable_pg_url,
+            mode="apply",
+            target=target,
+            batch_size=2,
+            backup_file=tampered_journal,
+        )
+    noop = mod.run_postgres_operation(
+        disposable_pg_url, mode="apply", target=target, batch_size=2, backup_file=partial_bk
+    )
+    assert noop["mode"] == "applied_noop"
+    assert noop["backup"]["written"] is False
+    assert partial_bk.read_bytes() == orig_bytes
+
+    # 11. Refuses to create a partial_resume backup when live DB has zero active journal rows
+    rb = mod.run_postgres_operation(disposable_pg_url, mode="rollback", target=target, batch_size=2)
+    assert rb["committed"] is True
+    with _pg_connect(disposable_pg_url) as conn:
+        with conn.cursor() as cur:
+            target_info = mod.verify_target_server_pg(
+                cur, target, url_host="127.0.0.1", require_writable=True
+            )
+            with pytest.raises(
+                mod.TargetVerificationError, match="without active journal before-images"
+            ):
+                mod.export_verified_backup_pg(
+                    cur,
+                    tmp_path / "should_not_exist_empty_partial.json",
+                    target_info=target_info,
+                    capture_state="partial_resume",
+                )
+    assert not (tmp_path / "should_not_exist_empty_partial.json").exists()
