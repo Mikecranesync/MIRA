@@ -1092,7 +1092,7 @@ _PG_KB_UPDATE_FORWARD_BATCH = f"""
 WITH candidates AS (
   SELECT ke.id, ke.manufacturer, ke.model_number, ke.metadata
     FROM knowledge_entries ke
-   WHERE ke.id = ANY(%s)
+   WHERE ke.id = ANY(%s::uuid[])
      AND ke.is_private = false
      AND lower(coalesce(ke.source_url, '')) LIKE %s::text
      AND (
@@ -1156,7 +1156,7 @@ WITH target_journal AS (
    WHERE j.migration_tag = %s::text
      AND j.table_name = 'knowledge_entries'
      AND j.status = 'applied'
-     AND j.row_pk = ANY(%s)
+     AND j.row_pk = ANY(%s::text[])
    FOR UPDATE
 ),
 restored AS (
@@ -1614,7 +1614,7 @@ def _verify_rows_match_journal_before_images_pg(
     if expected["oem_pack_manifests"] and _table_exists_pg(cur, "oem_pack_manifests"):
         pks = list(expected["oem_pack_manifests"].keys())
         cur.execute(
-            "SELECT doc_id, manufacturer, series FROM oem_pack_manifests WHERE doc_id = ANY(%s)",
+            "SELECT doc_id, manufacturer, series FROM oem_pack_manifests WHERE doc_id = ANY(%s::text[])",
             (pks,),
         )
         found = {str(r[0]): {"manufacturer": r[1], "series": r[2]} for r in cur.fetchall()}
@@ -1633,7 +1633,7 @@ def _verify_rows_match_journal_before_images_pg(
     if expected["oem_pack_items"] and _table_exists_pg(cur, "oem_pack_items"):
         pks = [int(k) for k in expected["oem_pack_items"]]
         cur.execute(
-            "SELECT id::text, manufacturer, series FROM oem_pack_items WHERE id = ANY(%s)",
+            "SELECT id::text, manufacturer, series FROM oem_pack_items WHERE id = ANY(%s::bigint[])",
             (pks,),
         )
         found = {str(r[0]): {"manufacturer": r[1], "series": r[2]} for r in cur.fetchall()}
@@ -1647,7 +1647,7 @@ def _verify_rows_match_journal_before_images_pg(
     if expected["oem_concept_mappings"] and _table_exists_pg(cur, "oem_concept_mappings"):
         pks = [int(k) for k in expected["oem_concept_mappings"]]
         cur.execute(
-            "SELECT id::text, series FROM oem_concept_mappings WHERE id = ANY(%s)",
+            "SELECT id::text, series FROM oem_concept_mappings WHERE id = ANY(%s::bigint[])",
             (pks,),
         )
         found = {str(r[0]): {"series": r[1]} for r in cur.fetchall()}
@@ -1666,7 +1666,7 @@ def _verify_rows_match_journal_before_images_pg(
     if expected["fault_codes"] and _table_exists_pg(cur, "fault_codes"):
         pks = list(expected["fault_codes"].keys())
         cur.execute(
-            "SELECT id::text, manufacturer, equipment_model FROM fault_codes WHERE id::text = ANY(%s)",
+            "SELECT id::text, manufacturer, equipment_model FROM fault_codes WHERE id::text = ANY(%s::text[])",
             (pks,),
         )
         found = {str(r[0]): {"manufacturer": r[1], "equipment_model": r[2]} for r in cur.fetchall()}
@@ -1685,7 +1685,7 @@ def _verify_rows_match_journal_before_images_pg(
                    (ke.metadata IS NULL) AS metadata_is_null, ke.metadata
               FROM knowledge_entries ke
              WHERE ke.is_private = false
-               AND ke.id::text = ANY(%s)
+               AND ke.id::text = ANY(%s::text[])
             """,
             (pks,),
         )
@@ -1868,7 +1868,7 @@ def export_verified_backup_pg(
     }
 
 
-def _select_kb_forward_ids_pg(cur: Any) -> list[Any]:
+def _select_kb_forward_ids_pg(cur: Any) -> list[str]:
     if not _table_exists_pg(cur, "knowledge_entries"):
         return []
     _set_bounded_timeouts_pg(cur)
@@ -1876,7 +1876,7 @@ def _select_kb_forward_ids_pg(cur: Any) -> list[Any]:
         _PG_KB_SELECT_FORWARD_IDS,
         (f"%{TARGET_SOURCE_SUBSTR}%", TARGET_MANUFACTURER, TARGET_SERIES),
     )
-    return [row[0] for row in cur.fetchall()]
+    return [str(row[0]) for row in cur.fetchall()]
 
 
 def _select_kb_rollback_pks_pg(cur: Any) -> list[str]:
@@ -1904,12 +1904,13 @@ def _run_kb_batches_pg(
 
     for batch_keys in _iter_batches(keys, batch_size):
         t0 = time.monotonic()
+        normalized_keys = [str(k) for k in batch_keys]
         _set_bounded_timeouts_pg(cur)
         if direction == "forward":
             cur.execute(
                 _PG_KB_UPDATE_FORWARD_BATCH,
                 (
-                    batch_keys,
+                    normalized_keys,
                     f"%{TARGET_SOURCE_SUBSTR}%",
                     TARGET_MANUFACTURER,
                     TARGET_SERIES,
@@ -1922,7 +1923,7 @@ def _run_kb_batches_pg(
         elif direction == "rollback":
             cur.execute(
                 _PG_KB_UPDATE_ROLLBACK_BATCH,
-                (MIGRATION_TAG, batch_keys, MIGRATION_TAG),
+                (MIGRATION_TAG, normalized_keys, MIGRATION_TAG),
             )
         else:
             raise ValueError(f"Unknown direction: {direction}")
