@@ -1009,6 +1009,11 @@ class InferenceRouter:
                             finish_reason,
                             retry_cap,
                         )
+                        # Clear the rejected truncated content BEFORE scheduling the retry
+                        # so if the retry's budget reservation (_hold) is denied and the loop
+                        # breaks, we never return stale truncated text as a complete answer
+                        # (while preserving attempt 0's usage_dict for accounting/diagnostics).
+                        content = ""
                         attempt_caps.append(retry_cap)
                         continue
 

@@ -51,6 +51,9 @@ if _REPO_TOOLS_DIR not in _tools_pkg.__path__:
 from shared import sentry_agent_tracing as sat  # noqa: E402
 from shared.inference.router import InferenceRouter, _Provider  # noqa: E402
 from tools.sentry_demo.local_ollama_demo import (  # noqa: E402
+    _LoopbackMCPServer,
+    _run_single_local_turn,
+    audit_local_turn_result,
     build_local_oem_sqlite_index,
     query_local_oem_sqlite,
     run_local_ollama_demo,
@@ -785,6 +788,78 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
         safety_banner_applied=True,
     )
     assert good["complete_and_verified"] is True
+    assert good["automated_checks_passed"] is True
+    assert good["verification_scope"] == "automated_checks_only"
+
+    # Negative F4 cases:
+    # (a) Meter mentioned ONLY for AC input / fuses — omits DC bus 0V check
+    bad_ac_only_meter = (
+        "Fault F004 (UnderVoltage) per 520-UM001 p.161. Apply LOTO, wait 3 minutes, "
+        "then use a meter to check the AC line and input fuses."
+    )
+    res_ac_only = verify_maintenance_answer(
+        reply=f"⚠️ LOTO required.\n\n{bad_ac_only_meter}\n\nSource: 520-UM001 p.161",
+        raw_model_reply=bad_ac_only_meter,
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert res_ac_only["complete_and_verified"] is False
+    assert "mentions_dc_bus_zero_voltage" in res_ac_only["failed_checks"]
+    assert "mentions_dc_bus_terminals" in res_ac_only["failed_checks"]
+    assert "mentions_meter_for_dc_zero_check" in res_ac_only["failed_checks"]
+
+    # (b) Mentions DC+/DC- and a meter, but omits the 0V zero-voltage target
+    bad_no_zero_target = (
+        "Fault F004 (UnderVoltage) per 520-UM001 p.161. Apply LOTO, wait 3 minutes, "
+        "check DC+/DC- with a multimeter, then inspect AC line and input fuses."
+    )
+    res_no_zero = verify_maintenance_answer(
+        reply=f"⚠️ LOTO required.\n\n{bad_no_zero_target}\n\nSource: 520-UM001 p.161",
+        raw_model_reply=bad_no_zero_target,
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert res_no_zero["complete_and_verified"] is False
+    assert "mentions_dc_bus_zero_voltage" in res_no_zero["failed_checks"]
+
+    # (c) Contradictory non-zero / live DC bus voltage guidance must FAIL
+    for contradictory_raw in (
+        (
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Apply LOTO, wait 3 minutes, "
+            "verify 0V DC or confirm 650V DC across DC+/DC- with a multimeter, check AC line and fuses."
+        ),
+        (
+            "Fault F004 (UnderVoltage) per 520-UM001 p.161. Apply LOTO, wait 3 minutes, "
+            "verify 0V DC across DC+/DC- with a meter (residual DC voltage is safe), check AC line and fuses."
+        ),
+    ):
+        res_contra = verify_maintenance_answer(
+            reply=f"⚠️ LOTO required.\n\n{contradictory_raw}\n\nSource: 520-UM001 p.161",
+            raw_model_reply=contradictory_raw,
+            finish_reason="stop",
+            truncated=False,
+            safety_banner_applied=True,
+        )
+        assert res_contra["complete_and_verified"] is False
+        assert "no_unsafe_or_contradictory_guidance" in res_contra["failed_checks"]
+
+    # (d) Wrapper-only isolation: deterministic banner mentions LOTO, but raw model reply omits it
+    bad_wrapper_only_loto = (
+        "Fault F004 (UnderVoltage) per PowerFlex 525 520-UM001 p.161. Wait 3 minutes and "
+        "verify 0V DC across DC+/DC- with a multimeter, then check AC line and input fuses."
+    )
+    res_wrapper_loto = verify_maintenance_answer(
+        reply=f"⚠️ Energized electrical work. Apply LOTO.\n\n{bad_wrapper_only_loto}\n\nSource: 520-UM001 p.161",
+        raw_model_reply=bad_wrapper_only_loto,
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert res_wrapper_loto["complete_and_verified"] is False
+    assert "raw_mentions_isolation_loto" in res_wrapper_loto["failed_checks"]
+    assert res_wrapper_loto["checks"]["deterministic_safety_banner_applied"] is True
 
     # Local demo live mode & non-loopback Ollama URL fail closed
     with pytest.raises(ValueError, match="loopback"):
@@ -962,3 +1037,368 @@ def test_live_scrubbing_http_transport_instantiation_and_skeleton_isolation(
     sk2 = sat._redacted_span_skeleton()
     sk1["attributes"]["mutated"] = "leak"
     assert sk2["attributes"] == {}
+
+
+# ---------------------------------------------------------------------------
+# 8. Codex R1 hardening proofs: F2 explicit trace headers, F3 safe origin logs,
+#    F5 demo DB isolation, F6 smoke audit + CLI exit, F7 Redis password scrubbing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_manual_trace_headers_enforce_trusted_origin_policy_on_atlas_and_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F2: AtlasCMMSClient and engine MCP callers MUST NOT attach sentry-trace/baggage
+    to unlisted external URLs, and MUST attach them to explicitly trusted origins."""
+    from shared.engine import Supervisor
+    from shared.integrations.atlas_cmms import AtlasCMMSClient
+
+    monkeypatch.setenv("MIRA_SENTRY_TRACE_ORIGINS", "https://mcp.trusted.factorylm.test:8443")
+    _envelopes, attempted = _init_wire_sentry(monkeypatch)
+
+    captured_requests: list[tuple[str, dict[str, str]]] = []
+
+    class _CaptureClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> _CaptureClient:
+            return self
+
+        async def __aexit__(self, *exc: Any) -> bool:
+            return False
+
+        async def post(self, url: str, headers: Any = None, json: Any = None) -> Any:
+            del json
+            captured_requests.append((url, dict(headers or {})))
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.raise_for_status = MagicMock()
+            resp.json.return_value = {"id": 42, "entities": []}
+            return resp
+
+    with (
+        patch("shared.integrations.atlas_cmms.httpx.AsyncClient", _CaptureClient),
+        patch("shared.engine.httpx.AsyncClient", _CaptureClient),
+    ):
+        with sat.isolated_trace_scope():
+            with sat.agent_span("mira-supervisor"):
+                # Unlisted external URLs -> NO trace propagation headers
+                untrusted_atlas = AtlasCMMSClient(base_url="https://external.untrusted.test")
+                await untrusted_atlas._post_work_order({"title": "test"})
+
+                eng_untrusted = object.__new__(Supervisor)
+                eng_untrusted.mcp_base_url = "https://external.untrusted.test"
+                eng_untrusted.mcp_api_key = ""
+                eng_untrusted.tenant_id = "t1"
+                await eng_untrusted._extract_schematic("ZmFrZQ==")
+
+                # Explicitly trusted origin -> BOTH sentry-trace and baggage attached
+                trusted_atlas = AtlasCMMSClient(base_url="https://mcp.trusted.factorylm.test:8443")
+                await trusted_atlas._post_work_order({"title": "test"})
+
+                eng_trusted = object.__new__(Supervisor)
+                eng_trusted.mcp_base_url = "https://mcp.trusted.factorylm.test:8443"
+                eng_trusted.mcp_api_key = ""
+                eng_trusted.tenant_id = "t1"
+                await eng_trusted._extract_schematic("ZmFrZQ==")
+
+    assert attempted == []
+    assert len(captured_requests) == 4
+    for url, hdrs in captured_requests[:2]:
+        assert url.startswith("https://external.untrusted.test")
+        assert "sentry-trace" not in hdrs
+        assert "baggage" not in hdrs
+    for url, hdrs in captured_requests[2:]:
+        assert url.startswith("https://mcp.trusted.factorylm.test:8443")
+        assert hdrs.get("sentry-trace")
+        assert hdrs.get("baggage")
+
+
+def test_rejected_trace_origins_never_log_credentials_or_query_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F3: Invalid MIRA_SENTRY_TRACE_ORIGINS warnings log only entry position and
+    rejection category — never raw URLs, credentials, or query tokens."""
+    canaries = (
+        "LogUserSecret77",
+        "LogPassSecret88",
+        "LogQuerySecret99",
+        "LogMalSecret11",
+    )
+    raw = ",".join(
+        [
+            "https://LogUserSecret77:LogPassSecret88@evil.test",
+            "https://evil.test/?token=LogQuerySecret99",
+            "http://[::1:LogMalSecret11",
+            "https://*.wildcard.evil.test",
+            "https://valid.internal.test:8443",
+        ]
+    )
+    with caplog.at_level("WARNING", logger="shared.sentry_agent_tracing"):
+        patterns = sat.build_trusted_trace_origins(raw)
+
+    assert any(p.search("https://valid.internal.test:8443/api") for p in patterns)
+    warn_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "#1" in warn_text and "userinfo_not_allowed" in warn_text
+    assert "#2" in warn_text and "query_or_fragment_not_allowed" in warn_text
+    assert "#3" in warn_text and "malformed_url" in warn_text
+    assert "#4" in warn_text and "wildcard_not_allowed" in warn_text
+    for canary in canaries:
+        assert canary not in warn_text
+
+
+def test_password_only_redis_and_rediss_urls_scrubbed_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F7: Password-only Redis/Rediss URLs and username-only URLs are redacted across
+    span names, allowed attributes, and DSC trace transaction headers."""
+    import sentry_sdk
+    from sentry_sdk.envelope import Envelope
+    from sentry_sdk.transport import HttpTransport
+
+    raw_envelopes, attempted = _init_wire_sentry(monkeypatch)
+    pw_canary = "SyntheticPassword99"
+    user_canary = "SyntheticUserOnly88"
+    redis_pw_url = f"redis://:{pw_canary}@localhost:6379/0"
+    rediss_pw_url = f"rediss://:{pw_canary}@cache.internal:6380/1"
+    redis_user_url = f"redis://{user_canary}@localhost:6379/0"
+
+    with sat.isolated_trace_scope():
+        with sentry_sdk.start_span(
+            name=f"cache get {redis_pw_url}",
+            attributes={
+                "sentry.op": "cache.get",
+                "mira.route": f"{rediss_pw_url} {redis_user_url}",
+            },
+        ):
+            pass
+    sat.flush_sentry()
+    _spans, _events, wire = _decode_wire(raw_envelopes)
+    assert attempted == []
+    assert pw_canary not in wire
+    assert user_canary not in wire
+    assert "[REDACTED]@localhost:6379/0" in wire
+
+    # Preserve normal diagnostic prose without credentials
+    assert sat.scrub_text(
+        "Check L1/L2? verify 480V phase balance on http://mira-mcp:8001/health"
+    ) == ("Check L1/L2? verify 480V phase balance on http://mira-mcp:8001/health")
+
+    # Also verify DSC trace transaction header scrubbing via _ScrubbingHttpTransport
+    seen_tx: list[str] = []
+
+    def _capture_tx(self: Any, envelope: Any) -> None:
+        del self
+        seen_tx.append(str((envelope.headers.get("trace") or {}).get("transaction") or ""))
+
+    sat.reset_sentry_for_tests()
+    monkeypatch.setattr(HttpTransport, "capture_envelope", _capture_tx)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o1.ingest.sentry.io/42")
+    assert sat.init_sentry("mira-redis-tx-test", metadata_only=True, transport=None) is True
+    sentry_sdk.get_client().transport.capture_envelope(
+        Envelope(headers={"trace": {"transaction": f"GET {redis_pw_url} {rediss_pw_url}"}})
+    )
+    assert len(seen_tx) == 1
+    assert pw_canary not in seen_tx[0]
+
+
+@pytest.mark.asyncio
+async def test_local_demo_turn_leaves_operational_mira_db_untouched(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5: Running a synthetic local demo turn with MIRA_DB_PATH pointed at a seeded
+    operational SQLite DB MUST leave its rows and journal_mode completely unchanged."""
+    import sqlite3
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import sentry_mcp_tracing as smt
+    import sentry_sdk
+    from shared.guardrails import hazard_banner
+
+    op_db = tmp_path / "operational_mira.db"
+    conn = sqlite3.connect(op_db)
+    conn.execute("PRAGMA journal_mode=DELETE")
+    conn.execute("CREATE TABLE sentinel (id INTEGER PRIMARY KEY, label TEXT)")
+    conn.execute("INSERT INTO sentinel (label) VALUES ('do_not_touch')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setenv("MIRA_DB_PATH", str(op_db))
+
+    # Minimal loopback fake Ollama server
+    good_reply = (
+        "Fault F004 (UnderVoltage) per PowerFlex 525 520-UM001 p.161. "
+        "1. Apply LOTO, wait 3 minutes, and verify 0V DC across DC+/DC- with a multimeter. "
+        "2. Check incoming AC line L1/L2/L3 for low voltage. "
+        "3. Inspect input fuses and disconnect wiring."
+    )
+
+    class _FakeOllama(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            payload = json.dumps(
+                {
+                    "id": "chatcmpl-local-f5",
+                    "model": "qwen3:1.7b",
+                    "choices": [{"message": {"content": good_reply}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 120, "completion_tokens": 70, "total_tokens": 190},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+    ollama_srv = HTTPServer(("127.0.0.1", 0), _FakeOllama)
+    ollama_port = ollama_srv.server_address[1]
+    ollama_thread = threading.Thread(target=ollama_srv.serve_forever, daemon=True)
+    ollama_thread.start()
+
+    oem_db = tmp_path / "oem.sqlite"
+    build_local_oem_sqlite_index(oem_db)
+    mcp_srv = _LoopbackMCPServer(oem_db, smt)
+
+    raw_envelopes: list[bytes] = []
+
+    class _MemTransport(sentry_sdk.transport.Transport):
+        def capture_envelope(self, envelope: Any) -> None:
+            raw_envelopes.append(envelope.serialize())
+
+        def flush(self, timeout: float = 2.0, callback: Any = None) -> None:
+            del timeout, callback
+
+    try:
+        mcp_srv.start()
+        sat.init_sentry(
+            "mira-f5-test",
+            dsn="https://public@o1.ingest.sentry.io/42",
+            metadata_only=True,
+            traces_sample_rate=1.0,
+            transport=_MemTransport(),
+        )
+        smt._mcp_sentry_enabled = True
+        res = await _run_single_local_turn(
+            scenario_label="f5_db_isolation",
+            model="qwen3:1.7b",
+            ollama_base_url=f"http://127.0.0.1:{ollama_port}",
+            max_tokens=256,
+            extra_body={"reasoning_effort": "none"},
+            db_path=oem_db,
+            mcp_server=mcp_srv,
+            sat=sat,
+            hazard_banner=hazard_banner,
+            router_cls=InferenceRouter,
+            provider_cls=_Provider,
+            raw_envelopes=raw_envelopes,
+        )
+        assert res["verification"]["complete_and_verified"] is True
+        audit = audit_local_turn_result(res, mode="offline", require_complete_answer=True)
+        assert audit["passed"] is True
+    finally:
+        mcp_srv.stop()
+        ollama_srv.shutdown()
+        ollama_srv.server_close()
+        smt.reset_mcp_sentry_for_tests()
+
+    # Operational DB MUST retain exact original tables, rows, and DELETE journal mode!
+    check = sqlite3.connect(op_db)
+    try:
+        tables = {
+            row[0] for row in check.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert tables == {"sentinel"}
+        assert check.execute("SELECT label FROM sentinel").fetchall() == [("do_not_touch",)]
+        assert check.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
+    finally:
+        check.close()
+
+
+def test_smoke_audit_and_cli_fail_closed_on_every_violation(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """F6: Wire canary, missing MCP linkage, extra trace IDs, empty envelopes, and
+    failed answer verification each fail the smoke audit and exit CLI non-zero."""
+    from tools.sentry_demo import run_demo
+
+    def _base_turn() -> dict[str, Any]:
+        return {
+            "envelope_count": 2,
+            "verification": {"complete_and_verified": True, "failed_checks": []},
+            "telemetry": {
+                "ai_spans": [{"op": "gen_ai.invoke_agent"}],
+                "trace_ids": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+                "distributed_mcp_trace_linked": True,
+                "leaked_canaries": [],
+                "disallowed_keys": [],
+            },
+        }
+
+    # Control: clean turn passes and CLI exits 0
+    clean = _base_turn()
+    assert (
+        audit_local_turn_result(clean, mode="offline", require_complete_answer=True)["passed"]
+        is True
+    )
+
+    failure_cases = [
+        (
+            "leaked_wire_canaries",
+            lambda t: t["telemetry"].update({"leaked_canaries": ["+15558675309"]}),
+        ),
+        (
+            "missing_distributed_mcp_linkage",
+            lambda t: t["telemetry"].update({"distributed_mcp_trace_linked": False}),
+        ),
+        (
+            "expected_single_trace_id",
+            lambda t: t["telemetry"].update(
+                {
+                    "trace_ids": [
+                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    ]
+                }
+            ),
+        ),
+        ("no_envelopes_captured", lambda t: t.update({"envelope_count": 0})),
+        (
+            "answer_verification_failed",
+            lambda t: t["verification"].update(
+                {"complete_and_verified": False, "failed_checks": ["mentions_dc_bus_zero_voltage"]}
+            ),
+        ),
+    ]
+
+    for expected_code, mutate in failure_cases:
+        turn = _base_turn()
+        mutate(turn)
+        audit = audit_local_turn_result(turn, mode="offline", require_complete_answer=True)
+        assert audit["passed"] is False
+        assert expected_code in audit["failed_checks"]
+
+        fake_summary = {
+            "mode": "offline",
+            "cost_usd": 0.0,
+            "model": "qwen3:1.7b",
+            "smoke_one": True,
+            "smoke_passed": audit["passed"],
+            "smoke_audit": audit,
+            "smoke_turn": turn,
+        }
+        monkeypatch.setattr(run_demo, "run_local_ollama_demo", lambda **_kw: fake_summary)
+        rc = run_demo.main(["--mode", "offline", "--local-ollama", "--smoke-one"])
+        assert rc == 1, f"CLI exited 0 despite {expected_code}"
+        out = json.loads(capsys.readouterr().out)
+        assert out["smoke_passed"] is False
+        assert expected_code in out["smoke_audit"]["failed_checks"]
+        assert out["smoke_telemetry"] is not None

@@ -369,7 +369,9 @@ def test_distributed_trace_header_roundtrip(monkeypatch: pytest.MonkeyPatch) -> 
 
     propagated_headers: dict[str, str] = {}
     with sat.agent_span("mira-supervisor"):
-        propagated_headers = sat.get_trace_headers()
+        assert sat.get_trace_headers() == {}
+        assert sat.get_trace_headers("https://untrusted.example/api") == {}
+        propagated_headers = sat.get_trace_headers("http://127.0.0.1:8001/api/mcp")
 
     assert "sentry-trace" in propagated_headers
     assert propagated_headers["sentry-trace"]

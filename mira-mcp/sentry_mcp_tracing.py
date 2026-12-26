@@ -156,7 +156,7 @@ _SECRET_VALUE_RE = re.compile(
     r"|\bxox[baprs]-[A-Za-z0-9-]{10,})",
     re.IGNORECASE,
 )
-_URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://[^/\s:@]+):[^/\s@]+@", re.IGNORECASE)
+_URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s@]+@", re.IGNORECASE)
 _URL_QUERY_RE = re.compile(
     r"((?:https?|wss?|postgres(?:ql)?|rediss?)://[^\s?]+)\?[^\s\"'<>]+",
     re.IGNORECASE,
@@ -198,31 +198,45 @@ def pseudonymize_identifier(value: str, *, prefix: str) -> str:
     return f"{prefix}:{digest}"
 
 
+def _classify_invalid_trace_origin(origin: str) -> str | None:
+    """Return a safe rejection category for an invalid trace origin, or None if valid."""
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return "malformed_url"
+    if parsed.username is not None or parsed.password is not None:
+        return "userinfo_not_allowed"
+    if parsed.scheme.lower() not in ("http", "https"):
+        return "unsupported_scheme"
+    if not parsed.hostname:
+        return "missing_host"
+    if "*" in origin:
+        return "wildcard_not_allowed"
+    if parsed.query or parsed.fragment:
+        return "query_or_fragment_not_allowed"
+    if parsed.path not in ("", "/"):
+        return "path_not_allowed"
+    return None
+
+
 def build_trusted_trace_origins(raw_origins: str | None = None) -> list[re.Pattern[str]]:
     """Build strictly anchored exact-origin regexes for Sentry ``trace_propagation_targets``."""
     patterns: list[re.Pattern[str]] = list(_DEFAULT_TRUSTED_TRACE_ORIGIN_PATTERNS)
     raw = raw_origins if raw_origins is not None else os.getenv("MIRA_SENTRY_TRACE_ORIGINS", "")
-    for item in raw.split(","):
+    for idx, item in enumerate(raw.split(","), start=1):
         origin = item.strip()
         if not origin:
             continue
-        try:
-            parsed = urlsplit(origin)
-        except ValueError:
-            logger.warning("Ignoring malformed MIRA_SENTRY_TRACE_ORIGINS entry: %r", origin)
+        reason = _classify_invalid_trace_origin(origin)
+        if reason is not None:
+            # Never log raw origin text: misconfigured entries may contain credentials or tokens.
+            logger.warning(
+                "Ignoring invalid MIRA_SENTRY_TRACE_ORIGINS entry #%d (reason=%s)",
+                idx,
+                reason,
+            )
             continue
-        if (
-            parsed.scheme.lower() not in ("http", "https")
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.path not in ("", "/")
-            or parsed.query
-            or parsed.fragment
-            or "*" in origin
-        ):
-            logger.warning("Ignoring invalid MIRA_SENTRY_TRACE_ORIGINS entry: %r", origin)
-            continue
+        parsed = urlsplit(origin)
         patterns.append(
             re.compile(
                 rf"^{re.escape(parsed.scheme.lower())}://{re.escape(parsed.netloc)}(?:/|\?|$)",
@@ -329,7 +343,7 @@ def scrub_text(value: Any) -> Any:
     """Strip plant IPs, MACs, serial numbers, credentials, URL queries/creds, and emails."""
     if not isinstance(value, str):
         return value
-    cleaned = _URL_CREDS_RE.sub(r"\1:[REDACTED]@", value)
+    cleaned = _URL_CREDS_RE.sub(r"\1[REDACTED]@", value)
     cleaned = _URL_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
     cleaned = _PATH_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
     cleaned = _EMAIL_RE.sub("[EMAIL]", cleaned)

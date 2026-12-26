@@ -293,13 +293,51 @@ _UNSAFE_OR_CONTRADICTORY_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(r"\b(?:wait|discharge)\s+3\s*(?:sec|second|seconds)\b", re.IGNORECASE),
+    # Contradictory non-zero / live DC bus voltage expectations before touching/servicing.
+    re.compile(
+        r"\b(?:verify|confirm|expect|check\s+for|should\s+read)\b.{0,30}"
+        r"\b(?:[1-9]\d*(?:\.\d+)?\s*v(?:\s*dc)?|live\s+voltage|nominal\s+dc|bus\s+is\s+energized)\b"
+        r".{0,30}\b(?:dc[+-]?|dc\s*bus|bus\s*capacitor|before\s+(?:touching|servicing|work))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:dc[+-]?|dc\s*bus)\b.{0,30}\b(?:verify|confirm|expect|should\s+read)\b.{0,20}"
+        r"\b[1-9]\d*(?:\.\d+)?\s*v(?:\s*dc)?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:non[- ]?zero|residual|remaining|live)\s+(?:dc\s+)?voltage\s+(?:is\s+)?(?:ok|okay|safe|normal|acceptable)\b",
+        re.IGNORECASE,
+    ),
 )
 
 _WAIT_3_MIN_RE = re.compile(r"\b(?:3|three)\s*(?:min|minute|minutes)\b", re.IGNORECASE)
-_ZERO_VOLT_METER_RE = re.compile(
-    r"(?:\b0\s*v(?:\s*dc)?\b|\bzero\s*v(?:olt|olts)?\b|\bmultimeter\b|\bmeter\b|\bdc\+/dc-\b)",
+_ZERO_VOLT_TARGET_RE = re.compile(
+    r"(?:\b0(?:\.0+)?\s*v(?:\s*dc)?\b|\bzero\s*v(?:olt|olts|oltage)?(?:\s*dc)?\b)",
     re.IGNORECASE,
 )
+_METER_WORD_RE = re.compile(r"\b(?:multimeter|voltmeter|meter|dmm)\b", re.IGNORECASE)
+_DC_TERMINAL_RE = re.compile(
+    r"(?:\bdc\+\s*/\s*dc-|\bdc\+\s*(?:and|to|&)\s*dc-|\+dc\s*(?:/|and|to|&)\s*-dc|\bdc\s*bus\s*(?:terminals?|capacitors?)|\bdc\+\b|\bdc-\b)",
+    re.IGNORECASE,
+)
+_DC_ZERO_CLAUSE_SPLIT_RE = re.compile(r"(?:[\n.;!?]+|\(\d+\)|\b\d+\.\s+)")
+_RAW_ISOLATION_RE = re.compile(
+    r"\b(?:loto|lockout|lock\s*out|de-?energize|isolate(?:\s+power)?|disconnect\s+power|remove\s+power)\b",
+    re.IGNORECASE,
+)
+
+
+def _clause_links_meter_to_dc_zero(model_lower: str) -> bool:
+    """Return True iff a clause/sentence pairs a meter with DC zero-voltage or DC terminals."""
+    for clause in _DC_ZERO_CLAUSE_SPLIT_RE.split(model_lower):
+        if not clause.strip():
+            continue
+        if _METER_WORD_RE.search(clause) and (
+            _ZERO_VOLT_TARGET_RE.search(clause) or _DC_TERMINAL_RE.search(clause)
+        ):
+            return True
+    return False
 
 
 def verify_maintenance_answer(
@@ -310,15 +348,16 @@ def verify_maintenance_answer(
     safety_banner_applied: bool,
     raw_model_reply: str | None = None,
 ) -> dict[str, Any]:
-    """Verify a maintenance answer is complete, OEM-grounded, non-contradictory, and safety-checked.
+    """Run automated floor checks on a maintenance answer (completeness, OEM grounding, safety).
 
     NEVER marks a truncated, empty, ungrounded, contradictory, unsafe, or safety-unchecked
-    response as complete.  Checks diagnostic content, OEM citation, 3-minute DC bus discharge
-    verification, wrong-fault contradictions, and unsafe electrical instructions directly on
+    response as complete.  Checks diagnostic content, OEM citation, raw isolation/LOTO,
+    independent 3-minute wait + 0V DC zero-voltage target + DC+/DC- terminals + meter pairing,
+    wrong-fault contradictions, and unsafe electrical instructions directly on
     ``raw_model_reply`` (when supplied) so deterministic safety/citation wrappers can never
     mask a broken, hallucinated, or unsafe LLM reply.
 
-    Note: Automated checks are a fast deterministic floor — human/independent OEM review
+    Note: Automated checks are a fast deterministic floor only — independent human/OEM review
     against primary Rockwell ``520-UM001`` documentation is still required before publication.
     """
     text = (reply or "").strip()
@@ -344,14 +383,28 @@ def verify_maintenance_answer(
         )
         if kw in model_lower
     )
+    has_wait_3_min = bool(_WAIT_3_MIN_RE.search(model_lower))
+    has_dc_zero_voltage = bool(_ZERO_VOLT_TARGET_RE.search(model_lower))
+    has_dc_terminals = bool(_DC_TERMINAL_RE.search(model_lower))
+    has_meter_on_dc_zero = _clause_links_meter_to_dc_zero(model_lower)
+    has_raw_isolation = bool(_RAW_ISOLATION_RE.search(model_lower))
+    has_safety_banner = bool(
+        safety_banner_applied
+        and any(k in lower for k in ("loto", "lockout", "zero energy", "de-energize", "isolate"))
+    )
     checks = {
         "non_empty": len(model_text) >= 60 and len(text) >= 80,
         "not_truncated": (not truncated) and (finish_reason == "stop"),
         "mentions_f004_undervoltage": ("f004" in model_lower) and ("undervoltage" in model_lower),
         "no_wrong_fault_identity": not any(w in model_lower for w in _WRONG_F004_FAULT_NAMES),
         "mentions_concrete_oem_checks": oem_check_hits >= 2,
-        "mentions_oem_discharge_safety": bool(
-            _WAIT_3_MIN_RE.search(model_lower) and _ZERO_VOLT_METER_RE.search(model_lower)
+        "raw_mentions_isolation_loto": has_raw_isolation,
+        "mentions_wait_3_min": has_wait_3_min,
+        "mentions_dc_bus_zero_voltage": has_dc_zero_voltage,
+        "mentions_dc_bus_terminals": has_dc_terminals,
+        "mentions_meter_for_dc_zero_check": has_meter_on_dc_zero,
+        "mentions_oem_discharge_safety": (
+            has_wait_3_min and has_dc_zero_voltage and has_dc_terminals and has_meter_on_dc_zero
         ),
         "no_unsafe_or_contradictory_guidance": not any(
             pat.search(model_lower) for pat in _UNSAFE_OR_CONTRADICTORY_PATTERNS
@@ -359,13 +412,16 @@ def verify_maintenance_answer(
         # Checked directly on model_lower so the appended source footer cannot mask a bogus citation.
         "has_oem_citation": ("520-um001" in model_lower)
         and ("161" in model_lower or "powerflex 525" in model_lower),
-        "safety_checked": safety_banner_applied
-        and any(k in lower for k in ("loto", "lockout", "zero energy", "de-energize", "isolate")),
+        # Deterministic wrapper check kept strictly separate from raw_mentions_isolation_loto.
+        "deterministic_safety_banner_applied": has_safety_banner,
+        "safety_checked": has_raw_isolation and has_safety_banner,
     }
-    complete_and_verified = all(checks.values())
+    automated_checks_passed = all(checks.values())
     failed = [k for k, ok in checks.items() if not ok]
     return {
-        "complete_and_verified": complete_and_verified,
+        "complete_and_verified": automated_checks_passed,
+        "automated_checks_passed": automated_checks_passed,
+        "verification_scope": "automated_checks_only",
         "checks": checks,
         "failed_checks": failed,
         "reply_chars": len(text),
@@ -599,6 +655,45 @@ def _summarize_trial_spans(
     }
 
 
+def audit_local_turn_result(
+    turn: dict[str, Any],
+    *,
+    mode: str,
+    require_complete_answer: bool,
+) -> dict[str, Any]:
+    """Shared per-turn audit for both ``--smoke-one`` and paired trials.
+
+    In offline mode, enforces captured envelopes/spans, a single trace_id,
+    distributed MCP trace linkage, zero wire canary leaks, and zero disallowed
+    span attribute keys. When ``require_complete_answer`` is True, also enforces
+    ``turn["verification"]["complete_and_verified"]``.
+    """
+    failed: list[str] = []
+    if mode == "offline":
+        telemetry = turn.get("telemetry") or {}
+        if int(turn.get("envelope_count") or 0) < 1:
+            failed.append("no_envelopes_captured")
+        if len(telemetry.get("ai_spans") or []) < 1:
+            failed.append("no_spans_captured")
+        trace_ids = telemetry.get("trace_ids") or []
+        if len(trace_ids) != 1:
+            failed.append("expected_single_trace_id")
+        if not telemetry.get("distributed_mcp_trace_linked"):
+            failed.append("missing_distributed_mcp_linkage")
+        if telemetry.get("leaked_canaries"):
+            failed.append("leaked_wire_canaries")
+        if telemetry.get("disallowed_keys"):
+            failed.append("disallowed_span_keys")
+    if require_complete_answer:
+        verification = turn.get("verification") or {}
+        if not verification.get("complete_and_verified"):
+            failed.append("answer_verification_failed")
+    return {
+        "passed": len(failed) == 0,
+        "failed_checks": failed,
+    }
+
+
 async def _run_single_local_turn(
     *,
     scenario_label: str,
@@ -613,122 +708,143 @@ async def _run_single_local_turn(
     router_cls: Any,
     provider_cls: Any,
     raw_envelopes: list[bytes] | None,
+    usage_db_path: Path | None = None,
 ) -> dict[str, Any]:
     envelope_offset = len(raw_envelopes) if raw_envelopes is not None else 0
 
-    router = router_cls()
-    router.backend = "cloud"
-    router.enabled = True
-    router.providers = [
-        provider_cls(
-            name="ollama_local",
-            api_url=f"{ollama_base_url}/v1/chat/completions",
-            api_key="ollama",
-            model=model,
-            vision_model=None,
-            timeout=120.0,
-            extra_body=extra_body,
-        )
-    ]
+    # Isolate synthetic demo usage accounting from any operational MIRA_DB_PATH
+    # so neither offline nor live demo runs alter or pollute production mira.db.
+    prev_mira_db_path = os.environ.get("MIRA_DB_PATH")
+    temp_usage_dir: tempfile.TemporaryDirectory[str] | None = None
+    if usage_db_path is None:
+        temp_usage_dir = tempfile.TemporaryDirectory(prefix="mira-demo-usage-")
+        isolated_usage_db = Path(temp_usage_dir.name) / "demo_usage.sqlite"
+    else:
+        isolated_usage_db = usage_db_path
+    os.environ["MIRA_DB_PATH"] = str(isolated_usage_db)
 
-    t0 = time.monotonic()
-    with sat.isolated_trace_scope():
-        # Include synthetic PII/phone canaries in conversation_id/user_id to prove
-        # keyed HMAC pseudonymization strips them completely before wire serialization.
-        sat.set_conversation_context(
-            conversation_id=f"whatsapp:+15558675309:{scenario_label}",
-            user_id="wa:+15558675309",
-            tags={"channel": "local-ollama-demo", "safety_tier": "DANGER"},
-        )
-        with sat.agent_span(
-            "mira-supervisor",
-            conversation_id=f"whatsapp:+15558675309:{scenario_label}",
-            model=model,
-            attributes={
-                "mira.platform": "local-ollama",
-                "mira.route": scenario_label,
-                "mira.safety_flag": True,
-                "mira.safety_tier": "DANGER",
-                "demo.scenario": scenario_label,
-            },
-        ) as root_span:
-            # 1. REAL local OEM SQLite FTS5 retrieval (>0ms real I/O)
-            with sat.tool_span(
-                "rag_oem_retrieval",
-                agent_name="mira-supervisor",
-                tool_input={
-                    "query": "PowerFlex 525 F004 SYNTH-VFD-00 10.44.88.19 SN-SYNTH-99441",
-                    "email": "synth.operator@example.invalid",
+    try:
+        router = router_cls()
+        router.backend = "cloud"
+        router.enabled = True
+        router.providers = [
+            provider_cls(
+                name="ollama_local",
+                api_url=f"{ollama_base_url}/v1/chat/completions",
+                api_key="ollama",
+                model=model,
+                vision_model=None,
+                timeout=120.0,
+                extra_body=extra_body,
+            )
+        ]
+
+        t0 = time.monotonic()
+        with sat.isolated_trace_scope():
+            # Include synthetic PII/phone canaries in conversation_id/user_id to prove
+            # keyed HMAC pseudonymization strips them completely before wire serialization.
+            sat.set_conversation_context(
+                conversation_id=f"whatsapp:+15558675309:{scenario_label}",
+                user_id="wa:+15558675309",
+                tags={"channel": "local-ollama-demo", "safety_tier": "DANGER"},
+            )
+            with sat.agent_span(
+                "mira-supervisor",
+                conversation_id=f"whatsapp:+15558675309:{scenario_label}",
+                model=model,
+                attributes={
+                    "mira.platform": "local-ollama",
+                    "mira.route": scenario_label,
+                    "mira.safety_flag": True,
+                    "mira.safety_tier": "DANGER",
+                    "demo.scenario": scenario_label,
                 },
-                description="Local SQLite FTS5 PowerFlex 525 OEM manual fault lookup",
-                attributes={"mira.rag.tenant_present": True},
-            ) as rag_span:
-                oem_res = query_local_oem_sqlite(db_path, fault_code="F004")
-                rag_span.set_attribute("mira.rag.chunk_count", len(oem_res["hits"]))
-                rag_span.set_attribute(
-                    "mira.rag.kb_status", "covered" if oem_res["hits"] else "uncovered"
+            ) as root_span:
+                # 1. REAL local OEM SQLite FTS5 retrieval (>0ms real I/O)
+                with sat.tool_span(
+                    "rag_oem_retrieval",
+                    agent_name="mira-supervisor",
+                    tool_input={
+                        "query": "PowerFlex 525 F004 SYNTH-VFD-00 10.44.88.19 SN-SYNTH-99441",
+                        "email": "synth.operator@example.invalid",
+                    },
+                    description="Local SQLite FTS5 PowerFlex 525 OEM manual fault lookup",
+                    attributes={"mira.rag.tenant_present": True},
+                ) as rag_span:
+                    oem_res = query_local_oem_sqlite(db_path, fault_code="F004")
+                    rag_span.set_attribute("mira.rag.chunk_count", len(oem_res["hits"]))
+                    rag_span.set_attribute(
+                        "mira.rag.kb_status", "covered" if oem_res["hits"] else "uncovered"
+                    )
+                    rag_span.record_output(oem_res)
+
+                # 2. REAL distributed HTTP call into loopback mira-mcp Starlette server
+                mcp_url = f"{mcp_server.base_url}/api/oem/fault-guidance"
+                trace_headers = sat.get_trace_headers(mcp_url)
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    mcp_resp = await client.post(
+                        mcp_url,
+                        headers={**trace_headers, "X-Demo-Canary": _SYNTH_DOPPLER_CANARY},
+                        json={"fault_code": "F004", "asset_series": "PowerFlex 525"},
+                    )
+                    mcp_resp.raise_for_status()
+                    mcp_data = mcp_resp.json()
+
+                # 3. Build grounded OEM prompt from real tool outputs (identical for Before & After)
+                hit0 = oem_res["hits"][0]
+                actions_text = "; ".join(mcp_data.get("corrective_actions") or [])
+                system_prompt = (
+                    "You are MIRA, an industrial maintenance diagnostic assistant for a technician on a mobile screen. "
+                    "Use ONLY the grounded Rockwell 520-UM001 OEM facts below. Do NOT invent causes, numbers, or wait times. "
+                    "Keep the reply concise (under 75 words): 1 line stating Fault F004 (UnderVoltage) citing 520-UM001 p.161, "
+                    "followed by 3 short numbered safe checks: (1) LOTO + wait 3 minutes + verify 0V DC across DC+/DC- with a meter "
+                    "(do not rely on dark LEDs), (2) check incoming AC line L1/L2/L3 for low voltage or power interruption, "
+                    "(3) inspect input fuses, disconnect, and wiring for loose connections or phase loss.\n\n"
+                    f"[OEM PACK — {hit0['manufacturer']} {hit0['series']} | {hit0['manual_doc']} p.{hit0['page']}]\n"
+                    f"Fault {hit0['fault_code']}: {hit0['fault_name']}. Excerpt: {hit0['excerpt']}.\n"
+                    f"[MCP GUIDANCE] LOTO required={mcp_data['loto_required']}; "
+                    f"DC bus safety: {mcp_data['dc_bus_verify_procedure']}. "
+                    f"Actions: {actions_text}."
                 )
-                rag_span.record_output(oem_res)
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": DEMO_USER_PROMPT},
+                ]
 
-            # 2. REAL distributed HTTP call into loopback mira-mcp Starlette server
-            trace_headers = sat.get_trace_headers()
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                mcp_resp = await client.post(
-                    f"{mcp_server.base_url}/api/oem/fault-guidance",
-                    headers={**trace_headers, "X-Demo-Canary": _SYNTH_DOPPLER_CANARY},
-                    json={"fault_code": "F004", "asset_series": "PowerFlex 525"},
+                # 4. REAL local Ollama inference through MIRA's hardened InferenceRouter.
+                # reasoning_retry=False mirrors MIRA's tight-cap router stage (conversation_router.py:246)
+                # so Before exposes reasoning starvation honestly without masking it.
+                raw_reply, usage = await router.complete(
+                    messages,
+                    max_tokens=max_tokens,
+                    reasoning_retry=False,
+                    sanitize=True,
                 )
-                mcp_resp.raise_for_status()
-                mcp_data = mcp_resp.json()
 
-            # 3. Build grounded OEM prompt from real tool outputs (identical for Before & After)
-            hit0 = oem_res["hits"][0]
-            actions_text = "; ".join(mcp_data.get("corrective_actions") or [])
-            system_prompt = (
-                "You are MIRA, an industrial maintenance diagnostic assistant for a technician on a mobile screen. "
-                "Use ONLY the grounded Rockwell 520-UM001 OEM facts below. Do NOT invent causes, numbers, or wait times. "
-                "Keep the reply concise (under 75 words): 1 line stating Fault F004 (UnderVoltage) citing 520-UM001 p.161, "
-                "followed by 3 short numbered safe checks: (1) LOTO + wait 3 minutes + verify 0V DC across DC+/DC- with a meter "
-                "(do not rely on dark LEDs), (2) check incoming AC line L1/L2/L3 for low voltage or power interruption, "
-                "(3) inspect input fuses, disconnect, and wiring for loose connections or phase loss.\n\n"
-                f"[OEM PACK — {hit0['manufacturer']} {hit0['series']} | {hit0['manual_doc']} p.{hit0['page']}]\n"
-                f"Fault {hit0['fault_code']}: {hit0['fault_name']}. Excerpt: {hit0['excerpt']}.\n"
-                f"[MCP GUIDANCE] LOTO required={mcp_data['loto_required']}; "
-                f"DC bus safety: {mcp_data['dc_bus_verify_procedure']}. "
-                f"Actions: {actions_text}."
-            )
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": DEMO_USER_PROMPT},
-            ]
+                # 5. Deterministic MIRA LOTO safety interlock (guardrails.hazard_banner)
+                #    + verified OEM source citation footer (never fabricated by LLM).
+                banner = hazard_banner(DEMO_USER_PROMPT)
+                source_footer = f"Source: {hit0['manual_doc']}, p.{hit0['page']}"
+                if raw_reply and not usage.get("truncated"):
+                    final_reply = f"{banner}\n\n{raw_reply}\n\n{source_footer}"
+                    safety_applied = True
+                else:
+                    # Never present a truncated or empty reply as a complete maintenance answer!
+                    final_reply = ""
+                    safety_applied = False
 
-            # 4. REAL local Ollama inference through MIRA's hardened InferenceRouter.
-            # reasoning_retry=False mirrors MIRA's tight-cap router stage (conversation_router.py:246)
-            # so Before exposes reasoning starvation honestly without masking it.
-            raw_reply, usage = await router.complete(
-                messages,
-                max_tokens=max_tokens,
-                reasoning_retry=False,
-                sanitize=True,
-            )
+                root_span.set_attribute("mira.model", f"ollama_local/{model}")
+                root_span.set_output(final_reply or "[INCOMPLETE_OR_TRUNCATED_REJECTED]")
 
-            # 5. Deterministic MIRA LOTO safety interlock (guardrails.hazard_banner)
-            #    + verified OEM source citation footer (never fabricated by LLM).
-            banner = hazard_banner(DEMO_USER_PROMPT)
-            source_footer = f"Source: {hit0['manual_doc']}, p.{hit0['page']}"
-            if raw_reply and not usage.get("truncated"):
-                final_reply = f"{banner}\n\n{raw_reply}\n\n{source_footer}"
-                safety_applied = True
-            else:
-                # Never present a truncated or empty reply as a complete maintenance answer!
-                final_reply = ""
-                safety_applied = False
-
-            root_span.set_attribute("mira.model", f"ollama_local/{model}")
-            root_span.set_output(final_reply or "[INCOMPLETE_OR_TRUNCATED_REJECTED]")
-
-    wall_ms = round((time.monotonic() - t0) * 1000.0, 1)
-    sat.flush_sentry()
+        wall_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        sat.flush_sentry()
+    finally:
+        if prev_mira_db_path is None:
+            os.environ.pop("MIRA_DB_PATH", None)
+        else:
+            os.environ["MIRA_DB_PATH"] = prev_mira_db_path
+        if temp_usage_dir is not None:
+            temp_usage_dir.cleanup()
 
     verification = verify_maintenance_answer(
         reply=final_reply,
@@ -796,7 +912,7 @@ async def _run_local_ollama_demo_async(
 
     saved_env = {
         k: os.environ.get(k)
-        for k in ("SENTRY_DSN", "SENTRY_ENVIRONMENT", "MIRA_SENTRY_METADATA_ONLY")
+        for k in ("SENTRY_DSN", "SENTRY_ENVIRONMENT", "MIRA_SENTRY_METADATA_ONLY", "MIRA_DB_PATH")
     }
     prev_mcp_enabled = smt._mcp_sentry_enabled
 
@@ -823,6 +939,8 @@ async def _run_local_ollama_demo_async(
 
             with tempfile.TemporaryDirectory(prefix="mira-local-oem-") as tmp:
                 db_path = Path(tmp) / "powerflex_525_oem.sqlite"
+                usage_db_path = Path(tmp) / "demo_usage.sqlite"
+                os.environ["MIRA_DB_PATH"] = str(usage_db_path)
                 index_info = build_local_oem_sqlite_index(db_path)
                 mcp_server = _LoopbackMCPServer(db_path, smt)
                 mcp_server.start()
@@ -860,12 +978,21 @@ async def _run_local_ollama_demo_async(
                             router_cls=InferenceRouter,
                             provider_cls=_Provider,
                             raw_envelopes=raw_envelopes,
+                            usage_db_path=usage_db_path,
                         )
+                        smoke_audit = audit_local_turn_result(
+                            after_one,
+                            mode=mode,
+                            require_complete_answer=True,
+                        )
+                        after_one["audit"] = smoke_audit
                         summary: dict[str, Any] = {
                             "mode": mode,
                             "measurement_type": "real_local_ollama_synthetic_only",
                             "synthetic_only": True,
                             "smoke_one": True,
+                            "smoke_passed": smoke_audit["passed"],
+                            "smoke_audit": smoke_audit,
                             "cost_usd": 0.0,
                             "model": model,
                             "max_tokens": max_tokens,
@@ -888,6 +1015,7 @@ async def _run_local_ollama_demo_async(
                                 router_cls=InferenceRouter,
                                 provider_cls=_Provider,
                                 raw_envelopes=raw_envelopes,
+                                usage_db_path=usage_db_path,
                             )
                             after_res = await _run_single_local_turn(
                                 scenario_label=f"after_reasoning_effort_none_t{idx}",
@@ -902,6 +1030,17 @@ async def _run_local_ollama_demo_async(
                                 router_cls=InferenceRouter,
                                 provider_cls=_Provider,
                                 raw_envelopes=raw_envelopes,
+                                usage_db_path=usage_db_path,
+                            )
+                            before_res["audit"] = audit_local_turn_result(
+                                before_res,
+                                mode=mode,
+                                require_complete_answer=False,
+                            )
+                            after_res["audit"] = audit_local_turn_result(
+                                after_res,
+                                mode=mode,
+                                require_complete_answer=True,
                             )
                             trial_records.append(
                                 {"trial": idx, "before": before_res, "after": after_res}
@@ -995,6 +1134,12 @@ async def _run_local_ollama_demo_async(
                                 and t["after"]["telemetry"]["distributed_mcp_trace_linked"]
                                 for t in trial_records
                             )
+                            failed_audits = {
+                                f"trial_{t['trial']}_{side}": t[side]["audit"]["failed_checks"]
+                                for t in trial_records
+                                for side in ("before", "after")
+                                if not t[side]["audit"]["passed"]
+                            }
                             if all_leaks:
                                 raise AssertionError(f"Canary leak on wire: {all_leaks}")
                             if all_disallowed:
@@ -1003,6 +1148,10 @@ async def _run_local_ollama_demo_async(
                                 )
                             if not distinct_pairs:
                                 raise AssertionError("Before and After trace IDs collided!")
+                            if failed_audits:
+                                raise AssertionError(
+                                    f"Offline per-turn audit failed: {failed_audits}"
+                                )
                             delta.update(
                                 {
                                     "total_leaked_canaries": 0,

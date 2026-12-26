@@ -479,3 +479,71 @@ def test_mcp_hardening_exact_origins_data_collection_mcp_integration_and_fail_cl
     assert wire_events == []
     assert len(wire_spans) >= 1
     assert all(sp["name"] == "[REDACTED_SPAN]" for sp in wire_spans)
+
+
+def test_mcp_rejected_origins_never_log_secrets_and_redis_passwords_scrubbed_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F3 + F7 (MCP): Rejected MIRA_SENTRY_TRACE_ORIGINS warnings never emit raw
+    credentials/query tokens, and password-only redis:// / rediss:// URLs are redacted
+    from span names, attributes, and envelope trace transaction headers."""
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+    from sentry_sdk.envelope import Envelope
+    from sentry_sdk.transport import HttpTransport
+
+    # F3: safe warning logs
+    canaries = ("McpUserSecret77", "McpPassSecret88", "McpQuerySecret99", "McpMalSecret11")
+    raw_origins = ",".join(
+        [
+            "https://McpUserSecret77:McpPassSecret88@evil.test",
+            "https://evil.test/?api_key=McpQuerySecret99",
+            "http://[::1:McpMalSecret11",
+        ]
+    )
+    with caplog.at_level("WARNING", logger="sentry_mcp_tracing"):
+        smt.build_trusted_trace_origins(raw_origins)
+    warn_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "#1" in warn_text and "userinfo_not_allowed" in warn_text
+    assert "#2" in warn_text and "query_or_fragment_not_allowed" in warn_text
+    assert "#3" in warn_text and "malformed_url" in warn_text
+    for canary in canaries:
+        assert canary not in warn_text
+
+    # F7: password-only Redis/Rediss URLs redacted on wire spans & transaction headers
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+    pw_canary = "SyntheticPassword99"
+    redis_url = f"redis://:{pw_canary}@localhost:6379/0"
+    rediss_url = f"rediss://:{pw_canary}@cache.internal:6380/1"
+
+    with sentry_sdk.start_span(
+        name=f"execute_tool mcp.cache {redis_url}",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": rediss_url,
+        },
+    ):
+        pass
+    smt.flush_mcp_sentry()
+    _spans, _events, wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert attempted == []
+    assert pw_canary not in wire_text
+    assert "[REDACTED]@localhost:6379/0" in wire_text
+
+    # Verify DSC trace transaction header scrubbing on _ScrubbingHttpTransport
+    seen_tx: list[str] = []
+
+    def _capture_tx(self: Any, envelope: Any) -> None:
+        del self
+        seen_tx.append(str((envelope.headers.get("trace") or {}).get("transaction") or ""))
+
+    smt.reset_mcp_sentry_for_tests()
+    monkeypatch.setattr(HttpTransport, "capture_envelope", _capture_tx)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@example.ingest.sentry.io/6667")
+    assert smt.init_mcp_sentry("mira-mcp-redis-tx", transport=None) is True
+    sentry_sdk.get_client().transport.capture_envelope(
+        Envelope(headers={"trace": {"transaction": f"POST {redis_url} {rediss_url}"}})
+    )
+    assert len(seen_tx) == 1
+    assert pw_canary not in seen_tx[0]

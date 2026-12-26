@@ -54,11 +54,11 @@ class AtlasCMMSClient:
         """True when mira-mcp URL is set (api_key is optional on dev installs)."""
         return bool(self.base_url)
 
-    def _headers(self) -> dict[str, str]:
+    def _headers(self, target_url: str) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
-        h.update(get_trace_headers())
+        h.update(get_trace_headers(target_url))
         return h
 
     async def _post_work_order(self, payload: dict) -> dict:
@@ -68,10 +68,11 @@ class AtlasCMMSClient:
         non-2xx (so retry logic can distinguish 4xx-permanent from
         5xx-transient) and lower-level transport errors as-is.
         """
+        url = f"{self.base_url}/api/cmms/work-orders"
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.post(
-                f"{self.base_url}/api/cmms/work-orders",
-                headers=self._headers(),
+                url,
+                headers=self._headers(url),
                 json=payload,
             )
             resp.raise_for_status()
@@ -158,11 +159,12 @@ class AtlasCMMSClient:
 
     async def health_check(self) -> bool:
         """GET /health — returns True when mira-mcp responds 200."""
+        url = f"{self.base_url}/health"
         try:
             async with httpx.AsyncClient(timeout=5) as client:
                 resp = await client.get(
-                    f"{self.base_url}/health",
-                    headers=self._headers(),
+                    url,
+                    headers=self._headers(url),
                 )
                 return resp.status_code == 200
         except Exception as e:

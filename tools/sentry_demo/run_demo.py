@@ -118,6 +118,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             smoke_one=args.smoke_one,
             output_path=args.output,
         )
+        smoke_turn = result.get("smoke_turn") if args.smoke_one else None
+        smoke_telemetry = None
+        if isinstance(smoke_turn, dict) and isinstance(smoke_turn.get("telemetry"), dict):
+            tel = smoke_turn["telemetry"]
+            smoke_telemetry = {
+                "envelope_count": smoke_turn.get("envelope_count", 0),
+                "span_count": len(tel.get("ai_spans") or []),
+                "trace_ids": tel.get("trace_ids") or [],
+                "distributed_mcp_trace_linked": bool(tel.get("distributed_mcp_trace_linked")),
+                "leaked_canaries": tel.get("leaked_canaries") or [],
+                "disallowed_keys": tel.get("disallowed_keys") or [],
+            }
         concise_summary = {
             "mode": result["mode"],
             "local_ollama": True,
@@ -125,12 +137,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             "cost_usd": result["cost_usd"],
             "model": result["model"],
             "delta": result.get("delta"),
+            "smoke_passed": result.get("smoke_passed") if args.smoke_one else None,
+            "smoke_audit": result.get("smoke_audit") if args.smoke_one else None,
+            "smoke_telemetry": smoke_telemetry,
             "smoke_verification": (
-                result["smoke_turn"]["verification"] if args.smoke_one else None
+                smoke_turn["verification"] if isinstance(smoke_turn, dict) else None
             ),
             "output_path": str(args.output) if args.output is not None else None,
         }
         sys.stdout.write(json.dumps(concise_summary, indent=2) + "\n")
+        if args.smoke_one and not result.get("smoke_passed", False):
+            return 1
         return 0
 
     mock_llm = not args.real_llm
