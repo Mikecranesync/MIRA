@@ -446,7 +446,7 @@ def _sanitize_failure_details(rc: int, out: str, err: str, *, context: str) -> s
     combined = f"{err or ''}\n{out or ''}"
     low = combined.lower()
     if "missing required secrets" in low:
-        after = combined.split("missing required secrets", 1)[1]
+        after = re.split(r"missing required secrets", combined, maxsplit=1, flags=re.IGNORECASE)[1]
         tokens = re.findall(r"[A-Z][A-Z0-9_]+(?:\|[A-Z][A-Z0-9_]+)*", after)
         safe_keys: list[str] = []
         for tok in tokens:
@@ -744,10 +744,11 @@ PLAYBOOKS: dict[str, Callable[[str, str], HealAction]] = {
 }
 
 
-# Map an HTTP-endpoint label to the container that backs it. If a /api/health
-# 5xx fires, this tells us which container to restart.
+# Map an HTTP-endpoint label to the container that backs it (must match
+# deployment/nginx-app-factorylm.conf: /api/health -> mira-hub :3101,
+# /api/scanbe/ -> mira-scan-backend, factorylm.com -> mira-web :3200).
 ENDPOINT_TO_CONTAINER = {
-    "app.factorylm.com/api/health": "mira-web",
+    "app.factorylm.com/api/health": "mira-hub",
     "app.factorylm.com/api/scanbe/healthz": "mira-scan-backend",
     "factorylm.com": "mira-web",
 }
@@ -1079,9 +1080,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     actions = heal_all(actionable, dry_run=args.dry_run)
-    log_actions(actions, dry_run=args.dry_run)
-
     post_status = {} if args.dry_run else reverify(actionable)
+    if not args.dry_run:
+        # Incorporate post-heal verification into action outcome BEFORE persisting so
+        # failed endpoint/service rechecks record `heal_failed` and trip the breaker.
+        for a in actions:
+            post = post_status.get(a.service)
+            if a.succeeded and post and post != hb.STATUS_HEALTHY:
+                a.succeeded = False
+                a.details = f"{a.details} (recheck: {post})"
+    log_actions(actions, dry_run=args.dry_run)
     summary = format_telegram_summary(actions, post_status)
 
     if args.dry_run:

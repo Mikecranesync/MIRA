@@ -541,11 +541,18 @@ def test_required_secret_preflight_blocks_empty_keys_atomically_without_leaking_
     assert canary not in summary
 
 
-def test_telegram_polling_resolves_to_bot_container_and_duplicates_dedupe_with_http_reverify(
+def test_telegram_polling_endpoint_mapping_dedupe_reverify_and_persistence_order(
     healer, monkeypatch
 ):
-    """Codex QC R2 M1 & M2: telegram_polling resolves to mira-bot-telegram; simultaneous
-    api_5xx checks sharing mira-web trigger ONE recreate and reverify BOTH endpoints."""
+    """Codex QC R2 M1/M2 & R3 HIGH-1/HIGH-2/HIGH-3/MEDIUM-1:
+    - telegram_polling resolves to mira-bot-telegram
+    - app.factorylm.com/api/health maps to mira-hub (per nginx-app-factorylm.conf:341)
+    - simultaneous checks resolving to mira-hub trigger ONE recreate and reverify BOTH
+    - failed post-heal reverify flips action.succeeded=False BEFORE log_actions persistence
+    - heartbeat stderr never leaks secrets into alerts; mixed-case sanitizer never crashes."""
+    import io
+    import json
+
     seen_cmds = []
     _clear_doppler_env(monkeypatch)
     monkeypatch.setattr(
@@ -567,41 +574,112 @@ def test_telegram_polling_resolves_to_bot_container_and_duplicates_dedupe_with_h
     assert seen_cmds[-1][-1] == "mira-bot-telegram"
     assert "--force-recreate" in seen_cmds[-1]
 
-    # M2: two endpoints backed by mira-web -> ONE compose recreate, BOTH endpoints re-probed.
+    # R3 HIGH-1 & M2: app.factorylm.com/api/health maps to mira-hub (not mira-web);
+    # simultaneous mira-hub container check + /api/health 5xx deduplicate to ONE recreate
+    # and reverify both container and HTTP endpoint.
+    assert healer.ENDPOINT_TO_CONTAINER["app.factorylm.com/api/health"] == "mira-hub"
+    assert healer.ENDPOINT_TO_CONTAINER["factorylm.com"] == "mira-web"
     seen_cmds.clear()
     checks = [
         {
-            "service": "app.factorylm.com/api/health",
-            "category": "endpoint",
-            "extra": {"remediation_hint": "api_5xx"},
+            "service": "mira-hub",
+            "category": "service",
+            "extra": {"remediation_hint": "container_unhealthy"},
         },
         {
-            "service": "factorylm.com",
+            "service": "app.factorylm.com/api/health",
             "category": "endpoint",
             "extra": {"remediation_hint": "api_5xx"},
         },
     ]
     actions = healer.heal_all(checks)
     assert len(actions) == 2
-    assert len(seen_cmds) == 1, f"mira-web must be recreated once, saw: {seen_cmds}"
+    assert len(seen_cmds) == 1, f"mira-hub must be recreated once, saw: {seen_cmds}"
+    assert seen_cmds[0][-1] == "mira-hub"
     assert actions[0].succeeded is True and actions[1].succeeded is True
     assert "deduplicated" in actions[1].action
 
-    probed = []
+    probed_http = []
+    probed_containers = []
+    monkeypatch.setattr(
+        healer.hb,
+        "check_container",
+        lambda svc: (
+            probed_containers.append(svc)
+            or healer.hb.HealthCheck(svc, healer.hb.STATUS_HEALTHY, 5, "Up 5s (healthy)", "service")
+        ),
+    )
     monkeypatch.setattr(
         healer.hb,
         "check_http",
         lambda label, url, expect, timeout: (
-            probed.append(label)
+            probed_http.append(label)
             or healer.hb.HealthCheck(label, healer.hb.STATUS_HEALTHY, 10, "HTTP 200", "endpoint")
         ),
     )
     post = healer.reverify(checks)
     assert post == {
+        "mira-hub": healer.hb.STATUS_HEALTHY,
         "app.factorylm.com/api/health": healer.hb.STATUS_HEALTHY,
-        "factorylm.com": healer.hb.STATUS_HEALTHY,
     }
-    assert probed == ["app.factorylm.com/api/health", "factorylm.com"]
+    assert probed_containers == ["mira-hub"]
+    assert probed_http == ["app.factorylm.com/api/health"]
+
+    # R3 HIGH-2: container recreate succeeds, but endpoint STILL returns 503 on reverify ->
+    # action.succeeded becomes False BEFORE log_actions() so Neon logs `heal_failed` (not `healed`).
+    persisted = []
+    monkeypatch.setattr(
+        healer,
+        "log_actions",
+        lambda acts, dry_run=False: persisted.extend(
+            (a.service, a.succeeded, a.details) for a in acts
+        ),
+    )
+    monkeypatch.setattr(healer, "notify", lambda *a, **kw: True)
+    monkeypatch.setattr(healer.hb, "deploy_in_progress", lambda: False)
+    monkeypatch.setattr(
+        healer.hb,
+        "check_http",
+        lambda label, url, expect, timeout: healer.hb.HealthCheck(
+            label, healer.hb.STATUS_DOWN, 10, "HTTP 503", "endpoint"
+        ),
+    )
+    report_503 = json.dumps(
+        {
+            "down": [
+                {
+                    "service": "app.factorylm.com/api/health",
+                    "category": "endpoint",
+                    "extra": {"remediation_hint": "api_5xx"},
+                }
+            ]
+        }
+    )
+    monkeypatch.setattr(sys, "stdin", io.StringIO(report_503))
+    assert healer.main(["--stdin", "--quiet"]) == 2
+    assert len(persisted) == 1
+    assert persisted[0][0] == "app.factorylm.com/api/health"
+    assert persisted[0][1] is False
+    assert "recheck: down" in persisted[0][2]
+
+    # R3 HIGH-3: heartbeat stderr never leaks secrets into check details or Telegram alerts.
+    canary = "HEARTBEAT_STDERR_CANARY_777"
+    monkeypatch.setattr(healer.hb, "_run_cmd", lambda cmd, timeout=15: (1, "", f"secret={canary}"))
+    c_ps = healer.hb.check_container("mira-hub")
+    c_tg = healer.hb.check_telegram_polling()
+    assert canary not in c_ps.details and canary not in c_tg.details
+    alert = healer.hb.format_alert([c_ps, c_tg], 50)
+    assert canary not in alert
+
+    # R3 MEDIUM-1: mixed-case "Missing required secrets" never raises IndexError and strips non-keys.
+    s1 = healer._sanitize_failure_details(
+        2, "", "Missing required secrets: CANARY", context="compose up"
+    )
+    assert "CANARY" not in s1 and "missing required secrets" in s1
+    s2 = healer._sanitize_failure_details(
+        2, "", "MISSING REQUIRED SECRETS: PIPELINE_API_KEY, CANARY_XYZ", context="compose up"
+    )
+    assert s2 == "missing required secrets: PIPELINE_API_KEY"
 
 
 def test_inherited_cron_doppler_avoids_nesting_and_rejects_mismatched_context(healer, monkeypatch):

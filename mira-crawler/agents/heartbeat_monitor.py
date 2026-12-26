@@ -250,9 +250,7 @@ def check_container(name: str) -> HealthCheck:
     if rc == 127:
         return HealthCheck(name, STATUS_UNKNOWN, latency, "docker not on PATH", "service")
     if rc != 0:
-        return HealthCheck(
-            name, STATUS_DOWN, latency, f"docker ps failed: {err.strip()[:120]}", "service"
-        )
+        return HealthCheck(name, STATUS_DOWN, latency, f"docker ps failed (rc={rc})", "service")
 
     line = out.strip()
     if not line:
@@ -338,7 +336,7 @@ def check_http(label: str, url: str, expect: int, timeout: int) -> HealthCheck:
             label,
             STATUS_DOWN,
             latency,
-            f"{type(exc).__name__}: {str(exc)[:120]}",
+            f"http probe error ({type(exc).__name__})",
             "endpoint",
             extra={"remediation_hint": "endpoint_unreachable", "url": url},
         )
@@ -362,7 +360,7 @@ def check_telegram_polling() -> HealthCheck:
             "telegram_polling",
             STATUS_DOWN,
             latency,
-            f"docker logs failed: {err.strip()[:120]}",
+            f"docker logs failed (rc={rc})",
             "service",
         )
 
@@ -414,7 +412,7 @@ def check_neondb() -> HealthCheck:
             "neondb",
             STATUS_DOWN,
             latency,
-            f"{type(exc).__name__}: {str(exc)[:120]}",
+            f"neondb error ({type(exc).__name__})",
             "data",
             extra={"remediation_hint": "neondb_connection"},
         )
@@ -474,7 +472,9 @@ def check_disk() -> HealthCheck:
         return HealthCheck("disk", STATUS_HEALTHY, latency, details, "resource", extra={"pct": pct})
     except Exception as exc:  # noqa: BLE001
         latency = int((time.perf_counter() - start) * 1000)
-        return HealthCheck("disk", STATUS_UNKNOWN, latency, str(exc), "resource")
+        return HealthCheck(
+            "disk", STATUS_UNKNOWN, latency, f"disk probe error ({type(exc).__name__})", "resource"
+        )
 
 
 def check_memory() -> HealthCheck:
