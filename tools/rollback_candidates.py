@@ -125,12 +125,19 @@ def swap_bound(
         order; malformed data always raises ``ValueError``.
       * When ``require_jobs`` is True and ``attempt`` records are used, every expected attempt
         ``1..expected_attempts`` must be present and must either prove ``Deploy`` did not run
-        (explicitly skipped ``Deploy`` step/job, or upstream non-Deploy job failure/cancellation)
-        or contribute its ``Deploy``/indeterminate timestamp. Missing attempts, purged step lists,
-        non-skipped ``Deploy`` jobs lacking any ``Deploy`` step, or null ``Deploy`` conclusions
-        fail closed so a rollback gap is never silently cleared or downgraded.
-      * If ANY ``deploy`` or ``indeterminate`` entry lacks a timestamp (or any expected attempt
-        is missing from the response), the bound falls back to ``fallback_updated``.
+        (explicitly skipped or cancelled-never-started ``Deploy`` job, skipped ``Deploy`` step,
+        or upstream non-Deploy job failure/cancellation with no Deploy job) or contribute its
+        ``Deploy``/indeterminate timestamp. Missing attempts, purged step lists on Deploy jobs,
+        non-unstarted ``Deploy`` jobs lacking any ``Deploy`` step, mid-flight cancelled jobs
+        (non-null runner), or null ``Deploy`` conclusions fail closed so a rollback gap is never
+        silently cleared or downgraded.
+      * Upstream-only empty-step indeterminacy is excluded ONLY when the attempt has Deploy
+        job(s) and every Deploy job is conclusively unstarted (``skipped`` or
+        ``cancelled_never_started``) with zero executed Deploy steps and zero Deploy-side
+        indeterminate records.
+      * If ANY non-excluded ``deploy`` or ``indeterminate`` entry lacks a timestamp (or any
+        expected attempt is missing from the response), the bound falls back to
+        ``fallback_updated``.
     """
     if min_indeterminate < 1:
         raise ValueError(f"min_indeterminate must be >= 1: {min_indeterminate!r}")
@@ -146,14 +153,22 @@ def swap_bound(
     parsed: list[datetime] = []
     missing_ts = False
     has_attempt_records = False
+    has_attempt_scoped_records = False
     history_incomplete = False
 
     # Per-attempt execution state when `attempt\t...` records are emitted.
-    # Keys are integer attempt numbers (1..N).
-    att_jobs: dict[int, list[tuple[str, bool, datetime | None]]] = {}
+    # Keys are integer attempt numbers (1..N); role is "true" (Deploy), "false" (upstream), or "unknown".
+    att_jobs: dict[int, list[tuple[str, str, datetime | None]]] = {}
     att_deploys: dict[int, int] = {}
-    att_deploy_skipped: dict[int, bool] = {}
-    att_indeterminate: dict[int, int] = {}
+    att_deploy_ts: dict[int, list[datetime]] = {}
+    att_deploy_missing_ts: dict[int, bool] = {}
+    att_deploy_skipped: dict[int, int] = {}
+    att_deploy_indet: dict[int, int] = {}
+    att_deploy_indet_ts: dict[int, list[datetime]] = {}
+    att_deploy_indet_missing_ts: dict[int, bool] = {}
+    att_upstream_indet: dict[int, int] = {}
+    att_upstream_indet_ts: dict[int, list[datetime]] = {}
+    att_upstream_indet_missing_ts: dict[int, bool] = {}
 
     for raw in lines:
         if has_tags:
@@ -168,16 +183,15 @@ def swap_bound(
                 jobs_seen += 1
                 att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                 conclusion = parts[2].strip().lower()
-                is_deploy_raw = parts[3].strip().lower()
-                if is_deploy_raw not in ("true", "false"):
+                role = parts[3].strip().lower()
+                if role not in ("true", "false", "unknown"):
                     raise ValueError(f"invalid deploy-job flag in attempt record: {raw!r}")
-                is_deploy_job = is_deploy_raw == "true"
                 ts_str = parts[4].strip()
                 ts_dt = _parse_utc_ts(ts_str) if ts_str else None
                 if att is None:
                     history_incomplete = True
                 else:
-                    att_jobs.setdefault(att, []).append((conclusion, is_deploy_job, ts_dt))
+                    att_jobs.setdefault(att, []).append((conclusion, role, ts_dt))
             elif kind == "job":
                 if len(parts) != 2:
                     raise ValueError(f"malformed job record: {raw!r}")
@@ -188,33 +202,84 @@ def swap_bound(
             elif kind == "deploy_skipped":
                 if len(parts) not in (2, 3):
                     raise ValueError(f"malformed deploy_skipped record: {raw!r}")
+                has_attempt_scoped_records = True
                 att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                 if len(parts) == 3 and parts[2].strip():
                     _parse_utc_ts(parts[2].strip())
                 if att is None:
                     history_incomplete = True
                 else:
-                    att_deploy_skipped[att] = True
-            elif kind in ("deploy", "indeterminate"):
+                    att_deploy_skipped[att] = att_deploy_skipped.get(att, 0) + 1
+            elif kind == "deploy":
                 if len(parts) == 2:
                     att = 1
                     ts = parts[1].strip()
                 elif len(parts) == 3:
+                    has_attempt_scoped_records = True
                     att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                     ts = parts[2].strip()
                 else:
                     raise ValueError(f"malformed {kind} record: {raw!r}")
+                ts_dt = _parse_utc_ts(ts) if ts else None
                 swap_count += 1
-                if att is None:
-                    history_incomplete = True
-                elif kind == "deploy":
-                    att_deploys[att] = att_deploys.get(att, 0) + 1
-                else:
-                    att_indeterminate[att] = att_indeterminate.get(att, 0) + 1
-                if not ts:
+                if ts_dt is None:
                     missing_ts = True
                 else:
-                    parsed.append(_parse_utc_ts(ts))
+                    parsed.append(ts_dt)
+                if att is None:
+                    history_incomplete = True
+                else:
+                    att_deploys[att] = att_deploys.get(att, 0) + 1
+                    if ts_dt is None:
+                        att_deploy_missing_ts[att] = True
+                    else:
+                        att_deploy_ts.setdefault(att, []).append(ts_dt)
+            elif kind == "indeterminate":
+                is_deploy_indet = True
+                is_unknown_indet = False
+                if len(parts) == 2:
+                    att = 1
+                    ts = parts[1].strip()
+                elif len(parts) == 3:
+                    has_attempt_scoped_records = True
+                    att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
+                    ts = parts[2].strip()
+                elif len(parts) == 4:
+                    has_attempt_scoped_records = True
+                    att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
+                    role = parts[2].strip().lower()
+                    if role not in ("true", "false", "unknown"):
+                        raise ValueError(
+                            f"invalid deploy-job flag in indeterminate record: {raw!r}"
+                        )
+                    # Only affirmatively identified upstream jobs ("false") are upstream-only;
+                    # Deploy ("true") and unknown ("unknown") jobs always fail closed, and an
+                    # unknown role always forces fallback_updated regardless of attempt rows.
+                    is_deploy_indet = role != "false"
+                    is_unknown_indet = role == "unknown"
+                    ts = parts[3].strip()
+                else:
+                    raise ValueError(f"malformed {kind} record: {raw!r}")
+                ts_dt = _parse_utc_ts(ts) if ts else None
+                swap_count += 1
+                if ts_dt is None:
+                    missing_ts = True
+                else:
+                    parsed.append(ts_dt)
+                if att is None:
+                    history_incomplete = True
+                elif is_deploy_indet:
+                    att_deploy_indet[att] = att_deploy_indet.get(att, 0) + 1
+                    if ts_dt is None or is_unknown_indet:
+                        att_deploy_indet_missing_ts[att] = True
+                    else:
+                        att_deploy_indet_ts.setdefault(att, []).append(ts_dt)
+                else:
+                    att_upstream_indet[att] = att_upstream_indet.get(att, 0) + 1
+                    if ts_dt is None:
+                        att_upstream_indet_missing_ts[att] = True
+                    else:
+                        att_upstream_indet_ts.setdefault(att, []).append(ts_dt)
             else:
                 raise ValueError(f"unknown swap-bound tag {kind!r}")
         else:
@@ -230,58 +295,178 @@ def swap_bound(
         for att_num in range(1, expected_attempts + 1):
             if att_num not in seen_attempts:
                 history_incomplete = True
+        referenced_attempts = (
+            set(att_deploys)
+            | set(att_deploy_indet)
+            | set(att_upstream_indet)
+            | set(att_deploy_skipped)
+        )
+        if referenced_attempts - seen_attempts:
+            history_incomplete = True
         swapping_attempts: set[int] = set()
+        attempt_parsed: list[datetime] = []
+        attempt_missing_ts = False
         for att_num, jobs in att_jobs.items():
             has_deploy = att_deploys.get(att_num, 0) > 0
-            has_indeterminate = att_indeterminate.get(att_num, 0) > 0
-            has_deploy_job = any(is_dep for _, is_dep, _ in jobs)
-            all_deploy_jobs_skipped = has_deploy_job and all(
-                conc == "skipped" for conc, is_dep, _ in jobs if is_dep
+            has_deploy_indet = att_deploy_indet.get(att_num, 0) > 0
+            has_upstream_indet = att_upstream_indet.get(att_num, 0) > 0
+            # Only affirmatively identified Deploy jobs ("true") count as Deploy jobs;
+            # "unknown" jobs can NEVER prove Deploy was unstarted or skipped.
+            has_deploy_job = any(role == "true" for _, role, _ in jobs)
+            all_deploy_jobs_unstarted = has_deploy_job and all(
+                conc in ("skipped", "cancelled_never_started")
+                for conc, role, _ in jobs
+                if role == "true"
             )
-            upstream_blocked = (not has_deploy_job) and any(
-                conc in ("failure", "cancelled") for conc, _, _ in jobs
+            active_deploy_jobs = sum(
+                1
+                for conc, role, _ in jobs
+                if role == "true" and conc not in ("skipped", "cancelled_never_started")
             )
-            # If any job in this attempt is indeterminate, evaluate uncertainty across the WHOLE
-            # attempt: an indeterminate upstream job (e.g. purged steps on authorize-source) must
-            # NEVER mask a later Deploy job's completion time, and a missing Deploy job cannot be
-            # bounded by an upstream job's completion time.
-            if has_indeterminate:
+            all_deploy_jobs_proved_not_run = has_deploy_job and (
+                att_deploy_skipped.get(att_num, 0) >= active_deploy_jobs
+            )
+            has_upstream_cancelled_never_started = any(
+                conc == "cancelled_never_started" and role != "true" for conc, role, _ in jobs
+            )
+            has_unknown_job = any(role == "unknown" for _, role, _ in jobs)
+            if has_unknown_job:
+                # Any unrecognized job identity fails closed to fallback_updated regardless of
+                # other jobs or step records in the same attempt.
                 swapping_attempts.add(att_num)
-                if not has_deploy_job and not upstream_blocked:
-                    missing_ts = True
+                attempt_missing_ts = True
+                continue
+            upstream_blocked = (
+                (not has_deploy_job)
+                and (not has_upstream_cancelled_never_started)
+                and (not has_unknown_job)
+                and any(
+                    conc in ("failure", "cancelled") and role == "false" for conc, role, _ in jobs
+                )
+            )
+            # Deploy-side indeterminacy always fails closed across the full attempt.
+            if has_deploy_indet:
+                swapping_attempts.add(att_num)
+                if (
+                    att_deploy_indet_missing_ts.get(att_num)
+                    or att_deploy_missing_ts.get(att_num)
+                    or att_upstream_indet_missing_ts.get(att_num)
+                    or not has_deploy_job
+                    or has_unknown_job
+                ):
+                    attempt_missing_ts = True
                 else:
                     job_times = [dt for _, _, dt in jobs]
                     if not job_times or any(dt is None for dt in job_times):
-                        missing_ts = True
+                        attempt_missing_ts = True
                     else:
-                        parsed.append(max(dt for dt in job_times if dt is not None))
+                        attempt_parsed.extend(dt for dt in job_times if dt is not None)
+                        attempt_parsed.extend(att_deploy_indet_ts.get(att_num, []))
+                        attempt_parsed.extend(att_deploy_ts.get(att_num, []))
+                        attempt_parsed.extend(att_upstream_indet_ts.get(att_num, []))
                 continue
+            # Executed Deploy step: always counts as a swap; if an unknown job exists or no
+            # production Deploy job is identified in this attempt, fall back to updatedAt.
+            # If an upstream job was also indeterminate, or any active Deploy job in this attempt
+            # has no recorded Deploy step, retain the conservative max across relevant jobs.
             if has_deploy:
                 swapping_attempts.add(att_num)
+                if not has_deploy_job or has_unknown_job:
+                    attempt_missing_ts = True
+                    continue
+                unexplained_deploy_job = (
+                    att_deploys.get(att_num, 0) + att_deploy_skipped.get(att_num, 0)
+                    < active_deploy_jobs
+                )
+                if has_upstream_indet:
+                    if att_deploy_missing_ts.get(att_num) or att_upstream_indet_missing_ts.get(
+                        att_num
+                    ):
+                        attempt_missing_ts = True
+                    else:
+                        job_times = [dt for _, _, dt in jobs]
+                        if not job_times or any(dt is None for dt in job_times):
+                            attempt_missing_ts = True
+                        else:
+                            attempt_parsed.extend(dt for dt in job_times if dt is not None)
+                            attempt_parsed.extend(att_deploy_ts.get(att_num, []))
+                            attempt_parsed.extend(att_upstream_indet_ts.get(att_num, []))
+                elif unexplained_deploy_job:
+                    active_deploy_times = [
+                        dt
+                        for conc, role, dt in jobs
+                        if role == "true" and conc not in ("skipped", "cancelled_never_started")
+                    ]
+                    if (
+                        att_deploy_missing_ts.get(att_num)
+                        or not att_deploy_ts.get(att_num)
+                        or not active_deploy_times
+                        or any(dt is None for dt in active_deploy_times)
+                    ):
+                        attempt_missing_ts = True
+                    else:
+                        attempt_parsed.extend(att_deploy_ts[att_num])
+                        attempt_parsed.extend(dt for dt in active_deploy_times if dt is not None)
+                else:
+                    if att_deploy_missing_ts.get(att_num) or not att_deploy_ts.get(att_num):
+                        attempt_missing_ts = True
+                    else:
+                        attempt_parsed.extend(att_deploy_ts[att_num])
+                continue
+            # Upstream-only indeterminacy (empty steps on a non-Deploy job, zero Deploy steps,
+            # zero Deploy-side indeterminacy): exclude ONLY when every Deploy job in this attempt
+            # is conclusively unstarted (skipped or cancelled_never_started) and no unknown job is
+            # present. Missing Deploy job, unknown job, or non-unstarted Deploy job fails closed.
+            if has_upstream_indet:
+                if all_deploy_jobs_unstarted and not has_unknown_job:
+                    continue
+                swapping_attempts.add(att_num)
+                if (
+                    att_upstream_indet_missing_ts.get(att_num)
+                    or has_unknown_job
+                    or (not has_deploy_job and not upstream_blocked)
+                ):
+                    attempt_missing_ts = True
+                else:
+                    job_times = [dt for _, _, dt in jobs]
+                    if not job_times or any(dt is None for dt in job_times):
+                        attempt_missing_ts = True
+                    else:
+                        attempt_parsed.extend(dt for dt in job_times if dt is not None)
+                        attempt_parsed.extend(att_upstream_indet_ts.get(att_num, []))
                 continue
             # No executed Deploy step and no explicit indeterminate line recorded for this attempt.
             # Prove whether Deploy definitely did not run:
-            if att_deploy_skipped.get(att_num) or all_deploy_jobs_skipped or upstream_blocked:
+            if (
+                all_deploy_jobs_unstarted or all_deploy_jobs_proved_not_run or upstream_blocked
+            ) and not has_unknown_job:
                 continue
             # Attempt had either:
-            #  - non-skipped Deploy job lacking any Deploy step (e.g. only "Set up job"), OR
+            #  - non-unstarted Deploy job lacking any Deploy step (e.g. only "Set up job"), OR
             #  - only non-failed upstream jobs with Deploy job missing/purged -> fail closed.
             swapping_attempts.add(att_num)
-            if not has_deploy_job:
-                # Missing Deploy job cannot be upper-bounded by an upstream job's completed_at.
-                missing_ts = True
+            if not has_deploy_job or has_unknown_job:
+                # Missing Deploy job or unrecognized job identity cannot be upper-bounded by an
+                # earlier job's completed_at.
+                attempt_missing_ts = True
             else:
-                deploy_times = [dt for _, is_dep, dt in jobs if is_dep]
+                deploy_times = [dt for _, role, dt in jobs if role == "true"]
                 if not deploy_times or any(dt is None for dt in deploy_times):
-                    missing_ts = True
+                    attempt_missing_ts = True
                 else:
-                    parsed.append(max(dt for dt in deploy_times if dt is not None))
+                    attempt_parsed.extend(dt for dt in deploy_times if dt is not None)
         swap_count = len(swapping_attempts)
+        parsed = attempt_parsed
+        missing_ts = attempt_missing_ts
 
+    if (has_attempt_scoped_records and not has_attempt_records) or (
+        require_jobs
+        and has_tags
+        and (jobs_seen == 0 or (expected_attempts > 1 and not has_attempt_records))
+    ):
+        history_incomplete = True
     if history_incomplete:
         return max(swap_count, min_indeterminate), _iso(fallback_dt)
-    if require_jobs and has_tags and jobs_seen == 0 and swap_count == 0:
-        return min_indeterminate, _iso(fallback_dt)
     if swap_count == 0:
         return 0, _iso(fallback_dt)
     if missing_ts or not parsed:
@@ -364,8 +549,9 @@ def load_receipts(root: Path) -> list[ProdReceipt]:
 @dataclass(frozen=True)
 class Gap:
     """A completed deploy run whose receipt cannot be read (expired, or vanished after a
-    successful upload). ``updated_at`` (GitHub's, for the latest attempt) bounds when it
-    could have deployed: never after it."""
+    successful upload). ``updated_at`` carries a conservative deployment upper bound
+    (executed Deploy step completion, job completion, expired attempt-1 artifact creation,
+    or run ``updatedAt`` fallback): the run could never have deployed after it."""
 
     run_id: str
     updated_at: datetime
@@ -387,13 +573,13 @@ def load_gaps(path: str) -> list[Gap]:
     return gaps
 
 
-# deployed_at comes from the deploy host's clock, updatedAt from GitHub's: compare with margin.
+# deployed_at comes from the deploy host's clock, the gap deployment bound from GitHub's: compare with margin.
 CLOCK_SKEW = timedelta(minutes=15)
 
 
 def _newer_gap(gaps: list[Gap], than: datetime) -> Optional[Gap]:
-    """A gap that could hold a deployment at or after ``than`` (it was updated no earlier,
-    within the clock-skew margin)."""
+    """A gap that could hold a deployment at or after ``than`` (its deployment bound is no
+    earlier, within the clock-skew margin)."""
     return next(
         (g for g in sorted(gaps, key=lambda g: g.updated_at) if g.updated_at >= than - CLOCK_SKEW),
         None,
@@ -420,7 +606,7 @@ def candidates_for_deploy(
                 "sha": None,
                 "from_run_id": None,
                 "reason": (
-                    f"unresolved: run {gap.run_id} (updated {_iso(gap.updated_at)}) may hold a"
+                    f"unresolved: run {gap.run_id} (deployment bound {_iso(gap.updated_at)}) may hold a"
                     f" deployment newer than receipt run {hit.run_id}: {gap.reason}"
                 )[:300],
             }
@@ -469,7 +655,7 @@ def designate(
         gap = _newer_gap(gaps or [], r.deployed_at)
         if gap is not None:
             lost[svc] = (
-                f"run {gap.run_id} (updated {_iso(gap.updated_at)}) may hold a deployment of"
+                f"run {gap.run_id} (deployment bound {_iso(gap.updated_at)}) may hold a deployment of"
                 f" {svc} newer than receipt run {r.run_id}: {gap.reason}"
             )
             continue

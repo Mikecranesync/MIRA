@@ -1126,3 +1126,250 @@ def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(mon
         expected_attempts=2,
         min_indeterminate=2,
     ) == (1, "2026-10-05T11:00:00Z")
+
+
+def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skipped_deploy():
+    """#6694 F1 + live run 49398565316: unstarted Deploy (skipped or cancelled_never_started)
+    excludes upstream-only empty steps without leaking their timestamp; Deploy-side or
+    missing-Deploy uncertainty still fails closed."""
+    # 1. Live run 49398565316 shape: upstream cancelled on runner, downstream jobs never started.
+    never_started = [
+        "attempt\t1\tcancelled\tfalse\t2026-12-14T21:43:10Z",
+        "attempt\t1\tcancelled_never_started\tfalse\t2026-12-14T21:43:10Z",
+        "attempt\t1\tcancelled_never_started\ttrue\t2026-12-14T21:43:10Z",
+    ]
+    assert rc.swap_bound(
+        never_started, "2026-12-14T21:43:11Z", require_jobs=True, expected_attempts=1
+    ) == (0, "2026-12-14T21:43:11Z")
+
+    # 2. #6694 F1: cancelled upstream with purged steps (d=false) + skipped Deploy job -> 0 swaps.
+    upstream_indet_deploy_skipped = [
+        "attempt\t1\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t1\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t1\tskipped\ttrue\t2026-10-05T09:00:01Z",
+    ]
+    assert rc.swap_bound(
+        upstream_indet_deploy_skipped,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (0, "2026-10-05T12:00:00Z")
+
+    # 3. Two-attempt run: attempt 1 deployed Aug 26, attempt 2 had upstream empty steps (Oct 5) +
+    # skipped Deploy -> exactly 1 swap bounded by Aug 26 (attempt 2 timestamp must NOT leak).
+    two_att = [
+        "attempt\t1\tsuccess\ttrue\t2026-08-26T21:36:04Z",
+        "deploy\t1\t2026-08-26T21:35:58Z",
+        "attempt\t2\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t2\tskipped\ttrue\t2026-10-05T09:00:01Z",
+    ]
+    assert rc.swap_bound(
+        two_att,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (1, "2026-08-26T21:35:58Z")
+
+    # 4. Negative controls: Deploy-side indeterminacy (d=true), mid-flight cancelled Deploy, or
+    # missing Deploy job with upstream indeterminacy MUST still fail closed.
+    deploy_indet = [
+        "attempt\t1\tcancelled\ttrue\t2026-12-14T21:43:10Z",
+        "indeterminate\t1\ttrue\t2026-12-14T21:43:10Z",
+    ]
+    assert rc.swap_bound(
+        deploy_indet, "2026-12-14T21:43:11Z", require_jobs=True, expected_attempts=1
+    ) == (1, "2026-12-14T21:43:10Z")
+
+    upstream_indet_missing_deploy = [
+        "attempt\t1\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t1\tfalse\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_indet_missing_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T09:00:00Z")
+
+    # 5. Malformed 4-column indeterminate deploy-job flag raises ValueError regardless of order.
+    with pytest.raises(ValueError, match="deploy-job flag"):
+        rc.swap_bound(
+            ["attempt\t1\tskipped\ttrue\t2026-10-05T09:00:00Z", "indeterminate\t1\tmaybe\t"],
+            "2026-10-05T12:00:00Z",
+        )
+
+    # 6. Orphan indeterminate for an attempt absent from attempt rows fails closed to fallback.
+    orphan = [
+        "attempt\t1\tskipped\ttrue\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\tfalse\t2026-10-05T09:01:00Z",
+    ]
+    assert rc.swap_bound(
+        orphan, "2026-10-05T12:00:00Z", require_jobs=True, expected_attempts=1
+    ) == (1, "2026-10-05T12:00:00Z")
+
+    # 7. Codex QC MEDIUM-1: entirely orphaned stream (zero attempt/job rows) fails closed to
+    # (min_indeterminate, fallback_updated).
+    assert rc.swap_bound(
+        ["indeterminate\t2\tfalse\t2026-10-05T08:00:00Z"],
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T12:00:00Z")
+
+    # 8. Codex QC HIGH-1: missing Deploy job paired with cancelled_never_started upstream job
+    # MUST fail closed to fallback (cannot clear incomplete history without Deploy job proof).
+    missing_deploy_with_unstarted_upstream = [
+        "attempt\t1\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t1\tcancelled_never_started\tfalse\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        missing_deploy_with_unstarted_upstream,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T12:00:00Z")
+
+    # 9. Codex QC MEDIUM-2: one skipped Deploy step MUST NOT mask a second setup-only Deploy job.
+    mixed_deploy_jobs = [
+        "attempt\t1\tfailure\ttrue\t2026-10-05T09:00:00Z",
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T09:05:00Z",
+        "deploy_skipped\t1\t",
+    ]
+    assert rc.swap_bound(
+        mixed_deploy_jobs,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T09:05:00Z")
+
+    # 10. Codex QC R2 MEDIUM-1: an executed Deploy at 08:00 MUST NOT mask a later setup-only
+    # Deploy job at 12:00 (or fallback 18:00 if the second Deploy job lacks completed_at).
+    exec_plus_setup = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:01:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t1\tfailure\ttrue\t2026-10-05T12:00:00Z",
+    ]
+    assert rc.swap_bound(
+        exec_plus_setup,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T12:00:00Z")
+    exec_plus_setup_no_ts = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:01:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t1\tfailure\ttrue\t",
+    ]
+    assert rc.swap_bound(
+        exec_plus_setup_no_ts,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T18:00:00Z")
+
+    # 11. Codex QC R3 HIGH-2: an inactive unknown-named job MUST NEVER impersonate missing
+    # Deploy history to clear an attempt (falls back to updatedAt).
+    unknown_inactive = [
+        "attempt\t1\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t1\tskipped\tunknown\t2026-10-05T09:05:00Z",
+    ]
+    assert rc.swap_bound(
+        unknown_inactive,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T18:00:00Z")
+
+    # 12. Codex QC R3 HIGH-1 / R5 HIGH-1: unknown-named indeterminate job MUST NOT be excluded
+    # by a skipped Deploy job and MUST fall back to updatedAt because job identity is unrecognized.
+    unknown_indet_with_skipped_deploy = [
+        "attempt\t1\tskipped\ttrue\t2026-10-05T09:00:00Z",
+        "attempt\t1\tcancelled\tunknown\t2026-10-05T09:05:00Z",
+        "indeterminate\t1\tunknown\t2026-10-05T09:05:00Z",
+    ]
+    assert rc.swap_bound(
+        unknown_indet_with_skipped_deploy,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T18:00:00Z")
+
+    # 13. Codex QC R5 HIGH-1: executed Deploy step without an identified production Deploy job
+    # (unknown or upstream-only attempt), or alongside an unknown job, MUST fall back to updatedAt.
+    for synthetic_deploy_lines in (
+        [
+            "attempt\t1\tsuccess\tunknown\t2026-10-01T09:00:00Z",
+            "deploy\t1\t2026-10-01T09:00:00Z",
+        ],
+        [
+            "attempt\t1\tsuccess\tfalse\t2026-10-01T09:00:00Z",
+            "deploy\t1\t2026-10-01T09:00:00Z",
+        ],
+        [
+            "attempt\t1\tsuccess\ttrue\t2026-10-01T09:00:00Z",
+            "attempt\t1\tskipped\tunknown\t2026-10-01T09:01:00Z",
+            "deploy\t1\t2026-10-01T09:00:00Z",
+        ],
+        [
+            "attempt\t1\tfailure\tfalse\t2026-10-01T09:00:00Z",
+            "indeterminate\t1\ttrue\t2026-10-01T09:00:00Z",
+        ],
+    ):
+        assert rc.swap_bound(
+            synthetic_deploy_lines,
+            "2026-10-06T00:00:00Z",
+            require_jobs=True,
+            expected_attempts=1,
+        ) == (1, "2026-10-06T00:00:00Z"), synthetic_deploy_lines
+
+    # 14. Codex QC R6 HIGH-1: skipped Deploy paired with a skipped unknown job MUST fall back to
+    # updatedAt rather than bounding by the earlier skipped Deploy job's completed_at.
+    assert rc.swap_bound(
+        [
+            "attempt\t1\tskipped\ttrue\t2026-09-01T00:00:00Z",
+            "attempt\t1\tskipped\tunknown\t2026-10-02T00:00:00Z",
+        ],
+        "2026-12-01T00:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-12-01T00:00:00Z")
+
+    # 15. Codex QC R6 MEDIUM-1: attempt-scoped tagged records paired only with legacy `job\t`
+    # records (zero `attempt\t` records identifying Deploy job role) MUST fail closed to updatedAt.
+    for legacy_mixed in (
+        ["job\t", "deploy\t1\t2026-09-01T00:00:00Z"],
+        ["job\t", "indeterminate\t1\ttrue\t2026-09-01T00:00:00Z"],
+        ["job\t", "deploy_skipped\t1\t"],
+    ):
+        assert rc.swap_bound(
+            legacy_mixed,
+            "2026-12-01T00:00:00Z",
+            require_jobs=True,
+            expected_attempts=1,
+        ) == (1, "2026-12-01T00:00:00Z"), legacy_mixed
+
+    # 16. Codex QC R7 MEDIUM-1: an unknown-role indeterminate record MUST force fallback_updated
+    # even without a matching unknown-role attempt record.
+    assert rc.swap_bound(
+        [
+            "attempt\t1\tskipped\ttrue\t2026-09-01T00:00:00Z",
+            "indeterminate\t1\tunknown\t2026-10-02T00:00:00Z",
+        ],
+        "2026-12-01T00:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-12-01T00:00:00Z")
+
+
+def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
+    """#6694 F2: unresolved candidate and lost-designation messages label the conservative bound
+    as 'deployment bound' rather than run updatedAt."""
+    receipts = rc.load_receipts(real_three(tmp_path))
+    gaps = [_gap("36000000100", "2026-10-02T09:00:00Z", "production may have changed")]
+    cands = rc.candidates_for_deploy(receipts, NEW, ALL, gaps)
+    assert "(deployment bound 2026-10-02T09:00:00Z)" in cands["mira-hub"]["reason"]
+    d = rc.designate(receipts, inventory=ALL, gaps=gaps)
+    assert "(deployment bound 2026-10-02T09:00:00Z)" in d["lost"]["mira-hub"]
