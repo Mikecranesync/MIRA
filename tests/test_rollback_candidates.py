@@ -1245,6 +1245,31 @@ def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skip
         expected_attempts=1,
     ) == (1, "2026-10-05T09:05:00Z")
 
+    # 10. Codex QC R2 MEDIUM-1: an executed Deploy at 08:00 MUST NOT mask a later setup-only
+    # Deploy job at 12:00 (or fallback 18:00 if the second Deploy job lacks completed_at).
+    exec_plus_setup = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:01:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t1\tfailure\ttrue\t2026-10-05T12:00:00Z",
+    ]
+    assert rc.swap_bound(
+        exec_plus_setup,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T12:00:00Z")
+    exec_plus_setup_no_ts = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:01:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t1\tfailure\ttrue\t",
+    ]
+    assert rc.swap_bound(
+        exec_plus_setup_no_ts,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T18:00:00Z")
+
 
 def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
     """#6694 F2: unresolved candidate and lost-designation messages label the conservative bound

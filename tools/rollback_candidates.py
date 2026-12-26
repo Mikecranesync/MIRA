@@ -342,9 +342,14 @@ def swap_bound(
                         attempt_parsed.extend(att_upstream_indet_ts.get(att_num, []))
                 continue
             # Executed Deploy step: always counts as a swap; if an upstream job was also
-            # indeterminate, retain the conservative max across all jobs in the attempt.
+            # indeterminate, or any active Deploy job in this attempt has no recorded Deploy step,
+            # retain the conservative max across all relevant jobs in the attempt.
             if has_deploy:
                 swapping_attempts.add(att_num)
+                unexplained_deploy_job = (
+                    att_deploys.get(att_num, 0) + att_deploy_skipped.get(att_num, 0)
+                    < active_deploy_jobs
+                )
                 if has_upstream_indet:
                     if (
                         att_deploy_missing_ts.get(att_num)
@@ -360,6 +365,22 @@ def swap_bound(
                             attempt_parsed.extend(dt for dt in job_times if dt is not None)
                             attempt_parsed.extend(att_deploy_ts.get(att_num, []))
                             attempt_parsed.extend(att_upstream_indet_ts.get(att_num, []))
+                elif unexplained_deploy_job:
+                    active_deploy_times = [
+                        dt
+                        for conc, is_dep, dt in jobs
+                        if is_dep and conc not in ("skipped", "cancelled_never_started")
+                    ]
+                    if (
+                        att_deploy_missing_ts.get(att_num)
+                        or not att_deploy_ts.get(att_num)
+                        or not active_deploy_times
+                        or any(dt is None for dt in active_deploy_times)
+                    ):
+                        attempt_missing_ts = True
+                    else:
+                        attempt_parsed.extend(att_deploy_ts[att_num])
+                        attempt_parsed.extend(dt for dt in active_deploy_times if dt is not None)
                 else:
                     if att_deploy_missing_ts.get(att_num) or not att_deploy_ts.get(att_num):
                         attempt_missing_ts = True
