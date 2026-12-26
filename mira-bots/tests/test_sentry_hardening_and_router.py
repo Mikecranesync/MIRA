@@ -1497,6 +1497,13 @@ def test_telegram_bot_token_urls_redacted_across_wire_envelopes(
     from sentry_sdk.transport import HttpTransport
 
     raw_envelopes, attempted = _init_wire_sentry(monkeypatch)
+    # Guard that sentry_agent_tracing keeps the exact canonical Telegram redaction pattern
+    # from shared.log_redaction without expanding router's Docker image import closure.
+    from shared import log_redaction
+
+    assert sat._TELEGRAM_BOT_TOKEN_RE.pattern == log_redaction._TOKEN_RE.pattern
+    assert sat._TELEGRAM_BOT_TOKEN_MASK == log_redaction._MASK
+
     fake_url = "https://api.telegram.org/bot1234567890:AAHfakeFAKEfake-token_string/getUpdates"
     fake_file_url = "https://api.telegram.org/file/bot1234567890%3AAAHfakeFAKEfake/photos/f.jpg"
 

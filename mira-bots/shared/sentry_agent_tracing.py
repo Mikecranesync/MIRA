@@ -143,12 +143,10 @@ _SECRET_VALUE_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s@]+@", re.IGNORECASE)
-try:
-    from .log_redaction import _MASK as _TELEGRAM_BOT_TOKEN_MASK
-    from .log_redaction import _TOKEN_RE as _TELEGRAM_BOT_TOKEN_RE
-except Exception:
-    _TELEGRAM_BOT_TOKEN_RE = re.compile(r"/bot\d+(?:%3A|:)[A-Za-z0-9_-]+", re.IGNORECASE)
-    _TELEGRAM_BOT_TOKEN_MASK = "/bot<REDACTED>"
+# Mirror mira-bots/shared/log_redaction.py without importing it (keeps the
+# router import closure for the print_of_day Docker image unchanged).
+_TELEGRAM_BOT_TOKEN_RE = re.compile(r"/bot\d+(?:%3A|:)[A-Za-z0-9_-]+", re.IGNORECASE)
+_TELEGRAM_BOT_TOKEN_MASK = "/bot<REDACTED>"
 _URL_QUERY_RE = re.compile(
     r"((?:https?|wss?|postgres(?:ql)?|rediss?)://[^\s?]+)\?[^\s\"'<>]+",
     re.IGNORECASE,
