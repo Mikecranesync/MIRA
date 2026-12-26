@@ -156,8 +156,8 @@ def swap_bound(
     history_incomplete = False
 
     # Per-attempt execution state when `attempt\t...` records are emitted.
-    # Keys are integer attempt numbers (1..N).
-    att_jobs: dict[int, list[tuple[str, bool, datetime | None]]] = {}
+    # Keys are integer attempt numbers (1..N); role is "true" (Deploy), "false" (upstream), or "unknown".
+    att_jobs: dict[int, list[tuple[str, str, datetime | None]]] = {}
     att_deploys: dict[int, int] = {}
     att_deploy_ts: dict[int, list[datetime]] = {}
     att_deploy_missing_ts: dict[int, bool] = {}
@@ -182,16 +182,15 @@ def swap_bound(
                 jobs_seen += 1
                 att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                 conclusion = parts[2].strip().lower()
-                is_deploy_raw = parts[3].strip().lower()
-                if is_deploy_raw not in ("true", "false"):
+                role = parts[3].strip().lower()
+                if role not in ("true", "false", "unknown"):
                     raise ValueError(f"invalid deploy-job flag in attempt record: {raw!r}")
-                is_deploy_job = is_deploy_raw == "true"
                 ts_str = parts[4].strip()
                 ts_dt = _parse_utc_ts(ts_str) if ts_str else None
                 if att is None:
                     history_incomplete = True
                 else:
-                    att_jobs.setdefault(att, []).append((conclusion, is_deploy_job, ts_dt))
+                    att_jobs.setdefault(att, []).append((conclusion, role, ts_dt))
             elif kind == "job":
                 if len(parts) != 2:
                     raise ValueError(f"malformed job record: {raw!r}")
@@ -242,12 +241,14 @@ def swap_bound(
                     ts = parts[2].strip()
                 elif len(parts) == 4:
                     att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
-                    is_deploy_raw = parts[2].strip().lower()
-                    if is_deploy_raw not in ("true", "false"):
+                    role = parts[2].strip().lower()
+                    if role not in ("true", "false", "unknown"):
                         raise ValueError(
                             f"invalid deploy-job flag in indeterminate record: {raw!r}"
                         )
-                    is_deploy_indet = is_deploy_raw == "true"
+                    # Only affirmatively identified upstream jobs ("false") are upstream-only;
+                    # Deploy ("true") and unknown ("unknown") jobs always fail closed.
+                    is_deploy_indet = role != "false"
                     ts = parts[3].strip()
                 else:
                     raise ValueError(f"malformed {kind} record: {raw!r}")
@@ -301,25 +302,33 @@ def swap_bound(
             has_deploy = att_deploys.get(att_num, 0) > 0
             has_deploy_indet = att_deploy_indet.get(att_num, 0) > 0
             has_upstream_indet = att_upstream_indet.get(att_num, 0) > 0
-            has_deploy_job = any(is_dep for _, is_dep, _ in jobs)
+            # Only affirmatively identified Deploy jobs ("true") count as Deploy jobs;
+            # "unknown" jobs can NEVER prove Deploy was unstarted or skipped.
+            has_deploy_job = any(role == "true" for _, role, _ in jobs)
             all_deploy_jobs_unstarted = has_deploy_job and all(
-                conc in ("skipped", "cancelled_never_started") for conc, is_dep, _ in jobs if is_dep
+                conc in ("skipped", "cancelled_never_started")
+                for conc, role, _ in jobs
+                if role == "true"
             )
             active_deploy_jobs = sum(
                 1
-                for conc, is_dep, _ in jobs
-                if is_dep and conc not in ("skipped", "cancelled_never_started")
+                for conc, role, _ in jobs
+                if role == "true" and conc not in ("skipped", "cancelled_never_started")
             )
             all_deploy_jobs_proved_not_run = has_deploy_job and (
                 att_deploy_skipped.get(att_num, 0) >= active_deploy_jobs
             )
             has_upstream_cancelled_never_started = any(
-                conc == "cancelled_never_started" and not is_dep for conc, is_dep, _ in jobs
+                conc == "cancelled_never_started" and role != "true" for conc, role, _ in jobs
             )
+            has_unknown_job = any(role == "unknown" for _, role, _ in jobs)
             upstream_blocked = (
                 (not has_deploy_job)
                 and (not has_upstream_cancelled_never_started)
-                and any(conc in ("failure", "cancelled") for conc, _, _ in jobs)
+                and (not has_unknown_job)
+                and any(
+                    conc in ("failure", "cancelled") and role == "false" for conc, role, _ in jobs
+                )
             )
             # Deploy-side indeterminacy always fails closed across the full attempt.
             if has_deploy_indet:
@@ -368,8 +377,8 @@ def swap_bound(
                 elif unexplained_deploy_job:
                     active_deploy_times = [
                         dt
-                        for conc, is_dep, dt in jobs
-                        if is_dep and conc not in ("skipped", "cancelled_never_started")
+                        for conc, role, dt in jobs
+                        if role == "true" and conc not in ("skipped", "cancelled_never_started")
                     ]
                     if (
                         att_deploy_missing_ts.get(att_num)
@@ -419,7 +428,7 @@ def swap_bound(
                 # Missing Deploy job cannot be upper-bounded by an upstream job's completed_at.
                 attempt_missing_ts = True
             else:
-                deploy_times = [dt for _, is_dep, dt in jobs if is_dep]
+                deploy_times = [dt for _, role, dt in jobs if role == "true"]
                 if not deploy_times or any(dt is None for dt in deploy_times):
                     attempt_missing_ts = True
                 else:

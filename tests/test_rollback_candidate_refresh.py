@@ -1948,6 +1948,18 @@ def test_cancelled_never_started_downstream_jobs_do_not_create_false_gap(tmp_pat
                 "steps": [{"name": "Set up job", "conclusion": "success"}],
             },
         ),
+        (
+            "vertical-tab padded conclusion stays valid TSV and fails closed",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "\u000bskipped\u000b",
+                "runner_id": 1000428247,
+                "runner_name": "GitHub Actions 1000428247",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [{"name": "Set up job", "conclusion": "success"}],
+            },
+        ),
     ],
 )
 def test_midflight_or_ambiguous_cancelled_deploy_job_still_fails_closed(tmp_path, case, deploy_job):
@@ -2195,6 +2207,52 @@ def test_empty_upstream_steps_with_explicitly_skipped_deploy_job_is_not_a_gap(tm
                     "runner_name": "GitHub Actions 1000428248",
                     "completed_at": "2026-10-05T21:43:12Z",
                     "steps": [{"name": "Set up job", "conclusion": "success"}],
+                },
+            ],
+        ),
+        (
+            "skipped Deploy job alongside unicode-blank-named cancelled job with runner_id",
+            [
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "runner_id": None,
+                    "runner_name": None,
+                    "completed_at": "2026-10-05T21:43:10Z",
+                    "steps": [],
+                },
+                {
+                    "name": "\u00a0\u2003",
+                    "run_attempt": 1,
+                    "conclusion": "cancelled",
+                    "runner_id": 1000428247,
+                    "runner_name": "GitHub Actions 1000428247",
+                    "completed_at": "2026-10-05T21:43:11Z",
+                    "steps": [],
+                },
+            ],
+        ),
+        (
+            "successful Authorize + unnamed skipped job with missing Deploy job",
+            [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "runner_id": 1000428247,
+                    "runner_name": "GitHub Actions 1000428247",
+                    "completed_at": "2026-10-05T21:42:56Z",
+                    "steps": [{"name": "Pin", "conclusion": "success"}],
+                },
+                {
+                    "name": None,
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "runner_id": None,
+                    "runner_name": None,
+                    "completed_at": "2026-10-05T21:43:10Z",
+                    "steps": [],
                 },
             ],
         ),

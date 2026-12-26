@@ -1270,6 +1270,33 @@ def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skip
         expected_attempts=1,
     ) == (1, "2026-10-05T18:00:00Z")
 
+    # 11. Codex QC R3 HIGH-2: an inactive unknown-named job MUST NEVER impersonate missing
+    # Deploy history to clear an attempt (falls back to updatedAt).
+    unknown_inactive = [
+        "attempt\t1\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t1\tskipped\tunknown\t2026-10-05T09:05:00Z",
+    ]
+    assert rc.swap_bound(
+        unknown_inactive,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T18:00:00Z")
+
+    # 12. Codex QC R3 HIGH-1: unknown-named indeterminate job MUST NOT be excluded by a skipped
+    # Deploy job.
+    unknown_indet_with_skipped_deploy = [
+        "attempt\t1\tskipped\ttrue\t2026-10-05T09:00:00Z",
+        "attempt\t1\tcancelled\tunknown\t2026-10-05T09:05:00Z",
+        "indeterminate\t1\tunknown\t2026-10-05T09:05:00Z",
+    ]
+    assert rc.swap_bound(
+        unknown_indet_with_skipped_deploy,
+        "2026-10-05T18:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T09:05:00Z")
+
 
 def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
     """#6694 F2: unresolved candidate and lost-designation messages label the conservative bound
