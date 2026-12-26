@@ -15,12 +15,82 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 from mira_voice.integrated.anam_avatar import AnamAvatarAdapter
 
 CLIP_CONTROL_TOPIC = "mira.clip.control"
 DEFAULT_CLIP_AUDIO_MODE = "ducked_for_narration"
+
+_UNSAFE_URL_SCHEME_RE = re.compile(r"^\s*javascript:", re.IGNORECASE)
+_SAFE_MEDIA_URL_PREFIXES = (
+    "https://",
+    "http://",
+    "file://",
+    "capacitor://",
+    "blob:",
+    "data:video/",
+    "/",
+)
+VALID_MOBILE_STEP_STATUSES = frozenset(
+    {"pending", "active", "blocked", "mismatch_halted", "completed"}
+)
+
+
+def is_safe_media_url(url: str) -> bool:
+    """Validate media URL matches `mira-mobile/src/service-manager/clip-protocol.ts`."""
+    if not isinstance(url, str):
+        return False
+    trimmed = url.strip()
+    if not trimmed or any(ch in trimmed for ch in ("\r", "\n", "\x00")):
+        return False
+    if _UNSAFE_URL_SCHEME_RE.match(trimmed):
+        return False
+    return trimmed.startswith(_SAFE_MEDIA_URL_PREFIXES)
+
+
+def normalize_captions(
+    raw_captions: Optional[Sequence[Mapping[str, Any]]],
+) -> tuple[dict[str, Any], ...]:
+    """Validate caption cues to exact mobile `ClipCaptionCue` schema."""
+    if raw_captions is None:
+        return ()
+    if isinstance(raw_captions, (str, bytes)) or not isinstance(raw_captions, Sequence):
+        raise ValueError("captions must be a sequence of cue mappings")
+    cues: list[dict[str, Any]] = []
+    for item in raw_captions:
+        if not isinstance(item, Mapping):
+            raise ValueError("caption cue must be a mapping")
+        raw_start = item.get("startMs", item.get("start_ms"))
+        raw_end = item.get("endMs", item.get("end_ms"))
+        raw_text = item.get("text")
+        if (
+            isinstance(raw_start, bool)
+            or isinstance(raw_end, bool)
+            or not isinstance(raw_start, (int, float))
+            or not isinstance(raw_end, (int, float))
+        ):
+            raise ValueError("caption cue startMs/endMs must be finite numbers")
+        start_ms = int(raw_start)
+        end_ms = int(raw_end)
+        if start_ms < 0 or end_ms < start_ms:
+            raise ValueError(f"invalid caption range: startMs={start_ms}, endMs={end_ms}")
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise ValueError("caption cue text must be a non-empty string")
+        cues.append({"startMs": start_ms, "endMs": end_ms, "text": raw_text.strip()})
+    return tuple(cues)
+
+
+def normalize_mobile_step_status(status: str) -> str:
+    """Map internal PM statuses onto exact mobile `ProcedureStepStatus` enum values."""
+    clean = str(status or "").strip().lower()
+    if clean in VALID_MOBILE_STEP_STATUSES:
+        return clean
+    if clean in ("in_progress", "stationary_visual_only", "isolated_loto"):
+        return "active"
+    if clean in ("halted_mismatch", "mismatch"):
+        return "mismatch_halted"
+    return "blocked"
 
 
 class ClipSourceBadge(str, Enum):
@@ -68,6 +138,9 @@ class ClipPlayRPC:
     asset_id: Optional[str] = None
     component_id: Optional[str] = None
     shot_type: Optional[str] = None
+    approved_date: Optional[str] = None
+    url: Optional[str] = None
+    captions: tuple[dict[str, Any], ...] = ()
     request_id: str = field(default_factory=lambda: _new_request_id("rpc_play"))
     method: str = "clip.play"
 
@@ -83,26 +156,43 @@ class ClipPlayRPC:
             raise ValueError(f"Invalid clip range: start_ms={self.start_ms}, end_ms={self.end_ms}")
         if not str(self.audio_mode or "").strip():
             raise ValueError("audio_mode is required")
+        if self.url is not None and not is_safe_media_url(self.url):
+            raise ValueError(f"UNSAFE_MEDIA_URL: rejected url={self.url!r}")
+        if self.approved_date is not None and not str(self.approved_date).strip():
+            raise ValueError("approved_date must be non-empty when provided")
+        object.__setattr__(self, "captions", normalize_captions(self.captions))
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "topic": CLIP_CONTROL_TOPIC,
+            "type": self.method,
             "method": self.method,
             "request_id": self.request_id,
+            "mediaId": self.media_id,
             "media_id": self.media_id,
             "version": self.version,
             "sha256": self.sha256,
+            "startMs": int(self.start_ms),
             "start_ms": int(self.start_ms),
+            "endMs": int(self.end_ms),
             "end_ms": int(self.end_ms),
+            "sourceType": self.source_badge.value,
             "source_badge": self.source_badge.value,
             "audio_mode": self.audio_mode,
+            "captions": list(self.captions),
         }
         if self.asset_id is not None:
+            payload["assetId"] = self.asset_id
             payload["asset_id"] = self.asset_id
         if self.component_id is not None:
+            payload["componentId"] = self.component_id
             payload["component_id"] = self.component_id
         if self.shot_type is not None:
             payload["shot_type"] = self.shot_type
+        if self.approved_date is not None:
+            payload["approvedDate"] = self.approved_date.strip()
+        if self.url is not None:
+            payload["url"] = self.url.strip()
         return payload
 
     def to_bytes(self) -> bytes:
@@ -127,8 +217,10 @@ class ClipSeekRelativeRPC:
     def to_dict(self) -> dict[str, Any]:
         return {
             "topic": CLIP_CONTROL_TOPIC,
+            "type": self.method,
             "method": self.method,
             "request_id": self.request_id,
+            "deltaMs": int(self.delta_ms),
             "delta_ms": int(self.delta_ms),
             "media_id": self.media_id,
             "fast_path": bool(self.fast_path),
@@ -151,6 +243,7 @@ class ClipPauseRPC:
     def to_dict(self) -> dict[str, Any]:
         return {
             "topic": CLIP_CONTROL_TOPIC,
+            "type": self.method,
             "method": self.method,
             "request_id": self.request_id,
             "media_id": self.media_id,
@@ -171,6 +264,8 @@ class ClipFreezeLandmarkRPC:
     callout_text: str
     source_badge: ClipSourceBadge = ClipSourceBadge.RECORDED_WALKTHROUGH
     component_id: Optional[str] = None
+    asset_handle: Optional[str] = None
+    model_revision: Optional[str] = None
     request_id: str = field(default_factory=lambda: _new_request_id("rpc_freeze"))
     method: str = "clip.freeze_landmark"
 
@@ -186,16 +281,25 @@ class ClipFreezeLandmarkRPC:
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "topic": CLIP_CONTROL_TOPIC,
+            "type": self.method,
             "method": self.method,
             "request_id": self.request_id,
+            "mediaId": self.media_id,
             "media_id": self.media_id,
+            "atMs": int(self.timestamp_ms),
             "timestamp_ms": int(self.timestamp_ms),
+            "landmarkLabel": self.landmark_label,
             "landmark_label": self.landmark_label,
             "callout_text": self.callout_text,
+            "sourceType": self.source_badge.value,
             "source_badge": self.source_badge.value,
         }
         if self.component_id is not None:
             payload["component_id"] = self.component_id
+        if self.asset_handle is not None:
+            payload["assetHandle"] = self.asset_handle
+        if self.model_revision is not None:
+            payload["modelRevision"] = self.model_revision
         return payload
 
     def to_bytes(self) -> bytes:
@@ -208,6 +312,7 @@ class ClipRevokeRPC:
 
     media_id: str
     sha256: str
+    version: str = "unknown"
     reason: str = "revoked_hash"
     tombstone_delete: bool = True
     request_id: str = field(default_factory=lambda: _new_request_id("rpc_revoke"))
@@ -218,15 +323,22 @@ class ClipRevokeRPC:
             raise ValueError("media_id is required")
         if not str(self.sha256 or "").strip():
             raise ValueError("sha256 is required")
+        if not str(self.version or "").strip():
+            raise ValueError("version is required")
+        if not str(self.reason or "").strip():
+            raise ValueError("reason is required")
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "topic": CLIP_CONTROL_TOPIC,
+            "type": self.method,
             "method": self.method,
             "request_id": self.request_id,
+            "mediaId": self.media_id,
             "media_id": self.media_id,
+            "version": self.version.strip(),
             "sha256": self.sha256,
-            "reason": self.reason,
+            "reason": self.reason.strip(),
             "tombstone_delete": bool(self.tombstone_delete),
         }
 
@@ -245,18 +357,41 @@ class ProcedureStepUpdateRPC:
     manual_attachment_ref: Optional[str] = None
     isolation_mode: Optional[str] = None
     note: Optional[str] = None
+    session_id: Optional[str] = None
+    title: Optional[str] = None
+    requires_isolation: bool = False
+    loto_ref: Optional[str] = None
     request_id: str = field(default_factory=lambda: _new_request_id("rpc_step"))
     method: str = "procedure.step_update"
 
     def to_dict(self) -> dict[str, Any]:
+        mobile_status = normalize_mobile_step_status(self.status)
+        effective_session = str(self.session_id or self.procedure_id or "").strip()
+        effective_title = str(self.title or self.step_id or self.procedure_id or "").strip()
+        effective_loto = (
+            self.loto_ref.strip()
+            if isinstance(self.loto_ref, str) and self.loto_ref.strip()
+            else (
+                self.manual_attachment_ref.strip()
+                if isinstance(self.manual_attachment_ref, str)
+                and self.manual_attachment_ref.strip()
+                else None
+            )
+        )
         return {
             "topic": CLIP_CONTROL_TOPIC,
+            "type": self.method,
             "method": self.method,
             "request_id": self.request_id,
+            "sessionId": effective_session,
+            "stepIndex": int(self.step_index),
+            "title": effective_title,
+            "requiresIsolation": bool(self.requires_isolation),
+            "lotoRef": effective_loto,
+            "status": mobile_status,
             "procedure_id": self.procedure_id,
             "step_id": self.step_id,
             "step_index": int(self.step_index),
-            "status": self.status,
             "manual_attachment_ref": self.manual_attachment_ref,
             "isolation_mode": self.isolation_mode,
             "note": self.note,
@@ -282,32 +417,62 @@ _WORD_NUMBERS: dict[str, int] = {
     "thirty": 30,
 }
 
+_NUM_TOKEN = r"(\d+|one|two|three|four|five|ten|fifteen|twenty|thirty)"
+_CMD_PREFIX = r"^(?:(?:hey|ok|okay)\s+)?(?:mira[,:\s]+)?(?:please\s+)?"
+_CMD_SUFFIX = r"(?:\s+please)?\s*[!.,]*$"
+
+_MEDIA_OBJ = r"(?:the\s+)?(?:clip|video|playback)"
+_SEC_UNIT = r"s(?:ec(?:ond)?s?)?"
+
+# Anchored explicit playback transport commands only (NEVER matches diagnostic questions
+# like "How do I back up the controller configuration?" or "Go back to the wiring diagram").
 _SEEK_BACK_RE = re.compile(
-    r"\b(?:back\s*up|rewind|go\s+back)\s+(?:(\d+|one|two|three|four|five|ten|fifteen|twenty|thirty)\s*s(?:ec(?:ond)?s?)?)?",
+    _CMD_PREFIX
+    + r"(?:"
+    + rf"(?:back\s*up|rewind|go\s+back)(?:\s+{_MEDIA_OBJ})?\s+{_NUM_TOKEN}\s*{_SEC_UNIT}"
+    + rf"|(?:back\s*up|rewind)\s+{_MEDIA_OBJ}"
+    + r"|rewind"
+    + r")"
+    + _CMD_SUFFIX,
     re.IGNORECASE,
 )
 _SEEK_FWD_RE = re.compile(
-    r"\b(?:skip\s+ahead|fast\s+forward|go\s+forward)\s+(?:(\d+|one|two|three|four|five|ten|fifteen|twenty|thirty)\s*s(?:ec(?:ond)?s?)?)?",
+    _CMD_PREFIX
+    + r"(?:"
+    + rf"(?:skip\s+ahead|fast\s+forward|go\s+forward)(?:\s+{_MEDIA_OBJ})?"
+    + rf"\s+{_NUM_TOKEN}\s*{_SEC_UNIT}"
+    + rf"|(?:skip\s+ahead|fast\s+forward)\s+{_MEDIA_OBJ}"
+    + r"|fast\s+forward"
+    + r")"
+    + _CMD_SUFFIX,
+    re.IGNORECASE,
+)
+_PAUSE_CLIP_RE = re.compile(
+    _CMD_PREFIX + r"(?:pause|freeze)\s+(?:the\s+)?(?:clip|video|playback)" + _CMD_SUFFIX,
     re.IGNORECASE,
 )
 
 
 def parse_fast_path_clip_command(utterance: str) -> Optional[dict[str, Any]]:
-    """Recognize low-latency transport commands ('Back up five seconds') without LLM."""
+    """Recognize explicit standalone transport commands ('Back up five seconds') without LLM."""
     text = str(utterance or "").strip()
-    if not text:
+    if not text or "?" in text:
         return None
-    m_back = _SEEK_BACK_RE.search(text)
+    m_back = _SEEK_BACK_RE.match(text)
     if m_back:
         raw_num = (m_back.group(1) or "5").strip().lower()
         seconds = _WORD_NUMBERS.get(raw_num, int(raw_num) if raw_num.isdigit() else 5)
+        if seconds <= 0:
+            return None
         return {"method": "clip.seek_relative", "delta_ms": -int(seconds) * 1000}
-    m_fwd = _SEEK_FWD_RE.search(text)
+    m_fwd = _SEEK_FWD_RE.match(text)
     if m_fwd:
         raw_num = (m_fwd.group(1) or "5").strip().lower()
         seconds = _WORD_NUMBERS.get(raw_num, int(raw_num) if raw_num.isdigit() else 5)
+        if seconds <= 0:
+            return None
         return {"method": "clip.seek_relative", "delta_ms": int(seconds) * 1000}
-    if re.search(r"\b(pause|freeze)\s+(the\s+)?(clip|video)\b", text, re.IGNORECASE):
+    if _PAUSE_CLIP_RE.match(text):
         return {"method": "clip.pause"}
     return None
 
@@ -330,6 +495,7 @@ class ClipRPCController:
         self._anam_avatar = anam_avatar
         self._active_clip: Optional[ClipPlayRPC] = None
         self._is_playing: bool = False
+        self._pause_pending_delivery: bool = False
         self._frozen_landmark: Optional[ClipFreezeLandmarkRPC] = None
         self._revoked_hashes: set[str] = set()
         self._emitted_rpcs: list[dict[str, Any]] = []
@@ -351,6 +517,22 @@ class ClipRPCController:
         return self._is_playing
 
     @property
+    def pause_pending_delivery(self) -> bool:
+        return self._pause_pending_delivery
+
+    @property
+    def needs_pause_sync(self) -> bool:
+        return self._is_playing or self._pause_pending_delivery
+
+    def mark_pause_pending(self, *, force: bool = False) -> None:
+        """Synchronously record local paused desire so retries fire if publish fails/stalls."""
+        if self._is_playing or force:
+            self._is_playing = False
+            self._pause_pending_delivery = True
+            if self._anam_avatar is not None and self._frozen_landmark is None:
+                self._anam_avatar.on_equipment_clip_stopped()
+
+    @property
     def frozen_landmark(self) -> Optional[ClipFreezeLandmarkRPC]:
         return self._frozen_landmark
 
@@ -367,9 +549,9 @@ class ClipRPCController:
     async def _emit(self, rpc: Any) -> dict[str, Any]:
         payload_dict = rpc.to_dict()
         payload_bytes = rpc.to_bytes()
-        self._emitted_rpcs.append(payload_dict)
         if self._room is not None:
             await self._room.publish_data(CLIP_CONTROL_TOPIC, payload_bytes, reliable=True)
+        self._emitted_rpcs.append(payload_dict)
         return payload_dict
 
     async def play_clip(
@@ -385,6 +567,9 @@ class ClipRPCController:
         asset_id: Optional[str] = None,
         component_id: Optional[str] = None,
         shot_type: Optional[str] = None,
+        approved_date: Optional[str] = None,
+        url: Optional[str] = None,
+        captions: Sequence[Mapping[str, Any]] = (),
     ) -> dict[str, Any]:
         """Emit `clip.play` and automatically yield any enabled Anam avatar."""
         clean_hash = str(sha256 or "").strip().lower()
@@ -402,13 +587,21 @@ class ClipRPCController:
             asset_id=asset_id,
             component_id=component_id,
             shot_type=shot_type,
+            approved_date=approved_date,
+            url=url,
+            captions=normalize_captions(captions),
         )
         self._active_clip = rpc
         self._is_playing = True
+        self._pause_pending_delivery = False
         self._frozen_landmark = None
         if self._anam_avatar is not None:
             self._anam_avatar.on_equipment_clip_started(media_id)
-        return await self._emit(rpc)
+        try:
+            return await self._emit(rpc)
+        except Exception:
+            self._is_playing = False
+            raise
 
     async def seek_relative(
         self,
@@ -436,15 +629,18 @@ class ClipRPCController:
         media_id: Optional[str] = None,
         reason: str = "technician_request",
     ) -> dict[str, Any]:
-        """Emit `clip.pause` and notify avatar adapter that active playback paused."""
+        """Emit `clip.pause`, keeping `pause_pending_delivery=True` until publish succeeds."""
         effective_media = media_id or (
             self._active_clip.media_id if self._active_clip is not None else None
         )
         rpc = ClipPauseRPC(media_id=effective_media, reason=reason)
         self._is_playing = False
+        self._pause_pending_delivery = True
         if self._anam_avatar is not None and self._frozen_landmark is None:
             self._anam_avatar.on_equipment_clip_stopped()
-        return await self._emit(rpc)
+        result = await self._emit(rpc)
+        self._pause_pending_delivery = False
+        return result
 
     async def freeze_landmark(
         self,
@@ -455,6 +651,8 @@ class ClipRPCController:
         callout_text: str,
         source_badge: ClipSourceBadge | str = ClipSourceBadge.RECORDED_WALKTHROUGH,
         component_id: Optional[str] = None,
+        asset_handle: Optional[str] = None,
+        model_revision: Optional[str] = None,
     ) -> dict[str, Any]:
         """Emit `clip.freeze_landmark` keeping equipment footage owning the viewport."""
         rpc = ClipFreezeLandmarkRPC(
@@ -464,8 +662,11 @@ class ClipRPCController:
             callout_text=callout_text,
             source_badge=source_badge,
             component_id=component_id,
+            asset_handle=asset_handle,
+            model_revision=model_revision,
         )
         self._is_playing = False
+        self._pause_pending_delivery = False
         self._frozen_landmark = rpc
         if self._anam_avatar is not None:
             self._anam_avatar.on_equipment_clip_started(media_id)
@@ -476,6 +677,7 @@ class ClipRPCController:
         *,
         media_id: str,
         sha256: str,
+        version: str = "unknown",
         reason: str = "revoked_hash",
     ) -> dict[str, Any]:
         """Emit `clip.revoke` forcing client tombstone/delete and clearing active clip."""
@@ -488,12 +690,14 @@ class ClipRPCController:
         ):
             self._active_clip = None
             self._is_playing = False
+            self._pause_pending_delivery = False
             self._frozen_landmark = None
             if self._anam_avatar is not None:
                 self._anam_avatar.on_equipment_clip_stopped()
         rpc = ClipRevokeRPC(
             media_id=media_id,
             sha256=sha256,
+            version=version,
             reason=reason,
             tombstone_delete=True,
         )
@@ -509,6 +713,10 @@ class ClipRPCController:
         manual_attachment_ref: Optional[str] = None,
         isolation_mode: Optional[str] = None,
         note: Optional[str] = None,
+        session_id: Optional[str] = None,
+        title: Optional[str] = None,
+        requires_isolation: bool = False,
+        loto_ref: Optional[str] = None,
     ) -> dict[str, Any]:
         """Emit `procedure.step_update` to keep mobile checklist state synchronized."""
         rpc = ProcedureStepUpdateRPC(
@@ -519,5 +727,9 @@ class ClipRPCController:
             manual_attachment_ref=manual_attachment_ref,
             isolation_mode=isolation_mode,
             note=note,
+            session_id=session_id,
+            title=title,
+            requires_isolation=requires_isolation,
+            loto_ref=loto_ref,
         )
         return await self._emit(rpc)
