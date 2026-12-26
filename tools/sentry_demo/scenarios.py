@@ -48,6 +48,12 @@ ALLOWED_SPAN_ATTR_KEYS: frozenset[str] = frozenset(
         "sentry.exclusive_time",
         "sentry.sdk.name",
         "sentry.sdk.version",
+        "sentry.segment.id",
+        "sentry.segment.name",
+        "sentry.segment.name.source",
+        "sentry.trace_lifecycle",
+        "sentry.environment",
+        "sentry.release",
         "gen_ai.operation.name",
         "gen_ai.agent.name",
         "gen_ai.provider.name",
@@ -95,6 +101,9 @@ ALLOWED_SPAN_ATTR_KEYS: frozenset[str] = frozenset(
         "mira.inference.reasoning_retry_triggered",
         "mira.inference.vision_gibberish",
         "mira.inference.rate_limit_retry",
+        "mira.inference.quota_exhausted",
+        "mira.inference.truncated",
+        "mira.model",
         "error.type",
         "demo.scenario",
     }
@@ -474,7 +483,6 @@ async def _run_single_scenario(
     real_llm_budget: dict[str, int],
     modules: dict[str, Any],
 ) -> dict[str, Any]:
-    sentry_sdk = modules["sentry_sdk"]
     sat = modules["sat"]
     smt = modules["smt"]
     supervisor_cls = modules["Supervisor"]
@@ -526,12 +534,7 @@ async def _run_single_scenario(
         else "Synthetic VFD undervoltage diagnostic check: list three general inspection steps."
     )
 
-    with sentry_sdk.isolation_scope() as scope:
-        if hasattr(scope, "set_new_propagation_context"):
-            scope.set_new_propagation_context()
-        else:
-            sentry_sdk.continue_trace({})
-
+    with sat.isolated_trace_scope():
         with (
             patch.object(sup.rag, "_embed_ollama", new=AsyncMock(return_value=[0.1, 0.2, 0.3])),
             patch(
@@ -751,6 +754,9 @@ async def _run_before_after_demo_async(
 
     summary: dict[str, Any] = {
         "mode": mode,
+        "measurement_type": (
+            "synthetic_mock_unit_check_not_real_llm" if mock_llm else "synthetic_live_llm_demo"
+        ),
         "mock_llm": mock_llm,
         "before": before,
         "after": after,

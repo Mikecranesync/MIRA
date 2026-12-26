@@ -185,7 +185,9 @@ export default async function middleware(req: NextRequest, _ev: NextFetchEvent) 
 
   const cookieValue =
     req.cookies.get(SECURE_NAME)?.value ?? req.cookies.get(REGULAR_NAME)?.value;
-  const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? "";
+  // Match auth.ts / lib/session.ts `||` precedence so an empty AUTH_SECRET=""
+  // falls back to NEXTAUTH_SECRET rather than silently breaking middleware JWE decode.
+  const secret = process.env.AUTH_SECRET || process.env.NEXTAUTH_SECRET || "";
 
   // No cookie or no secret configured → bounce to /login with callback.
   // EXCEPT for /api/* which must return 401 JSON (matches sessionOr401() in

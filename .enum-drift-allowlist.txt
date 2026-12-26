@@ -22,7 +22,6 @@ workorderstatus:open
 workorderstatus:in_progress
 workorderstatus:completed
 workorderstatus:cancelled
-workorderstatus:on_hold
 
 # prioritylevel — same story as workorderstatus.
 prioritylevel:low

@@ -52,6 +52,10 @@ MIGRATION_DIRS = ("mira-hub/db/migrations", "mira-core/mira-ingest/db/migrations
 _SHA = re.compile(r"\A[0-9a-f]{40}\Z")
 _RUN_ID = re.compile(r"\A[1-9][0-9]*\Z")
 _SERVICE = re.compile(r"\A[a-z0-9-]+\Z")
+_STRICT_ISO_UTC = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
+_STRICT_UTC_FLEX = re.compile(
+    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z"
+)
 _CANDIDATE_KEYS = {"sha", "from_run_id", "reason"}
 
 
@@ -98,6 +102,105 @@ def _parse_attempt_num(raw: str, *, expected_attempts: int) -> int | None:
     if not re.fullmatch(r"[1-9][0-9]*", s):
         raise ValueError(f"invalid run_attempt: {raw!r}")
     return int(s)
+
+
+def _reject_json_constant(token: str) -> object:
+    raise ValueError(f"non-standard JSON constant: {token!r}")
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, val in pairs:
+        if key in out:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        out[key] = val
+    return out
+
+
+def _iter_json_docs(raw: str) -> list[object]:
+    """Decode one or more concatenated RFC 8259 JSON documents without normalizing floats to ints."""
+    # Reject surrogate-escaped invalid UTF-8 or unpaired surrogates before JSON decoding.
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"invalid UTF-8 input: {exc}") from exc
+    decoder = json.JSONDecoder(
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_no_duplicate_keys,
+    )
+    docs: list[object] = []
+    idx = 0
+    n = len(raw)
+    while idx < n:
+        while idx < n and raw[idx] in " \t\r\n":
+            idx += 1
+        if idx >= n:
+            break
+        obj, end = decoder.raw_decode(raw, idx)
+        docs.append(obj)
+        idx = end
+    return docs
+
+
+def _strict_pos_int(value: object, field: str) -> int:
+    """Require a raw JSON positive integer token (rejects floats, scientific notation, bools, strings)."""
+    if type(value) is not int or value < 1:
+        raise ValueError(f"invalid {field}: expected positive integer, got {value!r}")
+    return value
+
+
+def parse_runs_json(raw: str) -> list[str]:
+    """Validate raw ``gh run list --json databaseId,updatedAt,attempt`` JSON and emit ``id updated attempt`` lines."""
+    docs = _iter_json_docs(raw)
+    if len(docs) != 1 or not isinstance(docs[0], list):
+        raise ValueError("expected a single JSON array from gh run list")
+    lines: list[str] = []
+    for item in docs[0]:
+        if not isinstance(item, dict):
+            raise ValueError(f"run entry is not an object: {item!r}")
+        run_id = _strict_pos_int(item.get("databaseId"), "databaseId")
+        attempt = _strict_pos_int(item.get("attempt"), "attempt")
+        updated = item.get("updatedAt")
+        if not isinstance(updated, str) or not _STRICT_ISO_UTC.match(updated):
+            raise ValueError(f"invalid updatedAt: {updated!r}")
+        datetime.strptime(updated, "%Y-%m-%dT%H:%M:%SZ")
+        lines.append(f"{run_id} {updated} {attempt}")
+    return lines
+
+
+def parse_receipt_artifact_json(raw: str) -> str:
+    """Validate paginated ``/actions/runs/{id}/artifacts`` JSON and emit ``id expired created_at`` (or empty)."""
+    docs = _iter_json_docs(raw)
+    if not docs:
+        raise ValueError("empty artifacts response")
+    receipts: list[dict[str, object]] = []
+    for page in docs:
+        if not isinstance(page, dict) or not isinstance(page.get("artifacts"), list):
+            raise ValueError("malformed artifacts page: missing artifacts array")
+        for art in page["artifacts"]:
+            if not isinstance(art, dict):
+                raise ValueError(f"artifact entry is not an object: {art!r}")
+            name = art.get("name")
+            if not isinstance(name, str):
+                raise ValueError(f"invalid artifact name: {name!r}")
+            if name.startswith("production-receipt-"):
+                receipts.append(art)
+    if len(receipts) > 1:
+        raise ValueError("more than one production receipt in run")
+    if not receipts:
+        return ""
+    art = receipts[0]
+    art_id = _strict_pos_int(art.get("id"), "artifact id")
+    expired_raw = art.get("expired")
+    expired = "true" if expired_raw is True else "false" if expired_raw is False else "unknown"
+    created_raw = art.get("created_at")
+    if created_raw is None:
+        created = ""
+    else:
+        if not isinstance(created_raw, str) or not _STRICT_UTC_FLEX.match(created_raw):
+            raise ValueError(f"invalid artifact created_at: {created_raw!r}")
+        created = _iso(_parse_utc_ts(created_raw))
+    return f"{art_id} {expired} {created}"
 
 
 def swap_bound(
@@ -914,6 +1017,17 @@ def _services(arg: str) -> tuple[str, ...]:
     return services
 
 
+def _read_strict_utf8_stdin() -> str:
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        raw_bytes = buf.read()
+        try:
+            return raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"invalid UTF-8 on stdin: {exc}") from exc
+    return sys.stdin.read()
+
+
 def _write(obj: object, out: str) -> None:
     text = json.dumps(obj, sort_keys=True, separators=(",", ":"))
     if out:
@@ -957,6 +1071,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     sb.add_argument("--require-jobs", action="store_true")
     sb.add_argument("--expect-attempts", type=int, default=1)
     sb.add_argument("--min-indeterminate", type=int, default=1)
+    sub.add_parser("parse-runs")
+    sub.add_parser("parse-receipt-artifact")
     a = p.parse_args(argv)
 
     try:
@@ -1042,6 +1158,13 @@ def main(argv: Optional[list[str]] = None) -> int:
                 min_indeterminate=a.min_indeterminate,
             )
             print(f"{count} {bound}")
+        elif a.cmd == "parse-runs":
+            for line in parse_runs_json(_read_strict_utf8_stdin()):
+                print(line)
+        elif a.cmd == "parse-receipt-artifact":
+            out = parse_receipt_artifact_json(_read_strict_utf8_stdin())
+            if out:
+                print(out)
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
         print(f"::error::rollback_candidates {a.cmd}: {exc}", file=sys.stderr)
         return 2
