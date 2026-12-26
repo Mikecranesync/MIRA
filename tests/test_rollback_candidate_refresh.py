@@ -2602,25 +2602,38 @@ def test_non_deploy_job_with_deploy_step_falls_back_to_updated_at_across_all_wal
 
 
 @pytest.mark.parametrize(
-    "bad_kind",
+    "bad_kind,expect_diag_re",
     [
-        "bad_run_id",
-        "bad_run_id_space_injection",
-        "bad_attempt",
-        "bad_updated_at",
-        "impossible_calendar_date",
-        "bad_artifact_id",
-        "bad_artifact_id_space_injection",
-        "bad_artifact_id_float",
-        "bad_artifact_id_sci",
+        ("bad_run_id", r"rollback_candidates parse-runs: invalid databaseId"),
+        ("bad_run_id_space_injection", r"rollback_candidates parse-runs: invalid databaseId"),
+        ("bad_attempt", r"rollback_candidates parse-runs: invalid attempt"),
+        ("bad_updated_at", r"rollback_candidates parse-runs: invalid updatedAt"),
+        (
+            "impossible_calendar_date",
+            r"rollback_candidates parse-runs: .*(?:day .*out of range|day 31 must be in range)",
+        ),
+        ("bad_artifact_id", r"rollback_candidates parse-receipt-artifact: invalid artifact id"),
+        (
+            "bad_artifact_id_space_injection",
+            r"rollback_candidates parse-receipt-artifact: invalid artifact id",
+        ),
+        (
+            "bad_artifact_id_float",
+            r"rollback_candidates parse-receipt-artifact: invalid artifact id",
+        ),
+        ("bad_artifact_id_sci", r"rollback_candidates parse-receipt-artifact: invalid artifact id"),
     ],
 )
-def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, bad_kind):
-    """Codex QC R5 LOW-1 + R6 MEDIUM-2/LOW-1 + R7 LOW-1: deploy-vps, refresh, and runbook all
-    enforce identical run ID, attempt, calendar-valid ISO-8601 updatedAt, and digits-only pre-split
-    JSON artifact ID validation and abort on non-decimal/float/scientific/injected fields."""
+def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(
+    tmp_path, bad_kind, expect_diag_re
+):
+    """Codex QC R5 LOW-1 + R6 MEDIUM-2/LOW-1 + R7 LOW-1 + #6702: deploy-vps, refresh, and
+    runbook all enforce identical run ID, attempt, calendar-valid ISO-8601 updatedAt, and
+    pre-split JSON integer artifact ID validation, emitting the exact parser diagnostic and
+    making zero downstream downloads/lookups."""
     fx = _prod_fixtures(tmp_path)
     first_run = fx["runs"][0] if isinstance(fx["runs"][0], str) else fx["runs"][0]["id"]
+    is_artifact_case = bad_kind.startswith("bad_artifact_id")
     if bad_kind == "bad_run_id":
         fx["runs"].insert(
             0, {"id": "not-a-number", "updatedAt": "2026-10-02T00:00:00Z", "attempt": 1}
@@ -2640,12 +2653,7 @@ def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, ba
         fx["runs"][0] = {"id": first_run, "updatedAt": "not-a-timestamp", "attempt": 1}
     elif bad_kind == "impossible_calendar_date":
         fx["runs"][0] = {"id": first_run, "updatedAt": "2026-02-31T00:00:00Z", "attempt": 1}
-    elif bad_kind in (
-        "bad_artifact_id",
-        "bad_artifact_id_space_injection",
-        "bad_artifact_id_float",
-        "bad_artifact_id_sci",
-    ):
+    else:
         bad_val: object = {
             "bad_artifact_id": "bad-id",
             "bad_artifact_id_space_injection": "123 false junk",
@@ -2655,25 +2663,46 @@ def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, ba
         matched = False
         for art in fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]:
             if art["name"].startswith("production-receipt-"):
+                orig_id = art["id"]
+                fx["zips"]["actions/artifacts/123/zip"] = fx["zips"][
+                    f"actions/artifacts/{orig_id}/zip"
+                ]
+                fx["zips"]["actions/artifacts/10000000000000000/zip"] = fx["zips"][
+                    f"actions/artifacts/{orig_id}/zip"
+                ]
                 art["id"] = bad_val
                 if bad_kind == "bad_artifact_id_space_injection":
                     art["expired"] = True
                 matched = True
         assert matched
 
-    rec = _run_record(tmp_path, fx, ALL_SVCS)
+    record_dir = tmp_path / "record"
+    record_dir.mkdir()
+    rec = _run_record(record_dir, fx, ALL_SVCS)
     assert rec.returncode != 0, f"{bad_kind} deploy-vps unexpectedly succeeded: {rec.stdout}"
+    assert re.search(expect_diag_re, rec.stderr), (bad_kind, rec.stderr)
 
     refresh_dir = tmp_path / "refresh"
     refresh_dir.mkdir()
     done, _ = _run_refresh(refresh_dir, fx)
-    assert any(r.returncode != 0 for r in done), f"{bad_kind} refresh unexpectedly succeeded"
+    assert len(done) == 1 and done[0].returncode != 0, f"{bad_kind} refresh unexpectedly succeeded"
+    assert re.search(expect_diag_re, done[0].stderr), (bad_kind, done[0].stderr)
 
     runbook_dir = tmp_path / "runbook"
     runbook_dir.mkdir()
     rb = _run_runbook(runbook_dir, fx)
     assert rb.returncode != 0, f"{bad_kind} runbook unexpectedly succeeded: {rb.stdout}"
+    assert re.search(expect_diag_re, rb.stderr), (bad_kind, rb.stderr)
     assert '"designated"' not in rb.stdout
+
+    for walk_dir in (record_dir, refresh_dir, runbook_dir):
+        api_calls = [c for c in _calls(walk_dir) if c and c[0] == "api"]
+        if is_artifact_case:
+            assert api_calls == [
+                ["api", "--paginate", f"/repos/{OWNER_REPO}/actions/runs/{first_run}/artifacts"]
+            ], (bad_kind, walk_dir.name, api_calls)
+        else:
+            assert api_calls == [], (bad_kind, walk_dir.name, api_calls)
 
 
 @pytest.mark.parametrize(
@@ -2687,58 +2716,139 @@ def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, ba
     ],
 )
 def test_raw_json_artifact_id_lexemes_across_all_three_walks(tmp_path, raw_id, expect_ok):
-    """#6696 F2: raw JSON numeric spellings with decimals or exponents (1.23e2, 123e0, 123.0, 1e16)
-    MUST abort all three walks before jq normalization, while a raw JSON integer (123) succeeds."""
+    """#6696 F2 + #6702: raw JSON numeric spellings with decimals or exponents (1.23e2, 123e0,
+    123.0, 1e16) MUST abort all three walks in parse-receipt-artifact before any download (even
+    with valid downstream ZIP fixtures provisioned for normalized IDs), while raw JSON integer
+    123 succeeds and downloads the provisioned ZIP."""
     fx = _prod_fixtures(tmp_path)
     first_run = fx["runs"][0] if isinstance(fx["runs"][0], str) else fx["runs"][0]["id"]
     orig_arts = fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]
     receipt_art = next(a for a in orig_arts if a["name"].startswith("production-receipt-"))
     orig_id = receipt_art["id"]
-    if expect_ok:
-        fx["zips"]["actions/artifacts/123/zip"] = fx["zips"][f"actions/artifacts/{orig_id}/zip"]
+    # Provision valid downstream ZIPs unconditionally for every normalized integer value so a
+    # regression that normalizes 1.23e2/123e0/123.0/1e16 cannot mask itself behind a fixture 404.
+    fx["zips"]["actions/artifacts/123/zip"] = fx["zips"][f"actions/artifacts/{orig_id}/zip"]
+    fx["zips"]["actions/artifacts/10000000000000000/zip"] = fx["zips"][
+        f"actions/artifacts/{orig_id}/zip"
+    ]
     fx["api"][f"actions/runs/{first_run}/artifacts"] = (
         '{"artifacts":[{"id":' + raw_id + ',"name":"' + receipt_art["name"] + '","expired":false}]}'
     )
 
-    rec = _run_record(tmp_path, fx, ALL_SVCS)
+    record_dir = tmp_path / "record"
+    record_dir.mkdir()
+    rec = _run_record(record_dir, fx, ALL_SVCS)
     refresh_dir = tmp_path / "refresh"
     refresh_dir.mkdir()
-    done, _ = _run_refresh(refresh_dir, fx)
+    done, d = _run_refresh(refresh_dir, fx)
     runbook_dir = tmp_path / "runbook"
     runbook_dir.mkdir()
     rb = _run_runbook(runbook_dir, fx)
 
     if expect_ok:
         assert rec.returncode == 0, rec.stderr
-        assert done[0].returncode == 0, [r.stderr for r in done]
+        assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+        assert d["lost"] == {}, d
         assert rb.returncode == 0, rb.stderr
+        assert _designation(rb)["lost"] == {}
+        for walk_dir in (record_dir, refresh_dir, runbook_dir):
+            assert any(
+                f"/repos/{OWNER_REPO}/actions/artifacts/123/zip" in call
+                for call in _calls(walk_dir)
+            ), (walk_dir.name, _calls(walk_dir))
     else:
+        diag = "rollback_candidates parse-receipt-artifact: invalid artifact id"
         assert rec.returncode != 0, f"deploy-vps accepted raw id {raw_id}: {rec.stdout}"
-        assert any(r.returncode != 0 for r in done), f"refresh accepted raw id {raw_id}"
+        assert diag in rec.stderr, (raw_id, rec.stderr)
+        assert len(done) == 1 and done[0].returncode != 0, f"refresh accepted raw id {raw_id}"
+        assert diag in done[0].stderr, (raw_id, done[0].stderr)
         assert rb.returncode != 0, f"runbook accepted raw id {raw_id}: {rb.stdout}"
+        assert diag in rb.stderr, (raw_id, rb.stderr)
         assert '"designated"' not in rb.stdout
+        for walk_dir in (record_dir, refresh_dir, runbook_dir):
+            api_calls = [c for c in _calls(walk_dir) if c and c[0] == "api"]
+            assert api_calls == [
+                ["api", "--paginate", f"/repos/{OWNER_REPO}/actions/runs/{first_run}/artifacts"]
+            ], (raw_id, walk_dir.name, api_calls)
 
 
-@pytest.mark.parametrize("raw_field", ["run_1.23e2", "run_123e0", "attempt_1.0", "attempt_1e0"])
-def test_raw_json_run_metadata_lexemes_abort_all_three_walks(tmp_path, raw_field):
-    """#6696 F2: raw JSON scientific-notation or float databaseId/attempt abort all three walks."""
+@pytest.mark.parametrize(
+    "raw_field,expect_diag",
+    [
+        ("run_1.23e2", "rollback_candidates parse-runs: invalid databaseId"),
+        ("run_123e0", "rollback_candidates parse-runs: invalid databaseId"),
+        ("run_123.0", "rollback_candidates parse-runs: invalid databaseId"),
+        ("run_1e16", "rollback_candidates parse-runs: invalid databaseId"),
+        ("attempt_1.0", "rollback_candidates parse-runs: invalid attempt"),
+        ("attempt_1e0", "rollback_candidates parse-runs: invalid attempt"),
+        ("run_123_valid", None),
+    ],
+)
+def test_raw_json_run_metadata_lexemes_abort_all_three_walks(tmp_path, raw_field, expect_diag):
+    """#6696 F2 + #6702: raw JSON scientific-notation or float databaseId/attempt abort all three
+    walks in parse-runs with zero downstream API lookups (even with complete valid downstream
+    fixtures provisioned for normalized run IDs), while raw integer run 123 succeeds."""
     fx = _prod_fixtures(tmp_path)
+    # Provision complete valid downstream fixtures for normalized run IDs 123 and 1e16 so any
+    # regression that normalizes 1.23e2/123e0/123.0/1e16 succeeds instead of tripping a 404.
+    for norm_run, art_id in (("123", 923), ("10000000000000000", 924)):
+        fx["api"][f"actions/runs/{norm_run}/artifacts"] = {
+            "artifacts": [
+                {"id": art_id, "name": f"production-receipt-{C}", "expired": False},
+            ]
+        }
+        fx["zips"][f"actions/artifacts/{art_id}/zip"] = _zip(
+            tmp_path,
+            str(art_id),
+            "production-receipt.json",
+            _receipt(C, norm_run, "2026-10-02T00:00:00Z", ("mira-hub", "mira-web", "mira-ask")),
+        )
+        fx["api"][f"actions/runs/{norm_run}/jobs?per_page=100&filter=all"] = {"jobs": []}
+
     raw_runs = {
         "run_1.23e2": '[{"databaseId":1.23e2,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
         "run_123e0": '[{"databaseId":123e0,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        "run_123.0": '[{"databaseId":123.0,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        "run_1e16": '[{"databaseId":1e16,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
         "attempt_1.0": '[{"databaseId":36805202089,"updatedAt":"2026-10-02T00:00:00Z","attempt":1.0}]',
         "attempt_1e0": '[{"databaseId":36805202089,"updatedAt":"2026-10-02T00:00:00Z","attempt":1e0}]',
+        "run_123_valid": '[{"databaseId":123,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
     }[raw_field]
     fx["runs"] = raw_runs
 
-    rec = _run_record(tmp_path, fx, ALL_SVCS)
-    assert rec.returncode != 0, f"deploy-vps accepted {raw_field}: {rec.stdout}"
+    record_dir = tmp_path / "record"
+    record_dir.mkdir()
+    rec = _run_record(record_dir, fx, ALL_SVCS)
     refresh_dir = tmp_path / "refresh"
     refresh_dir.mkdir()
-    done, _ = _run_refresh(refresh_dir, fx)
-    assert any(r.returncode != 0 for r in done), f"refresh accepted {raw_field}"
+    done, d = _run_refresh(refresh_dir, fx)
     runbook_dir = tmp_path / "runbook"
     runbook_dir.mkdir()
     rb = _run_runbook(runbook_dir, fx)
-    assert rb.returncode != 0, f"runbook accepted {raw_field}: {rb.stdout}"
-    assert '"designated"' not in rb.stdout
+
+    if expect_diag is None:
+        assert rec.returncode == 0, rec.stderr
+        assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+        assert d["lost"] == {}, d
+        assert rb.returncode == 0, rb.stderr
+        assert _designation(rb)["lost"] == {}
+        for walk_dir in (record_dir, refresh_dir, runbook_dir):
+            assert any(
+                f"/repos/{OWNER_REPO}/actions/runs/123/artifacts" in call
+                for call in _calls(walk_dir)
+            ), (walk_dir.name, _calls(walk_dir))
+            assert any(
+                f"/repos/{OWNER_REPO}/actions/artifacts/923/zip" in call
+                for call in _calls(walk_dir)
+            ), (walk_dir.name, _calls(walk_dir))
+    else:
+        assert rec.returncode != 0, f"deploy-vps accepted {raw_field}: {rec.stdout}"
+        assert expect_diag in rec.stderr, (raw_field, rec.stderr)
+        assert len(done) == 1 and done[0].returncode != 0, f"refresh accepted {raw_field}"
+        assert expect_diag in done[0].stderr, (raw_field, done[0].stderr)
+        assert rb.returncode != 0, f"runbook accepted {raw_field}: {rb.stdout}"
+        assert expect_diag in rb.stderr, (raw_field, rb.stderr)
+        assert '"designated"' not in rb.stdout
+        for walk_dir in (record_dir, refresh_dir, runbook_dir):
+            api_calls = [c for c in _calls(walk_dir) if c and c[0] == "api"]
+            assert api_calls == [], (raw_field, walk_dir.name, api_calls)
