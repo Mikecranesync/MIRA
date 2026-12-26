@@ -350,6 +350,59 @@ describe("Cv101HmiReplayPanel — Stage 1 Shared-UI Replica (AC01–AC07)", () =
     expect(html).not.toContain("None active");
   });
 
+  it("R2-F1: emergency hold hides clearance button for technician and renders authorized clearance control for supervisor/safety_owner", () => {
+    const scope = createCv101SessionScope();
+    const trace = createCv101CaseAFixture();
+    const emerg = evaluateCv101Turn(
+      openHmiSession(createInitialHmiSessionState(), scope),
+      trace,
+      scope,
+      "Smoke from the motor!",
+    );
+
+    const htmlTech = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={emerg.state}
+        trace={trace}
+        clearanceRole="technician"
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(htmlTech).not.toContain('data-testid="cv101-request-shared-clearance"');
+    expect(htmlTech).not.toContain('data-testid="cv101-clear-local-hold"');
+    expect(htmlTech).toMatch(/supervisor|safety owner/i);
+
+    for (const role of ["supervisor", "safety_owner"] as const) {
+      const htmlAuth = renderToStaticMarkup(
+        <Cv101HmiReplayView
+          state={emerg.state}
+          trace={trace}
+          clearanceRole={role}
+          draftQuestion=""
+          onDraftQuestionChange={NOOP}
+          onSubmitQuestion={NOOP}
+          onStopSilence={NOOP}
+          onClearHold={NOOP}
+          onSelectMarker={NOOP}
+          onClose={NOOP}
+        />,
+      );
+      expect(htmlAuth).toContain('data-testid="cv101-request-shared-clearance"');
+    }
+  });
+
+  it("R2-F6: uses runtime /api/cv101-hmi/config endpoint instead of build-time NEXT_PUBLIC_CV101_HMI_ENABLED", () => {
+    const src = readFileSync(join(__dirname, "../Cv101HmiReplayPanel.tsx"), "utf8");
+    expect(src).toContain("/api/cv101-hmi/config");
+    expect(src).not.toContain("NEXT_PUBLIC_CV101_HMI_ENABLED");
+  });
+
   it("renders distinct Stop silence banner, Stop-the-belt refusal, and Emergency hold alert (AC05, AC07)", () => {
     const scope = createCv101SessionScope();
     const trace = createCv101CaseAFixture();

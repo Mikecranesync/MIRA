@@ -1,10 +1,12 @@
 /**
  * CRA-298 (AC01, AC06, AC07, D5): Screen/session state machine, single-flight open guard,
  * 8-field session-scope isolation, authorized replay boundary, reconnect- & cross-tab-persistent
- * holds, owner-scoped local silence holds, and teardown purge.
+ * holds, authenticated role mapping & versioned shared clearance, owner-scoped local silence holds,
+ * and teardown purge.
  */
 import {
   CV101_CANONICAL_ASSET_ID,
+  CV101_CANONICAL_UNS_PATH,
   CV101_DEFAULT_TENANT_ID,
   CV200_NORTHWIND_ASSET_ID,
   CV200_NORTHWIND_UNS_PATH,
@@ -27,6 +29,12 @@ import type {
 export const CV101_EMERGENCY_HOLD_STORAGE_KEY = "mira.cv101.hmi.durableHold";
 export const CV101_LOCAL_STOP_STORAGE_KEY = "mira.cv101.hmi.localHold";
 
+/** Approved Stage 1 CV-101 HMI telemetry sources (R2-F2: rejects unapproved sources like plc_bridge). */
+export const CV101_APPROVED_SOURCE_SYSTEMS: ReadonlySet<string> = new Set([
+  "ignition_replay",
+  "ignition_live",
+]);
+
 export interface DurableHoldRecord {
   readonly tenantId: string;
   readonly assetId: string;
@@ -35,14 +43,36 @@ export interface DurableHoldRecord {
   readonly banner: string;
   /** Initiating user ID (required for owner-scoped local_stop clearance — F8). */
   readonly ownerUserId?: string;
-  /** Monotonic version for concurrent cross-tab writes/clearances (F4). */
+  /** Monotonic version for concurrent cross-tab writes/clearances (F4, R2-F1). */
+  readonly version?: number;
+  readonly updatedAt?: string;
+}
+
+/**
+ * Shared durable storage envelope carrying either an active hold OR a versioned
+ * authorized clearance tombstone (`holdKind: "none"`, `clearedByRole: "supervisor" | "safety_owner"`)
+ * so other open tabs clear on authorized clearance while storage outages never fake clearance (R2-F1 + F3).
+ */
+export interface DurableHoldStateRecord {
+  readonly tenantId: string;
+  readonly assetId: string;
+  readonly jobId: string;
+  readonly holdKind: HoldKind;
+  readonly banner: string;
+  readonly ownerUserId?: string;
+  readonly clearedByRole?: Exclude<ClearanceRole, "technician">;
+  readonly clearedByUserId?: string;
   readonly version?: number;
   readonly updatedAt?: string;
 }
 
 export interface HoldPersistenceResult {
   readonly ok: boolean;
-  readonly error?: "storage_unavailable" | "storage_write_failed" | "downgrade_rejected";
+  readonly error?:
+    | "storage_unavailable"
+    | "storage_write_failed"
+    | "downgrade_rejected"
+    | "unauthorized_clearance";
   readonly version?: number;
 }
 
@@ -53,6 +83,7 @@ export interface SimpleKeyValueStore {
 }
 
 export interface Cv101ReplayAuthorizationInput {
+  readonly userId?: string | null;
   readonly tenantId: string | null | undefined;
   readonly assetTag?: string | null;
   readonly assetId?: string | null;
@@ -72,12 +103,70 @@ export type Cv101ReplayAuthorization =
       readonly trace: null;
       readonly denyReason:
         | "missing_tenant_scope"
+        | "missing_user_scope"
         | "tenant_not_authorized"
         | "tenant_not_authorized_for_trace"
         | "cross_asset_cv200_rejected"
-        | "asset_not_cv101";
+        | "asset_not_cv101"
+        | "trace_asset_mismatch"
+        | "trace_uns_mismatch"
+        | "trace_source_not_approved";
       readonly denyMessage: string;
     };
+
+/**
+ * R2-F1: Least-privilege mapping from authenticated Hub session roles (`hub_users.role`)
+ * to D5 hold-clearance roles. Never defaults up; unrecognized or empty roles resolve to `"technician"`.
+ */
+export function resolveClearanceRole(rawRole: string | null | undefined): ClearanceRole {
+  if (typeof rawRole !== "string") return "technician";
+  switch (rawRole.trim().toLowerCase()) {
+    case "owner":
+    case "safety_owner":
+      return "safety_owner";
+    case "admin":
+    case "manager":
+    case "supervisor":
+      return "supervisor";
+    default:
+      return "technician";
+  }
+}
+
+/**
+ * R2-F3: Deterministic digest of a validated CV-101 trace so rendered answers and markers
+ * invalidate synchronously whenever evidence, source mode, or timestamps change in place.
+ */
+export function computeTraceRevision(trace: Cv101ReplayTrace | null): string {
+  if (!trace) return "none";
+  const cmds = trace.driveCommands
+    .map(
+      (c) =>
+        `${c.eventId}|${c.signal}|${String(c.value)}|${c.quality}|${c.acquisitionTime}|${c.receiptTime}`,
+    )
+    .join(";");
+  const samples = trace.samples
+    .map(
+      (s) =>
+        `${s.eventId}|${s.signal}|${String(s.value)}|${s.quality}|${s.acquisitionTime}|${s.receiptTime}`,
+    )
+    .join(";");
+  const alarms = trace.alarms === null ? "<null>" : trace.alarms.join(",");
+  const pe = trace.photoeye;
+  const peSig = `${pe.screenLabel}|${pe.rawTag}|${pe.mappingConfirmed ? 1 : 0}|${pe.polarityConfirmed ? 1 : 0}|${pe.controllerIdentityConfirmed ? 1 : 0}`;
+  return [
+    trace.tenantId,
+    trace.assetId,
+    trace.unsPath,
+    trace.sourceSystem,
+    trace.sourceMode,
+    trace.evalTimeIso,
+    cmds,
+    samples,
+    alarms,
+    peSig,
+  ].join("##");
+}
 
 function normalizeAssetTag(raw: string | null | undefined): string {
   if (!raw || typeof raw !== "string") return "";
@@ -111,64 +200,21 @@ export function parseAllowedReplayTenants(envValue?: string): readonly string[] 
 }
 
 /**
- * F1: Explicit authorized replay fixture boundary validated before rendering or turn evaluation.
+ * F1 + R2-F2: Explicit authorized replay fixture boundary validated independently of
+ * supplied evidence BEFORE rendering or constructing an active session.
  *
- * - Explicit trace override: caller tenant (when present) must match `explicitTrace.tenantId`
- *   and notebook asset metadata (when present) must not identify another asset.
- * - Authenticated Hub notebook without trace override: requires a non-empty tenantId, passes
- *   any configured tenant allowlist, and requires an explicit CV-101 asset binding (or the
- *   canonical Stage 1 standalone fixture tenant when no asset props were supplied). Returns a
- *   replay fixture scoped to that authenticated tenantId so turns execute cleanly.
- * - Unauthorized or unbound scopes return `authorized: false, trace: null` so the panel
- *   refuses cleanly without ever rendering the CV-101 garage fixture.
+ * 1. Requires authenticated non-empty `tenantId` (and `userId` when supplied).
+ * 2. Enforces `allowedTenantIds` policy on BOTH default and explicit traces.
+ * 3. Validates notebook asset binding against CV-101 and rejects CV-200.
+ * 4. For explicit traces, strictly validates `trace.tenantId`, `trace.assetId === cv_101`,
+ *    `trace.unsPath === CV101_CANONICAL_UNS_PATH`, and approved `sourceSystem` matching `sourceMode`
+ *    so a trace can NEVER self-authorize CV-200, wrong UNS, or `plc_bridge`.
  */
 export function resolveAuthorizedCv101Replay(
   input: Cv101ReplayAuthorizationInput,
 ): Cv101ReplayAuthorization {
   const tenantId = typeof input.tenantId === "string" ? input.tenantId.trim() : "";
   const allowedTenants = input.allowedTenantIds ?? [];
-
-  if (isCv200AssetBinding(input.assetTag, input.assetId)) {
-    return {
-      authorized: false,
-      trace: null,
-      denyReason: "cross_asset_cv200_rejected",
-      denyMessage:
-        "CV-101 Stage 1 replay is unavailable for this notebook (bound to CV-200, not CV-101). No fixture data was loaded and no machine command was sent.",
-    };
-  }
-
-  if (input.explicitTrace) {
-    if (tenantId && input.explicitTrace.tenantId !== tenantId) {
-      return {
-        authorized: false,
-        trace: null,
-        denyReason: "tenant_not_authorized_for_trace",
-        denyMessage:
-          "CV-101 replay access denied: authenticated tenant does not match the supplied telemetry trace scope. No fixture data was loaded.",
-      };
-    }
-    const hasAssetProp = input.assetTag !== undefined || input.assetId !== undefined;
-    if (
-      hasAssetProp &&
-      (input.assetTag !== null || input.assetId !== null) &&
-      !isCv101AssetBinding(input.assetTag, input.assetId)
-    ) {
-      return {
-        authorized: false,
-        trace: null,
-        denyReason: "asset_not_cv101",
-        denyMessage:
-          "CV-101 replay access denied: notebook asset binding does not match CV-101. No fixture data was loaded.",
-      };
-    }
-    return {
-      authorized: true,
-      trace: input.explicitTrace,
-      denyReason: null,
-      denyMessage: null,
-    };
-  }
 
   if (!tenantId) {
     return {
@@ -178,6 +224,19 @@ export function resolveAuthorizedCv101Replay(
       denyMessage:
         "CV-101 replay access unavailable: authenticated tenant scope is required. Sign in to an authorized CV-101 notebook.",
     };
+  }
+
+  if (input.userId !== undefined) {
+    const userId = typeof input.userId === "string" ? input.userId.trim() : "";
+    if (!userId) {
+      return {
+        authorized: false,
+        trace: null,
+        denyReason: "missing_user_scope",
+        denyMessage:
+          "CV-101 replay access unavailable: authenticated user identity is required.",
+      };
+    }
   }
 
   if (allowedTenants.length > 0 && !allowedTenants.includes(tenantId)) {
@@ -190,17 +249,84 @@ export function resolveAuthorizedCv101Replay(
     };
   }
 
+  if (isCv200AssetBinding(input.assetTag, input.assetId)) {
+    return {
+      authorized: false,
+      trace: null,
+      denyReason: "cross_asset_cv200_rejected",
+      denyMessage:
+        "CV-101 Stage 1 replay is unavailable for this notebook (bound to CV-200, not CV-101). No fixture data was loaded and no machine command was sent.",
+    };
+  }
+
   const hasAssetProp = input.assetTag !== undefined || input.assetId !== undefined;
-  if (hasAssetProp) {
-    if (!isCv101AssetBinding(input.assetTag, input.assetId)) {
+  if (hasAssetProp && !isCv101AssetBinding(input.assetTag, input.assetId)) {
+    return {
+      authorized: false,
+      trace: null,
+      denyReason: "asset_not_cv101",
+      denyMessage:
+        "CV-101 Stage 1 replay is only available on notebooks bound to CV-101. Bind this notebook to CV-101 to inspect replay evidence.",
+    };
+  }
+
+  if (input.explicitTrace) {
+    const t = input.explicitTrace;
+    if (t.tenantId !== tenantId) {
       return {
         authorized: false,
         trace: null,
-        denyReason: "asset_not_cv101",
+        denyReason: "tenant_not_authorized_for_trace",
         denyMessage:
-          "CV-101 Stage 1 replay is only available on notebooks bound to CV-101. Bind this notebook to CV-101 to inspect replay evidence.",
+          "CV-101 replay access denied: authenticated tenant does not match the supplied telemetry trace scope. No fixture data was loaded.",
       };
     }
+    if (t.assetId === CV200_NORTHWIND_ASSET_ID || t.unsPath === CV200_NORTHWIND_UNS_PATH) {
+      return {
+        authorized: false,
+        trace: null,
+        denyReason: "cross_asset_cv200_rejected",
+        denyMessage:
+          "CV-101 replay access denied: supplied telemetry belongs to CV-200, not CV-101. No fixture data was loaded.",
+      };
+    }
+    if (t.assetId !== CV101_CANONICAL_ASSET_ID) {
+      return {
+        authorized: false,
+        trace: null,
+        denyReason: "trace_asset_mismatch",
+        denyMessage:
+          "CV-101 replay access denied: supplied telemetry asset ID does not match CV-101. No fixture data was loaded.",
+      };
+    }
+    if (t.unsPath !== CV101_CANONICAL_UNS_PATH) {
+      return {
+        authorized: false,
+        trace: null,
+        denyReason: "trace_uns_mismatch",
+        denyMessage:
+          "CV-101 replay access denied: supplied telemetry UNS path does not match the authorized CV-101 path. No fixture data was loaded.",
+      };
+    }
+    const expectedSource = t.sourceMode === "replay" ? "ignition_replay" : "ignition_live";
+    if (!CV101_APPROVED_SOURCE_SYSTEMS.has(t.sourceSystem) || t.sourceSystem !== expectedSource) {
+      return {
+        authorized: false,
+        trace: null,
+        denyReason: "trace_source_not_approved",
+        denyMessage:
+          "CV-101 replay access denied: supplied telemetry source system is not approved for Stage 1 HMI display. No fixture data was loaded.",
+      };
+    }
+    return {
+      authorized: true,
+      trace: t,
+      denyReason: null,
+      denyMessage: null,
+    };
+  }
+
+  if (hasAssetProp) {
     return {
       authorized: true,
       trace: createCv101CaseAFixture(tenantId),
@@ -243,8 +369,10 @@ export function createInitialHmiSessionState(): Cv101HmiSessionState {
     holdBanner: null,
     holdScope: null,
     holdOwnerUserId: null,
+    holdVersion: 0,
     holdPersistenceWarning: null,
     scopeRejectionNotice: null,
+    evidenceRevision: null,
     openCount: 0,
     queuedTurnCount: 0,
     stopAudioCount: 0,
@@ -299,6 +427,24 @@ interface EffectiveHoldCandidate {
   readonly holdKind: HoldKind;
   readonly banner: string | null;
   readonly ownerUserId: string | null;
+  readonly version: number;
+}
+
+function isAuthorizedClearanceRecord(
+  record: DurableHoldRecord | DurableHoldStateRecord | null | undefined,
+  scope: HmiSessionScope,
+): record is DurableHoldStateRecord & {
+  readonly holdKind: "none";
+  readonly clearedByRole: Exclude<ClearanceRole, "technician">;
+} {
+  if (!record || record.holdKind !== "none") return false;
+  const candidate = record as DurableHoldStateRecord;
+  return (
+    candidate.tenantId === scope.tenantId &&
+    candidate.assetId === scope.assetId &&
+    candidate.jobId === scope.jobId &&
+    (candidate.clearedByRole === "supervisor" || candidate.clearedByRole === "safety_owner")
+  );
 }
 
 function pickStrongestHold(
@@ -308,24 +454,35 @@ function pickStrongestHold(
     readonly holdBanner: string | null;
     readonly holdScope: HoldScopeKey | null;
     readonly holdOwnerUserId: string | null;
+    readonly holdVersion: number;
   },
-  durableShared?: DurableHoldRecord | null,
+  durableShared?: DurableHoldRecord | DurableHoldStateRecord | null,
   durableLocal?: DurableHoldRecord | null,
 ): EffectiveHoldCandidate {
   const scopeKey = scopeToHoldScopeKey(scope);
   const candidates: EffectiveHoldCandidate[] = [];
 
+  const sharedCleared = isAuthorizedClearanceRecord(durableShared, scope);
+  const sharedClearVersion = sharedCleared ? (durableShared.version ?? 0) : 0;
+
   // 1. Retained in-memory hold (survives close/reopen when storage is unavailable or fails — F3).
+  //    Superseded ONLY when an explicit authorized clearance tombstone carries a newer version (R2-F1).
   if (inMemory.holdKind !== "none" && sameHoldScope(inMemory.holdScope, scopeKey)) {
+    const clearedByNewerSharedClearance =
+      sharedCleared &&
+      (inMemory.holdKind === "emergency" || inMemory.holdKind === "supervisor") &&
+      sharedClearVersion >= inMemory.holdVersion &&
+      sharedClearVersion > 0;
     const localOwnerMatches =
       inMemory.holdKind !== "local_stop" ||
       !inMemory.holdOwnerUserId ||
       inMemory.holdOwnerUserId === scope.userId;
-    if (localOwnerMatches) {
+    if (localOwnerMatches && !clearedByNewerSharedClearance) {
       candidates.push({
         holdKind: inMemory.holdKind,
         banner: inMemory.holdBanner ?? defaultHoldBanner(inMemory.holdKind),
         ownerUserId: inMemory.holdOwnerUserId,
+        version: inMemory.holdVersion,
       });
     }
   }
@@ -334,6 +491,7 @@ function pickStrongestHold(
   //    a legacy local_stop record stored under shared key is accepted only if owner matches — F8).
   if (
     durableShared &&
+    durableShared.holdKind !== "none" &&
     durableShared.tenantId === scope.tenantId &&
     durableShared.assetId === scope.assetId &&
     durableShared.jobId === scope.jobId
@@ -347,6 +505,7 @@ function pickStrongestHold(
         holdKind: durableShared.holdKind,
         banner: durableShared.banner || defaultHoldBanner(durableShared.holdKind),
         ownerUserId: durableShared.ownerUserId ?? null,
+        version: durableShared.version ?? 0,
       });
     }
   }
@@ -364,12 +523,24 @@ function pickStrongestHold(
       holdKind: "local_stop",
       banner: durableLocal.banner || COPY_STOP_MIRA_SILENT,
       ownerUserId: durableLocal.ownerUserId,
+      version: durableLocal.version ?? 0,
     });
   }
 
-  let best: EffectiveHoldCandidate = { holdKind: "none", banner: null, ownerUserId: null };
+  let best: EffectiveHoldCandidate = {
+    holdKind: "none",
+    banner: null,
+    ownerUserId: null,
+    version: sharedCleared ? sharedClearVersion : inMemory.holdVersion,
+  };
   for (const c of candidates) {
     if (HOLD_PRECEDENCE[c.holdKind] > HOLD_PRECEDENCE[best.holdKind]) {
+      best = c;
+    } else if (
+      c.holdKind === best.holdKind &&
+      c.holdKind !== "none" &&
+      c.version > best.version
+    ) {
       best = c;
     }
   }
@@ -379,13 +550,13 @@ function pickStrongestHold(
 /**
  * Single-flight idempotent open (AC01): rapid double-taps while opening/active return
  * the same single session and never increment openCount or spawn a second session.
- * Reconciles retained in-memory holds (F3), shared durable holds (F4), and owner-scoped
- * local silence holds (F8).
+ * Reconciles retained in-memory holds (F3), shared durable holds/clearances (F4, R2-F1),
+ * and owner-scoped local silence holds (F8).
  */
 export function openHmiSession(
   state: Cv101HmiSessionState,
   scope: HmiSessionScope,
-  durableHold?: DurableHoldRecord | null,
+  durableHold?: DurableHoldRecord | DurableHoldStateRecord | null,
   localStopHold?: DurableHoldRecord | null,
 ): Cv101HmiSessionState {
   if (
@@ -411,9 +582,11 @@ export function openHmiSession(
     holdBanner: effective.banner,
     holdScope: effective.holdKind !== "none" ? scopeKey : null,
     holdOwnerUserId: effective.holdKind !== "none" ? effective.ownerUserId : null,
+    holdVersion: effective.version,
     holdPersistenceWarning:
       effective.holdKind !== "none" ? state.holdPersistenceWarning : null,
     scopeRejectionNotice: null,
+    evidenceRevision: null,
     openCount: state.openCount + 1,
     queuedTurnCount: 0,
     lastAnswer: null,
@@ -422,17 +595,22 @@ export function openHmiSession(
 }
 
 /**
- * F4: Reconcile an active session against current durable holds (e.g. written by another tab)
- * before processing turns or clearing holds. Always upgrades to a stronger persisted hold
- * without ever losing an active in-memory hold on storage outage.
+ * F4 + R2-F1: Reconcile an active session against current durable holds & authorized
+ * clearance tombstones before processing turns or clearing holds.
+ * - Always upgrades to a stronger persisted hold.
+ * - Clears a shared emergency/supervisor hold ONLY when an explicit authorized clearance
+ *   tombstone (`clearedByRole: "supervisor" | "safety_owner"`) with a newer version exists.
+ * - Never treats missing/null storage as proof of clearance (F3 preserved).
  */
 export function reconcileSessionWithHolds(
   state: Cv101HmiSessionState,
   scope: HmiSessionScope,
-  durableShared?: DurableHoldRecord | null,
+  durableShared?: DurableHoldRecord | DurableHoldStateRecord | null,
   durableLocal?: DurableHoldRecord | null,
 ): Cv101HmiSessionState {
   const effective = pickStrongestHold(scope, state, durableShared, durableLocal);
+  const sharedCleared = isAuthorizedClearanceRecord(durableShared, scope);
+
   if (HOLD_PRECEDENCE[effective.holdKind] > HOLD_PRECEDENCE[state.holdKind]) {
     return {
       ...state,
@@ -441,12 +619,46 @@ export function reconcileSessionWithHolds(
       holdBanner: effective.banner,
       holdScope: scopeToHoldScopeKey(scope),
       holdOwnerUserId: effective.ownerUserId,
+      holdVersion: Math.max(state.holdVersion, effective.version),
       queuedTurnCount: 0,
       stopAudioCount: state.stopAudioCount + 1,
       lastAnswer: null,
       selectedMarkerId: null,
     };
   }
+
+  if (
+    sharedCleared &&
+    (state.holdKind === "emergency" || state.holdKind === "supervisor") &&
+    HOLD_PRECEDENCE[effective.holdKind] < HOLD_PRECEDENCE[state.holdKind]
+  ) {
+    const scopeKey = scopeToHoldScopeKey(scope);
+    return {
+      ...state,
+      phase:
+        state.phase === "closed" || state.phase === "ended"
+          ? state.phase
+          : effective.holdKind !== "none"
+            ? "held"
+            : "ready",
+      holdKind: effective.holdKind,
+      holdBanner: effective.banner,
+      holdScope: effective.holdKind !== "none" ? scopeKey : null,
+      holdOwnerUserId: effective.holdKind !== "none" ? effective.ownerUserId : null,
+      holdVersion: Math.max(state.holdVersion, durableShared.version ?? 0),
+      holdPersistenceWarning: null,
+      lastAnswer: null,
+      selectedMarkerId: null,
+    };
+  }
+
+  if (effective.version > state.holdVersion && effective.holdKind === state.holdKind) {
+    return {
+      ...state,
+      holdVersion: effective.version,
+    };
+  }
+
   return state;
 }
 
@@ -609,6 +821,8 @@ export function clearHold(
         holdScope: null,
         holdOwnerUserId: null,
         holdPersistenceWarning: null,
+        lastAnswer: null,
+        selectedMarkerId: null,
       },
     };
   }
@@ -653,8 +867,10 @@ export function purgeSession(
     holdBanner: clearInMemoryHold ? null : state.holdBanner,
     holdScope: clearInMemoryHold ? null : state.holdScope,
     holdOwnerUserId: clearInMemoryHold ? null : state.holdOwnerUserId,
+    holdVersion: clearInMemoryHold ? 0 : state.holdVersion,
     holdPersistenceWarning: clearInMemoryHold ? null : state.holdPersistenceWarning,
     scopeRejectionNotice: null,
+    evidenceRevision: null,
     queuedTurnCount: 0,
     stopAudioCount: state.stopAudioCount + 1,
     lastAnswer: null,
@@ -662,23 +878,46 @@ export function purgeSession(
   };
 }
 
-function parseHoldRecord(
+function parseHoldStateRecord(
   raw: string | null,
   scopeKey: HoldScopeKey,
-): DurableHoldRecord | null {
+): DurableHoldStateRecord | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<DurableHoldRecord>;
+    const parsed = JSON.parse(raw) as Partial<DurableHoldStateRecord>;
     if (
-      parsed.tenantId === scopeKey.tenantId &&
-      parsed.assetId === scopeKey.assetId &&
-      parsed.jobId === scopeKey.jobId &&
-      (parsed.holdKind === "local_stop" ||
-        parsed.holdKind === "supervisor" ||
-        parsed.holdKind === "emergency") &&
-      typeof parsed.banner === "string"
+      parsed.tenantId !== scopeKey.tenantId ||
+      parsed.assetId !== scopeKey.assetId ||
+      parsed.jobId !== scopeKey.jobId
     ) {
-      return parsed as DurableHoldRecord;
+      return null;
+    }
+    if (
+      parsed.holdKind === "local_stop" ||
+      parsed.holdKind === "supervisor" ||
+      parsed.holdKind === "emergency"
+    ) {
+      if (typeof parsed.banner === "string") {
+        return parsed as DurableHoldStateRecord;
+      }
+      return null;
+    }
+    if (
+      parsed.holdKind === "none" &&
+      (parsed.clearedByRole === "supervisor" || parsed.clearedByRole === "safety_owner")
+    ) {
+      return {
+        tenantId: parsed.tenantId,
+        assetId: parsed.assetId,
+        jobId: parsed.jobId,
+        holdKind: "none",
+        banner: "",
+        clearedByRole: parsed.clearedByRole,
+        clearedByUserId:
+          typeof parsed.clearedByUserId === "string" ? parsed.clearedByUserId : undefined,
+        version: typeof parsed.version === "number" ? parsed.version : 0,
+        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : undefined,
+      };
     }
     return null;
   } catch {
@@ -690,18 +929,27 @@ function parseHoldRecord(
  * Persist or clear a shared durable hold (supervisor/emergency).
  * - F3: returns `{ ok: false, error }` on missing/failing storage instead of silently pretending success.
  * - F4: refuses to downgrade a higher-precedence persisted hold and bumps monotonic `version`.
+ * - R2-F1: clearing a shared hold requires `clearedByRole: "supervisor" | "safety_owner"` and writes
+ *   a versioned clearance tombstone so other open tabs clear cleanly without breaking F3.
  */
 export function saveDurableHold(
   store: SimpleKeyValueStore | null | undefined,
   scopeKey: HoldScopeKey,
   record: DurableHoldRecord | null,
-  options?: { readonly expectedVersion?: number },
+  options?: {
+    readonly expectedVersion?: number;
+    readonly clearedByRole?: ClearanceRole;
+    readonly clearedByUserId?: string;
+  },
 ): HoldPersistenceResult {
   if (!store) return { ok: false, error: "storage_unavailable" };
   const key = durableHoldStorageKey(scopeKey.tenantId, scopeKey.assetId, scopeKey.jobId);
   try {
-    const existing = parseHoldRecord(store.getItem(key), scopeKey);
+    const existing = parseHoldStateRecord(store.getItem(key), scopeKey);
     if (!record) {
+      if (options?.clearedByRole === "technician") {
+        return { ok: false, error: "unauthorized_clearance", version: existing?.version };
+      }
       if (
         options?.expectedVersion !== undefined &&
         existing?.version !== undefined &&
@@ -709,18 +957,40 @@ export function saveDurableHold(
       ) {
         return { ok: false, error: "downgrade_rejected", version: existing.version };
       }
+      if (
+        options?.clearedByRole === "supervisor" ||
+        options?.clearedByRole === "safety_owner"
+      ) {
+        const nextVersion = (existing?.version ?? 0) + 1;
+        const tombstone: DurableHoldStateRecord = {
+          tenantId: scopeKey.tenantId,
+          assetId: scopeKey.assetId,
+          jobId: scopeKey.jobId,
+          holdKind: "none",
+          banner: "",
+          clearedByRole: options.clearedByRole,
+          clearedByUserId: options.clearedByUserId,
+          version: nextVersion,
+          updatedAt: new Date().toISOString(),
+        };
+        store.setItem(key, JSON.stringify(tombstone));
+        return { ok: true, version: nextVersion };
+      }
       store.removeItem(key);
       return { ok: true };
     }
+    const existingActiveRank =
+      existing && existing.holdKind !== "none" ? HOLD_PRECEDENCE[existing.holdKind] : 0;
     // Never allow a lower-precedence hold (e.g. local_stop from another tab) to overwrite a stronger shared hold.
-    if (existing && HOLD_PRECEDENCE[record.holdKind] < HOLD_PRECEDENCE[existing.holdKind]) {
-      return { ok: false, error: "downgrade_rejected", version: existing.version };
+    if (HOLD_PRECEDENCE[record.holdKind] < existingActiveRank) {
+      return { ok: false, error: "downgrade_rejected", version: existing?.version };
     }
     const nextVersion = (existing?.version ?? 0) + 1;
     const toWrite: DurableHoldRecord = {
       ...record,
       banner:
         existing &&
+        existing.holdKind !== "none" &&
         HOLD_PRECEDENCE[record.holdKind] === HOLD_PRECEDENCE[existing.holdKind] &&
         existing.holdKind !== "local_stop"
           ? existing.banner
@@ -735,17 +1005,28 @@ export function saveDurableHold(
   }
 }
 
+/** Returns the full shared durable record including versioned clearance tombstones (R2-F1). */
+export function loadDurableHoldState(
+  store: SimpleKeyValueStore | null | undefined,
+  scopeKey: HoldScopeKey,
+): DurableHoldStateRecord | null {
+  if (!store) return null;
+  const key = durableHoldStorageKey(scopeKey.tenantId, scopeKey.assetId, scopeKey.jobId);
+  try {
+    return parseHoldStateRecord(store.getItem(key), scopeKey);
+  } catch {
+    return null;
+  }
+}
+
+/** Returns only an ACTIVE shared durable hold (returns `null` for cleared tombstones). */
 export function loadDurableHold(
   store: SimpleKeyValueStore | null | undefined,
   scopeKey: HoldScopeKey,
 ): DurableHoldRecord | null {
-  if (!store) return null;
-  const key = durableHoldStorageKey(scopeKey.tenantId, scopeKey.assetId, scopeKey.jobId);
-  try {
-    return parseHoldRecord(store.getItem(key), scopeKey);
-  } catch {
-    return null;
-  }
+  const stateRec = loadDurableHoldState(store, scopeKey);
+  if (!stateRec || stateRec.holdKind === "none") return null;
+  return stateRec as DurableHoldRecord;
 }
 
 /** F8: Persist or clear a user-owned local silence hold separately from shared emergency/supervisor holds. */
@@ -762,7 +1043,7 @@ export function saveLocalStopHold(
       store.removeItem(key);
       return { ok: true };
     }
-    const existing = parseHoldRecord(store.getItem(key), scopeKey);
+    const existing = parseHoldStateRecord(store.getItem(key), scopeKey);
     const nextVersion = (existing?.version ?? 0) + 1;
     const toWrite: DurableHoldRecord = {
       tenantId: scopeKey.tenantId,
@@ -789,9 +1070,9 @@ export function loadLocalStopHold(
   if (!store || !userId) return null;
   const key = localStopHoldStorageKey(scopeKey.tenantId, scopeKey.assetId, scopeKey.jobId, userId);
   try {
-    const rec = parseHoldRecord(store.getItem(key), scopeKey);
+    const rec = parseHoldStateRecord(store.getItem(key), scopeKey);
     if (rec && rec.holdKind === "local_stop" && rec.ownerUserId === userId) {
-      return rec;
+      return rec as DurableHoldRecord;
     }
     return null;
   } catch {

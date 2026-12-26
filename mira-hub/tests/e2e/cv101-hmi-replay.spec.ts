@@ -33,20 +33,28 @@ async function getInteractiveBundle(): Promise<string> {
       resolveDir: HUB,
       loader: "tsx",
       contents: `
-        import { createElement, useReducer } from "react";
+        import { createElement, useReducer, useState } from "react";
         import { createRoot } from "react-dom/client";
         import { createShellState, getFixture, PROFILES, shellReducer, type PlatformAdapter } from "@factorylm/interaction";
         import { BACK_EVENT, FactoryLMShell } from "@factorylm/ui";
         import { Cv101HmiReplayPanel } from "@/factorylm-ui/Cv101HmiReplayPanel";
         import { NotebookActionsMenu, NotebookActionsMenuProvider } from "@/factorylm-ui/notebook-actions-menu";
-        import { createCv101CaseAFixture, createCv101CaseBFixture } from "@/capabilities/cv101-hmi";
+        import {
+          CV200_NORTHWIND_ASSET_ID,
+          CV200_NORTHWIND_UNS_PATH,
+          createCv101CaseAFixture,
+          createCv101CaseBFixture,
+          createCv101MissingLiveFixture,
+          type Cv101ReplayTrace,
+        } from "@/capabilities/cv101-hmi";
 
         interface E2eConfig {
-          mode?: "standalone" | "hub_no_trace" | "real_shell";
-          variant?: "caseA" | "caseB";
+          mode?: "standalone" | "hub_no_trace" | "real_shell" | "dynamic_rerender" | "runtime_config";
+          variant?: "caseA" | "caseB" | "missingLive" | "tampered_cv200" | "tampered_uns" | "tampered_plc_bridge";
           notebookId?: string;
           userId?: string | null;
           tenantId?: string | null;
+          userRole?: string | null;
           assetTag?: string | null;
           assetId?: string | null;
         }
@@ -54,6 +62,50 @@ async function getInteractiveBundle(): Promise<string> {
         const counters = { silenceCount: 0, onBackCount: 0 };
         (window as unknown as { __CV101_COUNTERS__?: typeof counters }).__CV101_COUNTERS__ = counters;
         (window as unknown as { __CV101_BACK_EVENT__?: string }).__CV101_BACK_EVENT__ = BACK_EVENT;
+
+        function buildTrace(variant: E2eConfig["variant"], tenantId: string): Cv101ReplayTrace {
+          const base = createCv101CaseAFixture(tenantId);
+          switch (variant) {
+            case "caseB":
+              return createCv101CaseBFixture(tenantId);
+            case "missingLive":
+              return createCv101MissingLiveFixture(tenantId);
+            case "tampered_cv200":
+              return { ...base, assetId: CV200_NORTHWIND_ASSET_ID, unsPath: CV200_NORTHWIND_UNS_PATH };
+            case "tampered_uns":
+              return { ...base, unsPath: "enterprise.other_plant.line_9.conveyor_9" };
+            case "tampered_plc_bridge":
+              return { ...base, sourceSystem: "plc_bridge" };
+            default:
+              return base;
+          }
+        }
+
+        function DynamicRerenderHarness() {
+          const [state, setState] = useState<{
+            variant: E2eConfig["variant"];
+            userId: string;
+            tenantId: string;
+          }>({
+            variant: cfg.variant ?? "caseA",
+            userId: cfg.userId ?? "tech-A",
+            tenantId: cfg.tenantId ?? "11111111-2222-3333-4444-555555555555",
+          });
+          (window as unknown as { __CV101_UPDATE__?: typeof setState }).__CV101_UPDATE__ = setState;
+          const trace = buildTrace(state.variant, state.tenantId);
+          return createElement(Cv101HmiReplayPanel, {
+            enabled: true,
+            notebookId: cfg.notebookId ?? "nb-dynamic",
+            userId: state.userId,
+            tenantId: state.tenantId,
+            assetTag: "CV-101",
+            assetId: "asset-cv101",
+            trace,
+            onSilenceAudio: () => {
+              counters.silenceCount += 1;
+            },
+          });
+        }
 
         function RealShellHarness() {
           const [state, dispatch] = useReducer(
@@ -86,6 +138,7 @@ async function getInteractiveBundle(): Promise<string> {
               notebookId: cfg.notebookId ?? "nb-cv101-shell",
               userId: cfg.userId ?? "tech-shell",
               tenantId: cfg.tenantId ?? "11111111-2222-3333-4444-555555555555",
+              userRole: cfg.userRole ?? "technician",
               assetTag: cfg.assetTag ?? "CV-101",
               assetId: cfg.assetId ?? "asset-cv101-uuid",
               onSilenceAudio: () => {
@@ -98,6 +151,19 @@ async function getInteractiveBundle(): Promise<string> {
         const root = createRoot(document.getElementById("root")!);
         if (cfg.mode === "real_shell") {
           root.render(createElement(RealShellHarness));
+        } else if (cfg.mode === "dynamic_rerender") {
+          root.render(createElement(DynamicRerenderHarness));
+        } else if (cfg.mode === "runtime_config") {
+          // enabled prop intentionally omitted -> fetches GET /api/cv101-hmi/config at runtime (R2-F6).
+          root.render(
+            createElement(Cv101HmiReplayPanel, {
+              notebookId: cfg.notebookId ?? "nb-runtime-flag",
+              userId: cfg.userId ?? "tech-runtime",
+              tenantId: cfg.tenantId ?? "11111111-2222-3333-4444-555555555555",
+              assetTag: cfg.assetTag ?? "CV-101",
+              assetId: cfg.assetId ?? "asset-cv101",
+            }),
+          );
         } else if (cfg.mode === "hub_no_trace") {
           root.render(
             createElement(Cv101HmiReplayPanel, {
@@ -105,6 +171,7 @@ async function getInteractiveBundle(): Promise<string> {
               notebookId: cfg.notebookId ?? "nb-hub-e2e",
               userId: cfg.userId ?? "tech-hub",
               tenantId: cfg.tenantId ?? "11111111-2222-3333-4444-555555555555",
+              userRole: cfg.userRole ?? "technician",
               assetTag: cfg.assetTag === undefined ? "CV-101" : cfg.assetTag,
               assetId: cfg.assetId === undefined ? "asset-cv101-uuid" : cfg.assetId,
               onSilenceAudio: () => {
@@ -113,14 +180,17 @@ async function getInteractiveBundle(): Promise<string> {
             }),
           );
         } else {
-          const variant = cfg.variant ?? "caseA";
-          const trace = variant === "caseB" ? createCv101CaseBFixture() : createCv101CaseAFixture();
+          const tenantId = cfg.tenantId ?? "tenant-garage-cv101";
+          const trace = buildTrace(cfg.variant ?? "caseA", tenantId);
           root.render(
             createElement(Cv101HmiReplayPanel, {
               enabled: true,
               notebookId: cfg.notebookId ?? "nb-cv101-e2e",
-              userId: cfg.userId ?? "tech-e2e",
-              tenantId: cfg.tenantId ?? "tenant-garage-cv101",
+              userId: cfg.userId === undefined ? "tech-e2e" : cfg.userId,
+              tenantId: cfg.tenantId === undefined ? "tenant-garage-cv101" : cfg.tenantId,
+              userRole: cfg.userRole ?? "technician",
+              assetTag: cfg.assetTag,
+              assetId: cfg.assetId,
               trace,
               onSilenceAudio: () => {
                 counters.silenceCount += 1;
@@ -144,11 +214,10 @@ async function getInteractiveBundle(): Promise<string> {
     },
     define: {
       "process.env.NODE_ENV": '"production"',
-      "process.env.NEXT_PUBLIC_CV101_HMI_ENABLED": '"true"',
-      "process.env.NEXT_PUBLIC_CV101_HMI_ALLOWED_TENANTS": '""',
+      "process.env.NEXT_PUBLIC_API_BASE": '""',
     },
     banner: {
-      js: 'var process = { env: { NEXT_PUBLIC_CV101_HMI_ENABLED: "true", NEXT_PUBLIC_CV101_HMI_ALLOWED_TENANTS: "" } };',
+      js: 'var process = { env: { NEXT_PUBLIC_API_BASE: "" } };',
     },
   });
   cachedBundle = built.outputFiles[0]!.text;
@@ -510,4 +579,191 @@ test("F9: real FactoryLMShell + More menu native <dialog> traps Tab and handles 
   );
   expect(afterBack?.silenceCount).toBe(2);
   expect(afterBack?.onBackCount).toBe(0);
+});
+
+test("R2-F1: technician cannot clear emergency hold, authorized owner clears it across reopen and another open tab", async ({
+  context,
+}) => {
+  const bundle = await getInteractiveBundle();
+  await context.route("http://cv101-r2f1.local/**", async (route) => {
+    const url = new URL(route.request().url());
+    const role = url.searchParams.get("role") ?? "technician";
+    const userId = url.searchParams.get("user") ?? "tech-1";
+    await route.fulfill({
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: buildPageHtml(
+        {
+          mode: "hub_no_trace",
+          notebookId: "nb-r2-f1-clearance",
+          userId,
+          userRole: role,
+          tenantId: "11111111-2222-3333-4444-555555555555",
+          assetTag: "CV-101",
+          assetId: "asset-cv101",
+        },
+        bundle,
+      ),
+    });
+  });
+
+  const techTab = await context.newPage();
+  const ownerTab = await context.newPage();
+  await techTab.goto("http://cv101-r2f1.local/?role=technician&user=tech-1");
+  await ownerTab.goto("http://cv101-r2f1.local/?role=owner&user=owner-mike");
+
+  // Technician triggers emergency hold and has NO clearance button.
+  await techTab.getByTestId("cv101-ask-mira-trigger").click();
+  await techTab.getByTestId("cv101-question-input").fill("Smoke at the motor!");
+  await techTab.getByTestId("cv101-question-submit").click();
+  await expect(techTab.getByTestId("cv101-alarms-text")).toContainText("Emergency hold active");
+  await expect(techTab.getByTestId("cv101-request-shared-clearance")).toHaveCount(0);
+  await expect(techTab.getByTestId("cv101-clearance-required-notice")).toBeVisible();
+
+  // Safety owner opens in second tab, sees emergency hold + authorized clearance button, and confirms clearance.
+  await ownerTab.getByTestId("cv101-ask-mira-trigger").click();
+  await expect(ownerTab.getByTestId("cv101-alarms-text")).toContainText("Emergency hold active");
+  await ownerTab.getByTestId("cv101-request-shared-clearance").click();
+  await expect(ownerTab.getByTestId("cv101-confirm-shared-clearance-bar")).toBeVisible();
+  await ownerTab.getByTestId("cv101-confirm-shared-clearance").click();
+
+  // Owner tab clears cleanly, AND technician's already-open tab syncs to ready via storage event!
+  await expect(ownerTab.getByTestId("cv101-alarms-text")).toContainText("Alarms: None active");
+  await expect(techTab.getByTestId("cv101-alarms-text")).toContainText("Alarms: None active");
+
+  // Reopening after reload stays cleared.
+  await techTab.reload();
+  await techTab.getByTestId("cv101-ask-mira-trigger").click();
+  await expect(techTab.getByTestId("cv101-alarms-text")).toContainText("Alarms: None active");
+
+  await techTab.close();
+  await ownerTab.close();
+});
+
+test("R2-F2: tampered explicit traces (CV-200, wrong UNS, plc_bridge) are denied with zero telemetry display", async ({
+  page,
+}) => {
+  const bundle = await getInteractiveBundle();
+  for (const variant of ["tampered_cv200", "tampered_uns", "tampered_plc_bridge"] as const) {
+    await page.setContent(
+      buildPageHtml(
+        {
+          mode: "standalone",
+          variant,
+          notebookId: "nb-r2-f2",
+          userId: "user-1",
+          tenantId: "11111111-2222-3333-4444-555555555555",
+          assetTag: "CV-101",
+          assetId: "asset-cv101",
+        },
+        bundle,
+      ),
+    );
+    await page.getByTestId("cv101-ask-mira-trigger").click();
+    await expect(page.getByTestId("cv101-scope-denied")).toBeVisible();
+    await expect(page.getByTestId("cv101-replica-card")).toHaveCount(0);
+    await expect(page.getByTestId("cv101-trends-card")).toHaveCount(0);
+  }
+});
+
+test("R2-F3 & R2-F5: in-place trace switch clears stale markers immediately and unsent drafts clear on close and identity change", async ({
+  page,
+}) => {
+  const bundle = await getInteractiveBundle();
+  await page.setContent(buildPageHtml({ mode: "dynamic_rerender", variant: "caseA" }, bundle));
+
+  await page.getByTestId("cv101-ask-mira-trigger").click();
+  await page.getByTestId("cv101-quick-why").click();
+  await expect(page.getByTestId("cv101-marker-drive_command")).toBeVisible();
+  await page.getByTestId("cv101-marker-drive_command").click();
+  await expect(page.getByTestId("cv101-marker-drilldown")).toBeVisible();
+
+  // Rerender in-place from Case A -> Case B without remounting: stale command prose, marker & drilldown disappear immediately.
+  await page.evaluate(() => {
+    const update = (window as unknown as { __CV101_UPDATE__?: (fn: (s: Record<string, string>) => Record<string, string>) => void }).__CV101_UPDATE__;
+    update?.((s) => ({ ...s, variant: "caseB" }));
+  });
+  await expect(page.getByTestId("cv101-marker-drive_command")).toHaveCount(0);
+  await expect(page.getByTestId("cv101-marker-drilldown")).toHaveCount(0);
+  await expect(page.getByTestId("cv101-answer-text")).toHaveCount(0);
+
+  // Asking on Case B produces Case B evidence (0 drive_command, 1 output_zero_hz).
+  await page.getByTestId("cv101-quick-why").click();
+  await expect(page.getByTestId("cv101-marker-drive_command")).toHaveCount(0);
+  await expect(page.getByTestId("cv101-marker-output_zero_hz")).toBeVisible();
+
+  // Rerender in-place to missing live telemetry -> stale Case B markers vanish immediately, Unavailable + "--" shown.
+  await page.evaluate(() => {
+    const update = (window as unknown as { __CV101_UPDATE__?: (fn: (s: Record<string, string>) => Record<string, string>) => void }).__CV101_UPDATE__;
+    update?.((s) => ({ ...s, variant: "missingLive" }));
+  });
+  await expect(page.getByTestId("cv101-provenance-badge")).toHaveText("Unavailable");
+  await expect(page.getByTestId("cv101-telemetry-freq")).toContainText("--");
+  await expect(page.getByTestId("cv101-marker-output_zero_hz")).toHaveCount(0);
+  await page.getByTestId("cv101-quick-why").click();
+  await expect(page.getByTestId("cv101-answer-text")).toHaveAttribute("data-answer-kind", "unavailable");
+
+  // R2-F5: Unsent draft clears on Close + Reopen.
+  await page.getByTestId("cv101-question-input").fill("Unsent private job details");
+  await page.getByTestId("cv101-close-btn").click();
+  await page.getByTestId("cv101-ask-mira-trigger").click();
+  await expect(page.getByTestId("cv101-question-input")).toHaveValue("");
+
+  // R2-F5: Unsent draft clears and panel closes on userId/tenantId change on the same mounted component.
+  await page.getByTestId("cv101-question-input").fill("Prior technician secret draft");
+  await page.evaluate(() => {
+    const update = (window as unknown as { __CV101_UPDATE__?: (fn: (s: Record<string, string>) => Record<string, string>) => void }).__CV101_UPDATE__;
+    update?.((s) => ({ ...s, userId: "tech-B", tenantId: "22222222-3333-4444-5555-666666666666" }));
+  });
+  await expect(page.getByTestId("cv101-hmi-panel")).toHaveCount(0);
+  await page.getByTestId("cv101-ask-mira-trigger").click();
+  await expect(page.getByTestId("cv101-question-input")).toHaveValue("");
+});
+
+test("R2-F6: runtime /api/cv101-hmi/config controls activation and immediate kill switch without rebuilding", async ({
+  context,
+}) => {
+  const bundle = await getInteractiveBundle();
+  let runtimeEnabled = true;
+  const page = await context.newPage();
+
+  await page.route("http://cv101-r2f6.local/api/cv101-hmi/config", async (route) => {
+    if (runtimeEnabled) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: { "cache-control": "no-store" },
+        body: JSON.stringify({
+          enabled: true,
+          tenantId: "11111111-2222-3333-4444-555555555555",
+          tenantAuthorized: true,
+          clearanceRole: "supervisor",
+        }),
+      });
+    } else {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        headers: { "cache-control": "no-store" },
+        body: JSON.stringify({ enabled: false, error: "cv101_hmi_disabled" }),
+      });
+    }
+  });
+  await page.route("http://cv101-r2f6.local/", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: buildPageHtml({ mode: "runtime_config" }, bundle),
+    });
+  });
+
+  await page.goto("http://cv101-r2f6.local/");
+  await expect(page.getByTestId("cv101-ask-mira-trigger")).toBeVisible();
+
+  // Toggle runtime kill switch OFF without changing the client bundle -> fresh client immediately hides panel.
+  runtimeEnabled = false;
+  await page.reload();
+  await page.waitForTimeout(150);
+  await expect(page.getByTestId("cv101-ask-mira-trigger")).toHaveCount(0);
+  await page.close();
 });

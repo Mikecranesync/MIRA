@@ -141,10 +141,14 @@ export interface Cv101HmiSessionState {
   readonly holdScope: HoldScopeKey | null;
   /** Initiating user ID for owner-scoped local_stop holds (F8). */
   readonly holdOwnerUserId: string | null;
+  /** Last reconciled shared-hold version for cross-tab authorized clearance sync (R2-F1). */
+  readonly holdVersion: number;
   /** Non-null when durable hold persistence failed or browser storage is unavailable (F3). */
   readonly holdPersistenceWarning: string | null;
   /** Explicit visible rejection notice when a scoped turn is rejected (F1). */
   readonly scopeRejectionNotice: string | null;
+  /** Digest of the validated trace revision that produced lastAnswer/markers (R2-F3). */
+  readonly evidenceRevision: string | null;
   readonly openCount: number;
   readonly queuedTurnCount: number;
   readonly stopAudioCount: number;

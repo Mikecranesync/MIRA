@@ -4,32 +4,36 @@
  * and interactive Trends evidence panel (AC01–AC07, Cases A & B, D1–D6 locked).
  *
  * Canonical Hub adapter inside `mira-hub/src/factorylm-ui/` (zero guarded-legacy edits,
- * zero `public/` assets, --fl-* / --fl-workspace-* tokens ONLY, default-OFF feature flag).
+ * zero `public/` assets, --fl-* / --fl-workspace-* tokens ONLY, default-OFF server runtime
+ * feature flag via `GET /api/cv101-hmi/config`).
  *
  * Zero LLM calls, zero paid providers, zero PLC write paths, zero camera capture.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { API_BASE } from "@/lib/config";
 import {
   COPY_EMERGENCY_BANNER,
   COPY_STOP_MIRA_SILENT,
+  CV101_CANONICAL_ASSET_ID,
+  CV101_CANONICAL_UNS_PATH,
   applyHold,
   classifyCv101Intent,
   clearHold,
+  computeTraceRevision,
   createCv101SessionScope,
   createInitialHmiSessionState,
   durableHoldStorageKey,
   evaluateCv101Turn,
   evaluateProvenanceState,
   formatTelemetryCell,
-  isCv101HmiEnabled,
-  loadDurableHold,
+  loadDurableHoldState,
   loadLocalStopHold,
   localStopHoldStorageKey,
   openHmiSession,
-  parseAllowedReplayTenants,
   purgeSession,
   reconcileSessionWithHolds,
   resolveAuthorizedCv101Replay,
+  resolveClearanceRole,
   saveDurableHold,
   saveLocalStopHold,
   type ClearanceRole,
@@ -215,6 +219,7 @@ function formatAlarmStripText(
 export interface Cv101HmiReplayViewProps {
   readonly state: Cv101HmiSessionState;
   readonly trace: Cv101ReplayTrace | null;
+  readonly clearanceRole?: ClearanceRole;
   readonly denyMessage?: string | null;
   readonly draftQuestion: string;
   readonly onDraftQuestionChange: (next: string) => void;
@@ -232,6 +237,7 @@ export interface Cv101HmiReplayViewProps {
 export function Cv101HmiReplayView({
   state,
   trace,
+  clearanceRole = "technician",
   denyMessage = null,
   draftQuestion,
   onDraftQuestionChange,
@@ -241,6 +247,8 @@ export function Cv101HmiReplayView({
   onSelectMarker,
   onClose,
 }: Cv101HmiReplayViewProps) {
+  const [confirmingSharedClear, setConfirmingSharedClear] = useState(false);
+
   const provenance: ProvenanceEvaluation | null = trace
     ? evaluateProvenanceState(
         trace.samples,
@@ -266,12 +274,17 @@ export function Cv101HmiReplayView({
 
   const isPe01Highlighted = answer?.highlightComponent === "PE-01";
   const isEmergency = state.holdKind === "emergency";
+  const isSharedHold = state.holdKind === "emergency" || state.holdKind === "supervisor";
   const isHeld = state.phase === "held" || state.holdKind !== "none";
   const canClearOwnLocalHold =
     state.holdKind === "local_stop" &&
     (!state.holdOwnerUserId ||
       !state.activeScope ||
       state.holdOwnerUserId === state.activeScope.userId);
+  // R2-F1: Only authenticated supervisor / safety_owner sees shared emergency/supervisor clearance controls.
+  const canClearSharedHold =
+    isSharedHold && (clearanceRole === "supervisor" || clearanceRole === "safety_owner");
+  const showConfirmBar = canClearSharedHold && confirmingSharedClear;
   const alarmStripText = formatAlarmStripText(state, trace, provenance, isHeld);
 
   return (
@@ -338,7 +351,7 @@ export function Cv101HmiReplayView({
         </div>
       </header>
 
-      {/* Always-visible alarms / emergency / hold strip (AC01, AC07, AC09, F3, F10). */}
+      {/* Always-visible alarms / emergency / hold strip (AC01, AC07, AC09, F3, F10, R2-F1). */}
       <div
         className="cv101-alarms-strip"
         data-testid="cv101-alarms-strip"
@@ -363,6 +376,14 @@ export function Cv101HmiReplayView({
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <span data-testid="cv101-alarms-text">{alarmStripText}</span>
+          {isSharedHold && !canClearSharedHold ? (
+            <span
+              data-testid="cv101-clearance-required-notice"
+              style={{ fontSize: "var(--fl-workspace-fs-sm)", fontWeight: 600 }}
+            >
+              Authorized supervisor or safety owner clearance required to resume MIRA.
+            </span>
+          ) : null}
           {state.holdPersistenceWarning ? (
             <span
               data-testid="cv101-hold-persistence-warning"
@@ -382,10 +403,51 @@ export function Cv101HmiReplayView({
             Resume MIRA
           </button>
         ) : null}
+        {canClearSharedHold && !showConfirmBar ? (
+          <button
+            type="button"
+            data-testid="cv101-request-shared-clearance"
+            style={TAP_BTN_BASE}
+            onClick={() => setConfirmingSharedClear(true)}
+          >
+            {isEmergency
+              ? "Clear Emergency Hold (Authorized)"
+              : "Clear Supervisor Hold (Authorized)"}
+          </button>
+        ) : null}
+        {showConfirmBar ? (
+          <div
+            data-testid="cv101-confirm-shared-clearance-bar"
+            style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}
+          >
+            <span style={{ fontSize: "var(--fl-workspace-fs-sm)", fontWeight: 600 }}>
+              Confirm site safety clearance is complete before resuming MIRA.
+            </span>
+            <button
+              type="button"
+              data-testid="cv101-confirm-shared-clearance"
+              style={PRIMARY_BTN_STYLE}
+              onClick={() => {
+                setConfirmingSharedClear(false);
+                onClearHold(clearanceRole);
+              }}
+            >
+              Confirm Clearance &amp; Resume
+            </button>
+            <button
+              type="button"
+              data-testid="cv101-cancel-shared-clearance"
+              style={TAP_BTN_BASE}
+              onClick={() => setConfirmingSharedClear(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {!trace ? (
-        /* F1: Explicit unauthorized/unavailable replay scope denial — NEVER renders garage fixture. */
+        /* F1 + R2-F2: Explicit unauthorized/unavailable replay scope denial — NEVER renders garage fixture. */
         <div className="cv101-hmi-body">
           <section
             style={CARD_STYLE}
@@ -703,11 +765,19 @@ export interface Cv101HmiReplayPanelProps {
   readonly notebookId: string;
   readonly userId: string | null;
   readonly tenantId: string | null;
+  /** Authenticated Hub session role (`hub_users.role`); defaults to least-privilege `"technician"`. */
+  readonly userRole?: string | null;
   readonly assetTag?: string | null;
   readonly assetId?: string | null;
   readonly allowedTenantIds?: readonly string[];
   readonly trace?: Cv101ReplayTrace;
   readonly onSilenceAudio?: () => void;
+}
+
+interface RuntimeConfigPayload {
+  readonly enabled: boolean;
+  readonly tenantAuthorized: boolean;
+  readonly clearanceRole: ClearanceRole;
 }
 
 function safeLocalStorage(): SimpleKeyValueStore | null {
@@ -723,40 +793,192 @@ export function Cv101HmiReplayPanel({
   notebookId,
   userId,
   tenantId,
+  userRole,
   assetTag,
   assetId,
   allowedTenantIds: allowedTenantIdsProp,
   trace: traceProp,
   onSilenceAudio,
 }: Cv101HmiReplayPanelProps) {
-  const enabled = isCv101HmiEnabled(
-    enabledProp,
-    process.env.NEXT_PUBLIC_CV101_HMI_ENABLED,
-  );
+  // R2-F6: Runtime server-controlled feature flag via GET /api/cv101-hmi/config (default OFF).
+  const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfigPayload | null>(null);
+
+  useEffect(() => {
+    if (typeof enabledProp === "boolean") return;
+    const controller = new AbortController();
+    let active = true;
+    void fetch(`${API_BASE}/api/cv101-hmi/config`, {
+      credentials: "include",
+      cache: "no-store",
+      headers: { accept: "application/json" },
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!active) return;
+        if (!res.ok) {
+          setRuntimeConfig({
+            enabled: false,
+            tenantAuthorized: false,
+            clearanceRole: "technician",
+          });
+          return;
+        }
+        const body = (await res.json().catch(() => null)) as {
+          enabled?: unknown;
+          tenantId?: unknown;
+          tenantAuthorized?: unknown;
+          clearanceRole?: unknown;
+        } | null;
+        if (!active) return;
+        const tenantMatchesSession =
+          !tenantId ||
+          typeof body?.tenantId !== "string" ||
+          body.tenantId === tenantId;
+        setRuntimeConfig({
+          enabled: body?.enabled === true,
+          tenantAuthorized: body?.tenantAuthorized !== false && tenantMatchesSession,
+          clearanceRole: resolveClearanceRole(
+            typeof body?.clearanceRole === "string" ? body.clearanceRole : null,
+          ),
+        });
+      })
+      .catch(() => {
+        if (active) {
+          setRuntimeConfig({
+            enabled: false,
+            tenantAuthorized: false,
+            clearanceRole: "technician",
+          });
+        }
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [enabledProp, tenantId, userId]);
+
+  const enabled =
+    typeof enabledProp === "boolean" ? enabledProp : runtimeConfig?.enabled === true;
+
   const allowedTenantIds = useMemo(
-    () =>
-      allowedTenantIdsProp ??
-      parseAllowedReplayTenants(process.env.NEXT_PUBLIC_CV101_HMI_ALLOWED_TENANTS),
+    () => allowedTenantIdsProp ?? [],
     [allowedTenantIdsProp],
   );
-  // F1: Validate authorized replay boundary BEFORE rendering or running turns.
-  const authorization = useMemo(
-    () =>
-      resolveAuthorizedCv101Replay({
-        tenantId,
-        assetTag,
-        assetId,
-        explicitTrace: traceProp,
-        allowedTenantIds,
-      }),
-    [allowedTenantIds, assetId, assetTag, tenantId, traceProp],
-  );
-  const authorizedTrace = authorization.authorized ? authorization.trace : null;
 
+  // R2-F1: Server-verified role takes precedence when runtime config is active; always least-privilege.
+  const effectiveClearanceRole: ClearanceRole =
+    runtimeConfig?.enabled === true
+      ? runtimeConfig.clearanceRole
+      : resolveClearanceRole(userRole);
+
+  // F1 + R2-F2: Validate authorized replay boundary independently of supplied trace BEFORE rendering.
+  const authorization = useMemo(() => {
+    if (runtimeConfig?.enabled === true && runtimeConfig.tenantAuthorized === false) {
+      return {
+        authorized: false as const,
+        trace: null,
+        denyReason: "tenant_not_authorized" as const,
+        denyMessage:
+          "CV-101 Stage 1 replay is not authorized for this tenant. No fixture data was loaded.",
+      };
+    }
+    return resolveAuthorizedCv101Replay({
+      userId,
+      tenantId,
+      assetTag,
+      assetId,
+      explicitTrace: traceProp,
+      allowedTenantIds,
+    });
+  }, [allowedTenantIds, assetId, assetTag, runtimeConfig, tenantId, traceProp, userId]);
+
+  const authorizedTrace = authorization.authorized ? authorization.trace : null;
+  const traceRevision = useMemo(
+    () => computeTraceRevision(authorizedTrace),
+    [authorizedTrace],
+  );
+
+  // Derive active identity independently from the authorized CV-101 binding (never from unvalidated trace).
+  const effectiveUserId = userId?.trim() || "unauthenticated-user";
+  const effectiveTenantId = tenantId?.trim() || "unauthenticated-tenant";
+  const effectiveAssetId = authorization.authorized
+    ? CV101_CANONICAL_ASSET_ID
+    : "unauthorized-asset";
+  const effectiveUnsPath = authorization.authorized
+    ? CV101_CANONICAL_UNS_PATH
+    : "unauthorized.scope";
+  const effectiveSourceSystem = authorizedTrace?.sourceSystem ?? "unauthorized";
+  const effectiveJobId = `notebook:${notebookId}`;
+
+  const authIdentityKey = `${effectiveTenantId}|${effectiveAssetId}|${effectiveJobId}|${effectiveUserId}|${authorization.authorized ? "1" : "0"}`;
+  const openTriggerRef = useRef<() => void>(() => {});
+  const handleMenuOpen = useCallback(() => {
+    openTriggerRef.current();
+  }, []);
+
+  const { inMenu, focusMore } = useMenuItem(enabled ? CV101_HMI_ITEM : null, handleMenuOpen);
+
+  if (!enabled) return null;
+
+  return (
+    <Cv101HmiReplayPanelInner
+      key={authIdentityKey}
+      effectiveUserId={effectiveUserId}
+      effectiveTenantId={effectiveTenantId}
+      effectiveAssetId={effectiveAssetId}
+      effectiveUnsPath={effectiveUnsPath}
+      effectiveSourceSystem={effectiveSourceSystem}
+      effectiveJobId={effectiveJobId}
+      effectiveClearanceRole={effectiveClearanceRole}
+      authorizedTrace={authorizedTrace}
+      traceRevision={traceRevision}
+      denyMessage={authorization.denyMessage}
+      inMenu={inMenu}
+      focusMore={focusMore}
+      openTriggerRef={openTriggerRef}
+      onSilenceAudio={onSilenceAudio}
+    />
+  );
+}
+
+interface Cv101HmiReplayPanelInnerProps {
+  readonly effectiveUserId: string;
+  readonly effectiveTenantId: string;
+  readonly effectiveAssetId: string;
+  readonly effectiveUnsPath: string;
+  readonly effectiveSourceSystem: string;
+  readonly effectiveJobId: string;
+  readonly effectiveClearanceRole: ClearanceRole;
+  readonly authorizedTrace: Cv101ReplayTrace | null;
+  readonly traceRevision: string;
+  readonly denyMessage: string | null;
+  readonly inMenu: boolean;
+  readonly focusMore: () => void;
+  readonly openTriggerRef: { current: () => void };
+  readonly onSilenceAudio?: () => void;
+}
+
+function Cv101HmiReplayPanelInner({
+  effectiveUserId,
+  effectiveTenantId,
+  effectiveAssetId,
+  effectiveUnsPath,
+  effectiveSourceSystem,
+  effectiveJobId,
+  effectiveClearanceRole,
+  authorizedTrace,
+  traceRevision,
+  denyMessage,
+  inMenu,
+  focusMore,
+  openTriggerRef,
+  onSilenceAudio,
+}: Cv101HmiReplayPanelInnerProps) {
   const [sessionState, setSessionState] = useState<Cv101HmiSessionState>(() =>
     createInitialHmiSessionState(),
   );
   const [draftQuestion, setDraftQuestion] = useState("");
+
   const epochRef = useRef(0);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
@@ -767,16 +989,18 @@ export function Cv101HmiReplayPanel({
     onSilenceAudioRef.current = onSilenceAudio;
   }, [onSilenceAudio]);
 
-  const isOpen = sessionState.phase !== "closed" && sessionState.phase !== "ended";
+  // R2-F3: Synchronously mask stale answers/markers whenever the trace revision changes in place.
+  const renderedSessionState: Cv101HmiSessionState =
+    sessionState.lastAnswer !== null && sessionState.evidenceRevision !== traceRevision
+      ? { ...sessionState, lastAnswer: null, selectedMarkerId: null }
+      : sessionState;
+
+  const isOpen =
+    renderedSessionState.phase !== "closed" && renderedSessionState.phase !== "ended";
+
   useEffect(() => {
     sessionActiveRef.current = isOpen;
   }, [isOpen]);
-
-  const effectiveUserId = userId ?? "anonymous-stage1-replay";
-  const effectiveTenantId =
-    tenantId ?? authorizedTrace?.tenantId ?? "unauthenticated-tenant";
-  const effectiveAssetId = authorizedTrace?.assetId ?? assetId ?? "unauthorized-asset";
-  const effectiveJobId = `notebook:${notebookId}`;
 
   const scopeKey = useMemo(
     () => ({
@@ -794,27 +1018,30 @@ export function Cv101HmiReplayPanel({
       tenantId: effectiveTenantId,
       jobId: effectiveJobId,
       assetId: effectiveAssetId,
-      unsPath: authorizedTrace?.unsPath ?? "unauthorized.scope",
-      sourceSystem: authorizedTrace?.sourceSystem ?? "unauthorized",
+      unsPath: effectiveUnsPath,
+      sourceSystem: effectiveSourceSystem,
       sessionEpoch: epochRef.current,
     });
   }, [
-    authorizedTrace?.sourceSystem,
-    authorizedTrace?.unsPath,
     effectiveAssetId,
     effectiveJobId,
+    effectiveSourceSystem,
     effectiveTenantId,
+    effectiveUnsPath,
     effectiveUserId,
   ]);
 
   const handleOpen = useCallback(() => {
     const store = safeLocalStorage();
-    const sharedHold = loadDurableHold(store, scopeKey);
+    const sharedState = loadDurableHoldState(store, scopeKey);
     const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
-    setSessionState((prev) => openHmiSession(prev, buildScope(), sharedHold, localHold));
+    setDraftQuestion("");
+    setSessionState((prev) => openHmiSession(prev, buildScope(), sharedState, localHold));
   }, [buildScope, effectiveUserId, scopeKey]);
 
-  const { inMenu, focusMore } = useMenuItem(enabled ? CV101_HMI_ITEM : null, handleOpen);
+  useEffect(() => {
+    openTriggerRef.current = handleOpen;
+  }, [handleOpen, openTriggerRef]);
 
   // F9: Native modal <dialog> synced with open state so FactoryLMShell Back/Escape and Tab focus trap apply.
   useEffect(() => {
@@ -831,9 +1058,9 @@ export function Cv101HmiReplayPanel({
     }
   }, [isOpen]);
 
-  // F4: Live cross-tab hold synchronization via window storage events.
+  // F4 + R2-F1: Live cross-tab hold & authorized-clearance synchronization via window storage events.
   useEffect(() => {
-    if (!enabled || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
     const sharedKey = durableHoldStorageKey(
       scopeKey.tenantId,
       scopeKey.assetId,
@@ -850,12 +1077,12 @@ export function Cv101HmiReplayPanel({
         return;
       }
       const store = safeLocalStorage();
-      const sharedHold = loadDurableHold(store, scopeKey);
+      const sharedState = loadDurableHoldState(store, scopeKey);
       const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
       setSessionState((prev) => {
         const scope = prev.activeScope ?? buildScope();
-        const reconciled = reconcileSessionWithHolds(prev, scope, sharedHold, localHold);
-        if (reconciled !== prev) {
+        const reconciled = reconcileSessionWithHolds(prev, scope, sharedState, localHold);
+        if (reconciled.holdKind !== prev.holdKind && reconciled.holdKind !== "none") {
           onSilenceAudioRef.current?.();
         }
         return reconciled;
@@ -863,21 +1090,9 @@ export function Cv101HmiReplayPanel({
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [buildScope, effectiveUserId, enabled, scopeKey]);
+  }, [buildScope, effectiveUserId, scopeKey]);
 
-  const scopeIdentityKey = `${effectiveTenantId}|${effectiveAssetId}|${effectiveJobId}|${effectiveUserId}|${authorization.authorized ? "1" : "0"}`;
-  const prevScopeIdentityRef = useRef(scopeIdentityKey);
-  useEffect(() => {
-    if (prevScopeIdentityRef.current !== scopeIdentityKey) {
-      prevScopeIdentityRef.current = scopeIdentityKey;
-      if (sessionActiveRef.current) {
-        onSilenceAudioRef.current?.();
-      }
-      setSessionState((prev) => purgeSession(prev, "asset_switch"));
-    }
-  }, [scopeIdentityKey]);
-
-  // Teardown silence on true unmount only when an HMI session was open (asset/notebook switch, sign-out / 401 — AC06).
+  // Teardown silence on true unmount (user/tenant/notebook/asset/auth switch or sign-out — AC06, R2-F5).
   useEffect(() => {
     return () => {
       if (sessionActiveRef.current) {
@@ -886,12 +1101,12 @@ export function Cv101HmiReplayPanel({
     };
   }, []);
 
-  if (!enabled) return null;
-
   const finalizeClose = () => {
     if (!sessionActiveRef.current) return;
     sessionActiveRef.current = false;
     onSilenceAudioRef.current?.();
+    // R2-F5: Always wipe unsent draft text on close so reopening starts clean.
+    setDraftQuestion("");
     setSessionState((prev) => purgeSession(prev, "close"));
     if (inMenu) {
       focusMore();
@@ -939,19 +1154,34 @@ export function Cv101HmiReplayPanel({
     if (!res.ok && res.error !== "downgrade_rejected") {
       return { ...state, holdPersistenceWarning: HOLD_PERSISTENCE_WARNING };
     }
-    return { ...state, holdPersistenceWarning: null };
+    return {
+      ...state,
+      holdVersion: Math.max(state.holdVersion, res.version ?? state.holdVersion),
+      holdPersistenceWarning: null,
+    };
   };
 
   const handleSubmitQuestion = (question: string) => {
     const store = safeLocalStorage();
-    const sharedHold = loadDurableHold(store, scopeKey);
+    const sharedState = loadDurableHoldState(store, scopeKey);
     const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
 
     setSessionState((prev) => {
-      const scope = prev.activeScope ?? buildScope();
+      // R2-F3: Mint a new session epoch when sourceSystem or unsPath changes for a replacement trace.
+      const scope =
+        prev.activeScope &&
+        prev.activeScope.sourceSystem === effectiveSourceSystem &&
+        prev.activeScope.unsPath === effectiveUnsPath
+          ? prev.activeScope
+          : buildScope();
       const base = prev.activeScope
-        ? reconcileSessionWithHolds(prev, scope, sharedHold, localHold)
-        : openHmiSession(prev, scope, sharedHold, localHold);
+        ? reconcileSessionWithHolds(
+            { ...prev, activeScope: scope },
+            scope,
+            sharedState,
+            localHold,
+          )
+        : openHmiSession(prev, scope, sharedState, localHold);
 
       // F1: Local silence & emergency holds remain effective independently of replay evidence authorization.
       if (!authorizedTrace) {
@@ -969,7 +1199,7 @@ export function Cv101HmiReplayPanel({
         return {
           ...base,
           scopeRejectionNotice:
-            authorization.denyMessage ?? "Replay access is not authorized for this scope.",
+            denyMessage ?? "Replay access is not authorized for this scope.",
         };
       }
 
@@ -994,7 +1224,11 @@ export function Cv101HmiReplayPanel({
         };
       }
 
-      return persistActiveHold(next, scope, store);
+      return persistActiveHold(
+        { ...next, evidenceRevision: traceRevision },
+        scope,
+        store,
+      );
     });
   };
 
@@ -1002,16 +1236,24 @@ export function Cv101HmiReplayPanel({
     handleSubmitQuestion("Stop");
   };
 
-  const handleClearHold = (role: ClearanceRole) => {
+  const handleClearHold = (requestedRole: ClearanceRole) => {
     const store = safeLocalStorage();
-    const sharedHold = loadDurableHold(store, scopeKey);
+    const sharedState = loadDurableHoldState(store, scopeKey);
     const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
+
+    // R2-F1: Enforce authenticated role ceiling — a technician can never escalate via client callback.
+    const roleRank = (r: ClearanceRole): number =>
+      r === "safety_owner" ? 2 : r === "supervisor" ? 1 : 0;
+    const effectiveRole: ClearanceRole =
+      roleRank(requestedRole) <= roleRank(effectiveClearanceRole)
+        ? requestedRole
+        : effectiveClearanceRole;
 
     setSessionState((prev) => {
       const scope = prev.activeScope ?? buildScope();
-      // F4: Always reconcile against current durable holds BEFORE attempting clearance.
-      const reconciled = reconcileSessionWithHolds(prev, scope, sharedHold, localHold);
-      const res = clearHold(reconciled, role, scope.userId);
+      // F4 + R2-F1: Always reconcile against current durable holds BEFORE attempting clearance.
+      const reconciled = reconcileSessionWithHolds(prev, scope, sharedState, localHold);
+      const res = clearHold(reconciled, effectiveRole, scope.userId);
       if (!res.cleared) {
         if (reconciled.holdKind !== prev.holdKind) {
           onSilenceAudioRef.current?.();
@@ -1021,9 +1263,19 @@ export function Cv101HmiReplayPanel({
       if (reconciled.holdKind === "local_stop") {
         // F4 + F8: Clearing a local silence hold removes ONLY the user's local hold key, NEVER shared emergency holds.
         saveLocalStopHold(store, scopeKey, scope.userId, null);
-      } else if (reconciled.holdKind === "supervisor" || reconciled.holdKind === "emergency") {
-        saveDurableHold(store, scopeKey, null, { expectedVersion: sharedHold?.version });
+        return res.state;
+      }
+      if (reconciled.holdKind === "supervisor" || reconciled.holdKind === "emergency") {
+        const clearWrite = saveDurableHold(store, scopeKey, null, {
+          expectedVersion: sharedState?.version,
+          clearedByRole: effectiveRole,
+          clearedByUserId: scope.userId,
+        });
         saveLocalStopHold(store, scopeKey, scope.userId, null);
+        return {
+          ...res.state,
+          holdVersion: Math.max(res.state.holdVersion, clearWrite.version ?? res.state.holdVersion),
+        };
       }
       return res.state;
     });
@@ -1074,9 +1326,10 @@ export function Cv101HmiReplayPanel({
       >
         {isOpen ? (
           <Cv101HmiReplayView
-            state={sessionState}
+            state={renderedSessionState}
             trace={authorizedTrace}
-            denyMessage={authorization.denyMessage}
+            clearanceRole={effectiveClearanceRole}
+            denyMessage={denyMessage}
             draftQuestion={draftQuestion}
             onDraftQuestionChange={setDraftQuestion}
             onSubmitQuestion={handleSubmitQuestion}

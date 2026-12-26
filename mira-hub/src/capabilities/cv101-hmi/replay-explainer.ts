@@ -31,6 +31,11 @@ function isStopDriveCommand(sample: HmiTelemetrySample): boolean {
   return false;
 }
 
+function isNonStopDriveCommand(sample: HmiTelemetrySample): boolean {
+  if (sample.signal !== "vfd_cmd_word" || sample.quality !== "good") return false;
+  return !isStopDriveCommand(sample);
+}
+
 function offsetSecondsFrom(evalIso: string, acqIso: string): number {
   const evalMs = Date.parse(evalIso);
   const acqMs = Date.parse(acqIso);
@@ -92,8 +97,12 @@ export function explainCv101Stop(trace: Cv101ReplayTrace): Cv101AnswerResult {
     return Number.isFinite(acqMs) && acqMs >= historyWindowStartMs && acqMs <= evalMs;
   };
 
-  const validCommands = trace.driveCommands
+  const validStopCommands = trace.driveCommands
     .filter((c) => isStopDriveCommand(c) && inHistoryWindow(c.acquisitionTime))
+    .sort((a, b) => Date.parse(a.acquisitionTime) - Date.parse(b.acquisitionTime));
+
+  const validNonStopCommands = trace.driveCommands
+    .filter((c) => isNonStopDriveCommand(c) && inHistoryWindow(c.acquisitionTime))
     .sort((a, b) => Date.parse(a.acquisitionTime) - Date.parse(b.acquisitionTime));
 
   const validFreqs = trace.samples
@@ -106,23 +115,74 @@ export function explainCv101Stop(trace: Cv101ReplayTrace): Cv101AnswerResult {
     )
     .sort((a, b) => Date.parse(a.acquisitionTime) - Date.parse(b.acquisitionTime));
 
-  const stopCmd = validCommands.length > 0 ? validCommands[validCommands.length - 1] : null;
-  const zeroFreq = stopCmd
-    ? validFreqs.find(
-        (s) =>
-          s.value === 0 && Date.parse(s.acquisitionTime) >= Date.parse(stopCmd.acquisitionTime),
-      ) ?? null
-    : [...validFreqs].reverse().find((s) => s.value === 0) ?? null;
-  const priorPositiveFreq = zeroFreq
-    ? [...validFreqs]
-        .reverse()
-        .find(
-          (s) =>
-            typeof s.value === "number" &&
-            s.value > 0 &&
-            Date.parse(s.acquisitionTime) <= Date.parse(zeroFreq.acquisitionTime),
-        ) ?? null
-    : null;
+  // R2-F4: Identify the LATEST stop transition first, then associate a Stop command ONLY
+  // if it belongs to that transition's operating interval without an intervening restart.
+  let lastZeroIdx = -1;
+  for (let i = validFreqs.length - 1; i >= 0; i -= 1) {
+    if (validFreqs[i].value === 0) {
+      lastZeroIdx = i;
+      break;
+    }
+  }
+
+  let stopZeroIdx = lastZeroIdx;
+  while (stopZeroIdx > 0 && validFreqs[stopZeroIdx - 1].value === 0) {
+    stopZeroIdx -= 1;
+  }
+
+  const zeroFreq = stopZeroIdx >= 0 ? validFreqs[stopZeroIdx] : null;
+  const zeroFreqMs = zeroFreq ? Date.parse(zeroFreq.acquisitionTime) : NaN;
+
+  let priorPositiveFreq: HmiTelemetrySample | null = null;
+  let runStartIdx = -1;
+  let prevZeroIdx = -1;
+  if (stopZeroIdx > 0) {
+    for (let i = stopZeroIdx - 1; i >= 0; i -= 1) {
+      const val = Number(validFreqs[i].value);
+      if (val > 0) {
+        if (!priorPositiveFreq) priorPositiveFreq = validFreqs[i];
+        runStartIdx = i;
+      } else {
+        prevZeroIdx = i;
+        break;
+      }
+    }
+  }
+
+  const runStartMs = runStartIdx >= 0 ? Date.parse(validFreqs[runStartIdx].acquisitionTime) : NaN;
+
+  const hasInterveningRestartAfter = (cmdMs: number): boolean => {
+    if (!Number.isFinite(zeroFreqMs)) return true;
+    // 1. If a prior 0 Hz episode occurred before this run restarted, any command before runStartMs belongs to the old cycle.
+    if (prevZeroIdx >= 0 && Number.isFinite(runStartMs) && cmdMs < runStartMs) {
+      return true;
+    }
+    // 2. An explicit Start/Run (non-stop) drive command strictly between cmdMs and zeroFreqMs breaks pairing.
+    const interveningStart = validNonStopCommands.some((c) => {
+      const ms = Date.parse(c.acquisitionTime);
+      return ms > cmdMs && ms <= zeroFreqMs;
+    });
+    if (interveningStart) return true;
+    // 3. Any strictly increasing frequency transition after cmdMs (before reaching zeroFreqMs) indicates an intervening restart.
+    let minFreqAfterCmd = Number.POSITIVE_INFINITY;
+    for (const s of validFreqs) {
+      const sMs = Date.parse(s.acquisitionTime);
+      if (sMs < cmdMs || sMs > zeroFreqMs) continue;
+      const val = Number(s.value);
+      if (val > minFreqAfterCmd) return true;
+      if (val < minFreqAfterCmd) minFreqAfterCmd = val;
+    }
+    return false;
+  };
+
+  let stopCmd: HmiTelemetrySample | null = null;
+  if (zeroFreq && Number.isFinite(zeroFreqMs)) {
+    const eligible = validStopCommands.filter((c) => {
+      const cmdMs = Date.parse(c.acquisitionTime);
+      return cmdMs <= zeroFreqMs && !hasInterveningRestartAfter(cmdMs);
+    });
+    stopCmd = eligible.length > 0 ? eligible[eligible.length - 1] : null;
+  }
 
   const markers: HmiEventMarker[] = [];
   if (stopCmd) {

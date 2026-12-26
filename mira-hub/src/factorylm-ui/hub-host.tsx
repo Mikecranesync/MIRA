@@ -2181,13 +2181,14 @@ export function HubShellHost() {
           onOpenEquipment={onOpenEquipmentTarget}
         />
       )}
-      {/* CRA-298 Stage 1 Replay: read-only CV-101 HMI replica; default-OFF, keyed by notebookId for AC06 isolation. */}
+      {/* CRA-298 Stage 1 Replay: read-only CV-101 HMI replica; default-OFF runtime-gated, keyed by notebook+user+tenant for AC06/R2-F5 isolation. */}
       {selection && (
         <Cv101HmiReplayPanel
-          key={`cv101-hmi|${selection.notebookId}`}
+          key={`cv101-hmi|${selection.notebookId}|${accountId ?? ""}|${authSession?.user?.tenantId ?? ""}`}
           notebookId={selection.notebookId}
           userId={accountId ?? null}
           tenantId={authSession?.user?.tenantId ?? null}
+          userRole={authSession?.user?.role ?? null}
           assetTag={
             detail?.notebook.id === selection.notebookId
               ? (detail.notebook.asset?.assetTag ?? detail.notebook.assetTag ?? null)

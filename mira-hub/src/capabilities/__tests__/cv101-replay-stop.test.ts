@@ -26,6 +26,7 @@ import {
   COPY_SUPERVISOR_BANNER,
   applyHold,
   clearHold,
+  computeTraceRevision,
   createCv101CaseAFixture,
   createCv101CaseBFixture,
   createCv101MissingLiveFixture,
@@ -38,11 +39,13 @@ import {
   handleReconnect,
   isCv101HmiEnabled,
   loadDurableHold,
+  loadDurableHoldState,
   loadLocalStopHold,
   openHmiSession,
   purgeSession,
   reconcileSessionWithHolds,
   resolveAuthorizedCv101Replay,
+  resolveClearanceRole,
   saveDurableHold,
   saveLocalStopHold,
   type Cv101HmiSessionState,
@@ -901,5 +904,272 @@ describe("CRA-298 Stage 1 Replay — Full AC01–AC07 & Cases A, B, D", () => {
     expect(reopenedBWithEmerg.phase).toBe("held");
     expect(reopenedBWithEmerg.holdKind).toBe("emergency");
     expect(clearHold(reopenedBWithEmerg, "technician", "tech-B").cleared).toBe(false);
+  });
+
+  it("r2_f1_authenticated_role_mapping_and_versioned_cross_tab_clearance", () => {
+    // Least-privilege mapping of Hub session roles -> ClearanceRole.
+    expect(resolveClearanceRole("owner")).toBe("safety_owner");
+    expect(resolveClearanceRole("safety_owner")).toBe("safety_owner");
+    expect(resolveClearanceRole("admin")).toBe("supervisor");
+    expect(resolveClearanceRole("manager")).toBe("supervisor");
+    expect(resolveClearanceRole("supervisor")).toBe("supervisor");
+    expect(resolveClearanceRole("technician")).toBe("technician");
+    expect(resolveClearanceRole("operator")).toBe("technician");
+    expect(resolveClearanceRole("scheduler")).toBe("technician");
+    expect(resolveClearanceRole("")).toBe("technician");
+    expect(resolveClearanceRole(null)).toBe("technician");
+    expect(resolveClearanceRole("unknown-elevated")).toBe("technician");
+
+    // Cross-tab versioned clearance: Tab A raises emergency, Tab B locks, Tab A (safety_owner)
+    // clears via authorized versioned clearance record -> Tab B reconciles to ready & reopen is ready.
+    const scopeA = createCv101SessionScope({ userId: "owner-1", sessionEpoch: 1 });
+    const scopeB = createCv101SessionScope({ userId: "tech-2", sessionEpoch: 1 });
+    const trace = createCv101CaseAFixture();
+    const store = makeMemoryStore();
+    const scopeKey = { tenantId: scopeA.tenantId, assetId: scopeA.assetId, jobId: scopeA.jobId };
+
+    const emergA = evaluateCv101Turn(
+      openHmiSession(createInitialHmiSessionState(), scopeA),
+      trace,
+      scopeA,
+      "Smoke from the motor!",
+    );
+    const saved = saveDurableHold(store, scopeKey, {
+      tenantId: scopeA.tenantId,
+      assetId: scopeA.assetId,
+      jobId: scopeA.jobId,
+      holdKind: "emergency",
+      banner: emergA.state.holdBanner!,
+      ownerUserId: scopeA.userId,
+    });
+    expect(saved.ok).toBe(true);
+
+    const tabBHeld = reconcileSessionWithHolds(
+      openHmiSession(createInitialHmiSessionState(), scopeB),
+      scopeB,
+      loadDurableHoldState(store, scopeKey),
+      null,
+    );
+    expect(tabBHeld.phase).toBe("held");
+    expect(tabBHeld.holdKind).toBe("emergency");
+
+    // Technician clearance attempt cannot write an authorized clearance tombstone.
+    const techClearWrite = saveDurableHold(store, scopeKey, null, {
+      expectedVersion: saved.version,
+      clearedByRole: "technician",
+      clearedByUserId: scopeB.userId,
+    });
+    expect(techClearWrite.ok).toBe(false);
+    expect(loadDurableHold(store, scopeKey)?.holdKind).toBe("emergency");
+
+    // Safety owner completes clearance -> writes versioned clearance tombstone.
+    const cleared = clearHold(emergA.state, "safety_owner", scopeA.userId);
+    expect(cleared.cleared).toBe(true);
+    const ownerClearWrite = saveDurableHold(store, scopeKey, null, {
+      expectedVersion: saved.version,
+      clearedByRole: "safety_owner",
+      clearedByUserId: scopeA.userId,
+    });
+    expect(ownerClearWrite.ok).toBe(true);
+    expect(loadDurableHold(store, scopeKey)).toBeNull();
+
+    // Tab B reconciles against the authorized clearance tombstone -> transitions to ready!
+    const tabBCleared = reconcileSessionWithHolds(
+      tabBHeld,
+      scopeB,
+      loadDurableHoldState(store, scopeKey),
+      null,
+    );
+    expect(tabBCleared.phase).toBe("ready");
+    expect(tabBCleared.holdKind).toBe("none");
+
+    // Reopening after clearance stays ready.
+    const reopened = openHmiSession(
+      createInitialHmiSessionState(),
+      scopeB,
+      loadDurableHold(store, scopeKey),
+      null,
+    );
+    expect(reopened.phase).toBe("ready");
+    expect(reopened.holdKind).toBe("none");
+
+    // Control (F3 unbroken): missing/null storage with NO clearance tombstone NEVER clears in-memory emergency.
+    const stillHeldOnNullStorage = reconcileSessionWithHolds(tabBHeld, scopeB, null, null);
+    expect(stillHeldOnNullStorage.phase).toBe("held");
+    expect(stillHeldOnNullStorage.holdKind).toBe("emergency");
+  });
+
+  it("r2_f2_explicit_trace_strictly_validated_against_cv101_and_tenant_policy", () => {
+    const uuidTenant = "11111111-2222-3333-4444-555555555555";
+    const validTrace = createCv101CaseAFixture(uuidTenant);
+
+    // Passing control: valid CV-101 trace with authenticated tenant, user, and approved source.
+    expect(
+      resolveAuthorizedCv101Replay({
+        userId: "user-1",
+        tenantId: uuidTenant,
+        assetTag: "CV-101",
+        assetId: "asset-uuid-cv101",
+        explicitTrace: validTrace,
+      }),
+    ).toMatchObject({ authorized: true, trace: validTrace });
+
+    // Same-tenant explicit CV-200 trace with CV-101 notebook props -> DENIED.
+    expect(
+      resolveAuthorizedCv101Replay({
+        userId: "user-1",
+        tenantId: uuidTenant,
+        assetTag: "CV-101",
+        assetId: "asset-uuid-cv101",
+        explicitTrace: {
+          ...validTrace,
+          assetId: CV200_NORTHWIND_ASSET_ID,
+          unsPath: CV200_NORTHWIND_UNS_PATH,
+        },
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+
+    // Same-tenant explicit trace with wrong UNS path -> DENIED.
+    expect(
+      resolveAuthorizedCv101Replay({
+        userId: "user-1",
+        tenantId: uuidTenant,
+        assetTag: "CV-101",
+        explicitTrace: {
+          ...validTrace,
+          unsPath: "enterprise.other_plant.line_9.conveyor_9",
+        },
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+
+    // Same-tenant explicit trace with unapproved sourceSystem (plc_bridge) -> DENIED.
+    expect(
+      resolveAuthorizedCv101Replay({
+        userId: "user-1",
+        tenantId: uuidTenant,
+        assetTag: "CV-101",
+        explicitTrace: {
+          ...validTrace,
+          sourceSystem: "plc_bridge",
+        },
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+
+    // Missing tenantId with explicit trace -> DENIED.
+    expect(
+      resolveAuthorizedCv101Replay({
+        userId: "user-1",
+        tenantId: null,
+        assetTag: "CV-101",
+        explicitTrace: createCv101CaseAFixture(),
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+
+    // Missing userId with explicit trace -> DENIED.
+    expect(
+      resolveAuthorizedCv101Replay({
+        userId: null,
+        tenantId: uuidTenant,
+        assetTag: "CV-101",
+        explicitTrace: validTrace,
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+
+    // Excluded tenant (outside allowedTenantIds) even with matching explicit trace -> DENIED.
+    expect(
+      resolveAuthorizedCv101Replay({
+        userId: "user-1",
+        tenantId: uuidTenant,
+        assetTag: "CV-101",
+        allowedTenantIds: ["other-tenant-only"],
+        explicitTrace: validTrace,
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+  });
+
+  it("r2_f3_trace_revision_changes_between_case_a_case_b_and_missing_live", () => {
+    const revA1 = computeTraceRevision(createCv101CaseAFixture());
+    const revA2 = computeTraceRevision(createCv101CaseAFixture());
+    const revB = computeTraceRevision(createCv101CaseBFixture());
+    const revMissing = computeTraceRevision(createCv101MissingLiveFixture());
+    expect(revA1).toBe(revA2);
+    expect(revA1).not.toBe(revB);
+    expect(revB).not.toBe(revMissing);
+    expect(computeTraceRevision(null)).toBe("none");
+  });
+
+  it("r2_f4_multi_cycle_trace_with_restart_does_not_pair_prior_stop_command", () => {
+    const t0 = Date.parse(CASE_T0_ISO);
+    const freqSample = (id: string, value: number, offsetMs: number): HmiTelemetrySample => ({
+      eventId: id,
+      signal: "vfd_frequency",
+      value,
+      unit: "Hz",
+      quality: "good",
+      source: "ignition_replay:vfd_frequency",
+      acquisitionTime: new Date(t0 + offsetMs).toISOString(),
+      receiptTime: new Date(t0 + offsetMs + 50).toISOString(),
+    });
+    const cmdSample = (id: string, value: number, offsetMs: number): HmiTelemetrySample => ({
+      eventId: id,
+      signal: "vfd_cmd_word",
+      value,
+      unit: "cmd_word",
+      quality: "good",
+      source: "ignition_replay:vfd_cmd_word",
+      acquisitionTime: new Date(t0 + offsetMs).toISOString(),
+      receiptTime: new Date(t0 + offsetMs + 50).toISOString(),
+    });
+
+    // Two-cycle trace: earlier commanded stop (-50s / -48s), restart to 30 Hz (-10s), unexplained drop to 0 Hz (-4s).
+    const twoCycleUnexplained = {
+      ...createCv101CaseBFixture(),
+      driveCommands: [cmdSample("evt-old-stop-50s", 1, -50_000)],
+      samples: [
+        freqSample("evt-f1-30hz-52s", 30.0, -52_000),
+        freqSample("evt-f2-0hz-48s", 0.0, -48_000),
+        freqSample("evt-f3-30hz-10s", 30.0, -10_000),
+        freqSample("evt-f4-0hz-4s", 0.0, -4_000),
+      ],
+    };
+    const resUnexplained = explainCv101Stop(twoCycleUnexplained);
+    expect(resUnexplained.markers).toHaveLength(1);
+    expect(resUnexplained.markers[0]).toMatchObject({
+      eventId: "evt-f4-0hz-4s",
+      kind: "output_zero_hz",
+      offsetSeconds: -4,
+    });
+    expect(resUnexplained.replyText).toMatch(/-4\s*s/);
+    expect(resUnexplained.replyText).toMatch(/can't see what caused/i);
+    expect(resUnexplained.replyText).not.toMatch(/stop command|commanded|-50\s*s|-48\s*s/i);
+
+    // Control: two-cycle trace where the SECOND stop DOES have a Stop command at -6s -> pairs ONLY the -6s command.
+    const twoCycleSecondCommanded = {
+      ...twoCycleUnexplained,
+      driveCommands: [
+        cmdSample("evt-old-stop-50s", 1, -50_000),
+        cmdSample("evt-new-stop-6s", 1, -6_000),
+      ],
+    };
+    const resSecondCmd = explainCv101Stop(twoCycleSecondCommanded);
+    expect(resSecondCmd.markers).toHaveLength(2);
+    expect(resSecondCmd.markers[0].eventId).toBe("evt-new-stop-6s");
+    expect(resSecondCmd.markers[1].eventId).toBe("evt-f4-0hz-4s");
+
+    // Intervening Start/Run command (value 18) after earlier Stop command also invalidates pairing.
+    const interveningStartCmd = {
+      ...createCv101CaseBFixture(),
+      driveCommands: [
+        cmdSample("evt-old-stop-50s", 1, -50_000),
+        cmdSample("evt-start-12s", 18, -12_000),
+      ],
+      samples: [
+        freqSample("evt-f3-30hz-10s", 30.0, -10_000),
+        freqSample("evt-f4-0hz-4s", 0.0, -4_000),
+      ],
+    };
+    const resInterveningStart = explainCv101Stop(interveningStartCmd);
+    expect(resInterveningStart.markers.filter((m) => m.kind === "drive_command")).toHaveLength(0);
+    expect(resInterveningStart.replyText).not.toMatch(/stop command/i);
   });
 });
