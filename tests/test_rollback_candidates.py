@@ -1048,3 +1048,64 @@ def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(mon
         expected_attempts=2,
         min_indeterminate=2,
     ) == (1, "2026-10-01T00:04:55Z")
+
+    # Codex QC R3 HIGH (case 1): indeterminate upstream job (09:00) MUST NOT mask a later
+    # setup-only Deploy job (11:00) in the same attempt — in either job order.
+    upstream_then_deploy = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+        "attempt\t2\tfailure\ttrue\t2026-10-05T11:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_then_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T11:00:00Z")
+
+    deploy_then_upstream = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tfailure\ttrue\t2026-10-05T11:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        deploy_then_upstream,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T11:00:00Z")
+
+    # Codex QC R3 HIGH (case 2): only successful upstream job survives (Deploy job missing) ->
+    # cannot bound missing Deploy by upstream 09:00; must fall back to updatedAt (12:00).
+    upstream_only = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_only,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T12:00:00Z")
+
+    upstream_indeterminate_no_deploy = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_indeterminate_no_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T12:00:00Z")

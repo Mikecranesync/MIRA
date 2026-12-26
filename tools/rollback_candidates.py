@@ -231,10 +231,8 @@ def swap_bound(
             if att_num not in seen_attempts:
                 history_incomplete = True
         for att_num, jobs in att_jobs.items():
-            if att_deploys.get(att_num, 0) > 0 or att_indeterminate.get(att_num, 0) > 0:
-                continue
-            # No executed Deploy step and no explicit indeterminate line recorded for this attempt.
-            # Prove whether Deploy definitely did not run:
+            has_deploy = att_deploys.get(att_num, 0) > 0
+            has_indeterminate = att_indeterminate.get(att_num, 0) > 0
             has_deploy_job = any(is_dep for _, is_dep, _ in jobs)
             all_deploy_jobs_skipped = has_deploy_job and all(
                 conc == "skipped" for conc, is_dep, _ in jobs if is_dep
@@ -242,16 +240,39 @@ def swap_bound(
             upstream_blocked = (not has_deploy_job) and any(
                 conc in ("failure", "cancelled") for conc, _, _ in jobs
             )
+            # If any job in this attempt is indeterminate, evaluate uncertainty across the WHOLE
+            # attempt: an indeterminate upstream job (e.g. purged steps on authorize-source) must
+            # NEVER mask a later Deploy job's completion time, and a missing Deploy job cannot be
+            # bounded by an upstream job's completion time.
+            if has_indeterminate:
+                if not has_deploy_job and not upstream_blocked:
+                    missing_ts = True
+                else:
+                    job_times = [dt for _, _, dt in jobs]
+                    if not job_times or any(dt is None for dt in job_times):
+                        missing_ts = True
+                    else:
+                        parsed.append(max(dt for dt in job_times if dt is not None))
+                continue
+            if has_deploy:
+                continue
+            # No executed Deploy step and no explicit indeterminate line recorded for this attempt.
+            # Prove whether Deploy definitely did not run:
             if att_deploy_skipped.get(att_num) or all_deploy_jobs_skipped or upstream_blocked:
                 continue
-            # Attempt had non-skipped Deploy job lacking any Deploy step (e.g. only "Set up job")
-            # OR only non-failed upstream jobs with Deploy job missing/purged -> fail closed.
+            # Attempt had either:
+            #  - non-skipped Deploy job lacking any Deploy step (e.g. only "Set up job"), OR
+            #  - only non-failed upstream jobs with Deploy job missing/purged -> fail closed.
             swap_count += 1
-            job_times = [dt for _, _, dt in jobs]
-            if not job_times or any(dt is None for dt in job_times):
+            if not has_deploy_job:
+                # Missing Deploy job cannot be upper-bounded by an upstream job's completed_at.
                 missing_ts = True
             else:
-                parsed.append(max(dt for dt in job_times if dt is not None))
+                deploy_times = [dt for _, is_dep, dt in jobs if is_dep]
+                if not deploy_times or any(dt is None for dt in deploy_times):
+                    missing_ts = True
+                else:
+                    parsed.append(max(dt for dt in deploy_times if dt is not None))
 
     if history_incomplete:
         return max(swap_count, min_indeterminate), _iso(fallback_dt)

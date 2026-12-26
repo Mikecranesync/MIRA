@@ -1576,6 +1576,67 @@ def test_expired_attempt_1_artifact_with_old_created_at_does_not_poison_newer_ca
             "completely empty jobs list",
             {"jobs": []},
         ),
+        (
+            "indeterminate upstream job before setup-only Deploy job",
+            {
+                "jobs": [
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 1,
+                        "conclusion": "success",
+                        "completed_at": "2026-08-26T21:36:04Z",
+                        "steps": [
+                            {
+                                "name": "Deploy",
+                                "conclusion": "success",
+                                "completed_at": "2026-08-26T21:35:58Z",
+                            }
+                        ],
+                    },
+                    {
+                        "name": "Authorize production source",
+                        "run_attempt": 2,
+                        "conclusion": "success",
+                        "completed_at": "2026-09-20T09:00:00Z",
+                        "steps": [],
+                    },
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 2,
+                        "conclusion": "failure",
+                        "completed_at": "2026-10-05T11:00:00Z",
+                        "steps": [{"name": "Set up job", "conclusion": "success"}],
+                    },
+                ]
+            },
+        ),
+        (
+            "only successful upstream job survives with missing Deploy job",
+            {
+                "jobs": [
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 1,
+                        "conclusion": "success",
+                        "completed_at": "2026-08-26T21:36:04Z",
+                        "steps": [
+                            {
+                                "name": "Deploy",
+                                "conclusion": "success",
+                                "completed_at": "2026-08-26T21:35:58Z",
+                            }
+                        ],
+                    },
+                    {
+                        "name": "Authorize production source",
+                        "run_attempt": 2,
+                        "conclusion": "success",
+                        "completed_at": "2026-09-20T09:00:00Z",
+                        "steps": [{"name": "Pin", "conclusion": "success"}],
+                    },
+                ]
+            },
+        ),
     ],
 )
 def test_readable_rerun_receipt_with_missing_or_partial_attempt_history_fails_closed(
