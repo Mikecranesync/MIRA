@@ -87,12 +87,13 @@ with open(os.environ["FAKE_GH_LOG"], "a") as fh:
     fh.write(json.dumps(args) + "\n")
 fx = json.load(open(os.environ["FAKE_GH_FIXTURES"]))
 
-def emit(data):
+def emit(data, raw_payload=None):
+    payload = raw_payload if raw_payload is not None else json.dumps(data)
     if "--jq" in args:
-        r = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(data),
+        r = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=payload,
                            capture_output=True, text=True)
         sys.stdout.write(r.stdout); sys.stderr.write(r.stderr); sys.exit(r.returncode)
-    sys.stdout.write(json.dumps(data)); sys.exit(0)
+    sys.stdout.write(payload); sys.exit(0)
 
 if args[:2] == ["repo", "view"]:
     emit({"nameWithOwner": "Mikecranesync/MIRA"})
@@ -109,7 +110,12 @@ if args and args[0] == "api":
     if key.endswith("/zip") and key in fx.get("zips", {}):
         sys.stdout.buffer.write(open(fx["zips"][key], "rb").read()); sys.exit(0)
     if key in fx.get("api", {}):
-        emit(fx["api"][key])
+        val = fx["api"][key]
+        if isinstance(val, list):
+            if "--paginate" in args:
+                emit(None, raw_payload="\n".join(json.dumps(page) for page in val) + "\n")
+            emit(val[0])
+        emit(val)
     sys.stderr.write("HTTP 404: " + key + "\n"); sys.exit(1)
 if args[:2] == ["issue", "list"]:
     emit(fx.get("issues", []))
@@ -1285,3 +1291,283 @@ def test_genuine_late_rerun_deploy_step_completed_at_still_poisons_candidates(tm
     cands = _cands(tmp_path)
     assert all(e["sha"] is None for e in cands.values()), cands
     assert f"unresolved: run {late_run}" in cands["mira-hub"]["reason"]
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert done[-1].returncode == 1 and len(done) == 4, [r.stderr for r in done]
+    assert sorted(d["lost"]) == ["mira-ask", "mira-hub", "mira-web"]
+    assert late_run in d["lost"]["mira-hub"]
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, rb.stdout + rb.stderr
+    assert sorted(_designation(rb)["lost"]) == ["mira-ask", "mira-hub", "mira-web"]
+
+
+@pytest.mark.parametrize(
+    "case,jobs_payload",
+    [
+        (
+            "older visible deploy + rerun with purged steps",
+            {
+                "jobs": [
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 1,
+                        "conclusion": "success",
+                        "completed_at": "2026-08-26T21:36:04Z",
+                        "steps": [
+                            {
+                                "name": "Deploy",
+                                "conclusion": "success",
+                                "completed_at": "2026-08-26T21:35:58Z",
+                            }
+                        ],
+                    },
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 2,
+                        "conclusion": "failure",
+                        "completed_at": "2026-10-05T00:00:05Z",
+                        "steps": [],
+                    },
+                ]
+            },
+        ),
+        (
+            "older visible deploy + rerun with null Deploy conclusion",
+            {
+                "jobs": [
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 1,
+                        "conclusion": "success",
+                        "completed_at": "2026-08-26T21:36:04Z",
+                        "steps": [
+                            {
+                                "name": "Deploy",
+                                "conclusion": "success",
+                                "completed_at": "2026-08-26T21:35:58Z",
+                            }
+                        ],
+                    },
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 2,
+                        "conclusion": "failure",
+                        "completed_at": "2026-10-05T00:00:05Z",
+                        "steps": [{"name": "Deploy", "conclusion": None}],
+                    },
+                ]
+            },
+        ),
+        (
+            "single attempt with purged empty steps",
+            {
+                "jobs": [
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 1,
+                        "conclusion": "failure",
+                        "completed_at": "2026-10-05T00:00:05Z",
+                        "steps": [],
+                    }
+                ]
+            },
+        ),
+        (
+            "completely purged empty jobs list",
+            {"jobs": []},
+        ),
+    ],
+)
+def test_incomplete_or_purged_job_history_never_clears_a_rollback_gap(tmp_path, case, jobs_payload):
+    """Codex QC HIGH: missing/purged steps, null conclusions, or empty jobs fail closed across
+    deploy-vps, refresh, and runbook."""
+    fx = _prod_fixtures(tmp_path)
+    run_id = "33016013899"
+    fx["runs"].append({"id": run_id, "updatedAt": "2026-10-05T07:08:16Z", "attempt": 2})
+    fx["api"][f"actions/runs/{run_id}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{run_id}/jobs?per_page=100&filter=all"] = jobs_payload
+
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, f"{case}: {res.stdout}\n{res.stderr}"
+    cands = _cands(tmp_path)
+    assert all(e["sha"] is None for e in cands.values()), (case, cands)
+    assert f"unresolved: run {run_id}" in cands["mira-hub"]["reason"]
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert done[-1].returncode == 1, (case, [r.stderr for r in done])
+    assert sorted(d["lost"]) == ["mira-ask", "mira-hub", "mira-web"], (case, d)
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, (case, rb.stdout + rb.stderr)
+    assert sorted(_designation(rb)["lost"]) == ["mira-ask", "mira-hub", "mira-web"], case
+
+
+def test_expired_attempt_1_artifact_with_old_created_at_does_not_poison_newer_candidates(tmp_path):
+    """Codex QC MEDIUM #1: an expired attempt-1 receipt created in August whose run updatedAt was
+    bumped in October must not poison October candidates; attempt>1 or missing created_at still
+    fails closed to updatedAt."""
+    fx = _prod_fixtures(tmp_path)
+    old_exp = "33016013850"
+    fx["runs"].append({"id": old_exp, "updatedAt": "2026-10-05T07:08:16Z", "attempt": 1})
+    fx["api"][f"actions/runs/{old_exp}/artifacts"] = {
+        "artifacts": [
+            {
+                "id": 980,
+                "name": f"production-receipt-{'a' * 40}",
+                "expired": True,
+                "created_at": "2026-08-26T21:36:01Z",
+            }
+        ]
+    }
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert {s: e["sha"] for s, e in _cands(tmp_path).items()} == {
+        "mira-hub": C,
+        "mira-ask": C,
+        "mira-web": B,
+    }
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+    assert d["lost"] == {}
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, rb.stdout + rb.stderr
+    assert _designation(rb)["lost"] == {}
+
+    # Paired negative control: attempt == 2 with expired attempt-1 artifact STILL fails closed.
+    fx_rerun = _prod_fixtures(tmp_path)
+    fx_rerun["runs"].append({"id": old_exp, "updatedAt": "2026-10-05T07:08:16Z", "attempt": 2})
+    fx_rerun["api"][f"actions/runs/{old_exp}/artifacts"] = fx["api"][
+        f"actions/runs/{old_exp}/artifacts"
+    ]
+    rerun_dir = tmp_path / "rerun"
+    rerun_dir.mkdir()
+    res_rerun = _run_record(rerun_dir, fx_rerun, ALL_SVCS)
+    assert res_rerun.returncode == 0, res_rerun.stdout + res_rerun.stderr
+    assert all(e["sha"] is None for e in _cands(rerun_dir).values())
+
+
+def test_multipage_artifacts_and_jobs_are_paginated_and_duplicate_receipts_abort(tmp_path):
+    """Codex QC MEDIUM #2: production receipts on page 2 are discovered, duplicate receipts
+    split across artifact pages abort, and jobs on page 2 still bound swaps."""
+    # 1. Production receipt on page 2 of /artifacts is discovered.
+    fx = _prod_fixtures(tmp_path)
+    fx["api"]["actions/runs/36805202089/artifacts"] = [
+        {"artifacts": [{"id": 911, "name": "predeploy-bot-logs-36805202089", "expired": False}]},
+        {"artifacts": [{"id": 901, "name": f"production-receipt-{C}", "expired": False}]},
+    ]
+    # Also test multi-page /jobs where page 1 has authorize and page 2 has late Deploy.
+    late_run = "33016013888"
+    fx["runs"].append({"id": late_run, "updatedAt": "2026-10-05T07:08:16Z", "attempt": 1})
+    fx["api"][f"actions/runs/{late_run}/artifacts"] = [{"artifacts": []}, {"artifacts": []}]
+    fx["api"][f"actions/runs/{late_run}/jobs?per_page=100&filter=all"] = [
+        {
+            "jobs": [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-08-26T21:35:00Z",
+                    "steps": [{"name": "Pin", "conclusion": "success"}],
+                }
+            ]
+        },
+        {
+            "jobs": [
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-08-26T21:36:04Z",
+                    "steps": [
+                        {
+                            "name": "Deploy",
+                            "conclusion": "success",
+                            "completed_at": "2026-08-26T21:35:58Z",
+                        }
+                    ],
+                }
+            ]
+        },
+    ]
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert {s: e["sha"] for s, e in _cands(tmp_path).items()} == {
+        "mira-hub": C,
+        "mira-ask": C,
+        "mira-web": B,
+    }
+
+    # 2. Duplicate production receipts split across page 1 and page 2 MUST abort.
+    fx_dup = _prod_fixtures(tmp_path)
+    fx_dup["api"]["actions/runs/36805202089/artifacts"] = [
+        {"artifacts": [{"id": 901, "name": f"production-receipt-{C}", "expired": False}]},
+        {"artifacts": [{"id": 999, "name": f"production-receipt-{B}", "expired": False}]},
+    ]
+    dup_dir = tmp_path / "dup"
+    dup_dir.mkdir()
+    res_dup = _run_record(dup_dir, fx_dup, ALL_SVCS)
+    assert res_dup.returncode != 0
+    assert "more than one production receipt in run" in res_dup.stderr
+
+    rb_dup_dir = tmp_path / "rb_dup"
+    rb_dup_dir.mkdir()
+    rb_dup = _run_runbook(rb_dup_dir, fx_dup)
+    assert rb_dup.returncode != 0
+    assert "more than one production receipt in run" in rb_dup.stderr
+
+    # 3. Late Deploy step on page 2 of /jobs MUST poison candidates (proving --paginate is active).
+    fx_jobs_p2 = _prod_fixtures(tmp_path)
+    late_p2 = "33016013889"
+    fx_jobs_p2["runs"].append({"id": late_p2, "updatedAt": "2026-10-05T07:08:16Z", "attempt": 1})
+    fx_jobs_p2["api"][f"actions/runs/{late_p2}/artifacts"] = [{"artifacts": []}]
+    fx_jobs_p2["api"][f"actions/runs/{late_p2}/jobs?per_page=100&filter=all"] = [
+        {
+            "jobs": [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-10-05T07:07:00Z",
+                    "steps": [{"name": "Pin", "conclusion": "success"}],
+                }
+            ]
+        },
+        {
+            "jobs": [
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "failure",
+                    "completed_at": "2026-10-05T07:08:10Z",
+                    "steps": [
+                        {
+                            "name": "Deploy",
+                            "conclusion": "failure",
+                            "completed_at": "2026-10-05T07:08:05Z",
+                        }
+                    ],
+                }
+            ]
+        },
+    ]
+    p2_dir = tmp_path / "jobs_p2"
+    p2_dir.mkdir()
+    res_p2 = _run_record(p2_dir, fx_jobs_p2, ALL_SVCS)
+    assert res_p2.returncode == 0, res_p2.stdout + res_p2.stderr
+    assert all(e["sha"] is None for e in _cands(p2_dir).values())
+    assert f"unresolved: run {late_p2}" in _cands(p2_dir)["mira-hub"]["reason"]

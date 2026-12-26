@@ -91,28 +91,77 @@ def _parse_utc_ts(value: object) -> datetime:
     return base
 
 
-def swap_bound(lines: list[str], fallback_updated: str) -> tuple[int, str]:
-    """Count executed ``Deploy`` steps and return the latest UTC completion bound.
+def swap_bound(
+    lines: list[str],
+    fallback_updated: str,
+    *,
+    require_jobs: bool = False,
+    min_indeterminate: int = 1,
+) -> tuple[int, str]:
+    """Count potential ``Deploy`` swaps and return the latest UTC completion bound.
+
+    Inputs may be tagged ``<kind>\\t<timestamp>`` lines emitted from paginated ``/jobs?filter=all``
+    output (``job``, ``deploy``, ``indeterminate``) or bare timestamp lines for direct callers.
 
     GitHub can bump a completed run's ``updated_at`` months later during artifact/log retention
-    housekeeping without re-running any job. Using the maximum ``completed_at`` of the executed
-    ``Deploy`` steps prevents stale runs from falsely post-dating recent production receipts.
+    housekeeping without re-running any job. Using the maximum ``completed_at`` across all
+    executed ``Deploy`` steps and indeterminate non-skipped jobs (e.g., purged step lists or null
+    conclusions) prevents stale runs from falsely post-dating recent production receipts while
+    preserving fail-closed semantics when execution history is incomplete.
 
-    FAIL-CLOSED: if ANY executed ``Deploy`` step has an empty timestamp, fall back to
-    ``fallback_updated`` rather than trusting an older attempt's timestamp. Malformed non-empty
-    timestamps raise ``ValueError``.
+    FAIL-CLOSED:
+      * Every non-empty timestamp and every tag is validated regardless of input order; malformed
+        data always raises ``ValueError``.
+      * If ANY ``deploy`` or ``indeterminate`` line has an empty timestamp, the bound falls back
+        to ``fallback_updated``.
+      * If ``require_jobs`` is True and zero jobs are reported (completely purged job history on a
+        completed run), returns ``(min_indeterminate, fallback_updated)``.
     """
+    if min_indeterminate < 1:
+        raise ValueError(f"min_indeterminate must be >= 1: {min_indeterminate!r}")
     fallback_dt = _parse_utc_ts(fallback_updated)
-    count = len(lines)
-    if count == 0:
-        return 0, _iso(fallback_dt)
+    if not lines:
+        return (min_indeterminate if require_jobs else 0), _iso(fallback_dt)
+
+    has_tags = any("\t" in line for line in lines)
+    jobs_seen = 0
+    swap_count = 0
     parsed: list[datetime] = []
+    missing_ts = False
+
     for raw in lines:
-        ts = raw.strip()
-        if not ts:
-            return count, _iso(fallback_dt)
-        parsed.append(_parse_utc_ts(ts))
-    return count, _iso(max(parsed))
+        if has_tags:
+            if "\t" not in raw:
+                raise ValueError(f"expected '<kind>\\t<timestamp>' line, got: {raw!r}")
+            kind, ts_raw = raw.split("\t", 1)
+            ts = ts_raw.strip()
+            if kind == "job":
+                if ts:
+                    _parse_utc_ts(ts)
+                jobs_seen += 1
+            elif kind in ("deploy", "indeterminate"):
+                swap_count += 1
+                if not ts:
+                    missing_ts = True
+                else:
+                    parsed.append(_parse_utc_ts(ts))
+            else:
+                raise ValueError(f"unknown swap-bound tag {kind!r}")
+        else:
+            swap_count += 1
+            ts = raw.strip()
+            if not ts:
+                missing_ts = True
+            else:
+                parsed.append(_parse_utc_ts(ts))
+
+    if require_jobs and has_tags and jobs_seen == 0 and swap_count == 0:
+        return min_indeterminate, _iso(fallback_dt)
+    if swap_count == 0:
+        return 0, _iso(fallback_dt)
+    if missing_ts or not parsed:
+        return swap_count, _iso(fallback_dt)
+    return swap_count, _iso(max(parsed))
 
 
 def _iso(dt: datetime) -> str:
@@ -594,6 +643,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     u.add_argument("--refresh-before-hours", type=float, default=72.0)
     sb = sub.add_parser("swap-bound")
     sb.add_argument("--fallback-updated", required=True)
+    sb.add_argument("--require-jobs", action="store_true")
+    sb.add_argument("--min-indeterminate", type=int, default=1)
     a = p.parse_args(argv)
 
     try:
@@ -671,7 +722,12 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(("refresh due: " if due else "fresh: ") + why)
             return 3 if due else 0
         elif a.cmd == "swap-bound":
-            count, bound = swap_bound(sys.stdin.read().splitlines(), a.fallback_updated)
+            count, bound = swap_bound(
+                sys.stdin.read().splitlines(),
+                a.fallback_updated,
+                require_jobs=a.require_jobs,
+                min_indeterminate=a.min_indeterminate,
+            )
             print(f"{count} {bound}")
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
         print(f"::error::rollback_candidates {a.cmd}: {exc}", file=sys.stderr)

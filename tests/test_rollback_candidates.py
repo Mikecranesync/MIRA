@@ -941,3 +941,67 @@ def test_swap_bound_cli_reads_stdin_and_fails_closed_on_bad_input(monkeypatch, c
 
     monkeypatch.setattr(sys, "stdin", io.StringIO("bogus\n"))
     assert rc.main(["swap-bound", "--fallback-updated", "2026-12-19T07:08:16Z"]) == 2
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["", "bad"],
+        ["bad", ""],
+        ["deploy\t", "deploy\tbad"],
+        ["deploy\tbad", "deploy\t"],
+        ["job\t", "indeterminate\t", "deploy\tbad"],
+        ["job\t", "untagged-line"],
+        ["unknown\t2026-10-01T00:00:00Z"],
+        ["job\tnot-a-date"],
+    ],
+)
+def test_swap_bound_validates_every_line_regardless_of_order(lines):
+    """Codex QC LOW: an empty timestamp must never short-circuit validation of later malformed lines."""
+    with pytest.raises(ValueError):
+        rc.swap_bound(lines, "2026-12-19T07:08:16Z")
+
+
+def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(monkeypatch, capsys):
+    """Codex QC HIGH: incomplete rerun history never downgrades the gap timestamp."""
+    # Attempt 1 deployed Oct 1; attempt 2 completed Oct 5 with empty/purged steps.
+    lines = [
+        "job\t",
+        "deploy\t2026-10-01T00:00:00Z",
+        "job\t",
+        "indeterminate\t2026-10-05T00:00:05Z",
+    ]
+    assert rc.swap_bound(lines, "2026-12-19T07:08:16Z", require_jobs=True) == (
+        2,
+        "2026-10-05T00:00:05Z",
+    )
+
+    # Indeterminate job with missing timestamp fails closed to fallback_updated.
+    assert rc.swap_bound(
+        ["job\t", "deploy\t2026-10-01T00:00:00Z", "job\t", "indeterminate\t"],
+        "2026-12-19T07:08:16Z",
+        require_jobs=True,
+    ) == (2, "2026-12-19T07:08:16Z")
+
+    # Confirmed skipped run (jobs present, zero deploy/indeterminate lines) returns 0.
+    assert rc.swap_bound(["job\t", "job\t"], "2026-12-19T07:08:16Z", require_jobs=True) == (
+        0,
+        "2026-12-19T07:08:16Z",
+    )
+
+    # Completely empty/purged job list with --require-jobs fails closed to min_indeterminate.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert (
+        rc.main(
+            [
+                "swap-bound",
+                "--fallback-updated",
+                "2026-12-19T07:08:16Z",
+                "--require-jobs",
+                "--min-indeterminate",
+                "2",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out.strip() == "2 2026-12-19T07:08:16Z"

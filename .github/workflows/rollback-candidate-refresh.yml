@@ -110,12 +110,19 @@ jobs:
             [[ "$run" =~ ^[1-9][0-9]*$ ]] || { echo "::error::unexpected run id '$run'"; exit 1; }
             [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || { echo "::error::unexpected attempt '$attempt' for run $run"; exit 1; }
             [[ "$updated" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "::error::unexpected updatedAt '$updated' for run $run"; exit 1; }
-            ART="$(gh api "/repos/$REPO/actions/runs/$run/artifacts" \
-              --jq '[.artifacts[] | select(.name | startswith("production-receipt-"))] | if length > 1 then error("more than one production receipt in run") elif length == 0 then empty else "\(.[0].id) \(.[0].expired)" end')"
+            ART="$(gh api --paginate "/repos/$REPO/actions/runs/$run/artifacts" \
+              | jq -rs '[.[].artifacts[] | select(.name | startswith("production-receipt-"))] | if length > 1 then error("more than one production receipt in run") elif length == 0 then empty else "\(.[0].id) \(.[0].expired) \(.[0].created_at // "")" end')"
             if [ -z "$ART" ]; then printf '%s\t%s\t1\n' "$run" "$updated" >> "$SWAP_CHECKS"; continue; fi
-            read -r ART_ID ART_EXPIRED <<< "$ART"
+            read -r ART_ID ART_EXPIRED ART_CREATED <<< "$ART"
             [[ "$ART_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::unexpected artifact id '$ART_ID'"; exit 1; }
-            if [ "$ART_EXPIRED" != "false" ]; then printf '%s\t%s\t%s\n' "$run" "$updated" "receipt expired" >> "$GAPS"; continue; fi
+            if [ "$ART_EXPIRED" != "false" ]; then
+              GAP_AT="$updated"
+              if [ "$attempt" = "1" ] && [ -n "$ART_CREATED" ]; then
+                EXP_BOUND="$(printf 'job\t\ndeploy\t%s\n' "$ART_CREATED" | python3 -I "$TOOL" swap-bound --fallback-updated "$updated")"
+                read -r _ GAP_AT <<< "$EXP_BOUND"
+              fi
+              printf '%s\t%s\t%s\n' "$run" "$GAP_AT" "receipt expired" >> "$GAPS"; continue
+            fi
             # A re-run attempt can swap production again after the attempt that wrote this receipt.
             [ "$attempt" = "1" ] || printf '%s\t%s\t2\n' "$run" "$updated" >> "$SWAP_CHECKS"
             install -d -m 700 "$DIR/$run"
@@ -134,8 +141,8 @@ jobs:
             [ -n "$run" ] && [ -n "$SINCE" ] || continue
             [[ "$updated" < "$SINCE" ]] && continue
             SWAP_INFO="$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-              --jq '.jobs[] | {j: .completed_at, s: (.steps[]? | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | (.s.completed_at // .j // "")' \
-              | python3 -I "$TOOL" swap-bound --fallback-updated "$updated")"
+              --jq '.jobs[] | {j: .completed_at, c: (.conclusion // ""), st: (.steps // [])} | ("job\t", ({j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.s.completed_at // .j // "")"), ({j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and (.st | length) == 0) | "indeterminate\t\(.j // "")"))' \
+              | python3 -I "$TOOL" swap-bound --fallback-updated "$updated" --require-jobs --min-indeterminate "$need")"
             read -r SWAP_RAN SWAP_AT <<< "$SWAP_INFO"
             if [ "$SWAP_RAN" -ge "$need" ]; then
               if [ "$need" = "1" ]; then why="production may have changed without a receipt (its Deploy step ran)"; else why="re-run: its Deploy step ran in $SWAP_RAN attempts, so its receipt may predate the last swap"; fi
