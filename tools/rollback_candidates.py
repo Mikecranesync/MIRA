@@ -337,7 +337,8 @@ def swap_bound(
                     att_deploy_indet_missing_ts.get(att_num)
                     or att_deploy_missing_ts.get(att_num)
                     or att_upstream_indet_missing_ts.get(att_num)
-                    or (not has_deploy_job and not upstream_blocked)
+                    or not has_deploy_job
+                    or has_unknown_job
                 ):
                     attempt_missing_ts = True
                 else:
@@ -350,20 +351,22 @@ def swap_bound(
                         attempt_parsed.extend(att_deploy_ts.get(att_num, []))
                         attempt_parsed.extend(att_upstream_indet_ts.get(att_num, []))
                 continue
-            # Executed Deploy step: always counts as a swap; if an upstream job was also
-            # indeterminate, or any active Deploy job in this attempt has no recorded Deploy step,
-            # retain the conservative max across all relevant jobs in the attempt.
+            # Executed Deploy step: always counts as a swap; if an unknown job exists or no
+            # production Deploy job is identified in this attempt, fall back to updatedAt.
+            # If an upstream job was also indeterminate, or any active Deploy job in this attempt
+            # has no recorded Deploy step, retain the conservative max across relevant jobs.
             if has_deploy:
                 swapping_attempts.add(att_num)
+                if not has_deploy_job or has_unknown_job:
+                    attempt_missing_ts = True
+                    continue
                 unexplained_deploy_job = (
                     att_deploys.get(att_num, 0) + att_deploy_skipped.get(att_num, 0)
                     < active_deploy_jobs
                 )
                 if has_upstream_indet:
-                    if (
-                        att_deploy_missing_ts.get(att_num)
-                        or att_upstream_indet_missing_ts.get(att_num)
-                        or (not has_deploy_job and not upstream_blocked)
+                    if att_deploy_missing_ts.get(att_num) or att_upstream_indet_missing_ts.get(
+                        att_num
                     ):
                         attempt_missing_ts = True
                     else:
@@ -398,14 +401,16 @@ def swap_bound(
                 continue
             # Upstream-only indeterminacy (empty steps on a non-Deploy job, zero Deploy steps,
             # zero Deploy-side indeterminacy): exclude ONLY when every Deploy job in this attempt
-            # is conclusively unstarted (skipped or cancelled_never_started). Missing Deploy job
-            # or non-unstarted Deploy job still fails closed across all jobs in the attempt.
+            # is conclusively unstarted (skipped or cancelled_never_started) and no unknown job is
+            # present. Missing Deploy job, unknown job, or non-unstarted Deploy job fails closed.
             if has_upstream_indet:
-                if all_deploy_jobs_unstarted:
+                if all_deploy_jobs_unstarted and not has_unknown_job:
                     continue
                 swapping_attempts.add(att_num)
-                if att_upstream_indet_missing_ts.get(att_num) or (
-                    not has_deploy_job and not upstream_blocked
+                if (
+                    att_upstream_indet_missing_ts.get(att_num)
+                    or has_unknown_job
+                    or (not has_deploy_job and not upstream_blocked)
                 ):
                     attempt_missing_ts = True
                 else:
@@ -418,7 +423,9 @@ def swap_bound(
                 continue
             # No executed Deploy step and no explicit indeterminate line recorded for this attempt.
             # Prove whether Deploy definitely did not run:
-            if all_deploy_jobs_unstarted or all_deploy_jobs_proved_not_run or upstream_blocked:
+            if (
+                all_deploy_jobs_unstarted or all_deploy_jobs_proved_not_run or upstream_blocked
+            ) and not has_unknown_job:
                 continue
             # Attempt had either:
             #  - non-unstarted Deploy job lacking any Deploy step (e.g. only "Set up job"), OR

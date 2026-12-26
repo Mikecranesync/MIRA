@@ -1283,8 +1283,8 @@ def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skip
         expected_attempts=1,
     ) == (1, "2026-10-05T18:00:00Z")
 
-    # 12. Codex QC R3 HIGH-1: unknown-named indeterminate job MUST NOT be excluded by a skipped
-    # Deploy job.
+    # 12. Codex QC R3 HIGH-1 / R5 HIGH-1: unknown-named indeterminate job MUST NOT be excluded
+    # by a skipped Deploy job and MUST fall back to updatedAt because job identity is unrecognized.
     unknown_indet_with_skipped_deploy = [
         "attempt\t1\tskipped\ttrue\t2026-10-05T09:00:00Z",
         "attempt\t1\tcancelled\tunknown\t2026-10-05T09:05:00Z",
@@ -1295,7 +1295,35 @@ def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skip
         "2026-10-05T18:00:00Z",
         require_jobs=True,
         expected_attempts=1,
-    ) == (1, "2026-10-05T09:05:00Z")
+    ) == (1, "2026-10-05T18:00:00Z")
+
+    # 13. Codex QC R5 HIGH-1: executed Deploy step without an identified production Deploy job
+    # (unknown or upstream-only attempt), or alongside an unknown job, MUST fall back to updatedAt.
+    for synthetic_deploy_lines in (
+        [
+            "attempt\t1\tsuccess\tunknown\t2026-10-01T09:00:00Z",
+            "deploy\t1\t2026-10-01T09:00:00Z",
+        ],
+        [
+            "attempt\t1\tsuccess\tfalse\t2026-10-01T09:00:00Z",
+            "deploy\t1\t2026-10-01T09:00:00Z",
+        ],
+        [
+            "attempt\t1\tsuccess\ttrue\t2026-10-01T09:00:00Z",
+            "attempt\t1\tskipped\tunknown\t2026-10-01T09:01:00Z",
+            "deploy\t1\t2026-10-01T09:00:00Z",
+        ],
+        [
+            "attempt\t1\tfailure\tfalse\t2026-10-01T09:00:00Z",
+            "indeterminate\t1\ttrue\t2026-10-01T09:00:00Z",
+        ],
+    ):
+        assert rc.swap_bound(
+            synthetic_deploy_lines,
+            "2026-10-06T00:00:00Z",
+            require_jobs=True,
+            expected_attempts=1,
+        ) == (1, "2026-10-06T00:00:00Z"), synthetic_deploy_lines
 
 
 def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):

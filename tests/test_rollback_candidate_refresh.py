@@ -2410,3 +2410,159 @@ def test_missing_deploy_with_unstarted_upstream_and_mixed_deploy_jobs_fail_close
     rb = _run_runbook(runbook_dir, fx)
     assert rb.returncode == 0, (case, rb.stdout + rb.stderr)
     assert sorted(_designation(rb)["lost"]) == ["mira-ask", "mira-hub", "mira-web"], case
+
+
+@pytest.mark.parametrize(
+    "case,jobs_list",
+    [
+        (
+            "unknown_pre_deploy_job_with_deploy_step",
+            [
+                {
+                    "name": "Pre-deploy checks",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [
+                        {
+                            "name": "Deploy",
+                            "conclusion": "success",
+                            "completed_at": "2026-09-29T09:00:00Z",
+                        }
+                    ],
+                }
+            ],
+        ),
+        (
+            "null_job_name_with_deploy_step",
+            [
+                {
+                    "name": None,
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [
+                        {
+                            "name": "Deploy",
+                            "conclusion": "success",
+                            "completed_at": "2026-09-29T09:00:00Z",
+                        }
+                    ],
+                }
+            ],
+        ),
+        (
+            "upstream_job_with_deploy_step_missing_deploy_job",
+            [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [
+                        {
+                            "name": "Deploy",
+                            "conclusion": "success",
+                            "completed_at": "2026-09-29T09:00:00Z",
+                        }
+                    ],
+                }
+            ],
+        ),
+        (
+            "upstream_job_with_deploy_step_and_skipped_deploy_job",
+            [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [
+                        {
+                            "name": "Deploy",
+                            "conclusion": "success",
+                            "completed_at": "2026-09-29T09:00:00Z",
+                        }
+                    ],
+                },
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "completed_at": "2026-09-29T09:00:01Z",
+                    "steps": [],
+                },
+            ],
+        ),
+    ],
+)
+def test_non_deploy_job_with_deploy_step_falls_back_to_updated_at_across_all_walks(
+    tmp_path, case, jobs_list
+):
+    """Codex QC R5 HIGH-1: a synthetic 'Deploy' step inside an unknown or upstream job MUST NOT
+    override fallback_updated (Oct 6) with an earlier step timestamp (Sep 29) that predates the
+    Oct 1 receipt — all three walks must fail closed to updatedAt."""
+    fx = _prod_fixtures(tmp_path)
+    run_id = "49398565329"
+    fx["runs"].append({"id": run_id, "updatedAt": "2026-10-06T00:00:00Z", "attempt": 1})
+    fx["api"][f"actions/runs/{run_id}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{run_id}/jobs?per_page=100&filter=all"] = {"jobs": jobs_list}
+
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, f"{case}: {res.stdout}\n{res.stderr}"
+    cands = _cands(tmp_path)
+    assert all(e["sha"] is None for e in cands.values()), (case, cands)
+    assert f"unresolved: run {run_id}" in cands["mira-hub"]["reason"]
+    assert "deployment bound 2026-10-06T00:00:00Z" in cands["mira-hub"]["reason"]
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert done[-1].returncode == 1, (case, [r.stderr for r in done])
+    assert sorted(d["lost"]) == ["mira-ask", "mira-hub", "mira-web"], (case, d)
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, (case, rb.stdout + rb.stderr)
+    assert sorted(_designation(rb)["lost"]) == ["mira-ask", "mira-hub", "mira-web"], case
+
+
+@pytest.mark.parametrize(
+    "bad_kind",
+    ["bad_run_id", "bad_attempt", "bad_updated_at", "bad_artifact_id"],
+)
+def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, bad_kind):
+    """Codex QC R5 LOW-1: deploy-vps, refresh, and runbook all enforce identical run ID, attempt,
+    ISO-8601 updatedAt, and artifact ID validation and abort rather than silently skipping runs."""
+    fx = _prod_fixtures(tmp_path)
+    first_run = fx["runs"][0] if isinstance(fx["runs"][0], str) else fx["runs"][0]["id"]
+    if bad_kind == "bad_run_id":
+        fx["runs"].insert(
+            0, {"id": "not-a-number", "updatedAt": "2026-10-02T00:00:00Z", "attempt": 1}
+        )
+    elif bad_kind == "bad_attempt":
+        fx["runs"][0] = {"id": first_run, "updatedAt": "2026-10-02T00:00:00Z", "attempt": 0}
+    elif bad_kind == "bad_updated_at":
+        fx["runs"][0] = {"id": first_run, "updatedAt": "not-a-timestamp", "attempt": 1}
+    else:
+        matched = False
+        for art in fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]:
+            if art["name"].startswith("production-receipt-"):
+                art["id"] = "bad-id"
+                matched = True
+        assert matched
+
+    rec = _run_record(tmp_path, fx, ALL_SVCS)
+    assert rec.returncode != 0, f"{bad_kind} deploy-vps unexpectedly succeeded: {rec.stdout}"
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, _ = _run_refresh(refresh_dir, fx)
+    assert any(r.returncode != 0 for r in done), f"{bad_kind} refresh unexpectedly succeeded"
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode != 0, f"{bad_kind} runbook unexpectedly succeeded: {rb.stdout}"
+    assert '"designated"' not in rb.stdout

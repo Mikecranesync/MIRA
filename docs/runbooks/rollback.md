@@ -63,10 +63,15 @@ if [ "$(grep -c . "$DIR.runs" || true)" -ge "$CAP" ]; then   # truncated: older 
   printf '%s\t%s\trun listing truncated\n' "$(tail -n 1 "$DIR.runs" | cut -d' ' -f1)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GAPS"
 fi
 while read -r run updated attempt; do
+  [ -n "$run" ] || continue
+  [[ "$run" =~ ^[1-9][0-9]*$ ]] || { echo "unexpected run id '$run'" >&2; exit 1; }
+  [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || { echo "unexpected attempt '$attempt' for run $run" >&2; exit 1; }
+  [[ "$updated" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "unexpected updatedAt '$updated' for run $run" >&2; exit 1; }
   art=$(gh api --paginate "/repos/$REPO/actions/runs/$run/artifacts" \
     | jq -rs '[.[].artifacts[] | select(.name | startswith("production-receipt-"))] | if length > 1 then error("more than one production receipt in run") elif length == 0 then empty else "\(.[0].id) \(if .[0].expired == true then "true" elif .[0].expired == false then "false" else "unknown" end) \(.[0].created_at // "")" end')
   if [ -z "$art" ]; then printf '%s\t%s\t1\t%s\n' "$run" "$updated" "$attempt" >> "$CHECKS"; continue; fi
   read -r id expired created <<< "$art"
+  [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "unexpected artifact id '$id'" >&2; exit 1; }
   if [ "$expired" != "false" ]; then
     gap_at="$updated"
     if [ "$expired" = "true" ] && [ "$attempt" = "1" ] && [ -n "$created" ]; then
@@ -83,9 +88,10 @@ while read -r run updated attempt; do
 done < "$DIR.runs"
 since=$(python3 tools/rollback_candidates.py since --receipts-dir "$DIR")
 while IFS=$'\t' read -r run updated need attempt; do
-  [ -n "$since" ] && [[ ! "$updated" < "$since" ]] || continue
+  [ -n "$run" ] && [ -n "$since" ] || continue
+  [[ "$updated" < "$since" ]] && continue
   swap_info=$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-    --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (if (.conclusion == "cancelled" and has("runner_id") and .runner_id == null and has("runner_name") and .runner_name == null and (.steps | type == "array") and (.steps | length) == 0) then "cancelled_never_started" elif (.conclusion | type) == "string" and (.conclusion | length) > 0 and (.conclusion | test("^[A-Za-z]")) and (.conclusion | test("[^A-Za-z0-9_-]") | not) and ((.conclusion | ascii_downcase) != "cancelled_never_started") then .conclusion elif .conclusion == null then "" else "invalid_conclusion" end), d: (if (.name == "Deploy MIRA to production VPS" or .name == "Deploy") then "true" elif (.name == "Authorize production source" or .name == "Verify production migration drift") then "false" else "unknown" end), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.a)\t\(.s.completed_at // .j // "")"), (select(.d == "true" and .c != "skipped" and .c != "cancelled_never_started" and any(.st[]; .name == "Deploy" and .conclusion == "skipped") and (any(.st[]; .name == "Deploy" and .conclusion != "skipped") | not)) | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.a)\ttrue\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and .c != "cancelled_never_started" and ((.st | length) == 0 or (.d != "false" and (any(.st[]; .name == "Deploy") | not)))) | "indeterminate\t\(.a)\t\(.d)\t\(.j // "")"))' \
+    --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (if (.conclusion == "cancelled" and has("runner_id") and .runner_id == null and has("runner_name") and .runner_name == null and (.steps | type == "array") and (.steps | length) == 0) then "cancelled_never_started" elif (.conclusion | type) == "string" and (.conclusion | length) > 0 and (.conclusion | test("^[A-Za-z]")) and (.conclusion | test("[^A-Za-z0-9_-]") | not) and ((.conclusion | ascii_downcase) != "cancelled_never_started") then .conclusion elif .conclusion == null then "" else "invalid_conclusion" end), d: (if (.name == "Deploy MIRA to production VPS" or .name == "Deploy") then "true" elif (.name == "Authorize production source" or .name == "Verify production migration drift") then "false" else "unknown" end), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, d: .d, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | if .d == "true" then "deploy\t\(.a)\t\(.s.completed_at // .j // "")" else "indeterminate\t\(.a)\ttrue\t" end), (select(.d == "true" and .c != "skipped" and .c != "cancelled_never_started" and any(.st[]; .name == "Deploy" and .conclusion == "skipped") and (any(.st[]; .name == "Deploy" and .conclusion != "skipped") | not)) | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, d: .d, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | if .d == "true" then "indeterminate\t\(.a)\ttrue\t\(.s.completed_at // .j // "")" else "indeterminate\t\(.a)\ttrue\t" end), (select(.c != "skipped" and .c != "cancelled_never_started" and ((.st | length) == 0 or (.d != "false" and (any(.st[]; .name == "Deploy") | not)))) | "indeterminate\t\(.a)\t\(.d)\t\(.j // "")"))' \
     | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated" --require-jobs --expect-attempts "$attempt" --min-indeterminate "$need")
   read -r ran swap_at <<< "$swap_info"
   [ "$ran" -lt "$need" ] || printf '%s\t%s\tproduction may have changed without a receipt\n' "$run" "$swap_at" >> "$GAPS"
