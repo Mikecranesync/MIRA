@@ -4,6 +4,7 @@
  * during ingest chunking.
  */
 import { describe, expect, it, vi } from "vitest";
+import type { PoolClient } from "pg";
 import { retrieveSamePageSiblingChunks } from "../referenced-pages";
 import { buildGroundedContext, chunksToSources, type ManualChunk } from "@/lib/manual-rag";
 import { chunkText } from "@/lib/node-knowledge-ingest";
@@ -84,7 +85,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
       },
     ]);
 
-    const siblings = await retrieveSamePageSiblingChunks(client, TENANT, [sm1232TopChunk], {
+    const siblings = await retrieveSamePageSiblingChunks(client as unknown as Pick<PoolClient, "query">, TENANT, [sm1232TopChunk], {
       docIds: [DOC_A],
       approvedSourceDocIds: [DOC_A],
       existing: [sm1232TopChunk],
@@ -161,7 +162,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
       },
     ]);
 
-    const siblings = await retrieveSamePageSiblingChunks(client, TENANT, [sm1232TopChunk], {
+    const siblings = await retrieveSamePageSiblingChunks(client as unknown as Pick<PoolClient, "query">, TENANT, [sm1232TopChunk], {
       docIds: [DOC_A],
       existing: [sm1232TopChunk],
       recordNumber: "GS11N-20P2",
@@ -201,7 +202,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
       },
     ]);
 
-    const siblings = await retrieveSamePageSiblingChunks(client, TENANT, [sm1232TopChunk], {
+    const siblings = await retrieveSamePageSiblingChunks(client as unknown as Pick<PoolClient, "query">, TENANT, [sm1232TopChunk], {
       docIds: [DOC_A],
       existing: [sm1232TopChunk],
     });
@@ -321,7 +322,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
 
     const client = fakeClient(rows);
     const retrieved = [cm1241TopChunk, sm1232PowerRow];
-    const siblings = await retrieveSamePageSiblingChunks(client, TENANT, retrieved, {
+    const siblings = await retrieveSamePageSiblingChunks(client as unknown as Pick<PoolClient, "query">, TENANT, retrieved, {
       docIds: [DOC_A],
       approvedSourceDocIds: [DOC_A],
       existing: retrieved,
@@ -340,7 +341,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
 
   it("returns empty without querying when docIds excludes the retrieved chunk", async () => {
     const client = fakeClient([]);
-    const out = await retrieveSamePageSiblingChunks(client, TENANT, [sm1232TopChunk], {
+    const out = await retrieveSamePageSiblingChunks(client as unknown as Pick<PoolClient, "query">, TENANT, [sm1232TopChunk], {
       docIds: ["44444444-4444-4444-8444-444444444444"],
       recordNumber: null,
     });
@@ -473,7 +474,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
 
     // Put SM 1232 (p. 2) FIRST and CM 1241 (p. 4) SECOND to ensure merged triggers still match p. 3 via CM 1241.
     const retrieved = [sm1232P2, cm1241P4];
-    const expanded = await retrieveSamePageSiblingChunks(client, TENANT, retrieved, {
+    const expanded = await retrieveSamePageSiblingChunks(client as unknown as Pick<PoolClient, "query">, TENANT, retrieved, {
       docIds: [DOC_A],
       approvedSourceDocIds: [DOC_A],
       existing: retrieved,
@@ -536,7 +537,7 @@ describe("#6300 — retrieveSamePageSiblingChunks", () => {
       }),
     };
 
-    const expanded = await retrieveSamePageSiblingChunks(client, TENANT, [cm1241P4], {
+    const expanded = await retrieveSamePageSiblingChunks(client as unknown as Pick<PoolClient, "query">, TENANT, [cm1241P4], {
       docIds: [DOC_A],
       approvedSourceDocIds: [DOC_A],
       existing: [cm1241P4],

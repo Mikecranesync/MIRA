@@ -1,0 +1,22 @@
+# PROTECTS: mirash:Tier2HazardRequiresPrerequisiteShape
+#
+# Safety S3 satisfied — a Tier-2 contextual-hazard DiagnosticClaim and Remedy each declare an
+# explicit mira:SafetyPrerequisite (LOTO / zero-energy verification) prior to procedure steps.
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:loto_zero_energy a mira:SafetyPrerequisite .
+
+ex:claim_vfd_bus_check a mira:DiagnosticClaim ;
+    mira:subject ex:vfd_101 ;
+    mira:predicate "recommended_check" ;
+    mira:object ex:dc_bus_check ;
+    mira:approval_state mira:approval_proposed ;
+    mira:safetyTier mira:tier2_contextual_hazard ;
+    mira:requiresSafetyPrerequisite ex:loto_zero_energy .
+
+ex:remedy_inspect_fan a mira:Remedy ;
+    mira:safetyTier mira:tier2_contextual_hazard ;
+    mira:requires_safety ex:loto_zero_energy .

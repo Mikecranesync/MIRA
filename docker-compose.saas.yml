@@ -1060,8 +1060,8 @@ services:
       # Must point at a directory that contains marketing/cartoons + docs/promo-screenshots
       # + tools/web-review-runs (see the volume mounts below).
       - REVIEW_REPO_ROOT=${REVIEW_REPO_ROOT:-/app}
-      # Email allowlist for /hub/admin/review (comma-separated, lower-case).
-      - ADMIN_EMAILS=${ADMIN_EMAILS:-harperhousebuyers@gmail.com,mike@cranesync.com}
+      # Email allowlist for /hub/admin/review (comma-separated, lower-case; set via Doppler/env).
+      - ADMIN_EMAILS=${ADMIN_EMAILS:-}
     networks:
       - mira-net
       - cmms-ext

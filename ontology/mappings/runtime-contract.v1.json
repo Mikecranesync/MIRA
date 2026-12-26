@@ -59,6 +59,11 @@
           ],
           "runtime_only": [],
           "reason": "The engine-side writer never emits 'deprecated' (ADR-0017 supersede leaves the row unchanged). Tracked in #5523."
+        },
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "ApprovalState"
         }
       ]
     },
@@ -87,6 +92,11 @@
             "unknown"
           ],
           "reason": "The live-snapshot decoder uses three bands of its own; it never reports 'bad' or 'uncertain' and calls an undecodable tag 'unknown'. No tracking issue yet; listed as a remaining gap in #5528."
+        },
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "QualityState"
         }
       ]
     },
@@ -98,6 +108,11 @@
           "file": "mira-hub/db/migrations/033_tag_events.sql",
           "table": "tag_events",
           "column": "value_type"
+        },
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "ValueType"
         }
       ]
     },
@@ -109,6 +124,11 @@
           "file": "mira-hub/db/migrations/026_wiring_connections.sql",
           "table": "wiring_connections",
           "column": "function_class"
+        },
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "FunctionClass"
         }
       ]
     },
@@ -118,6 +138,11 @@
         {
           "kind": "python_enum",
           "file": "printsense/models.py",
+          "name": "TrustState"
+        },
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
           "name": "TrustState"
         }
       ]
@@ -129,6 +154,41 @@
           "kind": "python_set",
           "file": "mira-bots/shared/drive_packs/loader.py",
           "name": "_VALID_PROVENANCE"
+        },
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "ProvenanceTier"
+        }
+      ]
+    },
+    {
+      "ontology_class": "ClockSource",
+      "sources": [
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "ClockSource"
+        }
+      ]
+    },
+    {
+      "ontology_class": "FreshnessState",
+      "sources": [
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "FreshnessState"
+        }
+      ]
+    },
+    {
+      "ontology_class": "QuantityKind",
+      "sources": [
+        {
+          "kind": "python_enum",
+          "file": "packages/mira-taxonomy/python/mira_taxonomy/generated.py",
+          "name": "QuantityKind"
         }
       ]
     }
@@ -425,6 +485,26 @@
     },
     "TechnicianObservationActorShape": {
       "enforcement": "offline_only"
+    },
+    "ImmediateHazardBlocksProcedureShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "packages/mira-safety-guard/python/mira_safety_guard/rules.json (action=BLOCK), mira-bots/shared/guardrails.py SAFETY_KEYWORDS_IMMEDIATE, and mira-hub/src/lib/safety-classifier.ts matchSafetyStop hard-stop Tier-1 incidents; not yet wired to an ontology runtime contract test"
+    },
+    "SafetyBypassRefusalShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "packages/mira-safety-guard/python/mira_safety_guard/rules.json (defeat-safeguard, skip-isolation) and mira-bots/shared/guardrails.py SAFETY_ACTION_PHRASES refuse safeguard bypasses; not yet wired to an ontology runtime contract test"
+    },
+    "Tier2HazardRequiresPrerequisiteShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "mira-bots/shared/guardrails.py SAFETY_KEYWORDS (Tier 2) and mira-hub/src/lib/safety-classifier.ts notebookSafetyTrigger surface safety advisories; not yet wired to an ontology runtime contract test"
+    },
+    "VoiceTranscriptProvenanceShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "mira-bots/telegram/voice_transcription.py logs model and bounds Ogg Opus duration, but does not yet persist AudioTranscriptionActivity or audio sourceHash records"
+    },
+    "VoiceTranscriptStaysProposedShape": {
+      "enforcement": "offline_only",
+      "nearest_runtime": "mira-bots/telegram/voice_transcription.py routes transcribed text into handle_message(); no runtime gate yet tags voice-sourced claims as proposed-only"
     }
   }
 }

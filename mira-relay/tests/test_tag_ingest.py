@@ -16,6 +16,8 @@ Required behaviours (gap-closure plan §3 G6/G7):
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -25,6 +27,7 @@ from tag_ingest import (
     IngestError,
     TagEventRow,
     _derive_freshness,
+    effective_freshness_status,
     ingest_batch,
     normalize_tag_path,
 )
@@ -338,13 +341,27 @@ def test_ingest_batch_opens_one_session_when_store_supports_it():
     inner = _store_with_tag()
 
     class SpyBound:
-        def __init__(self, s): self._s = s; self.calls = []
-        def load_allowlist(self, *a, **k): self.calls.append("allowlist"); return self._s.load_allowlist(*a, **k)
-        def current_state_simulated(self, *a, **k): self.calls.append("current_state"); return self._s.current_state_simulated(*a, **k)
-        def persist_batch(self, *a, **k): self.calls.append("persist"); return self._s.persist_batch(*a, **k)
+        def __init__(self, s):
+            self._s = s
+            self.calls = []
+
+        def load_allowlist(self, *a, **k):
+            self.calls.append("allowlist")
+            return self._s.load_allowlist(*a, **k)
+
+        def current_state_simulated(self, *a, **k):
+            self.calls.append("current_state")
+            return self._s.current_state_simulated(*a, **k)
+
+        def persist_batch(self, *a, **k):
+            self.calls.append("persist")
+            return self._s.persist_batch(*a, **k)
 
     class SpyStore:
-        def __init__(self, s): self._s = s; self.sessions = 0; self.bound = None
+        def __init__(self, s):
+            self._s = s
+            self.sessions = 0
+            self.bound = None
         @contextmanager
         def session(self, tenant_id):
             self.sessions += 1
@@ -437,3 +454,103 @@ def test_every_valid_quality_maps_to_a_valid_freshness():
     for q in VALID_QUALITY:
         assert _derive_freshness(False, q) in allowed
         assert _derive_freshness(True, q) in allowed
+
+
+# --- effective_freshness_status (#3161 / #6671 read-time staleness parity) ---
+
+
+def test_effective_freshness_live_within_window():
+    now = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
+    seen = now - timedelta(seconds=30)
+    assert (
+        effective_freshness_status(
+            quality="good", last_seen_at=seen, simulated=False, now=now, max_age_seconds=60.0
+        )
+        == "live"
+    )
+    assert (
+        effective_freshness_status(
+            quality="uncertain",
+            last_seen_at=now - timedelta(seconds=60),
+            simulated=False,
+            now=now,
+            max_age_seconds=60.0,
+        )
+        == "live"
+    )
+
+
+def test_effective_freshness_stale_on_silent_stop_beyond_max_age():
+    now = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
+    seen = now - timedelta(seconds=61)
+    assert (
+        effective_freshness_status(
+            quality="good", last_seen_at=seen, simulated=False, now=now, max_age_seconds=60.0
+        )
+        == "stale"
+    )
+
+
+def test_effective_freshness_stale_on_bad_or_stale_quality_even_when_fresh():
+    now = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
+    seen = now - timedelta(seconds=1)
+    for bad_q in ("bad", "BAD", "stale", "STALE"):
+        assert (
+            effective_freshness_status(
+                quality=bad_q, last_seen_at=seen, simulated=False, now=now, max_age_seconds=60.0
+            )
+            == "stale"
+        )
+
+
+def test_effective_freshness_simulated_wins_regardless_of_quality_or_age():
+    now = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
+    old = now - timedelta(days=30)
+    assert (
+        effective_freshness_status(
+            quality="bad", last_seen_at=old, simulated=True, now=now, max_age_seconds=60.0
+        )
+        == "simulated"
+    )
+    assert (
+        effective_freshness_status(
+            quality="good", last_seen_at=None, simulated=True, now=now, max_age_seconds=60.0
+        )
+        == "simulated"
+    )
+
+
+def test_effective_freshness_none_last_seen_fails_closed_to_stale():
+    now = datetime(2026, 12, 23, 8, 0, 0, tzinfo=timezone.utc)
+    assert (
+        effective_freshness_status(
+            quality="good", last_seen_at=None, simulated=False, now=now, max_age_seconds=60.0
+        )
+        == "stale"
+    )
+
+
+def test_effective_freshness_handles_naive_datetimes_as_utc():
+    now_naive = datetime(2026, 12, 23, 8, 1, 0)
+    seen_naive = datetime(2026, 12, 23, 8, 0, 30)
+    assert (
+        effective_freshness_status(
+            quality="good",
+            last_seen_at=seen_naive,
+            simulated=False,
+            now=now_naive,
+            max_age_seconds=60.0,
+        )
+        == "live"
+    )
+    assert (
+        effective_freshness_status(
+            quality="good",
+            last_seen_at=datetime(2026, 12, 23, 7, 59, 0),
+            simulated=False,
+            now=now_naive,
+            max_age_seconds=60.0,
+        )
+        == "stale"
+    )
+

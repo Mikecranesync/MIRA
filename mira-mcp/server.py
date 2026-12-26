@@ -12,6 +12,12 @@ from cmms.atlas import AtlasCMMS
 from cmms.factory import create_cmms_adapter
 from fastmcp import FastMCP
 from mcp_profile import make_tool_registrar
+from sentry_mcp_tracing import (
+    SentryTraceMiddleware,
+    flush_mcp_sentry,
+    get_mcp_trace_headers,
+    init_mcp_sentry,
+)
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from tenant_resolver import resolve_atlas_creds
@@ -591,6 +597,7 @@ def _pipeline_headers() -> dict:
     h = {"Content-Type": "application/json"}
     if PIPELINE_API_KEY:
         h["Authorization"] = f"Bearer {PIPELINE_API_KEY}"
+    h.update(get_mcp_trace_headers())
     return h
 
 
@@ -968,6 +975,48 @@ def swap_equipment_crosswalk(
         target_model=target_model,
         code=code,
     )
+
+
+@_mcp_tool
+def calculate_industrial_engineering(
+    operation: str,
+    params: dict,
+) -> dict:
+    """Deterministic industrial engineering calculator & unit converter (read-only, stdlib-only).
+
+    Supports dimensionally validated unit conversions and 7 engineering calculators:
+    three_phase_electrical, ohms_law_and_power, analog_signal_scaling,
+    motor_sync_speed_and_slip, pump_affinity_laws, bearing_defect_frequencies,
+    and cable_voltage_drop.
+    """
+    from engineering_calculator import (
+        calculate_industrial_engineering as _calculate_industrial_engineering,
+    )
+    from oem_pack_store import EXTERNAL_ADVISORY, screen_safety_terms_v2
+
+    if not isinstance(params, dict):
+        return {
+            "status": "error",
+            "operation": operation,
+            "error_code": "invalid_input",
+            "message": "Argument 'params' must be a dict.",
+        }
+    safety_terms = [operation] + [v for v in params.values() if isinstance(v, str) and v.strip()]
+    verdict, verdict_v2 = screen_safety_terms_v2(safety_terms)
+    if verdict["action"] == "BLOCK":
+        return {
+            "status": "safety_stop",
+            "operation": operation,
+            "safety": verdict,
+            "safety_v2": verdict_v2,
+            "advisory": EXTERNAL_ADVISORY,
+        }
+    res = _calculate_industrial_engineering(operation=operation, params=params)
+    if verdict["action"] == "WARN":
+        res["safety_notice"] = verdict
+        res["safety_notice_v2"] = verdict_v2
+    res["advisory"] = EXTERNAL_ADVISORY
+    return res
 
 
 if __name__ == "__main__":
@@ -1433,8 +1482,10 @@ if __name__ == "__main__":
         exception_handlers={404: _not_found},
     )
     rest_app.add_middleware(BearerAuthMiddleware)
+    rest_app.add_middleware(SentryTraceMiddleware)
 
     async def main():
+        init_mcp_sentry("mira-mcp")
         rest_config = uvicorn.Config(rest_app, host="0.0.0.0", port=8001, log_level="info")
         rest_server = uvicorn.Server(rest_config)
         # FastMCP v3: run_sse_async was removed. Use run_http_async with
@@ -1445,10 +1496,13 @@ if __name__ == "__main__":
         sse_port = int(os.environ.get("FASTMCP_PORT", "8000"))
         # streamable-http on port 8002 for Warp/modern MCP clients (/mcp endpoint)
         http_port = int(os.environ.get("FASTMCP_HTTP_PORT", "8002"))
-        await asyncio.gather(
-            mcp.run_http_async(transport="sse", host=sse_host, port=sse_port),
-            mcp.run_http_async(transport="streamable-http", host=sse_host, port=http_port),
-            rest_server.serve(),
-        )
+        try:
+            await asyncio.gather(
+                mcp.run_http_async(transport="sse", host=sse_host, port=sse_port),
+                mcp.run_http_async(transport="streamable-http", host=sse_host, port=http_port),
+                rest_server.serve(),
+            )
+        finally:
+            flush_mcp_sentry()
 
     asyncio.run(main())

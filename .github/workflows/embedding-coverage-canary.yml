@@ -26,7 +26,7 @@ name: Embedding Coverage Canary
 
 on:
   schedule:
-    - cron: "20 6 * * *" # daily 06:20 UTC, before the working day
+    - cron: "20 6 * * 1,4" # twice weekly Mon/Thu 06:20 UTC (CI burn diet: down from daily 30/mo to ~8.6/mo)
   workflow_dispatch:
     inputs:
       target:

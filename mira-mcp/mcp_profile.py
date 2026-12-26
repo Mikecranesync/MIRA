@@ -30,6 +30,8 @@ EXTERNAL_READONLY_TOOLS: frozenset[str] = frozenset(
         "lookup_oem_fault",
         "lookup_oem_spec",
         "swap_equipment_crosswalk",
+        # Deterministic industrial engineering calculator & unit converter
+        "calculate_industrial_engineering",
         # Read-only live plant status & fault history
         "get_equipment_status",
         "list_active_faults",
@@ -77,10 +79,15 @@ def is_tool_enabled(tool_name: str, profile: str | None = None) -> bool:
 def make_tool_registrar(mcp_instance: Any, profile: str | None = None) -> Callable[[F], F]:
     """Return a decorator that registers a tool on ``mcp_instance`` only when allowed."""
     prof = active_profile(profile)
+    try:
+        from sentry_mcp_tracing import wrap_mcp_tool
+    except Exception:  # pragma: no cover - lightweight standalone fallback
+        wrap_mcp_tool = None  # type: ignore[assignment]
 
     def _register(fn: F) -> F:
+        wrapped = wrap_mcp_tool(fn) if wrap_mcp_tool is not None else fn
         if is_tool_enabled(fn.__name__, prof):
-            return mcp_instance.tool(fn)
-        return fn
+            return mcp_instance.tool(wrapped)
+        return wrapped
 
     return _register

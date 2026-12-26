@@ -44,6 +44,7 @@ export async function fetchManualSearchStatus(
   notebookId: string,
   opts: { threadId?: string | null } = {},
 ): Promise<ManualSearchRead> {
+  if (!notebookId || notebookId === "home") return null;
   const query = opts.threadId ? `?threadId=${encodeURIComponent(opts.threadId)}` : "";
   const res = await request(`/api/equipment-notebooks/${encodeURIComponent(notebookId)}/${query}`);
   if (res.status !== 200 || typeof res.data !== "object" || res.data === null) return null;

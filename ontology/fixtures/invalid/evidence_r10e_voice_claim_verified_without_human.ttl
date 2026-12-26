@@ -1,0 +1,35 @@
+# EXPECT-VIOLATION: mirash:VoiceTranscriptStaysProposedShape
+# ALSO-FIRES: mirash:ApprovedAssertionEvidenceShape R10e is subsumed by R9: a verified claim with no approving Technician always violates R9's approved_by rule too
+#
+# R10e violation — a PhysicalStateClaim whose sole evidence is a VoiceTranscript is marked
+# approval_state=verified without a human Technician approver (approved only by a SoftwareAgent).
+#
+# Isolation: the VoiceTranscript itself satisfies R9c (activity + model + hash) and the approving
+# SoftwareAgent differs from the proposing SoftwareAgent so R10b stays silent. Exactly {R10e, R9} fire.
+
+@prefix mira: <https://ontology.factorylm.com/mira#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex:   <https://example.org/fx#> .
+
+ex:stt_agent     a mira:SoftwareAgent .
+ex:llm_reviewer  a mira:SoftwareAgent .
+
+ex:stt_run_bad a mira:AudioTranscriptionActivity ;
+    mira:tool_version "openai-gpt-4o-mini-transcribe-2026" .
+
+ex:voice_note_bad a mira:VoiceTranscript ;
+    mira:generatedBy ex:stt_run_bad ;
+    mira:transcribeModel "gpt-4o-mini-transcribe" ;
+    mira:sourceHash "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" ;
+    mira:audioDurationSeconds 5.2 ;
+    mira:transcriptConfidence 0.89 .
+
+ex:claim_voice_verified_bad a mira:PhysicalStateClaim ;
+    mira:subject ex:mtr_101 ;
+    mira:predicate "run_state" ;
+    mira:object ex:stopped_state ;
+    mira:approval_state mira:approval_verified ;
+    mira:supported_by ex:voice_note_bad ;
+    mira:proposed_by ex:stt_agent ;
+    mira:approved_by ex:llm_reviewer ;
+    mira:approved_at "2026-12-22T06:00:00Z"^^xsd:dateTime .

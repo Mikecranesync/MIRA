@@ -356,3 +356,7 @@ wiki/orchestrator/kg/graph.json
 # Private sealed benchmark evaluation datasets (never commit to git history)
 **/unseen_30_*
 **/holdout_100_*
+
+# Canonical cross-agent rulebooks (overrides .agents/* above; kept separate from .codex/ hunk)
+!.agents/rules/
+

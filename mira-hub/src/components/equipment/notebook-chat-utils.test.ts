@@ -397,7 +397,7 @@ describe("persistedTurns — reload applies the STOPPED-TURN CONTRACT", () => {
   });
 
   it("a failed or stopped answer whose row keeps the question's photo shows no Visual observation card (#4289 F4)", () => {
-    const photo = { kind: "visual_observation", fileId: "f9", capturedAt: "2026-10-05T20:00:00.000Z", provenance: "phone_photo" };
+    const photo = { kind: "visual_observation", fileId: "f9", capturedAt: "2026-10-05T20:00:00.000Z", provenance: "phone_photo" } as const;
     const [, failed] = persistedTurns([{ id: "t3", question: "q", answerStatus: "error", answerText: null, evidence: [photo], basis: null }]);
     expect(failed).not.toHaveProperty("visualEvidence");
     const [, stopped] = persistedTurns([{ id: "t4", question: "q", answerStatus: "error", answerText: "The plate ", evidence: [photo], basis: null }]);

@@ -44,6 +44,7 @@ import {
 import { hubSessionPresent } from "./lib/hub-handoff.js";
 import { withAdvisoryTerms } from "./factorylm-ui/advisory-terms.js";
 import { createFactorylmMarketingRouter, marketingAliasRedirect, pricingReturnLocation } from "./factorylm-ui/marketing-next.js";
+import { createProofAndDocsRouter } from "./factorylm-ui/proof-portal.js";
 import {
   submitPilotRequest,
   ensurePilotRequestSchema,
@@ -381,6 +382,8 @@ app.use("/public/*", serveStatic({ root: "./" }));
 // /images/app-screenshot-desktop.png and that the v0.3.0 hero swap
 // also tripped on. Fixed here for v0.3.1.
 app.use("/images/*", serveStatic({ root: "./public" }));
+// Canonical /proof portal, self-hosted /docs/* Partner API docs, and /llms*.txt URL decoupling.
+app.route("/", createProofAndDocsRouter());
 // Exact marketing routes only; default off. Existing API/policy/article handlers continue below.
 app.route("/", createFactorylmMarketingRouter());
 app.use("/manifest.json", serveStatic({ path: "./public/manifest.json" }));

@@ -10,10 +10,10 @@
 
 | Surface | Count |
 |---|---|
-| Pages | **71** (12 dynamic) |
-| API routes | **220** (90 dynamic) |
+| Pages | **72** (12 dynamic) |
+| API routes | **225** (94 dynamic) |
 
-## Pages (71)
+## Pages (72)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -53,6 +53,7 @@
 | `/m/[assetTag]` | dynamic | `m/[assetTag]/page.tsx` |
 | `/machine/[assetTag]` | dynamic | `machine/[assetTag]/page.tsx` |
 | `/magic` | static | `magic/page.tsx` |
+| `/media/review` | static | `(hub)/media/review/page.tsx` |
 | `/more` | static | `(hub)/more/page.tsx` |
 | `/namespace` | static | `(hub)/namespace/page.tsx` |
 | `/onboarding` | static | `(hub)/onboarding/page.tsx` |
@@ -89,7 +90,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (220)
+## API routes (225)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -109,6 +110,7 @@
 | `/api/assets/[id]/agent-status/transition` | dynamic | `api/assets/[id]/agent-status/transition/route.ts` |
 | `/api/assets/[id]/chat` | dynamic | `api/assets/[id]/chat/route.ts` |
 | `/api/assets/[id]/children` | dynamic | `api/assets/[id]/children/route.ts` |
+| `/api/assets/[id]/clips` | dynamic | `api/assets/[id]/clips/route.ts` |
 | `/api/assets/[id]/context` | dynamic | `api/assets/[id]/context/route.ts` |
 | `/api/assets/[id]/documents` | dynamic | `api/assets/[id]/documents/route.ts` |
 | `/api/assets/[id]/enrich` | dynamic | `api/assets/[id]/enrich/route.ts` |
@@ -117,6 +119,7 @@
 | `/api/assets/[id]/machine-memory/stream` | dynamic | `api/assets/[id]/machine-memory/stream/route.ts` |
 | `/api/assets/[id]/notebook` | dynamic | `api/assets/[id]/notebook/route.ts` |
 | `/api/assets/[id]/qr` | dynamic | `api/assets/[id]/qr/route.ts` |
+| `/api/assets/[id]/signal-events` | dynamic | `api/assets/[id]/signal-events/route.ts` |
 | `/api/assets/[id]/signal-history` | dynamic | `api/assets/[id]/signal-history/route.ts` |
 | `/api/assets/[id]/signals` | dynamic | `api/assets/[id]/signals/route.ts` |
 | `/api/assets/[id]/validation-qa` | dynamic | `api/assets/[id]/validation-qa/route.ts` |
@@ -252,6 +255,8 @@
 | `/api/living-sheet/shift-report` | static | `api/living-sheet/shift-report/route.ts` |
 | `/api/manual-harvester` | static | `api/manual-harvester/route.ts` |
 | `/api/me` | static | `api/me/route.ts` |
+| `/api/media/[id]/approve` | dynamic | `api/media/[id]/approve/route.ts` |
+| `/api/media/manifest-check` | static | `api/media/manifest-check/route.ts` |
 | `/api/mira/ask` | static | `api/mira/ask/route.ts` |
 | `/api/mobile/live-update/manifest` | static | `api/mobile/live-update/manifest/route.ts` |
 | `/api/namespace/files/[id]` | dynamic | `api/namespace/files/[id]/route.ts` |
@@ -308,6 +313,7 @@
 | `/api/visual/sessions` | static | `api/visual/sessions/route.ts` |
 | `/api/visual/sessions/[id]` | dynamic | `api/visual/sessions/[id]/route.ts` |
 | `/api/visual/sessions/[id]/evidence` | dynamic | `api/visual/sessions/[id]/evidence/route.ts` |
+| `/api/voice/[...path]` | dynamic | `api/voice/[...path]/route.ts` |
 | `/api/wizard/[step]` | dynamic | `api/wizard/[step]/route.ts` |
 | `/api/work-orders` | static | `api/work-orders/route.ts` |
 | `/api/work-orders/[id]` | dynamic | `api/work-orders/[id]/route.ts` |

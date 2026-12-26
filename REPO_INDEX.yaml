@@ -1,0 +1,505 @@
+# REPO_INDEX.yaml — Machine-Readable Repository Index for Mikecranesync/MIRA
+#
+# Deterministic Turn-1 orientation for coding agents (Claude, Codex, Antigravity)
+# and CI tooling. Guarded by tests/test_repo_index.py:
+#   - Every canonical_doc, module path, and entrypoint must exist on disk.
+#   - Every active (non-ORPHAN, non-ARCHIVED) module in MODULES.md must be indexed.
+#   - Every standard_commands key must exist as a target in root Makefile.
+
+schema_version: 1
+repo: Mikecranesync/MIRA
+
+canonical_docs:
+  agents: AGENTS.md
+  modules: MODULES.md
+  architecture: docs/ARCHITECTURE.md
+  delivery: DELIVERY.md
+  registry: docs/architecture/convergence/REGISTRY.yaml
+  capability_closure: docs/architecture/convergence/CAPABILITY_CLOSURE.yaml
+  adrs: docs/adr
+  ontology_contract: ontology/BENCH-RUNTIME-CONTRACT.md
+  unified_ui_cutover: docs/architecture/convergence/UNIFIED_UI_CUTOVER.md
+
+standard_commands:
+  help:
+    command: make help
+    description: Print available Make targets and usage.
+  lint:
+    command: make lint
+    description: Run ruff lint and format checks across core Python modules and index tests.
+  test-fast:
+    command: make test-fast
+    description: Run fast offline structural, manifest, index, architecture, and closure pytest suites.
+  test-ontology:
+    command: make test-ontology
+    description: Run ADR-0032 deterministic offline ontology and SHACL conformance validator.
+  typecheck:
+    command: make typecheck
+    description: Run TypeScript typechecks across installed JS/TS workspaces (mira-hub, mira-web, mira-mobile, ui-lab).
+  check-bloat:
+    command: make check-bloat
+    description: Run manifest and anti-bloat pytest guards plus root directory and large-file summary.
+  build:
+    command: make build
+    description: Run workspace build targets (apps/factorylm-ui-lab, mira-hub, mira-mobile) when dependencies are installed.
+  demo-preflight:
+    command: make demo-preflight
+    description: Run Doppler-backed production demo preflight checks.
+  observe:
+    command: make observe
+    description: Start local observability stack (Flower, RedisInsight, Prometheus, Grafana).
+  observe-down:
+    command: make observe-down
+    description: Stop local observability stack containers.
+  observe-logs:
+    command: make observe-logs
+    description: Follow logs for observability stack services.
+
+modules:
+  - name: mira-bots
+    path: mira-bots
+    status: DEPLOYED
+    owner: core-platform
+    language: python
+    summary: Multi-channel diagnostic bot platform (Telegram, Slack, ask_api) and shared GSDEngine FSM with guardrails.
+    entrypoints:
+      - mira-bots/shared/engine.py
+      - mira-bots/ask_api/app.py
+      - mira-bots/telegram/bot.py
+      - mira-bots/slack/bot.py
+    test_command: pytest mira-bots/tests/ -v
+    safety_tier: safety-critical
+    adrs:
+      - ADR-0033
+      - ADR-0040
+
+  - name: mira-bridge
+    path: mira-bridge
+    status: BENCH
+    owner: ops-infra
+    language: mixed
+    summary: Node-RED bench orchestration flows, Mosquitto broker config, and SQLite WAL state migrations.
+    entrypoints:
+      - mira-bridge/docker-compose.yml
+      - mira-bridge/flows
+      - mira-bridge/scripts/push_flow.py
+    test_command: null
+    safety_tier: bench-sim
+    adrs:
+      - ADR-0016
+
+  - name: mira-cmms
+    path: mira-cmms
+    status: DEPLOYED
+    owner: ops-infra
+    language: shell
+    summary: Atlas CMMS compose stacks, static overrides, and smoke tests for work orders and asset registry.
+    entrypoints:
+      - mira-cmms/docker-compose.yml
+      - mira-cmms/docker-compose.prod.yml
+      - mira-cmms/smoke_test.sh
+    test_command: bash mira-cmms/smoke_test.sh
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0039
+
+  - name: mira-connect
+    path: mira-connect
+    status: DEFERRED
+    owner: ingest-pipeline
+    language: python
+    summary: Deferred post-MVP (Config 4) Modbus TCP and PLC driver library; unit-tested in module-suites.
+    entrypoints:
+      - mira-connect/mira_connect/__init__.py
+      - mira-connect/mira_connect/drivers
+    test_command: cd mira-connect && pytest tests -q
+    safety_tier: ci-tooling
+    adrs: []
+
+  - name: mira-connectors
+    path: mira-connectors
+    status: DEPLOYED
+    owner: ingest-pipeline
+    language: python
+    summary: Canonical external connector framework (CMMS/SCADA/Historian/MQTT) with technician confirmation gate.
+    entrypoints:
+      - mira-connectors/mira_connectors/base.py
+      - mira-connectors/mira_connectors/confirmation_gate.py
+      - mira-connectors/mira_connectors/service.py
+    test_command: cd mira-connectors && pytest tests/ -v
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0017
+
+  - name: mira-contextualizer
+    path: mira-contextualizer
+    status: CI
+    owner: ingest-pipeline
+    language: python
+    summary: Offline-first desktop contextualizer proposing UNS paths, i3X objects, and portable Hub import bundles without LLM.
+    entrypoints:
+      - mira-contextualizer/mira_contextualizer/__main__.py
+      - mira-contextualizer/mira_contextualizer/app.py
+      - mira-contextualizer/mira_contextualizer/bundle.py
+    test_command: cd mira-contextualizer && pytest tests -q -rxX
+    safety_tier: ci-tooling
+    adrs:
+      - ADR-0023
+
+  - name: mira-core
+    path: mira-core
+    status: DEPLOYED
+    owner: core-platform
+    language: mixed
+    summary: Open WebUI knowledge-base runtime, MCPO proxy, and mira-ingest FastAPI service for PDF and PLC extraction.
+    entrypoints:
+      - mira-core/entrypoint-mira.sh
+      - mira-core/mira-ingest/main.py
+      - mira-core/docker-compose.yml
+    test_command: pytest mira-core/mira-ingest/tests/ -v
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0015
+      - ADR-0019
+
+  - name: mira-crawler
+    path: mira-crawler
+    status: DEPLOYED
+    owner: ingest-pipeline
+    language: python
+    summary: OEM manual crawler, chunker, embedder, provenance-enforced NeonDB KB writer, and synthetic dogfood workers.
+    entrypoints:
+      - mira-crawler/main.py
+      - mira-crawler/bridge.py
+      - mira-crawler/celery_app.py
+      - mira-crawler/provenance_policy.yaml
+    test_command: cd mira-crawler && pytest tests/test_write_path_visibility.py tests/test_provenance_policy.py -q
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0026
+
+  - name: mira-fault-detective
+    path: mira-fault-detective
+    status: BENCH
+    owner: simlab
+    language: python
+    summary: Bench Fault-Detective demo diagnostic rule engine and HTTP API for conveyor anomaly scenarios.
+    entrypoints:
+      - mira-fault-detective/engine.py
+      - mira-fault-detective/rules.py
+    test_command: cd mira-fault-detective && pytest tests/ -q
+    safety_tier: bench-sim
+    adrs: []
+
+  - name: mira-fault-sim
+    path: mira-fault-sim
+    status: BENCH
+    owner: simlab
+    language: python
+    summary: Bench fault-injection simulator exposing 13 deterministic conveyor and VFD failure modes.
+    entrypoints:
+      - mira-fault-sim/sim.py
+      - mira-fault-sim/pyproject.toml
+    test_command: cd mira-fault-sim && pytest tests/ -q
+    safety_tier: bench-sim
+    adrs: []
+
+  - name: mira-hub
+    path: mira-hub
+    status: DEPLOYED
+    owner: web-ui
+    language: typescript
+    summary: Multi-tenant Next.js Command Center (app.factorylm.com), NeonDB migrations, and CMMS/KG sync workers.
+    entrypoints:
+      - mira-hub/src/app/layout.tsx
+      - mira-hub/next.config.ts
+      - mira-hub/db/check-migration-order.mjs
+    test_command: cd mira-hub && npm run test
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0023
+      - ADR-0036
+      - ADR-0039
+
+  - name: mira-mcp
+    path: mira-mcp
+    status: DEPLOYED
+    owner: core-platform
+    language: python
+    summary: FastMCP server exposing profiled NeonDB KB recall, CMMS lookups, OEM packs, and schematic tools.
+    entrypoints:
+      - mira-mcp/server.py
+      - mira-mcp/mcp_profile.py
+      - mira-mcp/tenant_resolver.py
+    test_command: pytest mira-mcp/tests/test_oem_pack_tools.py -v
+    safety_tier: safety-critical
+    adrs:
+      - ADR-0020
+      - ADR-0025
+
+  - name: mira-mobile
+    path: mira-mobile
+    status: BENCH
+    owner: web-ui
+    language: typescript
+    summary: Static Capacitor native iOS/Android technician client consuming Hub APIs with opt-in unified shell canary.
+    entrypoints:
+      - mira-mobile/capacitor.config.ts
+      - mira-mobile/src/main.tsx
+      - mira-mobile/src/App.tsx
+    test_command: cd mira-mobile && npm run test
+    safety_tier: bench-sim
+    adrs:
+      - ADR-0034
+
+  - name: mira-pipeline
+    path: mira-pipeline
+    status: DEPLOYED
+    owner: core-platform
+    language: python
+    summary: Active VPS OpenAI-compatible chat gateway wrapping GSDEngine, Ignition chat, QR bridge, and memory.
+    entrypoints:
+      - mira-pipeline/main.py
+      - mira-pipeline/ignition_chat.py
+      - mira-pipeline/qr_bridge.py
+    test_command: cd mira-pipeline && pytest tests -q -rxX
+    safety_tier: safety-critical
+    adrs:
+      - ADR-0033
+      - ADR-0037
+      - ADR-0040
+
+  - name: mira-plc-parser
+    path: mira-plc-parser
+    status: DEPLOYED
+    owner: ingest-pipeline
+    language: python
+    summary: Read-only, stdlib-only multi-vendor PLC export parser (L5X, CSV, ST, PLCopen XML) to MIRA PLC IR.
+    entrypoints:
+      - mira-plc-parser/mira_plc_parser/__main__.py
+      - mira-plc-parser/mira_plc_parser/pipeline.py
+      - mira-plc-parser/mira_plc_parser/ir.py
+    test_command: cd mira-plc-parser && pytest tests -q
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0018
+
+  - name: mira-relay
+    path: mira-relay
+    status: DEPLOYED
+    owner: ingest-pipeline
+    language: python
+    summary: Active SaaS FastAPI tag-ingest relay, Sparkplug/MQTT ingest, and historian writer for Ignition streaming.
+    entrypoints:
+      - mira-relay/relay_server.py
+      - mira-relay/tag_ingest.py
+      - mira-relay/ingest_contract.py
+    test_command: cd mira-relay && pytest tests -q
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0022
+      - ADR-0024
+      - ADR-0035
+
+  - name: mira-reranker
+    path: mira-reranker
+    status: BENCH
+    owner: core-platform
+    language: python
+    summary: Staging-only ONNX Runtime cross-encoder reranker microservice for notebook retrieval candidate scoring.
+    entrypoints:
+      - mira-reranker/app.py
+      - mira-reranker/fetch_model.py
+      - mira-reranker/MODEL_SHA256
+    test_command: cd mira-reranker && pytest tests/ -q
+    safety_tier: bench-sim
+    adrs: []
+
+  - name: mira-trend-viewer
+    path: mira-trend-viewer
+    status: BENCH
+    owner: web-ui
+    language: javascript
+    summary: ISA-101 HP-HMI bench trend viewer mounted by plc/conv_simple_anomaly historian at /viewer and embedded in Ignition.
+    entrypoints:
+      - mira-trend-viewer/index.html
+      - mira-trend-viewer/js/app.js
+      - mira-trend-viewer/js/store.js
+    test_command: cd mira-trend-viewer && node --test
+    safety_tier: bench-sim
+    adrs: []
+
+  - name: mira-voice-twilio
+    path: mira-voice-twilio
+    status: BENCH
+    owner: core-platform
+    language: python
+    summary: Standalone MIRA Voice ConversationRelay assistant and isolated One-Touch Service Manager integrated voice/avatar backend.
+    entrypoints:
+      - mira-voice-twilio/src/mira_voice/app.py
+      - mira-voice-twilio/src/mira_voice/ws_gateway.py
+      - mira-voice-twilio/src/mira_voice/integrated/router.py
+      - mira-voice-twilio/src/mira_voice/integrated/livekit_worker.py
+      - mira-voice-twilio/docker-compose.yml
+    test_command: cd mira-voice-twilio && PYTHONPATH=src:packages/mira-safety-guard/python pytest tests/ -q
+    safety_tier: safety-critical
+    adrs:
+      - ADR-0041
+
+  - name: mira-web
+    path: mira-web
+    status: DEPLOYED
+    owner: web-ui
+    language: typescript
+    summary: Hono/Bun PLG funnel (factorylm.com) handling onboarding, Stripe billing, activation, and public AI chat.
+    entrypoints:
+      - mira-web/src/server.ts
+      - mira-web/package.json
+      - mira-web/Dockerfile
+    test_command: cd mira-web && bun test
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0014
+
+  - name: nango-integrations
+    path: nango-integrations
+    status: DEPLOYED
+    owner: ingest-pipeline
+    language: typescript
+    summary: Nango OAuth provider configuration and MaintainX sync integration mounted into production nango-server.
+    entrypoints:
+      - nango-integrations/providers.yaml
+      - nango-integrations/nango.yaml
+      - nango-integrations/models.ts
+    test_command: null
+    safety_tier: prod-runtime
+    adrs: []
+
+  - name: plc
+    path: plc
+    status: BENCH
+    owner: simlab
+    language: mixed
+    summary: Micro820 Structured Text PLC programs, bench anomaly rule engine (conv_simple_anomaly), and live-plc-bridge.
+    entrypoints:
+      - plc/conv_simple_anomaly/rules_core.py
+      - plc/conv_simple_anomaly/engine.py
+      - plc/live-plc-bridge/bridge.py
+    test_command: pytest tests/regime7_ignition/test_diagnose_parity.py -v
+    safety_tier: bench-sim
+    adrs:
+      - ADR-0035
+
+  - name: ignition
+    path: ignition
+    status: CI
+    owner: ingest-pipeline
+    language: mixed
+    summary: Ignition Perspective project views, WebDev endpoints, gateway Jython scripts, and bench SCADA tag exports.
+    entrypoints:
+      - ignition/webdev
+      - ignition/gateway-scripts
+      - ignition/project
+    test_command: pytest tests/ignition/ -v
+    safety_tier: ci-tooling
+    adrs:
+      - ADR-0021
+      - ADR-0024
+
+  - name: simlab
+    path: simlab
+    status: CI
+    owner: simlab
+    language: python
+    summary: Headless juice-bottling PackML benchmark and deterministic diagnostic rubric grader (python -m simlab).
+    entrypoints:
+      - simlab/__main__.py
+      - simlab/engine.py
+      - simlab/evaluation.py
+      - simlab/scenarios.py
+    test_command: pytest tests/simlab/ -v
+    safety_tier: bench-sim
+    adrs:
+      - ADR-0038
+
+  - name: packages
+    path: packages
+    status: CI
+    owner: web-ui
+    language: typescript
+    summary: Shared FactoryLM unified UI workspace packages (theme, interaction, ui) and mira-safety-guard.
+    entrypoints:
+      - packages/factorylm-ui/package.json
+      - packages/factorylm-theme/package.json
+      - packages/factorylm-interaction/package.json
+      - packages/mira-safety-guard/package.json
+    test_command: cd apps/factorylm-ui-lab && bun run test
+    safety_tier: safety-critical
+    adrs:
+      - ADR-0034
+
+  - name: apps
+    path: apps
+    status: CI
+    owner: web-ui
+    language: typescript
+    summary: Cross-surface fixture harness (factorylm-ui-lab) validating the unified FactoryLM UI shell contract and gates.
+    entrypoints:
+      - apps/factorylm-ui-lab/package.json
+      - apps/factorylm-ui-lab/index.html
+      - apps/factorylm-ui-lab/src
+    test_command: cd apps/factorylm-ui-lab && bun run verify
+    safety_tier: ci-tooling
+    adrs: []
+
+  - name: ontology
+    path: ontology
+    status: CORE
+    owner: ontology
+    language: turtle-shacl
+    summary: Authoritative OWL/Turtle industrial ontology modules, SHACL shapes, and valid/invalid conformance fixtures.
+    entrypoints:
+      - ontology/mira-core.ttl
+      - ontology/shapes/core.shacl.ttl
+      - ontology/BENCH-RUNTIME-CONTRACT.md
+      - ontology/SHAPE-INVENTORY.md
+    test_command: python3 tools/validate_ontology.py
+    safety_tier: safety-critical
+    adrs:
+      - ADR-0032
+      - ADR-0037
+
+  - name: factorylm_ai
+    path: factorylm_ai
+    status: CORE
+    owner: core-platform
+    language: python
+    summary: Zero-token model lab providing provider-agnostic AI runtime, governance, fine-tuning, and ZTA promotion.
+    entrypoints:
+      - factorylm_ai/__init__.py
+      - factorylm_ai/provider_registry.py
+      - factorylm_ai/promotion.py
+      - factorylm_ai/network_gate.py
+    test_command: pytest tests/factorylm_ai/ -v
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0028
+      - ADR-0030
+
+  - name: printsense
+    path: printsense
+    status: CORE
+    owner: core-platform
+    language: python
+    summary: Electrical schematic interpretation pipeline converting photos via OCR/vision to deterministic system graphs and QA.
+    entrypoints:
+      - printsense/__main__.py
+      - printsense/cli.py
+      - printsense/deterministic_qa.py
+      - printsense/grader.py
+    test_command: pytest tests/printsense/ -v
+    safety_tier: prod-runtime
+    adrs:
+      - ADR-0027
+      - ADR-0029
+      - ADR-0031

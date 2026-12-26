@@ -37,7 +37,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // versionCode bumps by exactly 1 on every Play upload (Play rejects reuse);
         // versionName tracks the mobile release line (docs/release/android/README.md).
-        versionCode 16
+        versionCode 17
         versionName "1.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -112,8 +112,11 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "com.twilio:voice-android:6.11.1"
+    implementation "androidx.core:core-telecom:1.0.0"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
+    testImplementation "org.json:json:20240303"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')

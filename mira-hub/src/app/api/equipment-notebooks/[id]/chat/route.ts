@@ -2299,6 +2299,9 @@ async function handleChatTurn(
   rec.stage("visual_evidence", {
     file_id: visualEntry?.fileId ?? null,
     link_verified: Boolean(visualEntry),
+    observation_available: Boolean(lookRow?.text?.trim()) || priorLookRows.length > 0,
+    prior_turn_observation_count: priorLookRows.length,
+    prior_file_ids: priorLookFileIds,
   });
   if (visualEntry) rec.stage("ids", { file_ids: [visualEntry.fileId] });
   setSpanAttrs(

@@ -38,3 +38,4 @@ tools/seeds/northwind-bottling-hub.sql                     # demo seed — North
 tests/test_ontology_runtime_contract.py                    # test site — seeds two rows in a throwaway local PostgreSQL to reproduce #5523 through the real apply_kg_approval; no shared DB (#5528)
 tools/benchmarks/compile_deterministic_kg.py               # offline local SQLite Arm E KG compiler — builds local read-only benchmark DB from verified OEM packs & manifests, never writes Neon/Postgres
 tests/test_deterministic_kg_arm.py                         # test site — builds ephemeral tmp_path SQLite KG fixtures for Arm E unit tests; no shared DB
+mira-mcp/tests/test_track3_canonical_integration.py        # test site — builds ephemeral tmp_path SQLite KG fixtures for Track 3 MCP integration tests; no shared DB

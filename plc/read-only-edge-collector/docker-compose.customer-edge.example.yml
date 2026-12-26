@@ -1,0 +1,34 @@
+# Customer-Hosted Read-Only Multi-PLC Edge Collector (Example Compose Manifest)
+#
+# Security posture (ADR-0021 customer-hosted fallback):
+#   - read_only: true root filesystem
+#   - Zero published inbound ports (no `ports:` section)
+#   - Outbound HTTPS 443 ONLY to MIRA Cloud (app.factorylm.com) + read-only LAN PLC access
+#   - Non-root UID 10001, all Linux capabilities dropped, no-new-privileges enabled
+#   - Zero write function codes exist in the collector codebase
+
+services:
+  mira-readonly-edge-collector:
+    build:
+      context: ../..
+      dockerfile: plc/read-only-edge-collector/Dockerfile
+    container_name: mira-readonly-edge-collector
+    restart: unless-stopped
+    read_only: true
+    user: "10001:10001"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    environment:
+      MIRA_TENANT_ID: "${MIRA_TENANT_ID:?set MIRA_TENANT_ID in .env}"
+      MIRA_IGNITION_HMAC_KEY: "${MIRA_IGNITION_HMAC_KEY:?set MIRA_IGNITION_HMAC_KEY in .env}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+      NTP_HOSTS: "${NTP_HOSTS:-time.cloudflare.com,time.google.com}"
+    volumes:
+      # Mount your selected read-only PLC profile JSON/YAML read-only
+      - ./profiles/click_plus_c2_opcua_modbus.json:/etc/mira/profile.json:ro
+    # Intentionally NO `ports:` mapping — zero inbound ports ever opened.
+    command: ["--config", "/etc/mira/profile.json"]

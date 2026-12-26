@@ -24,6 +24,7 @@ Uses httpx directly — no provider SDKs.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -32,11 +33,16 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 import httpx
 import yaml
 
+try:
+    from ..sentry_agent_tracing import llm_span
+except ImportError:
+    from sentry_agent_tracing import llm_span
 from .run_budget import (
     BudgetExceeded,
     BudgetReservation,
@@ -47,6 +53,12 @@ from .run_budget import (
 )
 
 logger = logging.getLogger("mira-gsd")
+
+# Per-task cascade telemetry metadata passed from complete() to _call_openai_compat()
+# without changing _call_openai_compat()'s public signature (preserves test monkeypatches).
+_CASCADE_META: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "mira_inference_cascade_meta", default=None
+)
 
 # Providers billed per token. Their LLM_USAGE line must never read as free
 # (est_cost=$0.00000) — see InferenceRouter.log_usage. Groq / Cerebras /
@@ -210,6 +222,34 @@ def get_system_prompt() -> str:
         prompt = _prompt_cache[0] if _prompt_cache else ""
     _prompt_cache = (prompt, now)
     return prompt
+
+
+def _is_quota_exhausted_429(response: httpx.Response) -> bool:
+    """Return True when an HTTP 429 indicates permanent quota/credit exhaustion.
+
+    Unlike transient rate limits (RPM/TPM bursts), an account with
+    ``credit_balance_exhausted`` or ``insufficient_quota`` will never recover
+    after a 5-second sleep — sleeping and retrying just adds 5–10s of dead wait
+    per turn and emits a doomed duplicate ``gen_ai.chat`` span.
+    """
+    if getattr(response, "status_code", None) != 429:
+        return False
+    try:
+        body_json = response.json()
+    except Exception:
+        body_json = None
+    if isinstance(body_json, dict):
+        err = body_json.get("error")
+        if isinstance(err, dict):
+            err_type = str(err.get("type") or "").strip().lower()
+            err_code = str(err.get("code") or "").strip().lower()
+            if err_type == "insufficient_quota" or err_code in (
+                "credit_balance_exhausted",
+                "insufficient_quota",
+            ):
+                return True
+    raw_text = str(getattr(response, "text", "") or "").lower()
+    return "credit_balance_exhausted" in raw_text or "insufficient_quota" in raw_text
 
 
 def _classify_http_error(status_code: int) -> str:
@@ -647,11 +687,15 @@ class InferenceRouter:
 
         has_image = _has_image(messages)
         last_error: dict = {}
+        cascade_attempt = 0
+        fallback_from: str | None = None
 
         for provider in self.providers:
             # For image requests, skip providers that lack a vision model
             if has_image and not provider.vision_model:
                 continue
+
+            cascade_attempt += 1
 
             # Per-run OpenAI spend hard stop (owner directive 2026-10-11): the
             # only metered provider is refused BEFORE the request once this
@@ -673,12 +717,20 @@ class InferenceRouter:
                     # rather than guess; the free vision provider takes it.
                     logger.warning("OPENAI_VISION_MODEL_UNVERIFIED %s — skipping openai", exc)
                     last_error = {"provider": "openai", "error": "vision_model_unverified"}
+                    fallback_from = "openai:vision_model_unverified"
                     continue
                 except BudgetExceeded as exc:
                     logger.warning("OPENAI_BUDGET_EXHAUSTED %s — skipping openai", exc)
                     last_error = {"provider": "openai", "error": "budget_exhausted"}
+                    fallback_from = "openai:budget_exhausted"
                     continue
 
+            meta_token = _CASCADE_META.set(
+                {
+                    "cascade_attempt": cascade_attempt,
+                    "fallback_from": fallback_from,
+                }
+            )
             try:
                 content, usage = await self._call_openai_compat(
                     provider,
@@ -697,6 +749,7 @@ class InferenceRouter:
                             len(content),
                         )
                         last_error = usage
+                        fallback_from = f"{provider.name}:vision_gibberish"
                         continue
                     self._track_provider_call(provider.name)
                     self._record_session_model(session_id, usage.get("model"))
@@ -711,8 +764,12 @@ class InferenceRouter:
                     provider.name,
                 )
                 last_error = usage
-            except _ProviderSkip:
+                fallback_from = f"{provider.name}:empty_reply"
+            except _ProviderSkip as skip_exc:
+                fallback_from = f"{skip_exc.provider}:{skip_exc.reason}"
                 continue
+            finally:
+                _CASCADE_META.reset(meta_token)
 
         logger.warning(
             "All providers exhausted — cascade returned empty (providers=%s, last_error=%s). "
@@ -741,6 +798,9 @@ class InferenceRouter:
         exception — booked at the worst case in the ``finally`` below: never
         free budget on an outcome we cannot see. Settle/release are idempotent,
         so the ``finally`` is a no-op on paths that already decided."""
+        _cascade_meta = _CASCADE_META.get() or {}
+        cascade_attempt = int(_cascade_meta.get("cascade_attempt", 1))
+        fallback_from: str | None = _cascade_meta.get("fallback_from")
         metered = provider.name == "openai"
         # The hold for the metered HTTP attempt currently in flight, and the
         # completion cap it was sized for. EVERY OpenAI request this method sends
@@ -807,72 +867,169 @@ class InferenceRouter:
                 if not _hold(attempt_cap, "retry" if attempt_idx else "request"):
                     break
                 payload[_cap_key(provider)] = attempt_cap
-                t0 = time.monotonic()
-                async with httpx.AsyncClient(timeout=provider.timeout) as client:
-                    resp = await client.post(provider.api_url, headers=headers, json=payload)
-                    resp.raise_for_status()
-                    data = resp.json()
-                elapsed_ms = int((time.monotonic() - t0) * 1000)
-
-                usage = data.get("usage") or {}
-                # Book the attempt BEFORE anything else can throw: a served
-                # response is billed whether or not it parses.
-                _settle(usage, attempt_cap)
-                message = data["choices"][0]["message"]
-                raw_content = message.get("content") or ""
-                content = _strip_reasoning(raw_content)
-                usage_dict = {
-                    "input_tokens": usage.get("prompt_tokens", 0),
-                    "output_tokens": usage.get("completion_tokens", 0),
-                    "provider": provider.name,
-                    "model": f"{provider.name}/{model}",
+                span_attrs: dict[str, object] = {
+                    "mira.inference.cascade_attempt": cascade_attempt,
+                    "mira.inference.attempt_index": attempt_idx,
+                    "mira.inference.has_image": has_image,
+                    "mira.inference.metered": metered,
                 }
-
-                logger.info(
-                    "LLM_CALL provider=%s model=%s latency_ms=%d input=%d output=%d",
-                    provider.name,
+                if fallback_from:
+                    span_attrs["mira.inference.fallback_from"] = fallback_from
+                with llm_span(
                     model,
-                    elapsed_ms,
-                    usage_dict["input_tokens"],
-                    usage_dict["output_tokens"],
-                )
-                if elapsed_ms > _LATENCY_WARN_MS:
-                    logger.warning(
-                        "SLOW_LLM_CALL provider=%s latency_ms=%d input_tokens=%d — "
-                        "consider trimming context",
-                        provider.name,
-                        elapsed_ms,
-                        usage_dict["input_tokens"],
+                    provider=provider.name,
+                    agent_name="mira-supervisor",
+                    input_messages=messages,
+                    max_tokens=attempt_cap,
+                    streaming=False,
+                    attributes=span_attrs,
+                ) as chat_span:
+                    t0 = time.monotonic()
+                    async with httpx.AsyncClient(timeout=provider.timeout) as client:
+                        resp = await client.post(provider.api_url, headers=headers, json=payload)
+                        if _is_quota_exhausted_429(resp):
+                            chat_span.set_attribute("mira.inference.quota_exhausted", True)
+                        resp.raise_for_status()
+                        data = resp.json()
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+                    usage = data.get("usage") or {}
+                    # Book the attempt BEFORE anything else can throw: a served
+                    # response is billed whether or not it parses.
+                    _settle(usage, attempt_cap)
+                    choice0 = data["choices"][0]
+                    message = choice0["message"]
+                    raw_content = message.get("content") or ""
+                    reasoning_raw = (
+                        message.get("reasoning_content") or message.get("reasoning") or ""
+                    )
+                    finish_reason = choice0.get("finish_reason")
+                    content = _strip_reasoning(raw_content)
+                    is_truncated = finish_reason == "length"
+                    completion_details = usage.get("completion_tokens_details") or {}
+                    prompt_details = usage.get("prompt_tokens_details") or {}
+                    reasoning_tokens = (
+                        completion_details.get("reasoning_tokens")
+                        if isinstance(completion_details, dict)
+                        else None
+                    )
+                    has_reasoning = (
+                        bool(reasoning_raw)
+                        or "<think>" in raw_content.lower()
+                        or (isinstance(reasoning_tokens, (int, float)) and reasoning_tokens > 0)
+                    )
+                    usage_dict = {
+                        "input_tokens": usage.get("prompt_tokens", 0),
+                        "output_tokens": usage.get("completion_tokens", 0),
+                        "provider": provider.name,
+                        "model": f"{provider.name}/{model}",
+                        "finish_reason": finish_reason,
+                        "truncated": is_truncated,
+                    }
+
+                    chat_span.record_usage(
+                        input_tokens=usage_dict["input_tokens"],
+                        output_tokens=usage_dict["output_tokens"],
+                        total_tokens=usage.get("total_tokens"),
+                        reasoning_output_tokens=reasoning_tokens,
+                        cache_read_input_tokens=(
+                            prompt_details.get("cached_tokens")
+                            if isinstance(prompt_details, dict)
+                            else None
+                        ),
+                    )
+                    chat_span.record_response(
+                        text=content,
+                        response_model=data.get("model") or model,
+                        response_id=data.get("id"),
+                        finish_reason=finish_reason,
+                        reasoning_text=reasoning_raw or None,
                     )
 
-                self.write_api_usage(
-                    session_id=session_id,
-                    usage=usage_dict,
-                    model=f"{provider.name}/{model}",
-                    has_image=has_image,
-                    response_time_ms=elapsed_ms,
-                )
-
-                if content:
-                    break
-
-                retry_cap = _reasoning_retry_max_tokens()
-                burned = (
-                    usage_dict["output_tokens"] >= attempt_cap
-                    or bool(message.get("reasoning_content"))
-                    or "<think>" in raw_content.lower()
-                )
-                if reasoning_retry and attempt_idx == 0 and burned and retry_cap > attempt_cap:
-                    logger.warning(
-                        "REASONING_BURN provider=%s model=%s output=%d cap=%d — "
-                        "retrying once with max_tokens=%d",
+                    logger.info(
+                        "LLM_CALL provider=%s model=%s latency_ms=%d input=%d output=%d",
                         provider.name,
                         model,
+                        elapsed_ms,
+                        usage_dict["input_tokens"],
                         usage_dict["output_tokens"],
-                        attempt_cap,
-                        retry_cap,
                     )
-                    attempt_caps.append(retry_cap)
+                    if elapsed_ms > _LATENCY_WARN_MS:
+                        logger.warning(
+                            "SLOW_LLM_CALL provider=%s latency_ms=%d input_tokens=%d — "
+                            "consider trimming context",
+                            provider.name,
+                            elapsed_ms,
+                            usage_dict["input_tokens"],
+                        )
+
+                    self.write_api_usage(
+                        session_id=session_id,
+                        usage=usage_dict,
+                        model=f"{provider.name}/{model}",
+                        has_image=has_image,
+                        response_time_ms=elapsed_ms,
+                    )
+
+                    if is_truncated:
+                        chat_span.set_attribute("mira.inference.truncated", True)
+
+                    # Complete (non-truncated) non-empty answer — accept immediately.
+                    if content and not is_truncated:
+                        if has_image and _is_gibberish(content):
+                            chat_span.set_attribute("mira.inference.vision_gibberish", True)
+                        break
+
+                    # Reasoning starvation (empty OR truncated mid-reply with reasoning tokens):
+                    # never silently treat a truncated reasoning stub as a complete answer, and
+                    # never misclassify a plain non-reasoning length truncation as reasoning_burn.
+                    retry_cap = _reasoning_retry_max_tokens()
+                    burned = has_reasoning or (
+                        not content and usage_dict["output_tokens"] >= attempt_cap
+                    )
+                    if not content:
+                        chat_span.set_attribute("mira.inference.empty_reply", True)
+                    if burned and (not content or is_truncated):
+                        chat_span.set_attribute("mira.inference.reasoning_burn", True)
+                    if (
+                        reasoning_retry
+                        and attempt_idx == 0
+                        and burned
+                        and (not content or (is_truncated and has_reasoning))
+                        and retry_cap > attempt_cap
+                    ):
+                        chat_span.set_attribute("mira.inference.reasoning_retry_triggered", True)
+                        logger.warning(
+                            "REASONING_BURN provider=%s model=%s output=%d cap=%d "
+                            "finish_reason=%s — retrying once with max_tokens=%d",
+                            provider.name,
+                            model,
+                            usage_dict["output_tokens"],
+                            attempt_cap,
+                            finish_reason,
+                            retry_cap,
+                        )
+                        # Clear the rejected truncated content BEFORE scheduling the retry
+                        # so if the retry's budget reservation (_hold) is denied and the loop
+                        # breaks, we never return stale truncated text as a complete answer
+                        # (while preserving attempt 0's usage_dict for accounting/diagnostics).
+                        content = ""
+                        attempt_caps.append(retry_cap)
+                        continue
+
+                    # Never serve a reasoning-truncated stub as a complete answer:
+                    # return empty so callers cascade/fail honestly rather than delivering
+                    # cut-off maintenance advice.
+                    if is_truncated and has_reasoning:
+                        logger.warning(
+                            "TRUNCATED_REASONING_REJECTED provider=%s model=%s output=%d cap=%d",
+                            provider.name,
+                            model,
+                            usage_dict["output_tokens"],
+                            attempt_cap,
+                        )
+                        content = ""
+                    break
 
             return content, usage_dict
 
@@ -880,7 +1037,11 @@ class InferenceRouter:
             # The provider answered with a rejection: nothing billable ran.
             _release()
             status = e.response.status_code
-            error_type = _classify_http_error(status)
+            error_type = (
+                "quota_exhausted"
+                if _is_quota_exhausted_429(e.response)
+                else _classify_http_error(status)
+            )
             body = e.response.text[:300]
             logger.warning(
                 "%s HTTP %d (%s): %s",
@@ -900,20 +1061,78 @@ class InferenceRouter:
                 retry_cap = current_cap
                 if _hold(retry_cap, "rate-limit retry"):
                     try:
-                        async with httpx.AsyncClient(timeout=provider.timeout) as rc:
-                            r2 = await rc.post(provider.api_url, headers=headers, json=payload)
-                            r2.raise_for_status()
-                            d2 = r2.json()
-                        u2 = d2.get("usage") or {}
-                        _settle(u2, retry_cap)
-                        retry_usage = {
-                            "input_tokens": u2.get("prompt_tokens", 0),
-                            "output_tokens": u2.get("completion_tokens", 0),
-                            "provider": provider.name,
-                        }
-                        return _strip_reasoning(
-                            d2["choices"][0]["message"]["content"] or ""
-                        ), retry_usage
+                        with llm_span(
+                            model,
+                            provider=provider.name,
+                            agent_name="mira-supervisor",
+                            input_messages=messages,
+                            max_tokens=retry_cap,
+                            streaming=False,
+                            attributes={
+                                "mira.inference.cascade_attempt": cascade_attempt,
+                                "mira.inference.rate_limit_retry": True,
+                                "mira.inference.has_image": has_image,
+                                "mira.inference.metered": metered,
+                            },
+                        ) as retry_span:
+                            async with httpx.AsyncClient(timeout=provider.timeout) as rc:
+                                r2 = await rc.post(provider.api_url, headers=headers, json=payload)
+                                r2.raise_for_status()
+                                d2 = r2.json()
+                            u2 = d2.get("usage") or {}
+                            _settle(u2, retry_cap)
+                            retry_choice0 = d2["choices"][0]
+                            retry_msg = retry_choice0["message"]
+                            retry_raw = retry_msg.get("content") or ""
+                            retry_reasoning_raw = (
+                                retry_msg.get("reasoning_content")
+                                or retry_msg.get("reasoning")
+                                or ""
+                            )
+                            retry_finish = retry_choice0.get("finish_reason")
+                            retry_truncated = retry_finish == "length"
+                            retry_comp_details = u2.get("completion_tokens_details") or {}
+                            retry_reasoning_toks = (
+                                retry_comp_details.get("reasoning_tokens")
+                                if isinstance(retry_comp_details, dict)
+                                else None
+                            )
+                            retry_has_reasoning = (
+                                bool(retry_reasoning_raw)
+                                or "<think>" in retry_raw.lower()
+                                or (
+                                    isinstance(retry_reasoning_toks, (int, float))
+                                    and retry_reasoning_toks > 0
+                                )
+                            )
+                            retry_usage = {
+                                "input_tokens": u2.get("prompt_tokens", 0),
+                                "output_tokens": u2.get("completion_tokens", 0),
+                                "provider": provider.name,
+                                "model": f"{provider.name}/{model}",
+                                "finish_reason": retry_finish,
+                                "truncated": retry_truncated,
+                            }
+                            retry_text = _strip_reasoning(retry_raw)
+                            retry_span.record_usage(
+                                input_tokens=retry_usage["input_tokens"],
+                                output_tokens=retry_usage["output_tokens"],
+                                total_tokens=u2.get("total_tokens"),
+                                reasoning_output_tokens=retry_reasoning_toks,
+                            )
+                            retry_span.record_response(
+                                text=retry_text,
+                                response_model=d2.get("model") or model,
+                                response_id=d2.get("id"),
+                                finish_reason=retry_finish,
+                                reasoning_text=retry_reasoning_raw or None,
+                            )
+                            if retry_truncated:
+                                retry_span.set_attribute("mira.inference.truncated", True)
+                            if retry_truncated and retry_has_reasoning:
+                                retry_span.set_attribute("mira.inference.reasoning_burn", True)
+                                retry_text = ""
+                            return retry_text, retry_usage
                     except httpx.HTTPStatusError:
                         _release()  # rejected again: nothing billable ran
                     except Exception:

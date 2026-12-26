@@ -1,0 +1,595 @@
+/* ==========================================================================
+   FactoryLM One-Touch Service Manager — Mobile UI Styles
+   Strict FactoryLM design tokens only (var(--fl-*) / var(--flm-*)).
+   Flat/modern, muted-normal + color-for-state, gloved >=48dp / >=56dp targets.
+   ========================================================================== */
+
+/* Persistent RED Call Service Manager action button in the top header bar
+   (directly across from the FactoryLM title/logo — zero composer overlap).
+   Supports both normal and large Android font scale without horizontal overflow. */
+.fl-shell__header-actions .osm-call-btn,
+.unified-project-root__header-actions .osm-call-btn,
+.osm-call-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--fl-space-2);
+  flex: 0 1 auto;
+  inline-size: auto;
+  max-inline-size: 100%;
+  min-inline-size: 48px;
+  min-block-size: 48px;
+  padding: var(--fl-space-1) var(--fl-space-3);
+  border: 1px solid var(--fl-fault);
+  border-radius: var(--fl-radius-pill);
+  background: var(--fl-fault);
+  color: var(--flm-on-primary);
+  font: var(--flm-label);
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+@media (max-width: 56rem) {
+  .fl-shell__header {
+    flex-wrap: wrap;
+    row-gap: var(--fl-space-2);
+  }
+  .fl-shell__header-title {
+    min-inline-size: 5.5rem;
+  }
+  .fl-shell__header-actions {
+    margin-inline-start: auto;
+    max-inline-size: 100%;
+  }
+}
+
+.fl-shell__header-actions .osm-call-btn:focus-visible,
+.unified-project-root__header-actions .osm-call-btn:focus-visible,
+.osm-call-btn:focus-visible {
+  outline: 3px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+.fl-shell__header-actions .osm-call-btn--active,
+.unified-project-root__header-actions .osm-call-btn--active,
+.osm-call-btn--active {
+  background: var(--fl-ok);
+  border-color: var(--fl-ok);
+}
+
+.fl-shell__header-actions .osm-call-btn--hold,
+.unified-project-root__header-actions .osm-call-btn--hold,
+.osm-call-btn--hold {
+  background: var(--fl-fault);
+  border-color: var(--flm-safety-border);
+}
+
+.osm-call-btn__pulse {
+  inline-size: 10px;
+  block-size: 10px;
+  border-radius: var(--fl-radius-pill);
+  background: var(--flm-on-primary);
+}
+
+/* Full-screen Service Manager workspace */
+.osm-workspace {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font-family: var(--flm-font-ui);
+  padding-block-start: env(safe-area-inset-top, 0px);
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+  box-sizing: border-box;
+}
+
+.osm-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--fl-space-3);
+  padding: var(--fl-space-3) var(--fl-space-4);
+  background: var(--fl-header);
+  color: var(--fl-header-ink);
+  border-block-end: 1px solid var(--fl-line);
+}
+
+.osm-header > div {
+  min-inline-size: 0;
+}
+
+.osm-header__title {
+  margin: 0;
+  font-size: var(--fl-fs-title);
+  font-weight: 600;
+}
+
+.osm-nav-strip {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  gap: var(--fl-space-2);
+  padding: var(--fl-space-2) var(--fl-space-4);
+  background: var(--fl-surface);
+  border-block-end: 1px solid var(--fl-line);
+}
+
+.osm-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--fl-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-4);
+}
+
+.osm-card {
+  background: var(--fl-surface);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius-card);
+  padding: var(--fl-space-4);
+  box-shadow: var(--fl-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-3);
+}
+
+.osm-card h2,
+.osm-card h3 {
+  margin: 0;
+  font-size: var(--fl-fs-title);
+}
+
+.osm-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--fl-space-3);
+}
+
+.osm-workspace .osm-btn,
+.osm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--fl-space-2);
+  flex: 0 0 auto;
+  width: auto;
+  inline-size: auto;
+  max-inline-size: 100%;
+  min-inline-size: 48px;
+  min-block-size: 48px;
+  padding: var(--fl-space-1) var(--fl-space-4);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font: var(--flm-label);
+  font-weight: 600;
+  text-align: center;
+  white-space: normal;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+
+.osm-nav-strip .osm-btn,
+.osm-controls-bar .osm-btn {
+  max-inline-size: none;
+  white-space: nowrap;
+}
+
+.osm-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.osm-btn:focus-visible {
+  outline: 3px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+.osm-btn--primary {
+  background: var(--fl-accent);
+  border-color: var(--fl-accent);
+  color: var(--flm-on-primary);
+}
+
+.osm-btn--danger {
+  min-inline-size: 56px;
+  min-block-size: 56px;
+  background: var(--fl-fault);
+  border-color: var(--fl-fault);
+  color: var(--flm-on-primary);
+  font-weight: 700;
+}
+
+.osm-btn--ok {
+  background: var(--fl-ok);
+  border-color: var(--fl-ok);
+  color: var(--flm-on-primary);
+}
+
+.osm-btn--warn {
+  background: var(--flm-safety-bg);
+  border-color: var(--flm-safety-border);
+  color: var(--flm-safety-fg);
+}
+
+.osm-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--fl-space-1) var(--fl-space-3);
+  border-radius: var(--fl-radius-pill);
+  border: 1px solid var(--fl-line-strong);
+  font-size: var(--fl-fs-sm);
+  font-weight: 600;
+}
+
+.osm-pill--ok {
+  border-color: var(--fl-ok);
+  color: var(--fl-ok);
+}
+
+.osm-pill--warn {
+  border-color: var(--fl-warn);
+  color: var(--fl-warn);
+}
+
+.osm-pill--fault {
+  border-color: var(--fl-fault);
+  color: var(--fl-fault);
+}
+
+.osm-banner {
+  flex: 0 0 auto;
+  padding: var(--fl-space-3) var(--fl-space-4);
+  border-radius: var(--fl-radius);
+  border: 1px solid var(--fl-line-strong);
+  border-inline-start-width: 4px;
+  background: var(--fl-surface);
+  font-size: var(--fl-fs);
+}
+
+.osm-banner--safety {
+  background: var(--flm-safety-bg);
+  border-color: var(--flm-safety-border);
+  color: var(--flm-safety-fg);
+}
+
+.osm-banner--fault {
+  background: var(--fl-fault-bg);
+  border-color: var(--fl-fault);
+  color: var(--fl-fault);
+}
+
+.osm-field {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 12rem;
+  min-inline-size: 0;
+  gap: var(--fl-space-1);
+  font-size: var(--fl-fs-sm);
+  font-weight: 600;
+  color: var(--fl-muted);
+}
+
+.osm-field input,
+.osm-field select,
+.osm-field textarea {
+  width: 100%;
+  max-inline-size: 100%;
+  min-block-size: 48px;
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font: var(--flm-body);
+  box-sizing: border-box;
+}
+
+.osm-workspace input[type="checkbox"] {
+  width: 24px;
+  inline-size: 24px;
+  block-size: 24px;
+  min-height: 24px;
+  min-block-size: 24px;
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.osm-mono {
+  font-family: var(--flm-font-mono);
+  font-size: var(--fl-fs-sm);
+}
+
+pre.osm-mono {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-inline-size: 100%;
+}
+
+.osm-controls-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--fl-space-2);
+  padding: var(--fl-space-2) var(--fl-space-4);
+  background: var(--fl-surface);
+  border-block-start: 1px solid var(--fl-line);
+}
+
+/* Opaque procedural veil & isolated recovery/correction surface above it */
+.osm-procedural-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  padding: var(--fl-space-4);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-4);
+}
+
+/* ==========================================================================
+   3-Zone Portrait Mobile Synchronized Equipment Clip Stage (Issue 6673)
+   ========================================================================== */
+.osm-clip-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-3);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.osm-clip-stage__top-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+  padding: var(--fl-space-3);
+  background: var(--fl-surface);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius-card);
+}
+
+.osm-clip-stage__asset-handle {
+  font-size: var(--fl-fs-title);
+  font-weight: 700;
+  color: var(--fl-ink);
+}
+
+.osm-clip-stage__source-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: var(--fl-space-1) var(--fl-space-3);
+  border-radius: var(--fl-radius);
+  border: 1px solid var(--fl-accent);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  font-family: var(--flm-font-mono);
+  font-size: var(--fl-fs-sm);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.osm-clip-stage__media-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+  width: 100%;
+}
+
+.osm-clip-stage__viewport {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--fl-header);
+  color: var(--fl-header-ink);
+  border: 1px solid var(--fl-line-strong);
+  border-radius: var(--fl-radius-card);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.osm-clip-stage__video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: var(--fl-header);
+}
+
+.osm-clip-stage__avatar,
+.osm-clip-stage__blocked,
+.osm-clip-stage__empty {
+  width: 100%;
+  height: 100%;
+  padding: var(--fl-space-4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+.osm-clip-stage__seek-toast {
+  position: absolute;
+  inset-block-start: var(--fl-space-3);
+  inset-inline-end: var(--fl-space-3);
+  padding: var(--fl-space-1) var(--fl-space-3);
+  border-radius: var(--fl-radius-pill);
+  background: var(--fl-accent);
+  color: var(--flm-on-primary);
+  font-family: var(--flm-font-mono);
+  font-weight: 700;
+  font-size: var(--fl-fs);
+}
+
+.osm-clip-stage__landmark-callout {
+  position: absolute;
+  inset-block-start: var(--fl-space-3);
+  inset-inline-start: var(--fl-space-3);
+  inset-inline-end: var(--fl-space-3);
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border-radius: var(--fl-radius);
+  border: 2px solid var(--flm-safety-border);
+  background: var(--flm-safety-bg);
+  color: var(--flm-safety-fg);
+  font-size: var(--fl-fs-sm);
+}
+
+.osm-clip-stage__captions {
+  position: absolute;
+  inset-block-end: var(--fl-space-2);
+  inset-inline-start: var(--fl-space-3);
+  inset-inline-end: var(--fl-space-3);
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border-radius: var(--fl-radius);
+  background: var(--fl-header);
+  color: var(--fl-header-ink);
+  border: 1px solid var(--fl-line);
+  font-size: var(--fl-fs-sm);
+  text-align: center;
+}
+
+.osm-clip-stage__transport {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--fl-space-2);
+  width: 100%;
+}
+
+.osm-workspace .osm-clip-transport-btn,
+.osm-clip-transport-btn {
+  flex: 1 1 6.5rem;
+  min-block-size: 56px;
+  min-height: 56px;
+  min-inline-size: 56px;
+  font-weight: 700;
+}
+
+.osm-clip-stage__findings {
+  margin: 0;
+  padding-inline-start: var(--fl-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-1);
+}
+
+/* Active Call Intelligence Suite (strictly --fl-* / --flm-* tokens, zero hex) */
+.osm-active-header {
+  justify-content: space-between;
+}
+
+.osm-nameplate-card {
+  border-inline-start: 4px solid var(--fl-accent);
+  background: var(--fl-bg);
+}
+
+.osm-transcript-section,
+.osm-citations-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+}
+
+.osm-transcript-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+  max-block-size: 16rem;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--fl-space-3);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+}
+
+.osm-transcript-empty {
+  margin: 0;
+  color: var(--fl-muted);
+  font-size: var(--fl-fs);
+}
+
+.osm-transcript-turn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-1);
+  padding: var(--fl-space-2) var(--fl-space-3);
+  border: 1px solid var(--fl-line);
+  border-radius: var(--fl-radius);
+  background: var(--fl-surface);
+}
+
+.osm-transcript-turn--mira {
+  border-inline-start: 4px solid var(--fl-ok);
+}
+
+.osm-transcript-turn--tech {
+  border-inline-start: 4px solid var(--fl-accent);
+}
+
+.osm-transcript-text {
+  margin: 0;
+  font-size: var(--fl-fs-body);
+  color: var(--fl-ink);
+}
+
+.osm-citation-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--fl-space-2);
+}
+
+.osm-citation-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--fl-space-1);
+  width: 100%;
+  min-block-size: 48px;
+  padding: var(--fl-space-3);
+  border: 1px solid var(--fl-line-strong);
+  border-inline-start: 4px solid var(--fl-accent);
+  border-radius: var(--fl-radius);
+  background: var(--fl-bg);
+  color: var(--fl-ink);
+  text-align: start;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.osm-citation-card:focus-visible {
+  outline: 3px solid var(--fl-accent);
+  outline-offset: 2px;
+}
+
+.osm-citation-excerpt {
+  font-size: var(--fl-fs-sm);
+  color: var(--fl-muted);
+}

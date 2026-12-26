@@ -14,8 +14,12 @@ name: web-review canary
 
 on:
   schedule:
-    - cron: "0 16 * * *"   # 16:00 UTC = 12:00 EDT / 11:00 EST (DST drift accepted for a canary)
-  workflow_dispatch: {}    # manual trigger from the Actions tab — useful before tomorrow's first scheduled run
+    - cron: "0 16 * * 1"   # weekly Monday 16:00 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
+  workflow_dispatch: {}    # manual trigger from the Actions tab
+
+concurrency:
+  group: web-review-canary
+  cancel-in-progress: true
 
 jobs:
   audit:

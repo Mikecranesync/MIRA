@@ -13,6 +13,8 @@ name: Synthetic Release Gate
 # Design: docs/plans/2026-09-13-lab-pr2-synthetic-release-gate.md
 
 on:
+  schedule:
+    - cron: "0 5 * * 1" # weekly Monday 05:00 UTC (CI burn diet: down from daily 30/mo to ~4.3/mo)
   workflow_dispatch:
     inputs:
       pr_number:
@@ -21,16 +23,6 @@ on:
       head_sha:
         description: Exact HEAD SHA to test
         required: false
-  pull_request:
-    branches: [main]
-    paths:
-      - evals/scripts/release_gate.py
-      - evals/scripts/run_technician.py
-      - evals/scripts/judge_baseline.py
-      - evals/scripts/drift_check.py
-      - evals/scripts/report.py
-      - evals/technician/cases.yaml
-      - evals/safety/cases.yaml
 
 concurrency:
   group: synthetic-release-gate-${{ github.event.pull_request.number || github.ref }}
