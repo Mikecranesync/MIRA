@@ -230,6 +230,7 @@ def swap_bound(
         for att_num in range(1, expected_attempts + 1):
             if att_num not in seen_attempts:
                 history_incomplete = True
+        swapping_attempts: set[int] = set()
         for att_num, jobs in att_jobs.items():
             has_deploy = att_deploys.get(att_num, 0) > 0
             has_indeterminate = att_indeterminate.get(att_num, 0) > 0
@@ -245,6 +246,7 @@ def swap_bound(
             # NEVER mask a later Deploy job's completion time, and a missing Deploy job cannot be
             # bounded by an upstream job's completion time.
             if has_indeterminate:
+                swapping_attempts.add(att_num)
                 if not has_deploy_job and not upstream_blocked:
                     missing_ts = True
                 else:
@@ -255,6 +257,7 @@ def swap_bound(
                         parsed.append(max(dt for dt in job_times if dt is not None))
                 continue
             if has_deploy:
+                swapping_attempts.add(att_num)
                 continue
             # No executed Deploy step and no explicit indeterminate line recorded for this attempt.
             # Prove whether Deploy definitely did not run:
@@ -263,7 +266,7 @@ def swap_bound(
             # Attempt had either:
             #  - non-skipped Deploy job lacking any Deploy step (e.g. only "Set up job"), OR
             #  - only non-failed upstream jobs with Deploy job missing/purged -> fail closed.
-            swap_count += 1
+            swapping_attempts.add(att_num)
             if not has_deploy_job:
                 # Missing Deploy job cannot be upper-bounded by an upstream job's completed_at.
                 missing_ts = True
@@ -273,6 +276,7 @@ def swap_bound(
                     missing_ts = True
                 else:
                     parsed.append(max(dt for dt in deploy_times if dt is not None))
+        swap_count = len(swapping_attempts)
 
     if history_incomplete:
         return max(swap_count, min_indeterminate), _iso(fallback_dt)

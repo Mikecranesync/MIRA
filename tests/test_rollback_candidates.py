@@ -1109,3 +1109,20 @@ def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(mon
         expected_attempts=2,
         min_indeterminate=2,
     ) == (2, "2026-10-05T12:00:00Z")
+
+    # Codex QC R4 MEDIUM: indeterminate upstream job + successful Deploy in the SAME attempt
+    # count as ONE swapping attempt (not two) while retaining the conservative 11:00 bound.
+    same_attempt_indet_and_deploy = [
+        "attempt\t1\tfailure\tfalse\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+        "attempt\t2\tsuccess\ttrue\t2026-10-05T11:00:00Z",
+        "deploy\t2\t2026-10-05T10:59:00Z",
+    ]
+    assert rc.swap_bound(
+        same_attempt_indet_and_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (1, "2026-10-05T11:00:00Z")
