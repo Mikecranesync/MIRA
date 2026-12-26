@@ -1781,3 +1781,299 @@ def test_multipage_artifacts_and_jobs_are_paginated_and_duplicate_receipts_abort
     assert res_p2.returncode == 0, res_p2.stdout + res_p2.stderr
     assert all(e["sha"] is None for e in _cands(p2_dir).values())
     assert f"unresolved: run {late_p2}" in _cands(p2_dir)["mira-hub"]["reason"]
+    assert "(deployment bound 2026-10-05T07:08:05Z)" in _cands(p2_dir)["mira-hub"]["reason"]
+
+
+def test_cancelled_never_started_downstream_jobs_do_not_create_false_gap(tmp_path):
+    """Regression for live run 49398565316: cancelled during Authorize production source;
+    downstream jobs were marked conclusion=cancelled with runner_id=null, runner_name=null,
+    steps=[] (never assigned a runner). Must NOT poison candidates across deploy-vps, refresh,
+    and runbook."""
+    fx = _prod_fixtures(tmp_path)
+    cancelled_run = "49398565316"
+    fx["runs"].append({"id": cancelled_run, "updatedAt": "2026-10-05T21:43:11Z", "attempt": 1})
+    fx["api"][f"actions/runs/{cancelled_run}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{cancelled_run}/jobs?per_page=100&filter=all"] = {
+        "jobs": [
+            {
+                "name": "Authorize production source",
+                "run_attempt": 1,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "runner_id": 1000428247,
+                "runner_name": "GitHub Actions 1000428247",
+                "started_at": "2026-10-05T21:42:56Z",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [{"name": "Checkout", "conclusion": "cancelled"}],
+            },
+            {
+                "name": "Verify production migration drift",
+                "run_attempt": 1,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "runner_id": None,
+                "runner_name": None,
+                "started_at": "2026-10-05T21:43:10Z",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "runner_id": None,
+                "runner_name": None,
+                "started_at": "2026-10-05T21:43:10Z",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ]
+    }
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert {s: e["sha"] for s, e in _cands(tmp_path).items()} == {
+        "mira-hub": C,
+        "mira-ask": C,
+        "mira-web": B,
+    }
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+    assert d["lost"] == {}
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, rb.stdout + rb.stderr
+    assert _designation(rb)["lost"] == {}
+
+
+@pytest.mark.parametrize(
+    "case,deploy_job",
+    [
+        (
+            "mid-flight cancelled with non-null runner_id",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "cancelled",
+                "runner_id": 1000428247,
+                "runner_name": None,
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ),
+        (
+            "mid-flight cancelled with non-null runner_name",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "cancelled",
+                "runner_id": None,
+                "runner_name": "GitHub Actions 1000428247",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ),
+        (
+            "cancelled with missing runner_id/runner_name keys",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "cancelled",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ),
+        (
+            "cancelled with null runner fields but steps is null",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "cancelled",
+                "runner_id": None,
+                "runner_name": None,
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": None,
+            },
+        ),
+        (
+            "cancelled with null runner fields but non-empty setup step",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "cancelled",
+                "runner_id": None,
+                "runner_name": None,
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [{"name": "Set up job", "conclusion": "success"}],
+            },
+        ),
+        (
+            "failure with null runner fields and empty steps",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "failure",
+                "runner_id": None,
+                "runner_name": None,
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ),
+    ],
+)
+def test_midflight_or_ambiguous_cancelled_deploy_job_still_fails_closed(tmp_path, case, deploy_job):
+    """Paired negative controls for cancelled-never-started: ANY non-null runner_id,
+    non-null runner_name, missing runner keys, null/non-empty steps, or non-cancelled conclusion
+    MUST still fail closed across deploy-vps, refresh, and runbook."""
+    fx = _prod_fixtures(tmp_path)
+    run_id = "49398565317"
+    fx["runs"].append({"id": run_id, "updatedAt": "2026-10-05T21:43:11Z", "attempt": 1})
+    fx["api"][f"actions/runs/{run_id}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{run_id}/jobs?per_page=100&filter=all"] = {
+        "jobs": [
+            {
+                "name": "Authorize production source",
+                "run_attempt": 1,
+                "conclusion": "success",
+                "runner_id": 1000428247,
+                "runner_name": "GitHub Actions 1000428247",
+                "completed_at": "2026-10-05T21:42:56Z",
+                "steps": [{"name": "Pin", "conclusion": "success"}],
+            },
+            deploy_job,
+        ]
+    }
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, f"{case}: {res.stdout}\n{res.stderr}"
+    cands = _cands(tmp_path)
+    assert all(e["sha"] is None for e in cands.values()), (case, cands)
+    assert f"unresolved: run {run_id}" in cands["mira-hub"]["reason"]
+    assert "(deployment bound " in cands["mira-hub"]["reason"]
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert done[-1].returncode == 1, (case, [r.stderr for r in done])
+    assert sorted(d["lost"]) == ["mira-ask", "mira-hub", "mira-web"], (case, d)
+    assert "(deployment bound " in d["lost"]["mira-hub"]
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, (case, rb.stdout + rb.stderr)
+    assert sorted(_designation(rb)["lost"]) == ["mira-ask", "mira-hub", "mira-web"], case
+
+
+def test_empty_upstream_steps_with_explicitly_skipped_deploy_job_is_not_a_gap(tmp_path):
+    """#6694 F1 parity: a cancelled upstream job with purged steps: [] paired with an explicitly
+    skipped Deploy job yields 0 swaps (and in a two-attempt rerun with one genuine deploy, yields
+    1 swap) across deploy-vps, refresh, and runbook."""
+    # Case 1: receiptless single-attempt run with purged upstream steps + skipped Deploy job.
+    fx = _prod_fixtures(tmp_path)
+    run_id = "49398565320"
+    fx["runs"].append({"id": run_id, "updatedAt": "2026-10-05T21:43:11Z", "attempt": 1})
+    fx["api"][f"actions/runs/{run_id}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{run_id}/jobs?per_page=100&filter=all"] = {
+        "jobs": [
+            {
+                "name": "Authorize production source",
+                "run_attempt": 1,
+                "conclusion": "cancelled",
+                "runner_id": 1000428247,
+                "runner_name": "GitHub Actions 1000428247",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "skipped",
+                "runner_id": None,
+                "runner_name": None,
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ]
+    }
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert {s: e["sha"] for s, e in _cands(tmp_path).items()} == {
+        "mira-hub": C,
+        "mira-ask": C,
+        "mira-web": B,
+    }
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+    assert d["lost"] == {}
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, rb.stdout + rb.stderr
+    assert _designation(rb)["lost"] == {}
+
+    # Case 2: readable two-attempt rerun where attempt 1 deployed and attempt 2 had cancelled
+    # upstream with steps: [] + skipped Deploy -> 1 swap (< need=2) -> no false gap.
+    fx2 = _prod_fixtures(tmp_path)
+    old = "36350115024"
+    fx2["runs"] = [
+        r if r != old else {"id": old, "attempt": 2, "updatedAt": "2026-10-05T21:43:11Z"}
+        for r in fx2["runs"]
+    ]
+    fx2["api"][f"actions/runs/{old}/jobs?per_page=100&filter=all"] = {
+        "jobs": [
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "success",
+                "runner_id": 1000157264,
+                "runner_name": "GitHub Actions 1000157264",
+                "completed_at": "2026-09-27T21:04:40Z",
+                "steps": [
+                    {
+                        "name": "Deploy",
+                        "conclusion": "success",
+                        "completed_at": "2026-09-27T21:04:35Z",
+                    }
+                ],
+            },
+            {
+                "name": "Authorize production source",
+                "run_attempt": 2,
+                "conclusion": "cancelled",
+                "runner_id": 1000428247,
+                "runner_name": "GitHub Actions 1000428247",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 2,
+                "conclusion": "skipped",
+                "runner_id": None,
+                "runner_name": None,
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ]
+    }
+    case2_dir = tmp_path / "case2"
+    case2_dir.mkdir()
+    res2 = _run_record(case2_dir, fx2, ALL_SVCS)
+    assert res2.returncode == 0, res2.stdout + res2.stderr
+    assert {s: e["sha"] for s, e in _cands(case2_dir).items()} == {
+        "mira-hub": C,
+        "mira-ask": C,
+        "mira-web": B,
+    }
+    case2_rb = tmp_path / "case2_rb"
+    case2_rb.mkdir()
+    rb2 = _run_runbook(case2_rb, fx2)
+    assert rb2.returncode == 0, rb2.stdout + rb2.stderr
+    assert _designation(rb2)["lost"] == {}

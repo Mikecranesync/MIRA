@@ -49,9 +49,13 @@ DIR=$(mktemp -d); GAPS="$DIR.gaps"; CHECKS="$DIR.swap-checks"; : > "$GAPS"; : > 
 # Same walk as deploy-vps.yml and rollback-candidate-refresh.yml: only main-branch dispatches (a run
 # dispatched from another ref executes ITS copy of the workflow and could upload a receipt of its own
 # making), any conclusion, created in the last 121 days. Pass 1 reads every readable receipt; an
-# unreadable one is a gap bounded by its run's updatedAt. Pass 2 counts the attempts whose Deploy step
-# ran (the swap precedes the receipt) for a receipt-less run, or a re-run with a receipt, that could
-# post-date them: one such attempt without a receipt, or two in a re-run, is a gap.
+# unreadable one is a gap bounded by a conservative deployment upper bound (executed Deploy step
+# completed_at, job completed_at, expired attempt-1 artifact created_at, or run updatedAt fallback).
+# Pass 2 counts the attempts whose Deploy step ran (or stayed indeterminate) for a receipt-less run,
+# or a re-run with a receipt, that could post-date them: one such attempt without a receipt, or two
+# in a re-run, is a gap. Jobs explicitly skipped or cancelled before a runner was ever assigned
+# (conclusion=="cancelled", runner_id==null, runner_name==null, steps==[]) never ran; mid-flight
+# cancellations (non-null runner) fail closed.
 gh run list --workflow deploy-vps.yml --branch main --event workflow_dispatch --status completed \
   --created ">=$(python3 tools/rollback_candidates.py window-start --days 121)" --limit "$CAP" \
   --json databaseId,updatedAt,attempt --jq '.[] | "\(.databaseId) \(.updatedAt) \(.attempt)"' > "$DIR.runs"
@@ -81,7 +85,7 @@ since=$(python3 tools/rollback_candidates.py since --receipts-dir "$DIR")
 while IFS=$'\t' read -r run updated need attempt; do
   [ -n "$since" ] && [[ ! "$updated" < "$since" ]] || continue
   swap_info=$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-    --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (.conclusion // ""), d: ((.name // "") | test("deploy"; "i")), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.a)\t\(.s.completed_at // .j // "")"), ({a: .a, s: (.st[] | select(.name == "Deploy" and .conclusion == "skipped"))} | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.a)\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and (.st | length) == 0) | "indeterminate\t\(.a)\t\(.j // "")"))' \
+    --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (if (.conclusion == "cancelled" and has("runner_id") and .runner_id == null and has("runner_name") and .runner_name == null and (.steps | type == "array") and (.steps | length) == 0) then "cancelled_never_started" else (.conclusion // "") end), d: ((.name // "") | test("deploy"; "i")), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.a)\t\(.s.completed_at // .j // "")"), ({a: .a, s: (.st[] | select(.name == "Deploy" and .conclusion == "skipped"))} | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.a)\ttrue\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and .c != "cancelled_never_started" and (.st | length) == 0) | "indeterminate\t\(.a)\t\(.d)\t\(.j // "")"))' \
     | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated" --require-jobs --expect-attempts "$attempt" --min-indeterminate "$need")
   read -r ran swap_at <<< "$swap_info"
   [ "$ran" -lt "$need" ] || printf '%s\t%s\tproduction may have changed without a receipt\n' "$run" "$swap_at" >> "$GAPS"

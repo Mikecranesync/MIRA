@@ -27,8 +27,9 @@ name: Rollback Candidate Refresh
 # deploy runs of the last RECEIPT_WALK_DAYS — every run whose receipt can still matter
 # (90-day retention + 30-day re-run limit) — and every readable receipt; a receipted run
 # counts whatever its conclusion. A run with no readable receipt (expired, or one whose
-# Deploy step ran — the swap precedes the receipt — and left none) is a gap bounded by its
-# run's updatedAt. A service is LOST — an `incident`, and the job fails — when it is in the
+# Deploy step ran — the swap precedes the receipt — and left none) is a gap bounded by a
+# conservative deployment upper bound (executed Deploy step completed_at, job completed_at,
+# expired attempt-1 artifact created_at, or run updatedAt fallback). A service is LOST — an `incident`, and the job fails — when it is in the
 # deploy default set (PRODUCTION_DEFAULT_SERVICES, equal to deploy-vps.yml's) and has no
 # readable receipt (GitHub omits expired artifacts and removes old runs, so absence is
 # missing history, never "never deployed"), when a gap could post-date its current receipt
@@ -103,8 +104,8 @@ jobs:
           if [ "$(grep -c . <<< "$RUNS" || true)" -ge "$RECEIPT_WALK_CAP" ]; then
             printf '%s\t%s\t%s\n' "$(tail -n 1 <<< "$RUNS" | cut -d' ' -f1)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "run listing truncated at $RECEIPT_WALK_CAP, older runs unread" >> "$GAPS"
           fi
-          # Pass 1: every readable receipt. An unreadable one is recorded as a gap with its run's
-          # updatedAt (it cannot have deployed after that), never a stop and never a fallback.
+          # Pass 1: every readable receipt. An unreadable one is recorded as a gap with a conservative
+          # deployment upper bound (attempt-1 expired created_at, step/job completed_at, or run updatedAt), never a stop and never a fallback.
           while read -r run updated attempt; do
             [ -n "$run" ] || continue
             [[ "$run" =~ ^[1-9][0-9]*$ ]] || { echo "::error::unexpected run id '$run'"; exit 1; }
@@ -141,7 +142,7 @@ jobs:
             [ -n "$run" ] && [ -n "$SINCE" ] || continue
             [[ "$updated" < "$SINCE" ]] && continue
             SWAP_INFO="$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-              --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (.conclusion // ""), d: ((.name // "") | test("deploy"; "i")), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.a)\t\(.s.completed_at // .j // "")"), ({a: .a, s: (.st[] | select(.name == "Deploy" and .conclusion == "skipped"))} | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.a)\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and (.st | length) == 0) | "indeterminate\t\(.a)\t\(.j // "")"))' \
+              --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (if (.conclusion == "cancelled" and has("runner_id") and .runner_id == null and has("runner_name") and .runner_name == null and (.steps | type == "array") and (.steps | length) == 0) then "cancelled_never_started" else (.conclusion // "") end), d: ((.name // "") | test("deploy"; "i")), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.a)\t\(.s.completed_at // .j // "")"), ({a: .a, s: (.st[] | select(.name == "Deploy" and .conclusion == "skipped"))} | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.a)\ttrue\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and .c != "cancelled_never_started" and (.st | length) == 0) | "indeterminate\t\(.a)\t\(.d)\t\(.j // "")"))' \
               | python3 -I "$TOOL" swap-bound --fallback-updated "$updated" --require-jobs --expect-attempts "$attempt" --min-indeterminate "$need")"
             read -r SWAP_RAN SWAP_AT <<< "$SWAP_INFO"
             if [ "$SWAP_RAN" -ge "$need" ]; then

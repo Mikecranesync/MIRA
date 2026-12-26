@@ -1126,3 +1126,96 @@ def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(mon
         expected_attempts=2,
         min_indeterminate=2,
     ) == (1, "2026-10-05T11:00:00Z")
+
+
+def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skipped_deploy():
+    """#6694 F1 + live run 49398565316: unstarted Deploy (skipped or cancelled_never_started)
+    excludes upstream-only empty steps without leaking their timestamp; Deploy-side or
+    missing-Deploy uncertainty still fails closed."""
+    # 1. Live run 49398565316 shape: upstream cancelled on runner, downstream jobs never started.
+    never_started = [
+        "attempt\t1\tcancelled\tfalse\t2026-12-14T21:43:10Z",
+        "attempt\t1\tcancelled_never_started\tfalse\t2026-12-14T21:43:10Z",
+        "attempt\t1\tcancelled_never_started\ttrue\t2026-12-14T21:43:10Z",
+    ]
+    assert rc.swap_bound(
+        never_started, "2026-12-14T21:43:11Z", require_jobs=True, expected_attempts=1
+    ) == (0, "2026-12-14T21:43:11Z")
+
+    # 2. #6694 F1: cancelled upstream with purged steps (d=false) + skipped Deploy job -> 0 swaps.
+    upstream_indet_deploy_skipped = [
+        "attempt\t1\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t1\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t1\tskipped\ttrue\t2026-10-05T09:00:01Z",
+    ]
+    assert rc.swap_bound(
+        upstream_indet_deploy_skipped,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (0, "2026-10-05T12:00:00Z")
+
+    # 3. Two-attempt run: attempt 1 deployed Aug 26, attempt 2 had upstream empty steps (Oct 5) +
+    # skipped Deploy -> exactly 1 swap bounded by Aug 26 (attempt 2 timestamp must NOT leak).
+    two_att = [
+        "attempt\t1\tsuccess\ttrue\t2026-08-26T21:36:04Z",
+        "deploy\t1\t2026-08-26T21:35:58Z",
+        "attempt\t2\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t2\tskipped\ttrue\t2026-10-05T09:00:01Z",
+    ]
+    assert rc.swap_bound(
+        two_att,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (1, "2026-08-26T21:35:58Z")
+
+    # 4. Negative controls: Deploy-side indeterminacy (d=true), mid-flight cancelled Deploy, or
+    # missing Deploy job with upstream indeterminacy MUST still fail closed.
+    deploy_indet = [
+        "attempt\t1\tcancelled\ttrue\t2026-12-14T21:43:10Z",
+        "indeterminate\t1\ttrue\t2026-12-14T21:43:10Z",
+    ]
+    assert rc.swap_bound(
+        deploy_indet, "2026-12-14T21:43:11Z", require_jobs=True, expected_attempts=1
+    ) == (1, "2026-12-14T21:43:10Z")
+
+    upstream_indet_missing_deploy = [
+        "attempt\t1\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t1\tfalse\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_indet_missing_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T09:00:00Z")
+
+    # 5. Malformed 4-column indeterminate deploy-job flag raises ValueError regardless of order.
+    with pytest.raises(ValueError, match="deploy-job flag"):
+        rc.swap_bound(
+            ["attempt\t1\tskipped\ttrue\t2026-10-05T09:00:00Z", "indeterminate\t1\tmaybe\t"],
+            "2026-10-05T12:00:00Z",
+        )
+
+    # 6. Orphan indeterminate for an attempt absent from attempt rows fails closed to fallback.
+    orphan = [
+        "attempt\t1\tskipped\ttrue\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\tfalse\t2026-10-05T09:01:00Z",
+    ]
+    assert rc.swap_bound(
+        orphan, "2026-10-05T12:00:00Z", require_jobs=True, expected_attempts=1
+    ) == (1, "2026-10-05T12:00:00Z")
+
+
+def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
+    """#6694 F2: unresolved candidate and lost-designation messages label the conservative bound
+    as 'deployment bound' rather than run updatedAt."""
+    receipts = rc.load_receipts(real_three(tmp_path))
+    gaps = [_gap("36000000100", "2026-10-02T09:00:00Z", "production may have changed")]
+    cands = rc.candidates_for_deploy(receipts, NEW, ALL, gaps)
+    assert "(deployment bound 2026-10-02T09:00:00Z)" in cands["mira-hub"]["reason"]
+    d = rc.designate(receipts, inventory=ALL, gaps=gaps)
+    assert "(deployment bound 2026-10-02T09:00:00Z)" in d["lost"]["mira-hub"]
