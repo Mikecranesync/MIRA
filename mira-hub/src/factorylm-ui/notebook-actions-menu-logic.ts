@@ -8,6 +8,7 @@ export type MenuItemId =
   | "equipment"
   | "part"
   | "guided"
+  | "cv101-hmi"
   | "machine-state"
   | "saved-fixes"
   | "record-shift-passdown"
@@ -28,6 +29,7 @@ export const MENU_ORDER: readonly MenuItemId[] = [
   "equipment",
   "part",
   "guided",
+  "cv101-hmi",
   "machine-state",
   "saved-fixes",
   "record-shift-passdown",
@@ -37,7 +39,7 @@ export const MENU_ORDER: readonly MenuItemId[] = [
 
 export const MENU_GROUP: Record<MenuItemId, MenuGroup> = {
   equipment: "Find", part: "Find",
-  guided: "Fix", "machine-state": "Fix", "saved-fixes": "Fix", "record-shift-passdown": "Fix",
+  guided: "Fix", "cv101-hmi": "Fix", "machine-state": "Fix", "saved-fixes": "Fix", "record-shift-passdown": "Fix",
   "work-packet": "Job", "job-sheet": "Job",
 };
 

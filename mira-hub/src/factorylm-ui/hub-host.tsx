@@ -69,6 +69,7 @@ import { HOME_THREAD, createOutgoingOwner, withOutgoing, type Outgoing } from ".
 import { composeHubSend, missingAttachmentKinds, pairAttachments, resolveUploadNode, runAttachedSend, type HeldFile } from "./hub-attachments";
 import { createManualSearchDriver, type ManualSearchDriver } from "./manual-search-driver";
 import { GuidedProcedure } from "./GuidedProcedure";
+import { Cv101HmiReplayPanel } from "./Cv101HmiReplayPanel";
 import { MachineObservations } from "./MachineObservations";
 import { EquipmentNav } from "./EquipmentNav";
 import { SavedFixes } from "./SavedFixes";
@@ -2122,6 +2123,7 @@ export function HubShellHost() {
                   setSigningOut(false);
                   return;
                 }
+                readAloud?.stop();
                 signOutToLogin();
               })();
             }}
@@ -2177,6 +2179,27 @@ export function HubShellHost() {
           focus={equipmentFocus && equipmentFocus.notebookId === selection.notebookId && equipmentFocus.threadId === selection.threadId ? equipmentFocus : null}
           onFocusDone={onFocusDone}
           onOpenEquipment={onOpenEquipmentTarget}
+        />
+      )}
+      {/* CRA-298 Stage 1 Replay: read-only CV-101 HMI replica; default-OFF runtime-gated, keyed by notebook+user+tenant for AC06/R2-F5 isolation. */}
+      {selection && (
+        <Cv101HmiReplayPanel
+          key={`cv101-hmi|${selection.notebookId}|${accountId ?? ""}|${authSession?.user?.tenantId ?? ""}`}
+          notebookId={selection.notebookId}
+          userId={accountId ?? null}
+          tenantId={authSession?.user?.tenantId ?? null}
+          userRole={authSession?.user?.role ?? null}
+          assetTag={
+            detail?.notebook.id === selection.notebookId
+              ? (detail.notebook.asset?.assetTag ?? detail.notebook.assetTag ?? null)
+              : null
+          }
+          assetId={
+            detail?.notebook.id === selection.notebookId
+              ? (detail.notebook.asset?.entityId ?? null)
+              : null
+          }
+          onSilenceAudio={() => readAloud?.stop()}
         />
       )}
       {/* Mission 001: report an observation and read back machine state; renders nothing while off. */}

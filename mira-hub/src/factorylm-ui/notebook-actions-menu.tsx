@@ -226,6 +226,7 @@ const ICONS: Record<MenuItemId, string> = {
   equipment: "M11 4.5a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M20 20l-4.2-4.2",
   part: "M4 7h16M4 12h16M4 17h10M17 15l2 2 3-4",
   guided: "M5 4h10l4 4v12H5zM9 12h6M9 16h4",
+  "cv101-hmi": "M3 6h18v10H3zM7 20h10M12 16v4M7 11h3l1.5-2.5L13.5 13l1.5-2h2",
   "machine-state": "M3 12h4l2-6 4 12 2-6h6",
   "saved-fixes": "M6 4h12v16l-6-4-6 4z",
   "record-shift-passdown": "M9 5h6M9 3h6v4H9zM5 7h14v14H5zM9 14l2 2 4-4",
