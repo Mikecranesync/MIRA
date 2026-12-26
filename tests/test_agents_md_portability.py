@@ -413,7 +413,7 @@ def test_retired_claude_lane_in_place_transition_unblocks_mission_control_readin
 
     def _row_for(item: int, *, deployed_and_verified: bool) -> dict:
         cells = {s: {"on": deployed_and_verified} for s in lifecycle.STATES}
-        return {"item": item, "title": f"PR #{item}", "cells": cells}
+        return {"number": item, "title": f"PR #{item}", "cells": cells}
 
     db = store_mod.Store(tmp_path / "mc-transition.sqlite")
     try:
@@ -479,7 +479,8 @@ def test_retired_claude_lane_in_place_transition_unblocks_mission_control_readin
             [_row_for(n, deployed_and_verified=(n == 6594)) for n in cands_before],
             sources_stale=False,
         )
-        assert readiness_before["verdict"] == "NO-GO"
+        assert readiness_before["decision"] == "NO-GO"
+        assert "#5300" in readiness_before["reason"]
 
         # Step 2: Execute the documented DELIVERY.md in-place transition on comment 101
         # (and remove duplicate comment 202): current block on top, retired Claude block
@@ -522,6 +523,6 @@ def test_retired_claude_lane_in_place_transition_unblocks_mission_control_readin
             [_row_for(n, deployed_and_verified=(n == 6594)) for n in cands_after],
             sources_stale=False,
         )
-        assert readiness_after["verdict"] == "GO"
+        assert readiness_after["decision"] == "GO"
     finally:
-        db.close()
+        db._db.close()
