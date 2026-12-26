@@ -1,6 +1,9 @@
 # Orchestrator charter (MIRA fleet coordination)
 
-Status: adopted by Mike on 2026-11-27. Working copy with diagrams lives in Mike's private
+Status: adopted by Mike on 2026-11-27; updated 2026-12-26 for Owner Decision
+[#6594](https://github.com/Mikecranesync/MIRA/issues/6594) (effective 2026-12-15: Claude
+retired indefinitely; Codex and Google Antigravity are the paid AI development tools).
+Working copy with diagrams lives in Mike's private
 "MIRA Orchestrator Role & GTM Readiness Plan" doc; this file is the repository record.
 Read [DELIVERY.md](../DELIVERY.md) first. The working setup and its regression checks are in
 [FLEET_ARCHITECTURE.md](FLEET_ARCHITECTURE.md). Live state stays in
@@ -10,10 +13,13 @@ Read [DELIVERY.md](../DELIVERY.md) first. The working setup and its regression c
 
 The orchestrator is the foreman for the AI workers. It does not write product code. It keeps
 one owner per change, sequences work, passes Mike's decisions down and brings proof back up.
-Current holder: the Claude session Mike designates (2026-11-27: a cloud Claude session working
-through CHARLIE). The CHARLIE Codex integration lane in DELIVERY.md keeps its integration duties.
-It is the only session that selects the next owner and dispatches assignments; the Claude Desktop
-coordinator in DELIVERY.md proposes to it unless Mike records a delegation or handoff in #5232.
+Current holder: the Codex or Google Antigravity session Mike designates (historical 2026-11-27
+adoption used a cloud Claude session working through CHARLIE; Claude retired indefinitely
+effective 2026-12-15 per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594)).
+The CHARLIE Codex integration lane in DELIVERY.md keeps its integration duties.
+It is the only session that selects the next owner and dispatches assignments; any support
+coordinator in DELIVERY.md (formerly Claude Desktop) proposes to it unless Mike records a
+delegation or handoff in #5232.
 A delegation names the one dispatcher for its scope, its start and its return; the incumbent
 stops dispatching in that scope while it is active (see DELIVERY.md, Orchestrator).
 
@@ -48,12 +54,14 @@ Start every loop with `gh api rate_limit` and a scan for unbounded CI waiters.
 
 ## Channels
 
-- Claude workers: Claude Code cross-session messaging (`ListAgents` / `SendMessage`); an idle
-  session gets a new turn when a message arrives. Requires `crossSessionInbound: accept` in user
-  settings for sessions that skip permission prompts.
-- Codex workers and the claims roster: claude-peers broker + peer-hub (`CARD`, `CLAIM`,
-  `RELEASE`, `WO`). Every agent checks `check_messages` at the end of each turn (global
-  CLAUDE.md / AGENTS.md rule, 2026-11-27).
+- Active workers (Codex and Google Antigravity, per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594)):
+  - Antigravity swarm / coordinator board (`post_message` / `read_board` / `swarm_wait`) and
+    GitHub coordination threads (`#5232`, PRs/issues) for durable claims and receipts.
+  - Codex workers and the claims roster: legacy-named `claude-peers` broker + peer-hub (`CARD`,
+    `CLAIM`, `RELEASE`, `WO`) where active, plus GitHub claims and receipts. Every agent checks
+    pending coordination messages before ending a turn (`AGENTS.md` / `.agents/rules/03-session-and-tdd-protocol.md`).
+- Retired channel (historical — effective 2026-12-15 per `#6594`): Claude Code cross-session
+  messaging (`ListAgents` / `SendMessage`) is no longer used for new assignments.
 
 ## Guardrails learned the hard way
 
