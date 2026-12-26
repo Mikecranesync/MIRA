@@ -7,6 +7,8 @@
  * has no `process`/net stack for it to instrument — so the Node-only
  * bootstrap is a dynamic import gated on `NEXT_RUNTIME`.
  */
+let authSecretFingerprintLogged = false;
+
 export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { shutdownTelemetry } = await import("./instrumentation.node");
@@ -14,6 +16,19 @@ export async function register(): Promise<void> {
     process.once("SIGTERM", () => {
       void shutdownTelemetry();
     });
+
+    // Emit an irreversible SHA-256 prefix of the active NextAuth signing secret
+    // once per Node runtime instance so secret mismatches across containers or
+    // environments are diagnosable at boot without exposing raw secret bytes.
+    if (!authSecretFingerprintLogged) {
+      authSecretFingerprintLogged = true;
+      try {
+        const { logAuthSecretFingerprint } = await import("./lib/auth-secret-fingerprint");
+        logAuthSecretFingerprint();
+      } catch {
+        // Diagnostic startup logging must never prevent container boot.
+      }
+    }
 
     // The stale-turn reconciler (093). `endRoot` closes every exit path the
     // request reaches; a container that is SIGKILLed or redeployed mid-turn

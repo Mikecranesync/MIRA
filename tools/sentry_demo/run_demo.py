@@ -14,6 +14,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from .local_ollama_demo import (
+    DEFAULT_CONTROLLED_MAX_TOKENS,
+    DEFAULT_LOCAL_MODEL,
+    DEFAULT_OLLAMA_BASE_URL,
+    run_local_ollama_demo,
+)
 from .scenarios import run_before_after_demo
 
 
@@ -45,6 +51,43 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Use configured real LLM providers in live mode (capped to 2 synthetic turns).",
     )
+    llm_group.add_argument(
+        "--local-ollama",
+        action="store_true",
+        default=False,
+        help=(
+            "Run authentic $0 Before/After against local loopback Ollama with real OEM SQLite "
+            "and distributed mira-mcp tools (separates output-token and total-token savings)."
+        ),
+    )
+    parser.add_argument(
+        "--ollama-url",
+        default=DEFAULT_OLLAMA_BASE_URL,
+        help=f"Loopback Ollama base URL for --local-ollama (default: {DEFAULT_OLLAMA_BASE_URL}).",
+    )
+    parser.add_argument(
+        "--model",
+        default=DEFAULT_LOCAL_MODEL,
+        help=f"Local Ollama model for --local-ollama (default: {DEFAULT_LOCAL_MODEL}).",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=DEFAULT_CONTROLLED_MAX_TOKENS,
+        help=f"Controlled identical max_tokens for Before/After (default: {DEFAULT_CONTROLLED_MAX_TOKENS}).",
+    )
+    parser.add_argument(
+        "--trials",
+        type=int,
+        default=3,
+        help="Number of paired Before/After trials for --local-ollama (default: 3).",
+    )
+    parser.add_argument(
+        "--smoke-one",
+        action="store_true",
+        default=False,
+        help="With --local-ollama, send a single verified After trace for the 5-min Sentry UI smoke check.",
+    )
     parser.add_argument(
         "--confirm-live",
         action="store_true",
@@ -64,6 +107,53 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Parse CLI arguments, run the demo harness, and write concise JSON summary to stdout."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.local_ollama:
+        result = run_local_ollama_demo(
+            mode=args.mode,
+            confirm_live=args.confirm_live,
+            ollama_base_url=args.ollama_url,
+            model=args.model,
+            max_tokens=args.max_tokens,
+            trials=args.trials,
+            smoke_one=args.smoke_one,
+            output_path=args.output,
+        )
+        smoke_turn = result.get("smoke_turn") if args.smoke_one else None
+        smoke_telemetry = None
+        if isinstance(smoke_turn, dict) and isinstance(smoke_turn.get("telemetry"), dict):
+            tel = smoke_turn["telemetry"]
+            smoke_telemetry = {
+                "envelope_count": smoke_turn.get("envelope_count", 0),
+                "span_count": len(tel.get("ai_spans") or []),
+                "trace_ids": tel.get("trace_ids") or [],
+                "distributed_mcp_trace_linked": bool(tel.get("distributed_mcp_trace_linked")),
+                "leaked_canaries": tel.get("leaked_canaries") or [],
+                "disallowed_keys": tel.get("disallowed_keys") or [],
+            }
+        concise_summary = {
+            "mode": result["mode"],
+            "local_ollama": True,
+            "smoke_one": args.smoke_one,
+            "cost_usd": result["cost_usd"],
+            "model": result["model"],
+            "delta": result.get("delta"),
+            "paired_passed": result.get("paired_passed") if not args.smoke_one else None,
+            "paired_audit": result.get("paired_audit") if not args.smoke_one else None,
+            "smoke_passed": result.get("smoke_passed") if args.smoke_one else None,
+            "smoke_audit": result.get("smoke_audit") if args.smoke_one else None,
+            "smoke_telemetry": smoke_telemetry,
+            "smoke_verification": (
+                smoke_turn["verification"] if isinstance(smoke_turn, dict) else None
+            ),
+            "output_path": str(args.output) if args.output is not None else None,
+        }
+        sys.stdout.write(json.dumps(concise_summary, indent=2) + "\n")
+        if args.smoke_one and not result.get("smoke_passed", False):
+            return 1
+        if not args.smoke_one and not result.get("paired_passed", False):
+            return 1
+        return 0
+
     mock_llm = not args.real_llm
 
     result = run_before_after_demo(

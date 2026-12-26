@@ -661,8 +661,15 @@ def test_telegram_bind_context_uses_pseudonymous_ids_no_pii(
     assert attempted == []
     assert len(captured_spans) == 1
     attrs = captured_spans[0]["attributes"]
-    assert attrs["gen_ai.conversation.id"] == "tg:987654321"
+    # In default metadata-only mode, raw Telegram chat IDs must be replaced with
+    # keyed HMAC pseudonyms (`conv:<16-hex>`), never emitted raw or unsalted.
+    import hashlib
+
+    conv_id = attrs["gen_ai.conversation.id"]
+    assert conv_id.startswith("conv:") and len(conv_id) == len("conv:") + 16
+    assert conv_id != f"conv:{hashlib.sha256(b'tg:987654321').hexdigest()[:16]}"
     dumped = json.dumps(captured_spans)
+    assert "987654321" not in dumped
     assert "SecretTechName" not in dumped
     assert "secretuser" not in dumped
 
