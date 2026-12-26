@@ -1,6 +1,8 @@
 # Orchestrator charter (MIRA fleet coordination)
 
-Status: adopted by Mike on 2026-11-27. Working copy with diagrams lives in Mike's private
+Status: adopted by Mike on 2026-11-27; aligned on 2026-12-26 with Owner Decision
+[#6594](https://github.com/Mikecranesync/MIRA/issues/6594) (Claude retired effective 2026-12-15;
+Codex and Google Antigravity are the active development tools). Working copy with diagrams lives in Mike's private
 "MIRA Orchestrator Role & GTM Readiness Plan" doc; this file is the repository record.
 Read [DELIVERY.md](../DELIVERY.md) first. The working setup and its regression checks are in
 [FLEET_ARCHITECTURE.md](FLEET_ARCHITECTURE.md). Live state stays in
@@ -10,9 +12,8 @@ Read [DELIVERY.md](../DELIVERY.md) first. The working setup and its regression c
 
 The orchestrator is the foreman for the AI workers. It does not write product code. It keeps
 one owner per change, sequences work, passes Mike's decisions down and brings proof back up.
-Current holder: the Claude session Mike designates (2026-11-27: a cloud Claude session working
-through CHARLIE). The CHARLIE Codex integration lane in DELIVERY.md keeps its integration duties.
-It is the only session that selects the next owner and dispatches assignments; the Claude Desktop
+Current holder: the Codex or Google Antigravity session Mike designates *(historical 2026-11-27: cloud Claude session, retired per #6594)*. The CHARLIE Codex integration lane in DELIVERY.md keeps its integration duties.
+It is the only session that selects the next owner and dispatches assignments; the Antigravity
 coordinator in DELIVERY.md proposes to it unless Mike records a delegation or handoff in #5232.
 A delegation names the one dispatcher for its scope, its start and its return; the incumbent
 stops dispatching in that scope while it is active (see DELIVERY.md, Orchestrator).
@@ -48,12 +49,12 @@ Start every loop with `gh api rate_limit` and a scan for unbounded CI waiters.
 
 ## Channels
 
-- Claude workers: Claude Code cross-session messaging (`ListAgents` / `SendMessage`); an idle
-  session gets a new turn when a message arrives. Requires `crossSessionInbound: accept` in user
-  settings for sessions that skip permission prompts.
-- Codex workers and the claims roster: claude-peers broker + peer-hub (`CARD`, `CLAIM`,
-  `RELEASE`, `WO`). Every agent checks `check_messages` at the end of each turn (global
-  CLAUDE.md / AGENTS.md rule, 2026-11-27).
+- Antigravity and Codex workers + claims roster: `claude-peers` local broker (`127.0.0.1:7899`) +
+  peer-hub (`CARD`, `CLAIM`, `RELEASE`, `WO`), plus Linear read-only project/issue context and
+  GitHub `#5232` durable status. Every active agent checks `check_messages` at the end of each turn
+  when participating in fleet coordination.
+- *(Retired per #6594: Claude Code native `ListAgents` / `SendMessage` cross-session messaging is
+  no longer an active fleet dependency.)*
 
 ## Guardrails learned the hard way
 

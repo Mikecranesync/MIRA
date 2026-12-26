@@ -207,7 +207,7 @@ in a local transcript:
 
 ## Codex exact-head merge gate
 
-Claude owns implementation and remediation; Codex owns the independent final
+The assigned implementer (Google Antigravity or a separate worker; Claude retired per `#6594`) owns implementation and remediation; Codex owns the independent final
 review. Before any unified-UI PR may merge, the implementer must send its
 canonical PR URL and immutable 40-character head SHA to the assigned Codex
 review task through the peer channel. The packet also includes base SHA,
@@ -218,7 +218,7 @@ durable fallback. Only a `[CODEX-ADVERSARIAL-REVIEW]` envelope with `status: GRE
 `reviewed_sha` is that exact head (and whose `reviewed_body_sha256` matches the body) clears the
 gate, as does a CONVERGED verdict at that exact head and body (zero BLOCKER/HIGH, each MEDIUM filed as
 a follow-up issue and listed in the `[REVIEW-FOLLOWUPS]` record; `docs/architecture/mira-sdlc-v1.md`
-§4.3), which the Lifecycle Guard accepts too (charter §3). Any new commit invalidates the verdict. Claude/subagent review output is
+§4.3), which the Lifecycle Guard accepts too (charter §3). Any new commit invalidates the verdict. Author/subagent review output is
 useful evidence but cannot substitute for or self-award the Codex PASS.
 
 ## Cross-references
