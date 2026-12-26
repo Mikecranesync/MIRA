@@ -59,6 +59,19 @@ logger = logging.getLogger("self_healer")
 # `docker restart` cannot do — it errors "No such container").
 MIRA_DIR = os.environ.get("MIRA_DIR", "/opt/mira")
 COMPOSE_FILE = os.environ.get("COMPOSE_FILE", "docker-compose.saas.yml")
+DOPPLER_PROJECT = os.environ.get("DOPPLER_PROJECT", "factorylm")
+DOPPLER_CONFIG = os.environ.get("DOPPLER_CONFIG", "prd")
+
+# Heartbeat monitors containers by Docker container_name (e.g. `mira-pipeline-saas`),
+# while `docker compose up` expects the compose service key (`mira-pipeline`).
+CONTAINER_TO_COMPOSE_SERVICE: dict[str, str] = {
+    "mira-ask-saas": "mira-ask",
+    "mira-ingest-saas": "mira-ingest",
+    "mira-mcp-saas": "mira-mcp",
+    "mira-pipeline-saas": "mira-pipeline",
+    "mira-redis-saas": "mira-redis",
+    "mira-tika-saas": "mira-tika",
+}
 
 
 def _load_notify():
@@ -144,21 +157,53 @@ def _container_exists(service: str) -> bool:
     return rc == 0 and bool(out.strip())
 
 
+def _compose_service_name(service: str) -> str:
+    """Resolve a Docker container name to its docker-compose service key."""
+    return CONTAINER_TO_COMPOSE_SERVICE.get(service, service)
+
+
+def _use_doppler() -> bool:
+    """Inject secrets via Doppler on compose recreate unless explicitly disabled."""
+    return os.environ.get("MIRA_HEALER_USE_DOPPLER", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def _compose_up_cmd(service: str) -> list[str]:
+    """Build the bounded compose-up command for recreating ONE service."""
+    compose_service = _compose_service_name(service)
+    compose_file = os.environ.get("COMPOSE_FILE", COMPOSE_FILE)
+    base = ["docker", "compose", "-f", compose_file, "up", "-d", "--no-deps", compose_service]
+    if not _use_doppler():
+        return base
+    project = os.environ.get("DOPPLER_PROJECT", DOPPLER_PROJECT).strip()
+    config = os.environ.get("DOPPLER_CONFIG", DOPPLER_CONFIG).strip()
+    if not project or not config:
+        raise ValueError(
+            "DOPPLER_PROJECT and DOPPLER_CONFIG must be non-empty when Doppler is enabled"
+        )
+    return ["doppler", "run", "--project", project, "--config", config, "--", *base]
+
+
 def _compose_up(service: str) -> tuple[int, str, str]:
-    """(Re)create or start ONE service from its existing image.
+    """(Re)create or start ONE service from its existing image with Doppler env injection.
 
     `--no-deps` so we don't churn dependencies; no `--build` so we never
     rebuild (stays inside the healer's blast-radius contract). Runs from
     MIRA_DIR with the relative compose file — the same invocation the VPS
     deploy uses — so the new container joins the same compose project and
     networks (a container created on the wrong network comes up "healthy"
-    but the edge still 502s).
+    but the edge still 502s). Wraps compose in `doppler run` so recreated
+    containers never come up with empty secrets (CRA-276 A2).
     """
-    return _run(
-        ["docker", "compose", "-f", COMPOSE_FILE, "up", "-d", "--no-deps", service],
-        timeout=180,
-        cwd=MIRA_DIR,
-    )
+    try:
+        cmd = _compose_up_cmd(service)
+    except ValueError as exc:
+        return 2, "", str(exc)
+    return _run(cmd, timeout=180, cwd=os.environ.get("MIRA_DIR", MIRA_DIR))
 
 
 def _await_container_health(service: str, attempts: int = 12, delay: int = 5) -> str:
@@ -186,7 +231,15 @@ def recreate_container(service: str, hint: str) -> HealAction:
     existing image and also starts a merely-stopped one, so it covers both
     cases `container_missing` can mean.
     """
-    action = f"docker compose up -d --no-deps {service}"
+    try:
+        cmd = _compose_up_cmd(service)
+    except ValueError as exc:
+        return HealAction(service, hint, f"compose up {service}", False, str(exc))
+    compose_service = cmd[-1]
+    if cmd[0] == "doppler":
+        action = f"doppler run -p {cmd[3]} -c {cmd[5]} -- docker compose up -d --no-deps {compose_service}"
+    else:
+        action = f"docker compose up -d --no-deps {compose_service}"
     rc, out, err = _compose_up(service)
     if rc != 0:
         return HealAction(
@@ -369,7 +422,9 @@ def heal_one(check: dict[str, Any], dry_run: bool = False) -> HealAction:
     if failed >= MAX_HEAL_ATTEMPTS:
         logger.warning(
             "giving up on %s — %d failed heals in %dm; auto-heal suspended",
-            service, failed, HEAL_HISTORY_WINDOW_MIN,
+            service,
+            failed,
+            HEAL_HISTORY_WINDOW_MIN,
         )
         return HealAction(
             service,
@@ -451,7 +506,9 @@ def log_actions(actions: list[HealAction], dry_run: bool = False) -> None:
             return
         except Exception as exc:  # noqa: BLE001
             if hb.is_retryable_db_error(exc) and attempt < 2:
-                logger.warning("log_actions: retryable DB error (attempt %d) — %s", attempt + 1, exc)
+                logger.warning(
+                    "log_actions: retryable DB error (attempt %d) — %s", attempt + 1, exc
+                )
                 time.sleep(0.2 * (attempt + 1))
                 continue
             logger.warning("log_actions failed: %s", exc)

@@ -182,3 +182,112 @@ def test_send_no_retry_on_success(tg, monkeypatch):
 
     assert ok is True
     assert len(posted) == 1
+
+
+# ── healer: Doppler injection & compose service-name mapping (CRA-276 A2) ───
+
+
+def test_compose_up_wraps_with_doppler_and_maps_saas_container_name(healer, monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, timeout=60, cwd=None):
+        seen["cmd"] = cmd
+        seen["timeout"] = timeout
+        seen["cwd"] = cwd
+        return (0, "Container mira-pipeline-saas Started", "")
+
+    monkeypatch.delenv("DOPPLER_PROJECT", raising=False)
+    monkeypatch.delenv("DOPPLER_CONFIG", raising=False)
+    monkeypatch.delenv("MIRA_HEALER_USE_DOPPLER", raising=False)
+    monkeypatch.setattr(healer, "_run", fake_run)
+
+    rc, _, _ = healer._compose_up("mira-pipeline-saas")
+
+    assert rc == 0
+    assert seen["cmd"] == [
+        "doppler",
+        "run",
+        "--project",
+        "factorylm",
+        "--config",
+        "prd",
+        "--",
+        "docker",
+        "compose",
+        "-f",
+        "docker-compose.saas.yml",
+        "up",
+        "-d",
+        "--no-deps",
+        "mira-pipeline",
+    ]
+    assert "--build" not in seen["cmd"]
+    assert seen["timeout"] == 180
+
+
+def test_recreate_polls_health_by_container_name_while_composing_service_key(healer, monkeypatch):
+    seen_health = []
+    seen_cmd = []
+
+    def fake_run(cmd, timeout=60, cwd=None):
+        seen_cmd.append(cmd)
+        return (0, "Started", "")
+
+    def fake_health(container_name):
+        seen_health.append(container_name)
+        return healer.hb.STATUS_HEALTHY
+
+    monkeypatch.delenv("MIRA_HEALER_USE_DOPPLER", raising=False)
+    monkeypatch.setattr(healer, "_run", fake_run)
+    monkeypatch.setattr(healer, "_await_container_health", fake_health)
+
+    action = healer.recreate_container("mira-mcp-saas", "container_missing")
+
+    assert action.succeeded is True
+    assert seen_cmd[0][-1] == "mira-mcp"
+    assert seen_health == ["mira-mcp-saas"]
+    assert "doppler run" in action.action
+    assert "compose" in action.action and "up" in action.action
+
+
+def test_compose_up_respects_doppler_env_overrides_and_opt_out(healer, monkeypatch):
+    monkeypatch.setenv("DOPPLER_PROJECT", "custom-proj")
+    monkeypatch.setenv("DOPPLER_CONFIG", "stg")
+    monkeypatch.delenv("MIRA_HEALER_USE_DOPPLER", raising=False)
+    cmd = healer._compose_up_cmd("mira-hub")
+    assert cmd[:6] == ["doppler", "run", "--project", "custom-proj", "--config", "stg"]
+    assert cmd[-1] == "mira-hub"
+
+    monkeypatch.setenv("MIRA_HEALER_USE_DOPPLER", "0")
+    plain_cmd = healer._compose_up_cmd("mira-hub")
+    assert plain_cmd[:2] == ["docker", "compose"]
+    assert "doppler" not in plain_cmd
+
+
+def test_compose_up_fails_closed_when_doppler_project_or_config_empty(healer, monkeypatch):
+    monkeypatch.setenv("DOPPLER_PROJECT", "   ")
+    monkeypatch.setenv("DOPPLER_CONFIG", "prd")
+    monkeypatch.delenv("MIRA_HEALER_USE_DOPPLER", raising=False)
+    action = healer.recreate_container("mira-pipeline-saas", "container_missing")
+    assert action.succeeded is False
+    assert "DOPPLER_PROJECT" in action.details
+
+
+def test_container_to_compose_service_matches_docker_compose_saas(healer):
+    import yaml
+
+    compose = yaml.safe_load((REPO_ROOT / "docker-compose.saas.yml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    for container_name, svc_key in healer.CONTAINER_TO_COMPOSE_SERVICE.items():
+        assert svc_key in services, f"{svc_key!r} missing from docker-compose.saas.yml"
+        assert services[svc_key].get("container_name") == container_name
+
+    # Every critical container present in docker-compose.saas.yml must resolve to a valid service key
+    saas_containers = {
+        cfg.get("container_name", key): key
+        for key, cfg in services.items()
+        if isinstance(cfg, dict)
+    }
+    for crit in healer.hb.CRITICAL_CONTAINERS:
+        if crit in saas_containers:
+            assert healer._compose_service_name(crit) == saas_containers[crit]
