@@ -84,7 +84,7 @@ class Row:
 
     @property
     def passed(self) -> bool:
-        return all(ok for _, ok, _ in self.checks)
+        return bool(self.checks) and all(ok for _, ok, _ in self.checks)
 
     def check(self, name: str, ok: bool, detail: str = "") -> None:
         self.checks.append((name, bool(ok), detail))
@@ -164,27 +164,50 @@ class Hub:
             {"Content-Type": "application/json"},
         )
         frames: list[dict[str, Any]] = []
-        for block in raw.decode(errors="replace").split("\n\n"):
-            block = block.strip()
-            if block.startswith("data: {"):
-                try:
-                    frames.append(json.loads(block[6:]))
-                except json.JSONDecodeError:
-                    pass
+        done = False
+        for block in raw.decode(errors="replace").replace("\r\n", "\n").split("\n\n"):
+            for line in block.splitlines():
+                line = line.strip()
+                if line == "data: [DONE]":
+                    done = True
+                elif line.startswith("data: {"):
+                    try:
+                        frames.append(json.loads(line[6:]))
+                    except json.JSONDecodeError:
+                        pass
         content = "".join(f.get("content", "") for f in frames if f.get("kind") == "content")
         sources = next((f for f in frames if f.get("kind") == "sources"), {})
-        evidence = next((f for f in frames if f.get("kind") == "evidence"), {})
+        evidence = next(
+            (f for f in frames if f.get("kind") == "evidence" and "basis" in f), None
+        ) or next((f for f in frames if f.get("kind") == "evidence"), {})
         status = next((f for f in frames if f.get("kind") == "status"), {})
         trace_frame = next((f for f in frames if f.get("kind") == "trace"), {})
+        raw_citations = sources.get("citations") or []
+        citation_refs = [
+            {
+                "citationId": str(c.get("citationId")) if c.get("citationId") is not None else "",
+                "docId": c.get("docId"),
+                "page": c.get("page"),
+                "pageLabel": c.get("pageLabel"),
+                "sourceTitle": c.get("sourceTitle"),
+                "fileId": c.get("fileId"),
+            }
+            for c in raw_citations
+            if isinstance(c, dict)
+        ]
         return hd.get("x-mira-trace-id"), {
             "http": st,
             "client_request_id": body["clientRequestId"],
             "kinds": [f.get("kind") for f in frames],
+            "done": done,
             "trace_frame": trace_frame,
-            "citations": len(sources.get("citations") or []),
+            "citations": len(raw_citations),
+            "citation_refs": citation_refs,
+            "source_snapshot": list(sources.get("sourceSnapshot") or []),
             "basis": evidence.get("basis"),
             "label": evidence.get("label"),
             "status": status.get("status"),
+            "status_evidence": status.get("evidence"),
             "content_head": content[:200],
             "content": content,  # asserted on for unit claims only, never persisted to the artifact
         }
