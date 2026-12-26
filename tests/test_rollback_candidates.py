@@ -1209,6 +1209,42 @@ def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skip
         orphan, "2026-10-05T12:00:00Z", require_jobs=True, expected_attempts=1
     ) == (1, "2026-10-05T12:00:00Z")
 
+    # 7. Codex QC MEDIUM-1: entirely orphaned stream (zero attempt/job rows) fails closed to
+    # (min_indeterminate, fallback_updated).
+    assert rc.swap_bound(
+        ["indeterminate\t2\tfalse\t2026-10-05T08:00:00Z"],
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T12:00:00Z")
+
+    # 8. Codex QC HIGH-1: missing Deploy job paired with cancelled_never_started upstream job
+    # MUST fail closed to fallback (cannot clear incomplete history without Deploy job proof).
+    missing_deploy_with_unstarted_upstream = [
+        "attempt\t1\tcancelled\tfalse\t2026-10-05T09:00:00Z",
+        "attempt\t1\tcancelled_never_started\tfalse\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        missing_deploy_with_unstarted_upstream,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T12:00:00Z")
+
+    # 9. Codex QC MEDIUM-2: one skipped Deploy step MUST NOT mask a second setup-only Deploy job.
+    mixed_deploy_jobs = [
+        "attempt\t1\tfailure\ttrue\t2026-10-05T09:00:00Z",
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T09:05:00Z",
+        "deploy_skipped\t1\t",
+    ]
+    assert rc.swap_bound(
+        mixed_deploy_jobs,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-10-05T09:05:00Z")
+
 
 def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
     """#6694 F2: unresolved candidate and lost-designation messages label the conservative bound

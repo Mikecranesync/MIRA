@@ -161,7 +161,7 @@ def swap_bound(
     att_deploys: dict[int, int] = {}
     att_deploy_ts: dict[int, list[datetime]] = {}
     att_deploy_missing_ts: dict[int, bool] = {}
-    att_deploy_skipped: dict[int, bool] = {}
+    att_deploy_skipped: dict[int, int] = {}
     att_deploy_indet: dict[int, int] = {}
     att_deploy_indet_ts: dict[int, list[datetime]] = {}
     att_deploy_indet_missing_ts: dict[int, bool] = {}
@@ -208,7 +208,7 @@ def swap_bound(
                 if att is None:
                     history_incomplete = True
                 else:
-                    att_deploy_skipped[att] = True
+                    att_deploy_skipped[att] = att_deploy_skipped.get(att, 0) + 1
             elif kind == "deploy":
                 if len(parts) == 2:
                     att = 1
@@ -305,8 +305,21 @@ def swap_bound(
             all_deploy_jobs_unstarted = has_deploy_job and all(
                 conc in ("skipped", "cancelled_never_started") for conc, is_dep, _ in jobs if is_dep
             )
-            upstream_blocked = (not has_deploy_job) and any(
-                conc in ("failure", "cancelled") for conc, _, _ in jobs
+            active_deploy_jobs = sum(
+                1
+                for conc, is_dep, _ in jobs
+                if is_dep and conc not in ("skipped", "cancelled_never_started")
+            )
+            all_deploy_jobs_proved_not_run = has_deploy_job and (
+                att_deploy_skipped.get(att_num, 0) >= active_deploy_jobs
+            )
+            has_upstream_cancelled_never_started = any(
+                conc == "cancelled_never_started" and not is_dep for conc, is_dep, _ in jobs
+            )
+            upstream_blocked = (
+                (not has_deploy_job)
+                and (not has_upstream_cancelled_never_started)
+                and any(conc in ("failure", "cancelled") for conc, _, _ in jobs)
             )
             # Deploy-side indeterminacy always fails closed across the full attempt.
             if has_deploy_indet:
@@ -375,7 +388,7 @@ def swap_bound(
                 continue
             # No executed Deploy step and no explicit indeterminate line recorded for this attempt.
             # Prove whether Deploy definitely did not run:
-            if att_deploy_skipped.get(att_num) or all_deploy_jobs_unstarted or upstream_blocked:
+            if all_deploy_jobs_unstarted or all_deploy_jobs_proved_not_run or upstream_blocked:
                 continue
             # Attempt had either:
             #  - non-unstarted Deploy job lacking any Deploy step (e.g. only "Set up job"), OR
@@ -394,10 +407,14 @@ def swap_bound(
         parsed = attempt_parsed
         missing_ts = attempt_missing_ts
 
+    if (
+        require_jobs
+        and has_tags
+        and (jobs_seen == 0 or (expected_attempts > 1 and not has_attempt_records))
+    ):
+        history_incomplete = True
     if history_incomplete:
         return max(swap_count, min_indeterminate), _iso(fallback_dt)
-    if require_jobs and has_tags and jobs_seen == 0 and swap_count == 0:
-        return min_indeterminate, _iso(fallback_dt)
     if swap_count == 0:
         return 0, _iso(fallback_dt)
     if missing_ts or not parsed:
@@ -504,13 +521,13 @@ def load_gaps(path: str) -> list[Gap]:
     return gaps
 
 
-# deployed_at comes from the deploy host's clock, updatedAt from GitHub's: compare with margin.
+# deployed_at comes from the deploy host's clock, the gap deployment bound from GitHub's: compare with margin.
 CLOCK_SKEW = timedelta(minutes=15)
 
 
 def _newer_gap(gaps: list[Gap], than: datetime) -> Optional[Gap]:
-    """A gap that could hold a deployment at or after ``than`` (it was updated no earlier,
-    within the clock-skew margin)."""
+    """A gap that could hold a deployment at or after ``than`` (its deployment bound is no
+    earlier, within the clock-skew margin)."""
     return next(
         (g for g in sorted(gaps, key=lambda g: g.updated_at) if g.updated_at >= than - CLOCK_SKEW),
         None,

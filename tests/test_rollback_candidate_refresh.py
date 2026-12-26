@@ -1924,6 +1924,18 @@ def test_cancelled_never_started_downstream_jobs_do_not_create_false_gap(tmp_pat
                 "steps": [],
             },
         ),
+        (
+            "spoofed raw cancelled_never_started conclusion with runner_id",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "cancelled_never_started",
+                "runner_id": 1000428247,
+                "runner_name": "GitHub Actions 1000428247",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [],
+            },
+        ),
     ],
 )
 def test_midflight_or_ambiguous_cancelled_deploy_job_still_fails_closed(tmp_path, case, deploy_job):
@@ -2077,3 +2089,85 @@ def test_empty_upstream_steps_with_explicitly_skipped_deploy_job_is_not_a_gap(tm
     rb2 = _run_runbook(case2_rb, fx2)
     assert rb2.returncode == 0, rb2.stdout + rb2.stderr
     assert _designation(rb2)["lost"] == {}
+
+
+@pytest.mark.parametrize(
+    "case,jobs_list",
+    [
+        (
+            "cancelled Authorize + never-started Migration drift with missing Deploy job",
+            [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "cancelled",
+                    "runner_id": 1000428247,
+                    "runner_name": "GitHub Actions 1000428247",
+                    "completed_at": "2026-10-05T21:43:10Z",
+                    "steps": [{"name": "Checkout", "conclusion": "cancelled"}],
+                },
+                {
+                    "name": "Verify production migration drift",
+                    "run_attempt": 1,
+                    "conclusion": "cancelled",
+                    "runner_id": None,
+                    "runner_name": None,
+                    "completed_at": "2026-10-05T21:43:10Z",
+                    "steps": [],
+                },
+            ],
+        ),
+        (
+            "setup-only Deploy job alongside a second skipped-step Deploy job",
+            [
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "failure",
+                    "runner_id": 1000428247,
+                    "runner_name": "GitHub Actions 1000428247",
+                    "completed_at": "2026-10-05T21:43:10Z",
+                    "steps": [{"name": "Set up job", "conclusion": "success"}],
+                },
+                {
+                    "name": "Deploy MIRA to production VPS (secondary)",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "runner_id": 1000428248,
+                    "runner_name": "GitHub Actions 1000428248",
+                    "completed_at": "2026-10-05T21:43:12Z",
+                    "steps": [{"name": "Deploy", "conclusion": "skipped"}],
+                },
+            ],
+        ),
+    ],
+)
+def test_missing_deploy_with_unstarted_upstream_and_mixed_deploy_jobs_fail_closed(
+    tmp_path, case, jobs_list
+):
+    """Codex QC HIGH-1 & MEDIUM-2 end-to-end parity: missing Deploy history paired with an
+    unstarted upstream job, or a setup-only Deploy job paired with another skipped-step Deploy
+    job, MUST fail closed across deploy-vps, refresh, and runbook."""
+    fx = _prod_fixtures(tmp_path)
+    run_id = "49398565321"
+    fx["runs"].append({"id": run_id, "updatedAt": "2026-10-05T21:43:15Z", "attempt": 1})
+    fx["api"][f"actions/runs/{run_id}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{run_id}/jobs?per_page=100&filter=all"] = {"jobs": jobs_list}
+
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, f"{case}: {res.stdout}\n{res.stderr}"
+    cands = _cands(tmp_path)
+    assert all(e["sha"] is None for e in cands.values()), (case, cands)
+    assert f"unresolved: run {run_id}" in cands["mira-hub"]["reason"]
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert done[-1].returncode == 1, (case, [r.stderr for r in done])
+    assert sorted(d["lost"]) == ["mira-ask", "mira-hub", "mira-web"], (case, d)
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, (case, rb.stdout + rb.stderr)
+    assert sorted(_designation(rb)["lost"]) == ["mira-ask", "mira-hub", "mira-web"], case
