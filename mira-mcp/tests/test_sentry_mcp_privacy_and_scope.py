@@ -547,3 +547,67 @@ def test_mcp_rejected_origins_never_log_secrets_and_redis_passwords_scrubbed_on_
     )
     assert len(seen_tx) == 1
     assert pw_canary not in seen_tx[0]
+
+
+def test_mcp_telegram_bot_token_urls_redacted_across_wire_envelopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2 F2 (MCP): Telegram Bot API URLs (/bot<id>:<token> and %3A file URLs) are redacted
+    across MCP span names, segment names, attributes, event transactions, and envelope headers."""
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+    from sentry_sdk.envelope import Envelope
+    from sentry_sdk.transport import HttpTransport
+
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+    fake_url = "https://api.telegram.org/bot1234567890:AAHfakeFAKEfake-token_string/getUpdates"
+    fake_file_url = "https://api.telegram.org/file/bot1234567890%3AAAHfakeFAKEfake/photos/f.jpg"
+
+    with sentry_sdk.start_span(
+        name=f"execute_tool mcp.notify {fake_url}",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": fake_url,
+        },
+    ):
+        with sentry_sdk.new_scope() as scope:
+            scope.set_transaction_name(f"POST {fake_url}")
+            smt.capture_mcp_error(RuntimeError("tg mcp fail"), tool_name="notify")
+    with sentry_sdk.start_span(
+        name=f"execute_tool mcp.download {fake_file_url}",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": fake_file_url,
+        },
+    ):
+        pass
+    smt.flush_mcp_sentry()
+    spans, events, wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert attempted == []
+    assert "AAHfake" not in wire_text
+    assert "1234567890" not in wire_text
+    assert "api.telegram.org/bot<REDACTED>/getUpdates" in wire_text
+    assert "api.telegram.org/file/bot<REDACTED>/photos/f.jpg" in wire_text
+    seg_names = [_attr_val(sp, "sentry.segment.name") or "" for sp in spans]
+    assert any("api.telegram.org/bot<REDACTED>/getUpdates" in s for s in seg_names)
+    assert any("api.telegram.org/file/bot<REDACTED>/photos/f.jpg" in s for s in seg_names)
+    assert len(events) == 1
+    assert "AAHfake" not in (events[0].get("transaction") or "")
+
+    # Envelope trace header scrubbing
+    seen_tx: list[str] = []
+
+    def _capture_tx(self: Any, envelope: Any) -> None:
+        del self
+        seen_tx.append(str((envelope.headers.get("trace") or {}).get("transaction") or ""))
+
+    smt.reset_mcp_sentry_for_tests()
+    monkeypatch.setattr(HttpTransport, "capture_envelope", _capture_tx)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@example.ingest.sentry.io/6667")
+    assert smt.init_mcp_sentry("mira-mcp-tg-tx", transport=None) is True
+    sentry_sdk.get_client().transport.capture_envelope(
+        Envelope(headers={"trace": {"transaction": f"POST {fake_url} {fake_file_url}"}})
+    )
+    assert len(seen_tx) == 1
+    assert "AAHfake" not in seen_tx[0]
+    assert "/bot<REDACTED>/getUpdates" in seen_tx[0]

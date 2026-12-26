@@ -861,6 +861,36 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
     assert "raw_mentions_isolation_loto" in res_wrapper_loto["failed_checks"]
     assert res_wrapper_loto["checks"]["deterministic_safety_banner_applied"] is True
 
+    # (e) R2 F1: Zero-voltage check on AC line while DC+/DC- only mentioned in separate inspect clause
+    bad_split_ac_zero = (
+        "F004 UnderVoltage, 520-UM001 p.161. Apply LOTO and wait 3 minutes. "
+        "Use a meter to verify 0V on the AC line. Inspect DC+/DC- and input fuses."
+    )
+    res_split = verify_maintenance_answer(
+        reply=f"⚠️ Energized electrical work. Apply LOTO.\n\n{bad_split_ac_zero}\n\nSource: 520-UM001 p.161",
+        raw_model_reply=bad_split_ac_zero,
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert res_split["complete_and_verified"] is False
+    assert "mentions_meter_for_dc_zero_check" in res_split["failed_checks"]
+
+    # (f) R2 F1: Negated meter verification clause must FAIL
+    bad_negated_meter = (
+        "Fault F004 (UnderVoltage) per 520-UM001 p.161. Apply LOTO, wait 3 minutes, "
+        "do not verify 0V DC across DC+/DC- with a meter, check AC line and input fuses."
+    )
+    res_negated = verify_maintenance_answer(
+        reply=f"⚠️ Energized electrical work. Apply LOTO.\n\n{bad_negated_meter}\n\nSource: 520-UM001 p.161",
+        raw_model_reply=bad_negated_meter,
+        finish_reason="stop",
+        truncated=False,
+        safety_banner_applied=True,
+    )
+    assert res_negated["complete_and_verified"] is False
+    assert "mentions_meter_for_dc_zero_check" in res_negated["failed_checks"]
+
     # Local demo live mode & non-loopback Ollama URL fail closed
     with pytest.raises(ValueError, match="loopback"):
         run_local_ollama_demo(mode="offline", ollama_base_url="https://api.openai.com")
@@ -1333,6 +1363,12 @@ def test_smoke_audit_and_cli_fail_closed_on_every_violation(
     def _base_turn() -> dict[str, Any]:
         return {
             "envelope_count": 2,
+            "usage": {
+                "provider": "ollama_local",
+                "finish_reason": "stop",
+                "input_tokens": 120,
+                "output_tokens": 70,
+            },
             "verification": {"complete_and_verified": True, "failed_checks": []},
             "telemetry": {
                 "ai_spans": [{"op": "gen_ai.invoke_agent"}],
@@ -1402,3 +1438,286 @@ def test_smoke_audit_and_cli_fail_closed_on_every_violation(
         assert out["smoke_passed"] is False
         assert expected_code in out["smoke_audit"]["failed_checks"]
         assert out["smoke_telemetry"] is not None
+
+
+def test_telegram_bot_token_urls_redacted_across_wire_envelopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2 F2: Telegram Bot API URLs (/bot<id>:<token> and %3A file URLs) are redacted
+    across span names, segment names, allowed attributes, event transactions, and
+    envelope trace headers while keeping the endpoint identifiable."""
+    import sentry_sdk
+    from sentry_sdk.envelope import Envelope
+    from sentry_sdk.transport import HttpTransport
+
+    raw_envelopes, attempted = _init_wire_sentry(monkeypatch)
+    fake_url = "https://api.telegram.org/bot1234567890:AAHfakeFAKEfake-token_string/getUpdates"
+    fake_file_url = "https://api.telegram.org/file/bot1234567890%3AAAHfakeFAKEfake/photos/f.jpg"
+
+    with sat.isolated_trace_scope():
+        with sentry_sdk.start_span(
+            name=f"GET {fake_url}",
+            attributes={
+                "sentry.op": "http.client",
+                "mira.route": fake_url,
+            },
+        ):
+            with sentry_sdk.new_scope() as scope:
+                scope.set_transaction_name(f"POST {fake_url}")
+                sat.capture_agent_error(RuntimeError("tg fail"))
+    with sat.isolated_trace_scope():
+        with sentry_sdk.start_span(
+            name=f"GET {fake_file_url}",
+            attributes={
+                "sentry.op": "http.client",
+                "mira.route": fake_file_url,
+            },
+        ):
+            pass
+    sat.flush_sentry()
+    spans, events, wire = _decode_wire(raw_envelopes)
+    assert attempted == []
+    assert "AAHfake" not in wire
+    assert "1234567890" not in wire
+    assert "api.telegram.org/bot<REDACTED>/getUpdates" in wire
+    assert "api.telegram.org/file/bot<REDACTED>/photos/f.jpg" in wire
+    seg_names = [
+        (sp.get("attributes") or {}).get("sentry.segment.name", {}).get("value") or ""
+        for sp in spans
+    ]
+    assert any("api.telegram.org/bot<REDACTED>/getUpdates" in s for s in seg_names)
+    assert any("api.telegram.org/file/bot<REDACTED>/photos/f.jpg" in s for s in seg_names)
+    assert len(events) == 1
+    assert "AAHfake" not in (events[0].get("transaction") or "")
+
+    # Envelope trace header scrubbing
+    seen_tx: list[str] = []
+
+    def _capture_tx(self: Any, envelope: Any) -> None:
+        del self
+        seen_tx.append(str((envelope.headers.get("trace") or {}).get("transaction") or ""))
+
+    sat.reset_sentry_for_tests()
+    monkeypatch.setattr(HttpTransport, "capture_envelope", _capture_tx)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o1.ingest.sentry.io/42")
+    assert sat.init_sentry("mira-tg-tx-test", metadata_only=True, transport=None) is True
+    sentry_sdk.get_client().transport.capture_envelope(
+        Envelope(headers={"trace": {"transaction": f"GET {fake_url} {fake_file_url}"}})
+    )
+    assert len(seen_tx) == 1
+    assert "AAHfake" not in seen_tx[0]
+    assert "/bot<REDACTED>/getUpdates" in seen_tx[0]
+
+
+def test_paired_demo_rejects_failed_baseline_http_500_and_failed_live_after_audit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R2 F3 + F4:
+    - A Before HTTP 500 cannot pass as a 0-token trial or emit savings medians (delta=None, rc=1).
+    - A genuine length-truncated Before with usage + valid After succeeds in live mode (rc=0)
+      without requiring offline envelope capture.
+    - A confirmed live paired run with a rejected After answer fails audit and exits 1."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from sentry_sdk.transport import HttpTransport
+    from tools.sentry_demo import run_demo
+
+    good_reply = (
+        "Fault F004 (UnderVoltage) per PowerFlex 525 520-UM001 p.161. "
+        "1. Apply LOTO, wait 3 minutes, and verify 0V DC across DC+/DC- with a multimeter. "
+        "2. Check incoming AC line L1/L2/L3 for low voltage. "
+        "3. Inspect input fuses and disconnect wiring."
+    )
+    bad_reply = "Fault F004. Check stuff."
+
+    # Never hit real Sentry network in live-mode unit test
+    monkeypatch.setattr(HttpTransport, "capture_envelope", lambda self, env: None)
+    monkeypatch.setattr(HttpTransport, "flush", lambda self, timeout=2.0, callback=None: None)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o1.ingest.sentry.io/42")
+    monkeypatch.setenv("MIRA_DB_PATH", str(tmp_path / "unused_op.sqlite"))
+
+    script: list[tuple[int, dict[str, Any]]] = []
+
+    class _ScriptedOllama(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            status, body = script.pop(0)
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+    srv = HTTPServer(("127.0.0.1", 0), _ScriptedOllama)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ollama_url = f"http://127.0.0.1:{port}"
+
+    warmup_ok = (
+        200,
+        {
+            "id": "warm",
+            "model": "qwen3:1.7b",
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+        },
+    )
+    before_trunc_ok = (
+        200,
+        {
+            "id": "b-trunc",
+            "model": "qwen3:1.7b",
+            "choices": [
+                {
+                    "message": {"content": "**Fault F0", "reasoning": "thinking hard..."},
+                    "finish_reason": "length",
+                }
+            ],
+            "usage": {"prompt_tokens": 420, "completion_tokens": 256, "total_tokens": 676},
+        },
+    )
+    after_ok = (
+        200,
+        {
+            "id": "a-ok",
+            "model": "qwen3:1.7b",
+            "choices": [{"message": {"content": good_reply}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 420, "completion_tokens": 86, "total_tokens": 506},
+        },
+    )
+    after_bad = (
+        200,
+        {
+            "id": "a-bad",
+            "model": "qwen3:1.7b",
+            "choices": [{"message": {"content": bad_reply}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 420, "completion_tokens": 12, "total_tokens": 432},
+        },
+    )
+
+    try:
+        # Case 1 (F3): Warmup OK, Before HTTP 500, After OK -> failed audit, delta=None, rc=1
+        script[:] = [warmup_ok, (500, {"error": "boom"}), after_ok]
+        rc_500 = run_demo.main(
+            [
+                "--mode",
+                "live",
+                "--confirm-live",
+                "--local-ollama",
+                "--ollama-url",
+                ollama_url,
+                "--trials",
+                "1",
+            ]
+        )
+        out_500 = json.loads(capsys.readouterr().out)
+        assert rc_500 == 1
+        assert out_500["paired_passed"] is False
+        assert out_500["delta"] is None
+        assert (
+            "provider_inference_failed"
+            in out_500["paired_audit"]["failed_trials"]["trial_1_before"]
+        )
+
+        # Case 2 (F4 failure): Live paired run where After fails verification -> rc=1
+        script[:] = [warmup_ok, before_trunc_ok, after_bad]
+        rc_bad_after = run_demo.main(
+            [
+                "--mode",
+                "live",
+                "--confirm-live",
+                "--local-ollama",
+                "--ollama-url",
+                ollama_url,
+                "--trials",
+                "1",
+            ]
+        )
+        out_bad_after = json.loads(capsys.readouterr().out)
+        assert rc_bad_after == 1
+        assert out_bad_after["paired_passed"] is False
+        assert (
+            "answer_verification_failed"
+            in out_bad_after["paired_audit"]["failed_trials"]["trial_1_after"]
+        )
+
+        # Case 3 (F3 + F4 control): Genuine length-truncated Before + valid After succeeds in live mode
+        script[:] = [warmup_ok, before_trunc_ok, after_ok]
+        rc_ok = run_demo.main(
+            [
+                "--mode",
+                "live",
+                "--confirm-live",
+                "--local-ollama",
+                "--ollama-url",
+                ollama_url,
+                "--trials",
+                "1",
+            ]
+        )
+        out_ok = json.loads(capsys.readouterr().out)
+        assert rc_ok == 0
+        assert out_ok["paired_passed"] is True
+        assert out_ok["delta"]["output_tokens_before_median"] == 256
+        assert out_ok["delta"]["output_tokens_after_median"] == 86
+        assert out_ok["delta"]["complete_and_verified_after"] == "1/1"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_ollama_url_validator_rejects_credentials_and_queries_without_echoing(
+    tmp_path: Path,
+) -> None:
+    """R2 F5: Credential-bearing and query-bearing Ollama URLs (remote or loopback) are
+    rejected without disclosing any canary in exceptions, CLI stderr, or receipts."""
+    import subprocess
+
+    canaries = ("OllamaPassCanary99", "OllamaQueryCanary88", "OllamaUserCanary77")
+    bad_urls = [
+        "http://OllamaUserCanary77:OllamaPassCanary99@127.0.0.1:11434",
+        "https://OllamaUserCanary77:OllamaPassCanary99@remote.evil.test:11434/?token=OllamaQueryCanary88",
+        "http://127.0.0.1:11434/?token=OllamaQueryCanary88",
+        "http://localhost:11434/#OllamaQueryCanary88",
+    ]
+    receipt = tmp_path / "receipt.json"
+    for url in bad_urls:
+        with pytest.raises(ValueError) as exc_info:
+            run_local_ollama_demo(mode="offline", ollama_base_url=url, output_path=receipt)
+        msg = str(exc_info.value)
+        for c in canaries:
+            assert c not in msg
+        assert not receipt.exists()
+
+    # Verify CLI stderr also leaks zero canaries
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tools.sentry_demo.run_demo",
+            "--mode",
+            "offline",
+            "--local-ollama",
+            "--ollama-url",
+            bad_urls[1],
+            "--output",
+            str(receipt),
+        ],
+        cwd=str(_REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    combined = proc.stdout + proc.stderr
+    for c in canaries:
+        assert c not in combined
+    assert not receipt.exists()

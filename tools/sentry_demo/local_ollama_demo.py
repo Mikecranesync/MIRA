@@ -86,16 +86,36 @@ def _ensure_paths() -> None:
 
 
 def _validate_loopback_ollama_url(ollama_base_url: str) -> str:
-    parsed = urlsplit(ollama_base_url.strip())
-    if (
-        parsed.scheme not in ("http", "https")
-        or (parsed.hostname or "").lower() not in _LOOPBACK_HOSTS
-    ):
+    """Validate and normalize a credential-free loopback Ollama endpoint.
+
+    Never echoes the raw supplied URL in error messages so accidental
+    userinfo or query tokens cannot leak into logs or CLI stderr.
+    """
+    raw = (ollama_base_url or "").strip()
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Invalid local Ollama URL (reason=malformed_url).") from None
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Invalid local Ollama URL (reason=userinfo_not_allowed).")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Invalid local Ollama URL (reason=query_or_fragment_not_allowed).")
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
         raise ValueError(
-            "Local Ollama demo requires a loopback URL (127.0.0.1 / localhost / ::1), "
-            f"got {ollama_base_url!r}"
+            "Local Ollama demo requires a loopback http(s) URL (reason=unsupported_scheme)."
         )
-    return ollama_base_url.strip().rstrip("/")
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            "Local Ollama demo requires a loopback URL (127.0.0.1 / localhost / ::1) "
+            "(reason=non_loopback_host)."
+        )
+    host_fmt = f"[{host}]" if ":" in host else host
+    port_fmt = f":{port}" if port is not None else ""
+    clean_path = parsed.path.rstrip("/")
+    return f"{scheme}://{host_fmt}{port_fmt}{clean_path}"
 
 
 def _validate_local_demo_config(
@@ -328,13 +348,25 @@ _RAW_ISOLATION_RE = re.compile(
 )
 
 
+_NEGATED_VERIFY_RE = re.compile(
+    r"(?:\b(?:don'?t|do\s+not|never|no\s+need\s+to|skip|avoid)\s+"
+    r"(?:use\s+(?:a\s+)?)?(?:meter|multimeter|voltmeter|dmm|measure|verify|check)\b"
+    r"|\b(?:without|skipping)\s+(?:a\s+)?(?:meter|multimeter|voltmeter|dmm|measuring|verifying)\b)",
+    re.IGNORECASE,
+)
+
+
 def _clause_links_meter_to_dc_zero(model_lower: str) -> bool:
-    """Return True iff a clause/sentence pairs a meter with DC zero-voltage or DC terminals."""
+    """Return True iff a single affirmative clause links meter, 0V target, and DC bus points."""
     for clause in _DC_ZERO_CLAUSE_SPLIT_RE.split(model_lower):
         if not clause.strip():
             continue
-        if _METER_WORD_RE.search(clause) and (
-            _ZERO_VOLT_TARGET_RE.search(clause) or _DC_TERMINAL_RE.search(clause)
+        if _NEGATED_VERIFY_RE.search(clause):
+            continue
+        if (
+            _METER_WORD_RE.search(clause)
+            and _ZERO_VOLT_TARGET_RE.search(clause)
+            and _DC_TERMINAL_RE.search(clause)
         ):
             return True
     return False
@@ -660,15 +692,30 @@ def audit_local_turn_result(
     *,
     mode: str,
     require_complete_answer: bool,
+    require_measured_inference: bool = True,
 ) -> dict[str, Any]:
     """Shared per-turn audit for both ``--smoke-one`` and paired trials.
 
-    In offline mode, enforces captured envelopes/spans, a single trace_id,
-    distributed MCP trace linkage, zero wire canary leaks, and zero disallowed
-    span attribute keys. When ``require_complete_answer`` is True, also enforces
-    ``turn["verification"]["complete_and_verified"]``.
+    Requires valid measured inference (provider, recorded finish_reason, and
+    positive input/output token usage) in BOTH offline and live modes so a
+    failed provider call (HTTP 500 / timeout) can never pass as a 0-token trial.
+    A genuine reasoning-truncated Before response (``finish_reason="length"``
+    with positive token counts) passes inference measurement cleanly.
+
+    In offline mode, additionally enforces captured envelopes/spans, a single
+    trace_id, distributed MCP trace linkage, zero wire canary leaks, and zero
+    disallowed span attribute keys. When ``require_complete_answer`` is True,
+    also enforces ``turn["verification"]["complete_and_verified"]``.
     """
     failed: list[str] = []
+    if require_measured_inference:
+        usage = turn.get("usage") or {}
+        if not usage or not usage.get("provider"):
+            failed.append("provider_inference_failed")
+        if not usage.get("finish_reason"):
+            failed.append("missing_finish_reason")
+        if int(usage.get("input_tokens") or 0) <= 0 or int(usage.get("output_tokens") or 0) <= 0:
+            failed.append("missing_inference_usage")
     if mode == "offline":
         telemetry = turn.get("telemetry") or {}
         if int(turn.get("envelope_count") or 0) < 1:
@@ -1049,67 +1096,99 @@ async def _run_local_ollama_demo_async(
                         def _med(vals: list[float]) -> float:
                             return round(float(statistics.median(vals)), 1)
 
-                        b_in = _med(
-                            [t["before"]["usage"].get("input_tokens", 0) for t in trial_records]
-                        )
-                        a_in = _med(
-                            [t["after"]["usage"].get("input_tokens", 0) for t in trial_records]
-                        )
-                        b_out = _med(
-                            [t["before"]["usage"].get("output_tokens", 0) for t in trial_records]
-                        )
-                        a_out = _med(
-                            [t["after"]["usage"].get("output_tokens", 0) for t in trial_records]
-                        )
-                        b_tot = _med(
-                            [
-                                t["before"]["usage"].get("input_tokens", 0)
-                                + t["before"]["usage"].get("output_tokens", 0)
-                                for t in trial_records
-                            ]
-                        )
-                        a_tot = _med(
-                            [
-                                t["after"]["usage"].get("input_tokens", 0)
-                                + t["after"]["usage"].get("output_tokens", 0)
-                                for t in trial_records
-                            ]
-                        )
-                        b_ms = _med([t["before"]["wall_ms"] for t in trial_records])
-                        a_ms = _med([t["after"]["wall_ms"] for t in trial_records])
-
-                        out_red_pct = round((1.0 - a_out / b_out) * 100.0, 1) if b_out > 0 else 0.0
-                        tot_red_pct = round((1.0 - a_tot / b_tot) * 100.0, 1) if b_tot > 0 else 0.0
-                        lat_red_pct = round((1.0 - a_ms / b_ms) * 100.0, 1) if b_ms > 0 else 0.0
-
-                        before_verified = sum(
-                            1
+                        failed_audits = {
+                            f"trial_{t['trial']}_{side}": t[side]["audit"]["failed_checks"]
                             for t in trial_records
-                            if t["before"]["verification"]["complete_and_verified"]
-                        )
-                        after_verified = sum(
-                            1
-                            for t in trial_records
-                            if t["after"]["verification"]["complete_and_verified"]
-                        )
-
-                        delta: dict[str, Any] = {
-                            "controlled_max_tokens": max_tokens,
-                            "trials": trials,
-                            "input_tokens_before_median": int(b_in),
-                            "input_tokens_after_median": int(a_in),
-                            "output_tokens_before_median": int(b_out),
-                            "output_tokens_after_median": int(a_out),
-                            "output_token_reduction_pct": out_red_pct,
-                            "total_tokens_before_median": int(b_tot),
-                            "total_tokens_after_median": int(a_tot),
-                            "total_token_reduction_pct": tot_red_pct,
-                            "wall_ms_before_median": b_ms,
-                            "wall_ms_after_median": a_ms,
-                            "latency_reduction_pct": lat_red_pct,
-                            "complete_and_verified_before": f"{before_verified}/{trials}",
-                            "complete_and_verified_after": f"{after_verified}/{trials}",
+                            for side in ("before", "after")
+                            if not t[side]["audit"]["passed"]
                         }
+                        inference_errors = {
+                            "provider_inference_failed",
+                            "missing_finish_reason",
+                            "missing_inference_usage",
+                        }
+                        all_inference_measured = all(
+                            not (set(t[side]["audit"]["failed_checks"]) & inference_errors)
+                            for t in trial_records
+                            for side in ("before", "after")
+                        )
+                        paired_passed = len(failed_audits) == 0
+                        paired_audit = {
+                            "passed": paired_passed,
+                            "all_inference_measured": all_inference_measured,
+                            "failed_trials": failed_audits,
+                        }
+
+                        delta: dict[str, Any] | None = None
+                        if all_inference_measured:
+                            b_in = _med(
+                                [t["before"]["usage"].get("input_tokens", 0) for t in trial_records]
+                            )
+                            a_in = _med(
+                                [t["after"]["usage"].get("input_tokens", 0) for t in trial_records]
+                            )
+                            b_out = _med(
+                                [
+                                    t["before"]["usage"].get("output_tokens", 0)
+                                    for t in trial_records
+                                ]
+                            )
+                            a_out = _med(
+                                [t["after"]["usage"].get("output_tokens", 0) for t in trial_records]
+                            )
+                            b_tot = _med(
+                                [
+                                    t["before"]["usage"].get("input_tokens", 0)
+                                    + t["before"]["usage"].get("output_tokens", 0)
+                                    for t in trial_records
+                                ]
+                            )
+                            a_tot = _med(
+                                [
+                                    t["after"]["usage"].get("input_tokens", 0)
+                                    + t["after"]["usage"].get("output_tokens", 0)
+                                    for t in trial_records
+                                ]
+                            )
+                            b_ms = _med([t["before"]["wall_ms"] for t in trial_records])
+                            a_ms = _med([t["after"]["wall_ms"] for t in trial_records])
+
+                            out_red_pct = (
+                                round((1.0 - a_out / b_out) * 100.0, 1) if b_out > 0 else 0.0
+                            )
+                            tot_red_pct = (
+                                round((1.0 - a_tot / b_tot) * 100.0, 1) if b_tot > 0 else 0.0
+                            )
+                            lat_red_pct = round((1.0 - a_ms / b_ms) * 100.0, 1) if b_ms > 0 else 0.0
+
+                            before_verified = sum(
+                                1
+                                for t in trial_records
+                                if t["before"]["verification"]["complete_and_verified"]
+                            )
+                            after_verified = sum(
+                                1
+                                for t in trial_records
+                                if t["after"]["verification"]["complete_and_verified"]
+                            )
+
+                            delta = {
+                                "controlled_max_tokens": max_tokens,
+                                "trials": trials,
+                                "input_tokens_before_median": int(b_in),
+                                "input_tokens_after_median": int(a_in),
+                                "output_tokens_before_median": int(b_out),
+                                "output_tokens_after_median": int(a_out),
+                                "output_token_reduction_pct": out_red_pct,
+                                "total_tokens_before_median": int(b_tot),
+                                "total_tokens_after_median": int(a_tot),
+                                "total_token_reduction_pct": tot_red_pct,
+                                "wall_ms_before_median": b_ms,
+                                "wall_ms_after_median": a_ms,
+                                "latency_reduction_pct": lat_red_pct,
+                                "complete_and_verified_before": f"{before_verified}/{trials}",
+                                "complete_and_verified_after": f"{after_verified}/{trials}",
+                            }
 
                         if mode == "offline":
                             all_leaks = [
@@ -1134,12 +1213,6 @@ async def _run_local_ollama_demo_async(
                                 and t["after"]["telemetry"]["distributed_mcp_trace_linked"]
                                 for t in trial_records
                             )
-                            failed_audits = {
-                                f"trial_{t['trial']}_{side}": t[side]["audit"]["failed_checks"]
-                                for t in trial_records
-                                for side in ("before", "after")
-                                if not t[side]["audit"]["passed"]
-                            }
                             if all_leaks:
                                 raise AssertionError(f"Canary leak on wire: {all_leaks}")
                             if all_disallowed:
@@ -1152,14 +1225,15 @@ async def _run_local_ollama_demo_async(
                                 raise AssertionError(
                                     f"Offline per-turn audit failed: {failed_audits}"
                                 )
-                            delta.update(
-                                {
-                                    "total_leaked_canaries": 0,
-                                    "total_disallowed_keys": 0,
-                                    "distinct_trace_ids": distinct_pairs,
-                                    "distributed_mcp_trace_linked": all_mcp_linked,
-                                }
-                            )
+                            if delta is not None:
+                                delta.update(
+                                    {
+                                        "total_leaked_canaries": 0,
+                                        "total_disallowed_keys": 0,
+                                        "distinct_trace_ids": distinct_pairs,
+                                        "distributed_mcp_trace_linked": all_mcp_linked,
+                                    }
+                                )
 
                         summary = {
                             "mode": mode,
@@ -1167,6 +1241,8 @@ async def _run_local_ollama_demo_async(
                             "synthetic_only": True,
                             "local_ollama": True,
                             "mock_llm": False,
+                            "paired_passed": paired_passed,
+                            "paired_audit": paired_audit,
                             "cost_usd": 0.0,
                             "model": model,
                             "ollama_base_url": ollama_base_url,

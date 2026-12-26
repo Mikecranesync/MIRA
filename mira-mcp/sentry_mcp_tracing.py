@@ -157,6 +157,9 @@ _SECRET_VALUE_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s@]+@", re.IGNORECASE)
+# Mirror mira-bots/shared/log_redaction.py: redact /bot<id>:<token> and URL-encoded %3A forms.
+_TELEGRAM_BOT_TOKEN_RE = re.compile(r"/bot\d+(?:%3A|:)[A-Za-z0-9_-]+", re.IGNORECASE)
+_TELEGRAM_BOT_TOKEN_MASK = "/bot<REDACTED>"
 _URL_QUERY_RE = re.compile(
     r"((?:https?|wss?|postgres(?:ql)?|rediss?)://[^\s?]+)\?[^\s\"'<>]+",
     re.IGNORECASE,
@@ -344,6 +347,7 @@ def scrub_text(value: Any) -> Any:
     if not isinstance(value, str):
         return value
     cleaned = _URL_CREDS_RE.sub(r"\1[REDACTED]@", value)
+    cleaned = _TELEGRAM_BOT_TOKEN_RE.sub(_TELEGRAM_BOT_TOKEN_MASK, cleaned)
     cleaned = _URL_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
     cleaned = _PATH_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
     cleaned = _EMAIL_RE.sub("[EMAIL]", cleaned)

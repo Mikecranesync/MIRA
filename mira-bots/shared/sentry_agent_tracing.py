@@ -143,6 +143,12 @@ _SECRET_VALUE_RE = re.compile(
     re.IGNORECASE,
 )
 _URL_CREDS_RE = re.compile(r"([a-z][a-z0-9+.-]*://)[^/\s@]+@", re.IGNORECASE)
+try:
+    from .log_redaction import _MASK as _TELEGRAM_BOT_TOKEN_MASK
+    from .log_redaction import _TOKEN_RE as _TELEGRAM_BOT_TOKEN_RE
+except Exception:
+    _TELEGRAM_BOT_TOKEN_RE = re.compile(r"/bot\d+(?:%3A|:)[A-Za-z0-9_-]+", re.IGNORECASE)
+    _TELEGRAM_BOT_TOKEN_MASK = "/bot<REDACTED>"
 _URL_QUERY_RE = re.compile(
     r"((?:https?|wss?|postgres(?:ql)?|rediss?)://[^\s?]+)\?[^\s\"'<>]+",
     re.IGNORECASE,
@@ -368,6 +374,7 @@ def scrub_text(value: Any) -> Any:
         return value
     ipv4_re, mac_re, serial_re = _load_canonical_redactors()
     cleaned = _URL_CREDS_RE.sub(r"\1[REDACTED]@", value)
+    cleaned = _TELEGRAM_BOT_TOKEN_RE.sub(_TELEGRAM_BOT_TOKEN_MASK, cleaned)
     cleaned = _URL_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
     cleaned = _PATH_QUERY_RE.sub(r"\1?[REDACTED]", cleaned)
     cleaned = _EMAIL_RE.sub("[EMAIL]", cleaned)

@@ -137,6 +137,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "cost_usd": result["cost_usd"],
             "model": result["model"],
             "delta": result.get("delta"),
+            "paired_passed": result.get("paired_passed") if not args.smoke_one else None,
+            "paired_audit": result.get("paired_audit") if not args.smoke_one else None,
             "smoke_passed": result.get("smoke_passed") if args.smoke_one else None,
             "smoke_audit": result.get("smoke_audit") if args.smoke_one else None,
             "smoke_telemetry": smoke_telemetry,
@@ -147,6 +149,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         sys.stdout.write(json.dumps(concise_summary, indent=2) + "\n")
         if args.smoke_one and not result.get("smoke_passed", False):
+            return 1
+        if not args.smoke_one and not result.get("paired_passed", False):
             return 1
         return 0
 
