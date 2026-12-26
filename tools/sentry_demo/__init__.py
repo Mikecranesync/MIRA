@@ -7,6 +7,7 @@ direct-instruct / healthy-MCP turns ("after").
 
 from __future__ import annotations
 
+from .local_ollama_demo import run_local_ollama_demo, verify_maintenance_answer
 from .scenarios import (
     ALLOWED_SPAN_ATTR_KEYS,
     FORBIDDEN_CANARIES,
@@ -21,4 +22,6 @@ __all__ = [
     "allowlist_event_filter",
     "allowlist_span_filter",
     "run_before_after_demo",
+    "run_local_ollama_demo",
+    "verify_maintenance_answer",
 ]
