@@ -272,6 +272,14 @@ def check_container(name: str) -> HealthCheck:
                 "service",
                 extra={"remediation_hint": "container_unhealthy"},
             )
+        if "(health: starting)" in status_line:
+            return HealthCheck(
+                name,
+                STATUS_DEGRADED,
+                latency,
+                status_line,
+                "service",
+            )
         return HealthCheck(name, STATUS_HEALTHY, latency, status_line, "service")
     if status_line.startswith("Restarting"):
         return HealthCheck(
@@ -575,9 +583,7 @@ def persist(checks: list[HealthCheck], score: int, dry_run: bool = False) -> boo
     for attempt in range(3):
         try:
             with engine.begin() as conn:
-                exists = conn.execute(
-                    text("SELECT to_regclass('system_health_log')")
-                ).scalar()
+                exists = conn.execute(text("SELECT to_regclass('system_health_log')")).scalar()
                 if exists is None:
                     for stmt in CREATE_TABLE_SQL.strip().split(";"):
                         stmt = stmt.strip()

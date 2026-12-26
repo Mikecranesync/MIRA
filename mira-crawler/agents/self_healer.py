@@ -9,10 +9,12 @@ Safety
 ------
 The healer's blast radius is *deliberately tiny*:
 
-  * Container restart, or recreate-from-existing-image via
-    `docker compose up -d --no-deps` when the container is gone — never
-    `docker rm`, never `--build` / image rebuild, never a registry pull of a
-    new tag.
+  * Container restart (for externally managed containers or intentional in-place
+    restarts), or bounded recreate-from-existing-image via
+    `docker compose up -d --no-deps --no-build --pull never [--force-recreate]`
+    with Doppler-injected, pre-validated credentials for SaaS Compose services —
+    never `docker rm`, never `--build` / image rebuild, never a registry pull of
+    a new tag.
   * Disk cleanup is `docker system prune -f` and rotated log trim — never
     arbitrary `rm`.
   * **Never** touches nginx, NeonDB schema, or any persistent volume.
@@ -26,7 +28,7 @@ Usage
 -----
     python3 mira-crawler/agents/self_healer.py            # probe → heal → re-probe
     python3 mira-crawler/agents/self_healer.py --dry-run  # log what we'd do
-    python3 mira-crawler/agents/self_healer.py --service mira-pipeline  # one-shot
+    python3 mira-crawler/agents/self_healer.py --service mira-pipeline-saas  # one-shot
     cat heartbeat.json | python3 mira-crawler/agents/self_healer.py --stdin
 """
 
@@ -36,6 +38,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -62,6 +65,9 @@ COMPOSE_FILE = os.environ.get("COMPOSE_FILE", "docker-compose.saas.yml")
 DOPPLER_PROJECT = os.environ.get("DOPPLER_PROJECT", "factorylm")
 DOPPLER_CONFIG = os.environ.get("DOPPLER_CONFIG", "prd")
 
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_SAFE_COMPOSE_FILE_RE = re.compile(r"^[A-Za-z0-9_./-]+$")
+
 # Heartbeat monitors containers by Docker container_name (e.g. `mira-pipeline-saas`),
 # while `docker compose up` expects the compose service key (`mira-pipeline`).
 CONTAINER_TO_COMPOSE_SERVICE: dict[str, str] = {
@@ -72,6 +78,95 @@ CONTAINER_TO_COMPOSE_SERVICE: dict[str, str] = {
     "mira-redis-saas": "mira-redis",
     "mira-tika-saas": "mira-tika",
 }
+
+# Complete allowlist of Docker container_name -> compose service key in docker-compose.saas.yml.
+SAAS_COMPOSE_SERVICES: dict[str, str] = {
+    **CONTAINER_TO_COMPOSE_SERVICE,
+    "factorylm-foreman": "factorylm-foreman",
+    "mira-bot-slack": "mira-bot-slack",
+    "mira-bot-telegram": "mira-bot-telegram",
+    "mira-cmms-sync": "mira-cmms-sync",
+    "mira-historian-beat": "mira-historian-beat",
+    "mira-historian-worker": "mira-historian-worker",
+    "mira-hub": "mira-hub",
+    "mira-ollama": "mira-ollama",
+    "mira-relay": "mira-relay",
+    "mira-sparkplug-consumer": "mira-sparkplug-consumer",
+    "mira-synthetic-dogfood-beat": "mira-synthetic-dogfood-beat",
+    "mira-synthetic-dogfood-worker": "mira-synthetic-dogfood-worker",
+    "mira-web": "mira-web",
+    "nango-db": "nango-db",
+    "nango-server": "nango-server",
+}
+
+# Critical containers monitored by heartbeat_monitor that live outside docker-compose.saas.yml.
+# They support bounded `docker restart` only — never SaaS compose recreate.
+EXTERNAL_CONTAINERS: frozenset[str] = frozenset({"mira-scan-backend", "cmms-backend"})
+ALLOWED_CONTAINERS: frozenset[str] = frozenset(SAAS_COMPOSE_SERVICES) | EXTERNAL_CONTAINERS
+
+# Service-specific mandatory credentials that MUST be non-empty in the injected environment
+# before compose recreation is permitted (CRA-276 A2). Only key names are ever reported.
+REQUIRED_SECRETS_BY_SERVICE: dict[str, dict[str, tuple[Any, ...]]] = {
+    "mira-pipeline": {
+        "all": ("PIPELINE_API_KEY", "NEON_DATABASE_URL"),
+        "any_of": (
+            (
+                "OPENAI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "GROQ_API_KEY",
+                "TOGETHERAI_API_KEY",
+                "CEREBRAS_API_KEY",
+            ),
+        ),
+    },
+    "mira-mcp": {
+        "all": ("MCP_REST_API_KEY", "PIPELINE_API_KEY"),
+        "any_of": (),
+    },
+    "mira-hub": {
+        "all": ("NEON_DATABASE_URL", "AUTH_SECRET"),
+        "any_of": (),
+    },
+    "mira-web": {
+        "all": ("NEON_DATABASE_URL", "PLG_JWT_SECRET"),
+        "any_of": (),
+    },
+    "mira-bot-telegram": {
+        "all": ("TELEGRAM_BOT_TOKEN", "NEON_DATABASE_URL"),
+        "any_of": (),
+    },
+    "mira-bot-slack": {
+        "all": ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "NEON_DATABASE_URL"),
+        "any_of": (),
+    },
+    "mira-ingest": {
+        "all": ("NEON_DATABASE_URL",),
+        "any_of": (),
+    },
+    "mira-ask": {
+        "all": ("ASK_API_KEY", "NEON_DATABASE_URL"),
+        "any_of": (
+            (
+                "OPENAI_API_KEY",
+                "OPENROUTER_API_KEY",
+                "GROQ_API_KEY",
+                "TOGETHERAI_API_KEY",
+                "CEREBRAS_API_KEY",
+                "ANTHROPIC_API_KEY",
+            ),
+        ),
+    },
+}
+
+_SECRET_CHECK_SNIPPET = (
+    "import json, os, sys; "
+    "spec = json.loads(sys.argv[1]); "
+    "miss = [k for k in spec.get('all', []) if not os.environ.get(k, '').strip()]; "
+    "miss += ['|'.join(g) for g in spec.get('any_of', []) "
+    "if not any(os.environ.get(k, '').strip() for k in g)]; "
+    "sys.stderr.write('missing required secrets: ' + ', '.join(miss) + '\\n') if miss else None; "
+    "sys.exit(2 if miss else 0)"
+)
 
 
 def _load_notify():
@@ -157,9 +252,49 @@ def _container_exists(service: str) -> bool:
     return rc == 0 and bool(out.strip())
 
 
+def _validate_token(label: str, value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or not _SAFE_TOKEN_RE.fullmatch(cleaned):
+        raise ValueError(f"invalid {label}: {value!r}")
+    return cleaned
+
+
+def _validate_compose_file(value: str) -> str:
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("-")
+        or not _SAFE_COMPOSE_FILE_RE.fullmatch(cleaned)
+        or ".." in Path(cleaned).parts
+    ):
+        raise ValueError(f"invalid COMPOSE_FILE: {value!r}")
+    return cleaned
+
+
+def _validate_container_target(service: str, *, require_compose: bool = False) -> str:
+    """Validate a target container name against the explicit allowlist.
+
+    Rejects option-shaped strings (e.g. ``--build``) and unknown container names
+    so untrusted stdin reports or CLI flags can never inject Docker/Compose flags.
+    """
+    if not isinstance(service, str) or not service or service.startswith("-"):
+        raise ValueError(f"invalid container target: {service!r}")
+    if not _SAFE_TOKEN_RE.fullmatch(service):
+        raise ValueError(f"invalid container target: {service!r}")
+    if require_compose:
+        if service in SAAS_COMPOSE_SERVICES:
+            return SAAS_COMPOSE_SERVICES[service]
+        if service in EXTERNAL_CONTAINERS:
+            raise ValueError(f"{service!r} is externally managed (not in {COMPOSE_FILE})")
+        raise ValueError(f"unsupported container target: {service!r}")
+    if service not in ALLOWED_CONTAINERS:
+        raise ValueError(f"unsupported container target: {service!r}")
+    return service
+
+
 def _compose_service_name(service: str) -> str:
-    """Resolve a Docker container name to its docker-compose service key."""
-    return CONTAINER_TO_COMPOSE_SERVICE.get(service, service)
+    """Resolve an allowlisted Docker container name to its docker-compose service key."""
+    return _validate_container_target(service, require_compose=True)
 
 
 def _use_doppler() -> bool:
@@ -172,75 +307,182 @@ def _use_doppler() -> bool:
     }
 
 
-def _compose_up_cmd(service: str) -> list[str]:
-    """Build the bounded compose-up command for recreating ONE service."""
-    compose_service = _compose_service_name(service)
-    compose_file = os.environ.get("COMPOSE_FILE", COMPOSE_FILE)
-    base = ["docker", "compose", "-f", compose_file, "up", "-d", "--no-deps", compose_service]
+def _doppler_strategy() -> tuple[str, str, str]:
+    """Return the single authoritative Doppler injection mode: ``(mode, project, config)``.
+
+    * ``disabled`` — ``MIRA_HEALER_USE_DOPPLER=0`` (explicit opt-out).
+    * ``inherited`` — already launched under an outer ``doppler run`` (e.g. cron in
+      ``scripts/install_crons.sh``), identified by ``DOPPLER_ENVIRONMENT``; validates
+      that inherited project/config match expected target and avoids nested ``doppler run``.
+    * ``wrap`` — standalone execution; wraps compose commands in ``doppler run``.
+    """
     if not _use_doppler():
-        return base
-    project = os.environ.get("DOPPLER_PROJECT", DOPPLER_PROJECT).strip()
-    config = os.environ.get("DOPPLER_CONFIG", DOPPLER_CONFIG).strip()
-    if not project or not config:
-        raise ValueError(
-            "DOPPLER_PROJECT and DOPPLER_CONFIG must be non-empty when Doppler is enabled"
+        return ("disabled", "", "")
+    if os.environ.get("DOPPLER_ENVIRONMENT", "").strip():
+        expected_project = _validate_token(
+            "MIRA_HEALER_DOPPLER_PROJECT",
+            os.environ.get("MIRA_HEALER_DOPPLER_PROJECT", DOPPLER_PROJECT),
         )
-    return ["doppler", "run", "--project", project, "--config", config, "--", *base]
+        expected_config = _validate_token(
+            "MIRA_HEALER_DOPPLER_CONFIG",
+            os.environ.get("MIRA_HEALER_DOPPLER_CONFIG", DOPPLER_CONFIG),
+        )
+        inherited_project = _validate_token(
+            "DOPPLER_PROJECT", os.environ.get("DOPPLER_PROJECT", "")
+        )
+        inherited_config = _validate_token("DOPPLER_CONFIG", os.environ.get("DOPPLER_CONFIG", ""))
+        if inherited_project != expected_project or inherited_config != expected_config:
+            raise ValueError(
+                f"Doppler context mismatch: inherited {inherited_project}/{inherited_config} "
+                f"!= expected {expected_project}/{expected_config}"
+            )
+        return ("inherited", inherited_project, inherited_config)
+    project = _validate_token("DOPPLER_PROJECT", os.environ.get("DOPPLER_PROJECT", DOPPLER_PROJECT))
+    config = _validate_token("DOPPLER_CONFIG", os.environ.get("DOPPLER_CONFIG", DOPPLER_CONFIG))
+    return ("wrap", project, config)
 
 
-def _compose_up(service: str) -> tuple[int, str, str]:
-    """(Re)create or start ONE service from its existing image with Doppler env injection.
+def _missing_secrets_from_env(compose_service: str, env: dict[str, str]) -> list[str]:
+    """Return missing required credential key names (never secret values)."""
+    spec = REQUIRED_SECRETS_BY_SERVICE.get(compose_service)
+    if not spec:
+        return []
+    missing = [k for k in spec.get("all", ()) if not env.get(k, "").strip()]
+    for group in spec.get("any_of", ()):
+        if not any(env.get(k, "").strip() for k in group):
+            missing.append("|".join(group))
+    return missing
 
-    `--no-deps` so we don't churn dependencies; no `--build` so we never
-    rebuild (stays inside the healer's blast-radius contract). Runs from
-    MIRA_DIR with the relative compose file — the same invocation the VPS
-    deploy uses — so the new container joins the same compose project and
-    networks (a container created on the wrong network comes up "healthy"
-    but the edge still 502s). Wraps compose in `doppler run` so recreated
-    containers never come up with empty secrets (CRA-276 A2).
+
+def _verify_required_secrets(
+    compose_service: str, mode: str, project: str, config: str
+) -> tuple[int, str, str]:
+    """Verify mandatory service secrets are populated before permitting recreation.
+
+    Never reads or logs secret values — only checks non-empty presence and emits key names.
+    """
+    spec = REQUIRED_SECRETS_BY_SERVICE.get(compose_service)
+    if not spec:
+        return (0, "", "")
+    if mode in ("inherited", "disabled"):
+        missing = _missing_secrets_from_env(compose_service, dict(os.environ))
+        if missing:
+            return (
+                2,
+                "",
+                f"missing required secrets for {compose_service}: {', '.join(missing)}",
+            )
+        return (0, "", "")
+    payload = json.dumps(
+        {"all": list(spec.get("all", ())), "any_of": [list(g) for g in spec.get("any_of", ())]}
+    )
+    check_cmd = [
+        "doppler",
+        "run",
+        "--project",
+        project,
+        "--config",
+        config,
+        "--",
+        sys.executable,
+        "-I",
+        "-c",
+        _SECRET_CHECK_SNIPPET,
+        payload,
+    ]
+    return _run(check_cmd, timeout=30, cwd=os.environ.get("MIRA_DIR", MIRA_DIR))
+
+
+def _compose_up_cmd(service: str, *, force_recreate: bool = False) -> list[str]:
+    """Build the bounded existing-image-only compose-up command for ONE allowlisted service."""
+    compose_service = _compose_service_name(service)
+    compose_file = _validate_compose_file(os.environ.get("COMPOSE_FILE", COMPOSE_FILE))
+    base = [
+        "docker",
+        "compose",
+        "-f",
+        compose_file,
+        "up",
+        "-d",
+        "--no-deps",
+        "--no-build",
+        "--pull",
+        "never",
+    ]
+    if force_recreate:
+        base.append("--force-recreate")
+    base.append(compose_service)
+    mode, project, config = _doppler_strategy()
+    if mode == "wrap":
+        return ["doppler", "run", "--project", project, "--config", config, "--", *base]
+    return base
+
+
+def _compose_up(service: str, *, force_recreate: bool = False) -> tuple[int, str, str]:
+    """(Re)create or start ONE service from its existing image with verified Doppler env.
+
+    ``--no-deps`` avoids dependency churn; ``--no-build --pull never`` enforces the
+    existing-image-only blast-radius contract (never implicitly rebuilds or pulls).
+    Runs from ``MIRA_DIR`` with the relative compose file so the container joins the
+    exact production compose project and networks. Validates mandatory service secrets
+    before running Compose so containers never come up with empty credentials (CRA-276 A2).
     """
     try:
-        cmd = _compose_up_cmd(service)
+        compose_service = _compose_service_name(service)
+        mode, project, config = _doppler_strategy()
+        cmd = _compose_up_cmd(service, force_recreate=force_recreate)
     except ValueError as exc:
         return 2, "", str(exc)
+    vrc, vout, verr = _verify_required_secrets(compose_service, mode, project, config)
+    if vrc != 0:
+        return vrc, vout, verr
     return _run(cmd, timeout=180, cwd=os.environ.get("MIRA_DIR", MIRA_DIR))
 
 
 def _await_container_health(service: str, attempts: int = 12, delay: int = 5) -> str:
     """Poll until the container's own healthcheck reports healthy (or we give
-    up after ~60s). A container's `(healthy)` status means its healthcheck —
-    which hits the service's real endpoint — passed, so this verifies the app
-    actually serves, not merely that a container is running."""
+    up after ~60s). Transitional `(health: starting)` and `(unhealthy)` states
+    are never treated as healthy."""
     import time
 
     last = "unknown"
     for _ in range(attempts):
         chk = hb.check_container(service)
-        last = chk.status
-        if chk.status == hb.STATUS_HEALTHY:
-            return last
+        details = chk.details or ""
+        if "(health: starting)" in details or "(unhealthy)" in details:
+            last = hb.STATUS_DEGRADED
+        else:
+            last = chk.status
+            if chk.status == hb.STATUS_HEALTHY:
+                return last
         time.sleep(delay)
     return last
 
 
-def recreate_container(service: str, hint: str) -> HealAction:
-    """Recreate a missing/stopped container, then wait for it to go healthy.
+def recreate_container(service: str, hint: str, *, force_recreate: bool = False) -> HealAction:
+    """Recreate a missing/stopped/env-drifted SaaS container, then wait for it to go healthy.
 
-    This is the fix for `container_missing` — `docker restart` cannot bring
-    back a removed container, but `docker compose up -d` recreates it from the
-    existing image and also starts a merely-stopped one, so it covers both
-    cases `container_missing` can mean.
+    Uses ``--no-deps --no-build --pull never`` (plus ``--force-recreate`` when refreshing
+    an existing container's environment from Doppler).
     """
     try:
-        cmd = _compose_up_cmd(service)
+        mode, project, config = _doppler_strategy()
+        cmd = _compose_up_cmd(service, force_recreate=force_recreate)
     except ValueError as exc:
-        return HealAction(service, hint, f"compose up {service}", False, str(exc))
+        return HealAction(service, hint, f"compose up {service}", False, str(exc), escalated=True)
     compose_service = cmd[-1]
-    if cmd[0] == "doppler":
-        action = f"doppler run -p {cmd[3]} -c {cmd[5]} -- docker compose up -d --no-deps {compose_service}"
+    flags = "--no-deps --no-build --pull never" + (" --force-recreate" if force_recreate else "")
+    if mode == "wrap":
+        action = f"doppler run -p {project} -c {config} -- docker compose up -d {flags} {compose_service}"
+    elif mode == "inherited":
+        action = (
+            f"doppler(inherited {project}/{config}) docker compose up -d {flags} {compose_service}"
+        )
     else:
-        action = f"docker compose up -d --no-deps {compose_service}"
-    rc, out, err = _compose_up(service)
+        action = f"docker compose up -d {flags} {compose_service}"
+    rc, out, err = (
+        _compose_up(service, force_recreate=True) if force_recreate else _compose_up(service)
+    )
     if rc != 0:
         return HealAction(
             service, hint, action, False, (err or out).strip()[:200] or "compose up failed"
@@ -250,10 +492,48 @@ def recreate_container(service: str, hint: str) -> HealAction:
     return HealAction(service, hint, action, ok, f"recreated → {status}")
 
 
+def recreate_with_env(service: str, hint: str) -> HealAction:
+    """Refresh a SaaS Compose container with Doppler credentials via bounded ``--force-recreate``.
+
+    Externally managed containers (outside ``docker-compose.saas.yml``) fall back to
+    bounded ``docker restart``; unknown or option-shaped names fail closed.
+    """
+    try:
+        _validate_container_target(service, require_compose=False)
+    except ValueError as exc:
+        return HealAction(
+            service, hint, f"recreate_with_env {service}", False, str(exc), escalated=True
+        )
+    if service in SAAS_COMPOSE_SERVICES:
+        return recreate_container(service, hint, force_recreate=True)
+    return restart_container(service, hint)
+
+
 def restart_container(service: str, hint: str) -> HealAction:
-    # A removed container can't be restarted — recreate it from the image.
+    """Bounded in-place ``docker restart`` for allowlisted containers.
+
+    Preserves existing container environment intentionally (e.g. externally managed
+    containers or explicit in-place restarts). Falls back to compose recreate only
+    when an allowlisted SaaS container is absent.
+    """
+    try:
+        _validate_container_target(service, require_compose=False)
+    except ValueError as exc:
+        return HealAction(
+            service, hint, f"docker restart {service}", False, str(exc), escalated=True
+        )
+    # A removed container can't be restarted — recreate it from the image (SaaS services only).
     if not _container_exists(service):
-        return recreate_container(service, hint)
+        if service in SAAS_COMPOSE_SERVICES:
+            return recreate_container(service, hint)
+        return HealAction(
+            service,
+            hint,
+            f"docker restart {service}",
+            False,
+            f"{service!r} missing and externally managed (not in {COMPOSE_FILE})",
+            escalated=True,
+        )
     rc, out, err = _run(["docker", "restart", service], timeout=60)
     if rc == 0:
         return HealAction(
@@ -261,7 +541,7 @@ def restart_container(service: str, hint: str) -> HealAction:
         )
     # Lost a race (container removed between the existence check and now), or
     # any other "no such container" — fall back to a recreate before failing.
-    if "no such container" in (err or "").lower():
+    if "no such container" in (err or "").lower() and service in SAAS_COMPOSE_SERVICES:
         return recreate_container(service, hint)
     return HealAction(
         service, hint, f"docker restart {service}", False, err.strip()[:200] or out.strip()[:200]
@@ -329,12 +609,13 @@ def noop_escalate(service: str, hint: str) -> HealAction:
 
 PLAYBOOKS: dict[str, Callable[[str, str], HealAction]] = {
     "container_missing": recreate_container,  # removed OR stopped → compose up (restart can't recreate)
-    "container_exited": restart_container,
-    "container_unhealthy": restart_container,
-    "container_restarting": restart_container,  # may be flapping; restart resets
-    "api_5xx": restart_container,  # service field is the container name
+    "env_missing": recreate_with_env,  # explicit credential drift → Doppler --force-recreate
+    "container_exited": recreate_with_env,  # SaaS compose: refresh Doppler env; external: docker restart
+    "container_unhealthy": recreate_with_env,  # existing broken-env container gets fresh Doppler env
+    "container_restarting": recreate_with_env,  # flapping/crash-looping → fresh Doppler env
+    "api_5xx": recreate_with_env,  # endpoint backing container → refresh Doppler env if SaaS
     "endpoint_unreachable": noop_escalate,  # could be DNS / TLS / nginx — don't touch
-    "bot_not_polling": restart_container,
+    "bot_not_polling": recreate_with_env,
     "neondb_connection": neondb_retry,
     "disk_full": disk_cleanup,
     "kb_cron_stale": trigger_kb_cron,
