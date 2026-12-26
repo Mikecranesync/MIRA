@@ -24,7 +24,11 @@ from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union
 from mira_voice.db import init_db
 from mira_voice.integrated.anam_avatar import AnamAvatarAdapter
 from mira_voice.integrated.budget import IntegratedBudgetConfig, IntegratedBudgetGuard
-from mira_voice.integrated.clip_controller import ClipRPCController
+from mira_voice.integrated.clip_controller import (
+    ClipRPCController,
+    is_safe_media_url,
+    normalize_captions,
+)
 from mira_voice.integrated.ledger import IntegratedLedger
 from mira_voice.integrated.livekit_agent import (
     DEFAULT_AGENT_INSTRUCTIONS,
@@ -33,7 +37,11 @@ from mira_voice.integrated.livekit_agent import (
 )
 from mira_voice.integrated.livekit_config import GeminiLiveConfig
 from mira_voice.integrated.livekit_control import LiveKitControlServer, resolve_control_secret
-from mira_voice.integrated.plc_context_governor import MediaClipRecord, PLCContextGovernor
+from mira_voice.integrated.plc_context_governor import (
+    MediaClipRecord,
+    PLCContextGovernor,
+    clip_matches_scope,
+)
 from mira_voice.integrated.schema import init_integrated_db
 from mira_voice.integrated.sessions import IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
@@ -58,15 +66,28 @@ def _load_clip_catalog_with_expiry(
     *,
     now: Optional[datetime] = None,
 ) -> tuple[tuple[MediaClipRecord, ...], frozenset[str], Optional[datetime]]:
-    """Internal loader returning `(clips, revoked_hashes, earliest_future_expiry_utc)`."""
+    """Internal loader returning `(clips, revoked_hashes, earliest_future_expiry_utc)`.
+
+    Fails closed (returns zero playable clips) whenever revocation configuration
+    (`MIRA_CLIP_REVOKED_HASHES` or manifest `revoked_hashes`) is malformed, or when
+    the manifest file is missing, oversized, or unparseable.
+    """
     source = os.environ if env is None else env
     revoked: set[str] = set()
     raw_env_revoked = (source.get("MIRA_CLIP_REVOKED_HASHES") or "").strip()
     if raw_env_revoked:
+        env_revoked_valid = True
         for item in raw_env_revoked.split(","):
             clean = item.strip().lower()
-            if _SHA256_HEX_RE.match(clean):
+            if not clean or not _SHA256_HEX_RE.match(clean):
+                env_revoked_valid = False
+            else:
                 revoked.add(clean)
+        if not env_revoked_valid:
+            logger.error(
+                "Malformed MIRA_CLIP_REVOKED_HASHES entry detected; failing closed to 0 clips"
+            )
+            return (), frozenset(revoked), None
 
     raw_path = (source.get("MIRA_CLIP_CATALOG_PATH") or "").strip()
     if not raw_path:
@@ -95,12 +116,32 @@ def _load_clip_catalog_with_expiry(
 
     raw_clips: Any
     if isinstance(payload, dict):
-        raw_clips = payload.get("clips", [])
-        raw_revoked = payload.get("revoked_hashes", [])
-        if isinstance(raw_revoked, list):
+        if "revoked_hashes" in payload:
+            raw_revoked = payload["revoked_hashes"]
+            if not isinstance(raw_revoked, list):
+                logger.error(
+                    "Manifest %s has non-list revoked_hashes (%s); failing closed to 0 clips",
+                    catalog_path,
+                    type(raw_revoked).__name__,
+                )
+                return (), frozenset(revoked), None
+            manifest_revoked_valid = True
             for h in raw_revoked:
-                if isinstance(h, str) and _SHA256_HEX_RE.match(h.strip()):
+                if not isinstance(h, str) or not _SHA256_HEX_RE.match(h.strip()):
+                    manifest_revoked_valid = False
+                else:
                     revoked.add(h.strip().lower())
+            if not manifest_revoked_valid:
+                logger.error(
+                    "Manifest %s contains invalid revoked_hashes entry; failing closed to 0 clips",
+                    catalog_path,
+                )
+                return (), frozenset(revoked), None
+
+        raw_clips = payload.get("clips", [])
+        if not isinstance(raw_clips, list):
+            logger.error("Manifest %s has non-list clips field; failing closed", catalog_path)
+            return (), frozenset(revoked), None
     elif isinstance(payload, list):
         raw_clips = payload
     else:
@@ -109,72 +150,110 @@ def _load_clip_catalog_with_expiry(
     clips: list[MediaClipRecord] = []
     now_utc = now if now is not None else datetime.now(timezone.utc)
     earliest_expiry: Optional[datetime] = None
-    if isinstance(raw_clips, list):
-        for entry in raw_clips:
-            if not isinstance(entry, dict):
-                continue
-            try:
-                media_id = _require_nonempty_str(entry, "media_id")
-                version = _require_nonempty_str(entry, "version")
-                sha256 = _require_nonempty_str(entry, "sha256").lower()
-                if not _SHA256_HEX_RE.match(sha256):
-                    raise ValueError("invalid sha256 hex digest")
-                asset_id = _require_nonempty_str(entry, "asset_id")
-                component_id = _require_nonempty_str(entry, "component_id")
-                model_rev = _require_nonempty_str(entry, "model_rev")
-                shot_type = _require_nonempty_str(entry, "shot_type")
-                raw_status = _require_nonempty_str(entry, "status")
-                source_type = _require_nonempty_str(entry, "source_type")
+    for entry in raw_clips:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            media_id = _require_nonempty_str(entry, "media_id")
+            version = _require_nonempty_str(entry, "version")
+            sha256 = _require_nonempty_str(entry, "sha256").lower()
+            if not _SHA256_HEX_RE.match(sha256):
+                raise ValueError("invalid sha256 hex digest")
+            asset_id = _require_nonempty_str(entry, "asset_id")
+            component_id = _require_nonempty_str(entry, "component_id")
+            model_rev = _require_nonempty_str(entry, "model_rev")
+            shot_type = _require_nonempty_str(entry, "shot_type")
+            raw_status = _require_nonempty_str(entry, "status")
+            source_type = _require_nonempty_str(entry, "source_type")
+            url = _require_nonempty_str(entry, "url")
+            if not is_safe_media_url(url):
+                raise ValueError("unsafe media url")
+            approved_date = _require_nonempty_str(entry, "approved_date")
 
-                raw_expires_at = entry.get("expires_at")
-                if raw_expires_at is not None:
-                    if not isinstance(raw_expires_at, str) or not raw_expires_at.strip():
-                        raise ValueError("invalid expires_at")
-                    exp_str = _UTC_Z_SUFFIX_RE.sub("+00:00", raw_expires_at.strip())
-                    exp_dt = datetime.fromisoformat(exp_str)
-                    if exp_dt.tzinfo is None:
-                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
-                    if exp_dt <= now_utc and raw_status.lower() == "approved":
-                        raw_status = "expired"
-                    elif exp_dt > now_utc and raw_status.lower() == "approved":
-                        if earliest_expiry is None or exp_dt < earliest_expiry:
-                            earliest_expiry = exp_dt
+            raw_shared = entry.get("shared_oem", False)
+            if not isinstance(raw_shared, bool):
+                raise ValueError("shared_oem must be a boolean")
+            shared_oem = raw_shared
 
-                raw_landmark = entry.get("landmark_label")
-                if raw_landmark is not None and not isinstance(raw_landmark, str):
-                    raise ValueError("invalid landmark_label")
-                raw_drawing = entry.get("drawing_ref")
-                if raw_drawing is not None and not isinstance(raw_drawing, str):
-                    raise ValueError("invalid drawing_ref")
-                raw_title = entry.get("title", "")
-                if not isinstance(raw_title, str):
-                    raise ValueError("invalid title")
+            tenant_id: Optional[str] = None
+            site_id: Optional[str] = None
+            if shared_oem:
+                if source_type.lower() != "oem_manual_schematic":
+                    raise ValueError(
+                        "shared_oem=True is only permitted for oem_manual_schematic media"
+                    )
+                raw_tenant = entry.get("tenant_id")
+                raw_site = entry.get("site_id")
+                if raw_tenant is not None:
+                    if not isinstance(raw_tenant, str) or not raw_tenant.strip():
+                        raise ValueError("invalid tenant_id")
+                    tenant_id = raw_tenant.strip()
+                if raw_site is not None:
+                    if not isinstance(raw_site, str) or not raw_site.strip():
+                        raise ValueError("invalid site_id")
+                    site_id = raw_site.strip()
+            else:
+                tenant_id = _require_nonempty_str(entry, "tenant_id")
+                site_id = _require_nonempty_str(entry, "site_id")
 
-                rec = MediaClipRecord(
-                    media_id=media_id,
-                    version=version,
-                    sha256=sha256,
-                    asset_id=asset_id,
-                    component_id=component_id,
-                    model_rev=model_rev,
-                    shot_type=shot_type,
-                    status=raw_status,
-                    source_type=source_type,
-                    start_ms=int(entry.get("start_ms", 0)),
-                    end_ms=int(entry.get("end_ms", 15000)),
-                    landmark_label=raw_landmark,
-                    landmark_ms=(
-                        int(entry["landmark_ms"]) if entry.get("landmark_ms") is not None else None
-                    ),
-                    title=raw_title,
-                    drawing_ref=raw_drawing,
-                )
-            except (KeyError, TypeError, ValueError):
-                logger.warning("Skipping malformed clip manifest record", exc_info=True)
-                continue
-            if rec.status.strip().lower() == "revoked":
-                revoked.add(rec.sha256)
-            clips.append(rec)
+            raw_captions = entry.get("captions")
+            captions = normalize_captions(raw_captions)
+
+            raw_expires_at = entry.get("expires_at")
+            if raw_expires_at is not None:
+                if not isinstance(raw_expires_at, str) or not raw_expires_at.strip():
+                    raise ValueError("invalid expires_at")
+                exp_str = _UTC_Z_SUFFIX_RE.sub("+00:00", raw_expires_at.strip())
+                exp_dt = datetime.fromisoformat(exp_str)
+                if exp_dt.tzinfo is None:
+                    exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                if exp_dt <= now_utc and raw_status.lower() == "approved":
+                    raw_status = "expired"
+                elif exp_dt > now_utc and raw_status.lower() == "approved":
+                    if earliest_expiry is None or exp_dt < earliest_expiry:
+                        earliest_expiry = exp_dt
+
+            raw_landmark = entry.get("landmark_label")
+            if raw_landmark is not None and not isinstance(raw_landmark, str):
+                raise ValueError("invalid landmark_label")
+            raw_drawing = entry.get("drawing_ref")
+            if raw_drawing is not None and not isinstance(raw_drawing, str):
+                raise ValueError("invalid drawing_ref")
+            raw_title = entry.get("title", "")
+            if not isinstance(raw_title, str):
+                raise ValueError("invalid title")
+
+            rec = MediaClipRecord(
+                media_id=media_id,
+                version=version,
+                sha256=sha256,
+                asset_id=asset_id,
+                component_id=component_id,
+                model_rev=model_rev,
+                shot_type=shot_type,
+                status=raw_status,
+                source_type=source_type,
+                start_ms=int(entry.get("start_ms", 0)),
+                end_ms=int(entry.get("end_ms", 15000)),
+                landmark_label=raw_landmark,
+                landmark_ms=(
+                    int(entry["landmark_ms"]) if entry.get("landmark_ms") is not None else None
+                ),
+                title=raw_title,
+                drawing_ref=raw_drawing,
+                tenant_id=tenant_id,
+                site_id=site_id,
+                shared_oem=shared_oem,
+                url=url,
+                approved_date=approved_date,
+                captions=captions,
+            )
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Skipping malformed clip manifest record", exc_info=True)
+            continue
+        if rec.status.strip().lower() == "revoked":
+            revoked.add(rec.sha256)
+        clips.append(rec)
 
     return tuple(clips), frozenset(revoked), earliest_expiry
 
@@ -241,7 +320,7 @@ def build_worker_components(
     plc_governor: Optional[PLCContextGovernor] = None,
     clip_controller: Optional[ClipRPCController] = None,
     anam_avatar: Optional[AnamAvatarAdapter] = None,
-    clip_catalog_provider: Optional[Callable[[str, str], Sequence[MediaClipRecord]]] = None,
+    clip_catalog_provider: Optional[Callable[..., Sequence[MediaClipRecord]]] = None,
     revoked_hashes_provider: Optional[Callable[[], Collection[str]]] = None,
     _livekit_importer: Optional[Callable[[], dict[str, Any]]] = None,
 ) -> dict[str, Any]:
@@ -300,10 +379,23 @@ def build_worker_components(
     if effective_clip_catalog_provider is None:
 
         def _default_clip_catalog_provider(
-            _asset_id: str, _component_id: str
+            tenant_id: str,
+            site_id: str,
+            asset_id: str,
+            component_id: str,
         ) -> Sequence[MediaClipRecord]:
             clips, _revoked = cached_loader()
-            return clips
+            return tuple(
+                c
+                for c in clips
+                if clip_matches_scope(
+                    c,
+                    expected_tenant_id=tenant_id,
+                    expected_site_id=site_id,
+                )
+                and c.asset_id == asset_id
+                and c.component_id == component_id
+            )
 
         effective_clip_catalog_provider = _default_clip_catalog_provider
 
