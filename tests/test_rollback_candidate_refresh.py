@@ -2602,27 +2602,30 @@ def test_non_deploy_job_with_deploy_step_falls_back_to_updated_at_across_all_wal
 
 
 @pytest.mark.parametrize(
-    "bad_kind,expect_diag",
+    "bad_kind,expect_diag_re",
     [
-        ("bad_run_id", "rollback_candidates parse-runs: invalid databaseId"),
-        ("bad_run_id_space_injection", "rollback_candidates parse-runs: invalid databaseId"),
-        ("bad_attempt", "rollback_candidates parse-runs: invalid attempt"),
-        ("bad_updated_at", "rollback_candidates parse-runs: invalid updatedAt"),
-        ("impossible_calendar_date", "rollback_candidates parse-runs:"),
-        ("bad_artifact_id", "rollback_candidates parse-receipt-artifact: invalid artifact id"),
+        ("bad_run_id", r"rollback_candidates parse-runs: invalid databaseId"),
+        ("bad_run_id_space_injection", r"rollback_candidates parse-runs: invalid databaseId"),
+        ("bad_attempt", r"rollback_candidates parse-runs: invalid attempt"),
+        ("bad_updated_at", r"rollback_candidates parse-runs: invalid updatedAt"),
+        (
+            "impossible_calendar_date",
+            r"rollback_candidates parse-runs: .*(?:day .*out of range|day 31 must be in range)",
+        ),
+        ("bad_artifact_id", r"rollback_candidates parse-receipt-artifact: invalid artifact id"),
         (
             "bad_artifact_id_space_injection",
-            "rollback_candidates parse-receipt-artifact: invalid artifact id",
+            r"rollback_candidates parse-receipt-artifact: invalid artifact id",
         ),
         (
             "bad_artifact_id_float",
-            "rollback_candidates parse-receipt-artifact: invalid artifact id",
+            r"rollback_candidates parse-receipt-artifact: invalid artifact id",
         ),
-        ("bad_artifact_id_sci", "rollback_candidates parse-receipt-artifact: invalid artifact id"),
+        ("bad_artifact_id_sci", r"rollback_candidates parse-receipt-artifact: invalid artifact id"),
     ],
 )
 def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(
-    tmp_path, bad_kind, expect_diag
+    tmp_path, bad_kind, expect_diag_re
 ):
     """Codex QC R5 LOW-1 + R6 MEDIUM-2/LOW-1 + R7 LOW-1 + #6702: deploy-vps, refresh, and
     runbook all enforce identical run ID, attempt, calendar-valid ISO-8601 updatedAt, and
@@ -2677,19 +2680,19 @@ def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(
     record_dir.mkdir()
     rec = _run_record(record_dir, fx, ALL_SVCS)
     assert rec.returncode != 0, f"{bad_kind} deploy-vps unexpectedly succeeded: {rec.stdout}"
-    assert expect_diag in rec.stderr, (bad_kind, rec.stderr)
+    assert re.search(expect_diag_re, rec.stderr), (bad_kind, rec.stderr)
 
     refresh_dir = tmp_path / "refresh"
     refresh_dir.mkdir()
     done, _ = _run_refresh(refresh_dir, fx)
     assert len(done) == 1 and done[0].returncode != 0, f"{bad_kind} refresh unexpectedly succeeded"
-    assert expect_diag in done[0].stderr, (bad_kind, done[0].stderr)
+    assert re.search(expect_diag_re, done[0].stderr), (bad_kind, done[0].stderr)
 
     runbook_dir = tmp_path / "runbook"
     runbook_dir.mkdir()
     rb = _run_runbook(runbook_dir, fx)
     assert rb.returncode != 0, f"{bad_kind} runbook unexpectedly succeeded: {rb.stdout}"
-    assert expect_diag in rb.stderr, (bad_kind, rb.stderr)
+    assert re.search(expect_diag_re, rb.stderr), (bad_kind, rb.stderr)
     assert '"designated"' not in rb.stdout
 
     for walk_dir in (record_dir, refresh_dir, runbook_dir):
@@ -2737,15 +2740,17 @@ def test_raw_json_artifact_id_lexemes_across_all_three_walks(tmp_path, raw_id, e
     rec = _run_record(record_dir, fx, ALL_SVCS)
     refresh_dir = tmp_path / "refresh"
     refresh_dir.mkdir()
-    done, _ = _run_refresh(refresh_dir, fx)
+    done, d = _run_refresh(refresh_dir, fx)
     runbook_dir = tmp_path / "runbook"
     runbook_dir.mkdir()
     rb = _run_runbook(runbook_dir, fx)
 
     if expect_ok:
         assert rec.returncode == 0, rec.stderr
-        assert done[0].returncode == 0, [r.stderr for r in done]
+        assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+        assert d["lost"] == {}, d
         assert rb.returncode == 0, rb.stderr
+        assert _designation(rb)["lost"] == {}
         for walk_dir in (record_dir, refresh_dir, runbook_dir):
             assert any(
                 f"/repos/{OWNER_REPO}/actions/artifacts/123/zip" in call
@@ -2816,15 +2821,17 @@ def test_raw_json_run_metadata_lexemes_abort_all_three_walks(tmp_path, raw_field
     rec = _run_record(record_dir, fx, ALL_SVCS)
     refresh_dir = tmp_path / "refresh"
     refresh_dir.mkdir()
-    done, _ = _run_refresh(refresh_dir, fx)
+    done, d = _run_refresh(refresh_dir, fx)
     runbook_dir = tmp_path / "runbook"
     runbook_dir.mkdir()
     rb = _run_runbook(runbook_dir, fx)
 
     if expect_diag is None:
         assert rec.returncode == 0, rec.stderr
-        assert done[0].returncode == 0, [r.stderr for r in done]
+        assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+        assert d["lost"] == {}, d
         assert rb.returncode == 0, rb.stderr
+        assert _designation(rb)["lost"] == {}
         for walk_dir in (record_dir, refresh_dir, runbook_dir):
             assert any(
                 f"/repos/{OWNER_REPO}/actions/runs/123/artifacts" in call
