@@ -417,6 +417,20 @@ def test_valid_f2_grouped_claims_with_shared_supporting_citation(
     assert row.passed, [c for c in row.checks if not c[1]]
 
 
+def test_valid_r2_f2_mixed_paragraph_with_pronoun_followups(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Codex R3 Round 2 F2: single mixed-module paragraph with pronoun follow-up sentences."""
+    content = (
+        "The CM 1241 draws 1.1 W and 220 mA [1]. "
+        "It has 707 V DC isolation from RS485 signal to chassis ground and CPU logic common [2]. "
+        "The SM 1232 AQ 2x14 draws 1.8 W, 80 mA on the SM bus, and 45 mA from 24 V DC [3]. "
+        "It has no isolation [3]."
+    )
+    row = _run_spec(monkeypatch, tmp_path, content)
+    assert row.passed, [c for c in row.checks if not c[1]]
+
+
 # --- 3. Negative controls: swapped equipment / rows (all must FAIL) ---------
 
 
@@ -621,6 +635,39 @@ def test_rejects_f1_inverted_or_nonaffirmative_cm1241_isolation(
     mutated = VALID_BULLETED_CM_FIRST.replace(
         "- Isolation: Yes — 707 V DC (type test) for RS485 signal to chassis ground and RS485 signal to CPU logic common [2].",
         inverted_iso_line,
+    )
+    row = _run_spec(monkeypatch, tmp_path, mutated)
+    assert not row.passed
+
+
+@pytest.mark.parametrize(
+    "negated_boundary_line",
+    [
+        "- Isolation: 707 V DC (type test) from RS485 signal to chassis ground but not to CPU logic common [2].",
+        "- Isolation: 707 V DC (type test) from RS485 signal to CPU logic common but not to chassis ground [2].",
+        "- Isolation: 707 V DC (type test) from RS485 signal to CPU logic common, not chassis ground [2].",
+        "- Isolation: 707 V DC (type test) from RS485 signal to chassis ground, except to CPU logic common [2].",
+        "- Isolation: 707 V DC (type test) from RS485 signal to chassis ground without isolation to CPU logic common [2].",
+        "- Isolation: 707 V DC (type test) from RS485 signal to chassis ground (CPU logic common: none) [2].",
+        "- Isolation: 707 V DC (type test) from +5 V DC supply to chassis ground and CPU logic common [2].",
+    ],
+    ids=[
+        "r2-f1-but-not-to-cpu-logic-common",
+        "r2-f1-but-not-to-chassis-ground",
+        "r2-f1-not-chassis-ground",
+        "r2-f1-except-cpu-logic-common",
+        "r2-f1-without-isolation-to-cpu-logic-common",
+        "r2-f1-post-boundary-none",
+        "r2-f1-omits-rs485-source",
+    ],
+)
+def test_rejects_r2_f1_negated_cm1241_destination_boundary_or_wrong_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, negated_boundary_line: str
+):
+    """Codex R3 Round 2 F1: reject denial of either CM 1241 destination or omitted RS485 source."""
+    mutated = VALID_BULLETED_CM_FIRST.replace(
+        "- Isolation: Yes — 707 V DC (type test) for RS485 signal to chassis ground and RS485 signal to CPU logic common [2].",
+        negated_boundary_line,
     )
     row = _run_spec(monkeypatch, tmp_path, mutated)
     assert not row.passed
@@ -885,6 +932,56 @@ def test_rejects_f3_unrelated_section_table_does_not_inherit_previous_module(
 | --- | --- |
 | Isolation (field side to logic / 24 V to output) | none [3] |
 """
+    row = _run_spec(monkeypatch, tmp_path, content)
+    assert not row.passed
+
+
+def test_rejects_r2_f2_swapped_pronoun_followup_isolation_sentences(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Codex R3 Round 2 F2: swapping the pronoun follow-up isolation sentences must fail."""
+    content = (
+        "The CM 1241 draws 1.1 W and 220 mA [1]. "
+        "It has no isolation [3]. "
+        "The SM 1232 AQ 2x14 draws 1.8 W, 80 mA on the SM bus, and 45 mA from 24 V DC [3]. "
+        "It has 707 V DC isolation from RS485 signal to chassis ground and CPU logic common [2]."
+    )
+    row = _run_spec(monkeypatch, tmp_path, content)
+    assert not row.passed
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("CPU logic common [2].", "CPU logic common."),
+        ("It has no isolation [3].", "It has no isolation."),
+    ],
+    ids=["r2-f2-uncited-cm-pronoun-followup", "r2-f2-uncited-sm-pronoun-followup"],
+)
+def test_rejects_r2_f2_uncited_pronoun_followup_sentence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, old: str, new: str
+):
+    base = (
+        "The CM 1241 draws 1.1 W and 220 mA [1]. "
+        "It has 707 V DC isolation from RS485 signal to chassis ground and CPU logic common [2]. "
+        "The SM 1232 AQ 2x14 draws 1.8 W, 80 mA on the SM bus, and 45 mA from 24 V DC [3]. "
+        "It has no isolation [3]."
+    )
+    assert old in base
+    row = _run_spec(monkeypatch, tmp_path, base.replace(old, new))
+    assert not row.passed
+
+
+def test_rejects_r2_f2_ambiguous_pronoun_after_two_module_sentence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """An ambiguous pronoun following a sentence naming both modules must not certify isolation."""
+    content = (
+        "The CM 1241 draws 1.1 W and 220 mA [1], while the SM 1232 AQ 2x14 draws 1.8 W, "
+        "80 mA on the SM bus, and 45 mA from 24 V DC [3]. "
+        "It has 707 V DC isolation from RS485 signal to chassis ground and CPU logic common [2]. "
+        "The SM 1232 AQ 2x14 has no isolation [3]."
+    )
     row = _run_spec(monkeypatch, tmp_path, content)
     assert not row.passed
 

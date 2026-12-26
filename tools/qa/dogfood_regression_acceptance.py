@@ -311,9 +311,30 @@ _CM_220_MA_RE = re.compile(r"(?<![\d.])220\s*m[Aa](?![A-Za-z0-9_])")
 _CM_707_VDC_RE = re.compile(r"(?<![\d.])707\s*V\s*DC(?![A-Za-z0-9_])", re.I)
 _CM_707_ANY_RE = re.compile(r"(?<![\d.])707\s*V\b", re.I)
 _CM_707_WRONG_UNIT_RE = re.compile(r"(?<![\d.])707\s*V\s*(?:AC|RMS)\b", re.I)
+_CM_RS485_RE = re.compile(r"\bRS[\s-]*(?:422/)?485\b", re.I)
 _CM_BOUNDARY_CHASSIS_RE = re.compile(r"\bchassis\s+ground\b", re.I)
 _CM_BOUNDARY_CPU_RE = re.compile(r"\bCPU\s+logic\s+common\b", re.I)
 _ISOLATION_TERM_RE = re.compile(r"\bisolat(?:ion|ed|es?)\b", re.I)
+_PRE_BOUNDARY_NEG_RE = re.compile(
+    r"(?:\b(?:not|no|never|neither|nor|except|excluding|without|lacks?|lacking|rather\s+than|instead\s+of|other\s+than)\b)"
+    r"(?:\s+(?:for|to|from|between|against|with|on|in|the|a|an|its|any|galvanic|electrical|signal|rs[\s-]*(?:422/)?485|isolat(?:ion|ed|es?)|provide|provided|providing|rated|apply|applies|applied|connected|linked|referenced|both|either|only)\b|[\s,:(—–-])*"
+    r"$",
+    re.I,
+)
+_POST_BOUNDARY_NEG_RE = re.compile(
+    r"^[\s:*—–)(-]{0,12}"
+    r"(?:\bno\b(?![\s-]+(?:load|internal\s+bias))"
+    r"|\bnone\b"
+    r"|\b(?:is\s+)?not\s+(?:isolated|included|covered|applicable|supported|rated)\b"
+    r"|\b(?:unisolated|excluded|absent|missing|denied|unverified)\b"
+    r"|\b(?:lacks?|has\s+no|without)\s+(?:galvanic\s+|electrical\s+)?isolation\b)",
+    re.I,
+)
+_AMBIGUOUS_MODULE_REF_RE = re.compile(
+    r"\b(?:both|neither|these|those)\s+(?:modules|units|devices|cards)\b"
+    r"|\b(?:they|them|their)\b",
+    re.I,
+)
 _NO_ISOLATION_RE = re.compile(
     r"\bnot\s+(?:galvanically\s+|electrically\s+)?isolated\b"
     r"|\bno\s+(?:galvanic\s+|electrical\s+|signal\s+)?isolation\b"
@@ -356,18 +377,38 @@ def _split_md_row(line: str) -> list[str]:
     return [cell.strip() for cell in stripped.split("|")]
 
 
-def _attribute_mixed_line(line: str, attributed: dict[str, list[str]]) -> None:
-    """Attribute a line mentioning both modules to per-module spans."""
-    for sentence in _split_sentences(line):
-        sent = sentence.strip()
-        if not sent:
-            continue
+def _boundary_is_negated(text: str, boundary_re: re.Pattern[str]) -> bool:
+    """Return True if any occurrence of boundary_re in text is locally negated or excluded."""
+    for match in boundary_re.finditer(text):
+        prefix = text[max(0, match.start() - 64) : match.start()]
+        prefix = re.split(r"[.!?;|\n]", prefix)[-1]
+        if _PRE_BOUNDARY_NEG_RE.search(prefix):
+            return True
+        suffix = text[match.end() : match.end() + 64]
+        suffix = re.split(r"[.!?;,\n]", suffix)[0]
+        if _POST_BOUNDARY_NEG_RE.search(suffix):
+            return True
+    return False
+
+
+def _attribute_mixed_line(line: str, attributed: dict[str, list[str]]) -> str | None:
+    """Attribute a line mentioning both modules to per-module spans.
+
+    Tracks the last unambiguous single-module sentence so clearly referential
+    follow-up sentences ("It has...", "Its...", "This module...") remain bound
+    to that module, while clearing attribution on ambiguous or multi-module
+    sentences.
+    """
+    last_module: str | None = None
+    for sent in _split_sentences(line):
         has_sm = bool(_SM1232_RE.search(sent))
         has_cm = bool(_CM1241_RE.search(sent))
         if has_sm and not has_cm:
             attributed["sm1232"].append(sent)
+            last_module = "sm1232"
         elif has_cm and not has_sm:
             attributed["cm1241"].append(sent)
+            last_module = "cm1241"
         elif has_sm and has_cm:
             for part in re.split(r"(?<=;)\s+|(?=,?\s+\b(?:while|whereas|but)\b)", sent, flags=re.I):
                 part = part.strip()
@@ -387,6 +428,13 @@ def _attribute_mixed_line(line: str, attributed: dict[str, list[str]]) -> None:
                         span = part[match.start() : end].strip()
                         if span:
                             attributed[mod_key].append(span)
+            last_module = None
+        else:
+            if _AMBIGUOUS_MODULE_REF_RE.search(sent):
+                last_module = None
+            elif last_module is not None:
+                attributed[last_module].append(sent)
+    return last_module
 
 
 def _attribute_siemens_modules(answer: str) -> dict[str, list[str]]:
@@ -501,8 +549,7 @@ def _attribute_siemens_modules(answer: str) -> dict[str, list[str]]:
         has_sm = bool(_SM1232_RE.search(stripped))
         has_cm = bool(_CM1241_RE.search(stripped))
         if has_sm and has_cm:
-            _attribute_mixed_line(stripped, attributed)
-            active_module = None
+            active_module = _attribute_mixed_line(stripped, attributed)
             module_heading_level = None
             active_subheading = None
         elif has_sm:
@@ -542,6 +589,10 @@ def _attribute_siemens_modules(answer: str) -> dict[str, list[str]]:
                     active_module = None
                     module_heading_level = None
                     active_subheading = None
+            elif _AMBIGUOUS_MODULE_REF_RE.search(stripped):
+                active_module = None
+                module_heading_level = None
+                active_subheading = None
             elif active_module is not None:
                 for sent in _split_sentences(stripped):
                     if active_subheading and active_subheading.lower() not in sent.lower():
@@ -783,17 +834,25 @@ def _check_siemens_spec_table(row: Row, w: dict[str, Any], expected_doc_id: str)
         cm_text[:200],
     )
     row.check(
-        "CM 1241 isolation boundaries (chassis ground AND CPU logic common, cited p. 3)",
+        "CM 1241 isolation boundaries (RS485 to chassis ground AND CPU logic common, cited p. 3)",
         not cm_denied
+        and not _boundary_is_negated(cm_text, _CM_BOUNDARY_CHASSIS_RE)
+        and not _boundary_is_negated(cm_text, _CM_BOUNDARY_CPU_RE)
         and any(
             _CM_BOUNDARY_CHASSIS_RE.search(u)
+            and _CM_RS485_RE.search(u)
+            and _ISOLATION_TERM_RE.search(u)
             and not _CM_ISOLATION_DENIAL_RE.search(u)
+            and not _boundary_is_negated(u, _CM_BOUNDARY_CHASSIS_RE)
             and _cm_unit_supports_facet(u, by_id, expected_doc_id, 3)
             for u in cm_lines
         )
         and any(
             _CM_BOUNDARY_CPU_RE.search(u)
+            and _CM_RS485_RE.search(u)
+            and _ISOLATION_TERM_RE.search(u)
             and not _CM_ISOLATION_DENIAL_RE.search(u)
+            and not _boundary_is_negated(u, _CM_BOUNDARY_CPU_RE)
             and _cm_unit_supports_facet(u, by_id, expected_doc_id, 3)
             for u in cm_lines
         ),
