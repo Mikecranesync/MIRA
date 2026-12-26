@@ -354,6 +354,69 @@ def test_valid_fixture_collapsed_markers_on_single_cm_sentence(
     assert row.passed, [c for c in row.checks if not c[1]]
 
 
+def test_valid_f3_module_headings_with_spec_value_markdown_tables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    content = """### CM 1241 RS422/485
+
+| Specification | Value |
+| --- | --- |
+| Power loss (dissipation) | 1.1 W [1] |
+| Current consumption (from +5 V DC) | 220 mA [1] |
+| Isolation | 707 V DC (type test), RS485 signal to chassis ground and CPU logic common [2] |
+
+### SM 1232 AQ 2x14
+
+| Specification | Value |
+| --- | --- |
+| Power dissipation | 1.8 W [3] |
+| Current consumption (SM Bus) | 80 mA [3] |
+| Current consumption (24 V DC) | 45 mA (no load) [3] |
+| Isolation (field side to logic / 24 V to output) | none [3] |
+"""
+    row = _run_spec(monkeypatch, tmp_path, content)
+    assert row.passed, [c for c in row.checks if not c[1]]
+
+
+def test_valid_f3_module_headings_with_three_column_spec_value_source_tables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    content = """### CM 1241 RS422/485
+
+| Specification | Value | Source |
+| --- | --- | --- |
+| Power loss (dissipation) | 1.1 W | [1] |
+| Current consumption (+5 V DC) | 220 mA | [1] |
+| Isolation | 707 V DC (type test) — RS485 signal to chassis ground and CPU logic common | [2] |
+
+### SM 1232 AQ 2x14
+
+| Specification | Value | Source |
+| --- | --- | --- |
+| Power dissipation | 1.8 W | [3] |
+| Current consumption (SM Bus) | 80 mA | [3] |
+| Current consumption (24 V DC) | 45 mA (no load) | [3] |
+| Isolation | none (field side to logic: none; 24 V to output: none) | [3] |
+"""
+    row = _run_spec(monkeypatch, tmp_path, content)
+    assert row.passed, [c for c in row.checks if not c[1]]
+
+
+def test_valid_f2_grouped_claims_with_shared_supporting_citation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    content = """**CM 1241 RS422/485**
+- Power loss (dissipation): 1.1 W; current consumption from +5 V DC: 220 mA [1]
+- Isolation: 707 V DC (type test) for RS485 signal to chassis ground and RS485 signal to CPU logic common [2]
+
+**SM 1232 AQ 2x14**
+- Power dissipation: 1.8 W; SM Bus current: 80 mA; 24 V DC current: 45 mA (no load) [3]
+- Isolation: none (field side to logic: none; 24 V to output: none) [3]
+"""
+    row = _run_spec(monkeypatch, tmp_path, content)
+    assert row.passed, [c for c in row.checks if not c[1]]
+
+
 # --- 3. Negative controls: swapped equipment / rows (all must FAIL) ---------
 
 
@@ -534,6 +597,35 @@ def test_rejects_cm1241_missing_cpu_logic_common_boundary(
     assert not row.passed
 
 
+@pytest.mark.parametrize(
+    "inverted_iso_line",
+    [
+        "- Isolation: No — 707 V DC (type test) does not provide isolation between RS485 signal and chassis ground or CPU logic common [2].",
+        "- Isolation: No — 707 V DC (type test) for RS485 signal to chassis ground and RS485 signal to CPU logic common [2].",
+        "- 707 V DC (type test) does not isolate RS485 signal from chassis ground or CPU logic common [2].",
+        "- CM 1241 lacks isolation despite 707 V DC (type test) to chassis ground and CPU logic common [2].",
+        "- Rating: 707 V DC (type test) between RS485 signal to chassis ground and CPU logic common [2].",
+    ],
+    ids=[
+        "f1-isolation-no-does-not-provide",
+        "f1-isolation-no-prefix",
+        "f1-does-not-isolate",
+        "f1-lacks-isolation",
+        "f1-omits-affirmative-isolation-term",
+    ],
+)
+def test_rejects_f1_inverted_or_nonaffirmative_cm1241_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inverted_iso_line: str
+):
+    """Codex R3 F1: reject inverted CM 1241 isolation claims even when 707 V DC + boundaries remain."""
+    mutated = VALID_BULLETED_CM_FIRST.replace(
+        "- Isolation: Yes — 707 V DC (type test) for RS485 signal to chassis ground and RS485 signal to CPU logic common [2].",
+        inverted_iso_line,
+    )
+    row = _run_spec(monkeypatch, tmp_path, mutated)
+    assert not row.passed
+
+
 # --- 6. Negative controls: wrong units (all must FAIL) ----------------------
 
 
@@ -666,6 +758,134 @@ def test_rejects_dangling_inline_citation_marker(monkeypatch: pytest.MonkeyPatch
 def test_rejects_missing_inline_citation_markers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     mutated = VALID_BULLETED_CM_FIRST.replace(" [1]", "").replace(" [2]", "").replace(" [3]", "")
     row = _run_spec(monkeypatch, tmp_path, mutated)
+    assert not row.passed
+
+
+def test_rejects_f2_cm1241_isolation_citation_displaced_to_heading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Codex R3 F2: moving [2] from the CM isolation bullet onto the heading must fail."""
+    mutated = VALID_BULLETED_CM_FIRST.replace(
+        "**CM 1241 RS422/485**",
+        "**CM 1241 RS422/485** [2]",
+    ).replace(
+        "CPU logic common [2].",
+        "CPU logic common.",
+    )
+    row = _run_spec(monkeypatch, tmp_path, mutated)
+    assert not row.passed
+
+
+def test_rejects_f2_cm1241_power_citation_displaced_to_heading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    mutated = VALID_BULLETED_CM_FIRST.replace(
+        "**CM 1241 RS422/485**",
+        "**CM 1241 RS422/485** [1]",
+    ).replace("1.1 W [1]", "1.1 W")
+    row = _run_spec(monkeypatch, tmp_path, mutated)
+    assert not row.passed
+
+
+@pytest.mark.parametrize(
+    ("cited_line", "uncited_line"),
+    [
+        ("- Power dissipation: 1.8 W [3]", "- Power dissipation: 1.8 W"),
+        ("- Current consumption (SM Bus): 80 mA [3]", "- Current consumption (SM Bus): 80 mA"),
+        (
+            "- Current consumption (24 V DC): 45 mA (no load) [3]",
+            "- Current consumption (24 V DC): 45 mA (no load)",
+        ),
+        (
+            "- Isolation: none (field side to logic: none; 24 V to output: none) [3].",
+            "- Isolation: none (field side to logic: none; 24 V to output: none).",
+        ),
+    ],
+    ids=[
+        "f2-uncited-sm-1.8W",
+        "f2-uncited-sm-80mA",
+        "f2-uncited-sm-45mA",
+        "f2-uncited-sm-isolation",
+    ],
+)
+def test_rejects_f2_sm1232_uncited_individual_bullet(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cited_line: str,
+    uncited_line: str,
+):
+    """Codex R3 F2: stripping [3] from any required SM bullet while retaining others must fail."""
+    assert cited_line in VALID_BULLETED_CM_FIRST
+    mutated = VALID_BULLETED_CM_FIRST.replace(cited_line, uncited_line)
+    row = _run_spec(monkeypatch, tmp_path, mutated)
+    assert not row.passed
+
+
+def test_rejects_f2_uncited_second_sentence_on_same_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    content = (
+        "The CM 1241 draws 1.1 W power loss and 220 mA from +5 V DC [1], and is isolated at 707 V DC (type test) "
+        "from RS485 signal to chassis ground and RS485 signal to CPU logic common [2].\n"
+        "The SM 1232 AQ 2x14 draws 1.8 W power dissipation, 80 mA on the SM Bus, and 45 mA from 24 V DC (no load) [3]. "
+        "It has no isolation."
+    )
+    row = _run_spec(monkeypatch, tmp_path, content)
+    assert not row.passed
+
+
+def test_rejects_f3_swapped_spec_value_tables_beneath_module_headings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Codex R3 F3: swapping spec/value tables beneath module headings must fail."""
+    swapped = """### SM 1232 AQ 2x14
+
+| Specification | Value |
+| --- | --- |
+| Power loss (dissipation) | 1.1 W [1] |
+| Current consumption (from +5 V DC) | 220 mA [1] |
+| Isolation | 707 V DC (type test), RS485 signal to chassis ground and CPU logic common [2] |
+
+### CM 1241 RS422/485
+
+| Specification | Value |
+| --- | --- |
+| Power dissipation | 1.8 W [3] |
+| Current consumption (SM Bus) | 80 mA [3] |
+| Current consumption (24 V DC) | 45 mA (no load) [3] |
+| Isolation (field side to logic / 24 V to output) | none [3] |
+"""
+    row = _run_spec(monkeypatch, tmp_path, swapped)
+    assert not row.passed
+
+
+def test_rejects_f3_unrelated_section_table_does_not_inherit_previous_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """Codex R3 F3: an unrelated section heading must not inherit active_module."""
+    content = """### CM 1241 RS422/485
+
+| Specification | Value |
+| --- | --- |
+| Power loss (dissipation) | 1.1 W [1] |
+| Current consumption (from +5 V DC) | 220 mA [1] |
+| Isolation | 707 V DC (type test), RS485 signal to chassis ground and CPU logic common [2] |
+
+### SM 1232 AQ 2x14
+
+| Specification | Value |
+| --- | --- |
+| Power dissipation | 1.8 W [3] |
+| Current consumption (SM Bus) | 80 mA [3] |
+| Current consumption (24 V DC) | 45 mA (no load) [3] |
+
+### Notes
+
+| Specification | Value |
+| --- | --- |
+| Isolation (field side to logic / 24 V to output) | none [3] |
+"""
+    row = _run_spec(monkeypatch, tmp_path, content)
     assert not row.passed
 
 
