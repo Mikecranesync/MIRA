@@ -573,11 +573,11 @@ def persist(checks: list[HealthCheck], score: int, dry_run: bool = False) -> boo
     try:
         from sqlalchemy import create_engine, text
         from sqlalchemy.pool import NullPool
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("persist failed (sqlalchemy import): %s", exc)
-        return False
 
-    engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
+        engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("persist failed (engine init): %s", type(exc).__name__)
+        return False
 
     # Deadlock root cause (2026-07-08): running the DDL (CREATE TABLE + two
     # CREATE INDEX IF NOT EXISTS) inside the same transaction as the INSERTs, on
@@ -615,10 +615,12 @@ def persist(checks: list[HealthCheck], score: int, dry_run: bool = False) -> boo
             return True
         except Exception as exc:  # noqa: BLE001
             if is_retryable_db_error(exc) and attempt < 2:
-                logger.warning("persist: retryable DB error (attempt %d) — %s", attempt + 1, exc)
+                logger.warning(
+                    "persist: retryable DB error (attempt %d) — %s", attempt + 1, type(exc).__name__
+                )
                 time.sleep(0.2 * (attempt + 1))
                 continue
-            logger.warning("persist failed: %s", exc)
+            logger.warning("persist failed: %s", type(exc).__name__)
             return False
     return False
 
@@ -711,10 +713,10 @@ def _record_down_alert() -> None:
                 if is_retryable_db_error(exc) and attempt < 2:
                     time.sleep(0.2 * (attempt + 1))
                     continue
-                logger.warning("_record_down_alert failed: %s", exc)
+                logger.warning("_record_down_alert failed: %s", type(exc).__name__)
                 return
     except Exception as exc:  # noqa: BLE001
-        logger.warning("_record_down_alert failed: %s", exc)
+        logger.warning("_record_down_alert failed: %s", type(exc).__name__)
 
 
 # ── Reporting ────────────────────────────────────────────────────────────────

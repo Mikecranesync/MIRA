@@ -682,6 +682,56 @@ def test_telegram_polling_endpoint_mapping_dedupe_reverify_and_persistence_order
     assert s2 == "missing required secrets: PIPELINE_API_KEY"
 
 
+def test_shared_target_breaker_is_order_independent_and_db_logs_never_leak_dsn(
+    healer, monkeypatch, caplog
+):
+    """Codex QC R4 HIGHs:
+    - Crash-loop breaker checks history across all labels sharing the resolved container
+      so check order ([endpoint, container] vs [container, endpoint]) cannot bypass it.
+    - Malformed or failing NEON_DATABASE_URL never raises uncaught engine errors and never
+      leaks DSN credentials into warning logs."""
+    import logging
+
+    recreates = []
+    monkeypatch.setattr(
+        healer,
+        "_compose_up",
+        lambda svc, force_recreate=False: recreates.append(svc) or (0, "", ""),
+    )
+    monkeypatch.setattr(healer, "_await_container_health", lambda s: healer.hb.STATUS_HEALTHY)
+    monkeypatch.setattr(
+        healer,
+        "_heal_history",
+        lambda s, m: (healer.MAX_HEAL_ATTEMPTS, 0) if s == "mira-hub" else (0, 0),
+    )
+    ep = {
+        "service": "app.factorylm.com/api/health",
+        "category": "endpoint",
+        "extra": {"remediation_hint": "api_5xx"},
+    }
+    hub = {
+        "service": "mira-hub",
+        "category": "service",
+        "extra": {"remediation_hint": "container_unhealthy"},
+    }
+    for order in ([ep, hub], [hub, ep]):
+        recreates.clear()
+        acts = healer.heal_all(order)
+        assert recreates == [], f"breaker bypassed for order {[c['service'] for c in order]}"
+        assert all(a.gave_up is True and a.succeeded is False for a in acts)
+
+    # Malformed DSN with embedded secret canary must fail gracefully without logging the canary.
+    monkeypatch.undo()
+    dsn_canary = "DSN_PASSWORD_CANARY_888"
+    monkeypatch.setenv("NEON_DATABASE_URL", f"not-a-valid-scheme://user:{dsn_canary}@bad:url")
+    with caplog.at_level(logging.WARNING):
+        assert healer._heal_history("mira-hub", 120) == (0, 0)
+        healer.log_actions([healer.HealAction("mira-hub", "h", "a", False, "d")])
+        assert healer.hb.persist([], 100) is False
+        healer.hb._record_down_alert()
+    assert dsn_canary not in caplog.text
+
+
 def test_inherited_cron_doppler_avoids_nesting_and_rejects_mismatched_context(healer, monkeypatch):
     """Codex QC M3: cron runs under `doppler run --`; healer reuses validated inherited
     Doppler env without nesting, and fails closed on project/config mismatch or inner auth fail."""

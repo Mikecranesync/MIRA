@@ -777,10 +777,12 @@ def _heal_history(service: str, minutes: int) -> tuple[int, int]:
     try:
         from sqlalchemy import create_engine, text
         from sqlalchemy.pool import NullPool
-    except Exception:  # noqa: BLE001
+
+        engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("_heal_history failed (engine init): %s", type(exc).__name__)
         return (0, 0)
 
-    engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
     for attempt in range(3):
         try:
             with engine.connect() as conn:
@@ -802,9 +804,31 @@ def _heal_history(service: str, minutes: int) -> tuple[int, int]:
             if hb.is_retryable_db_error(exc) and attempt < 2:
                 time.sleep(0.2 * (attempt + 1))
                 continue
-            logger.warning("_heal_history failed: %s", exc)
+            logger.warning("_heal_history failed: %s", type(exc).__name__)
             return (0, 0)
     return (0, 0)
+
+
+def _related_history_labels(service: str, target: str) -> tuple[str, ...]:
+    """Return every check label that maps to the same physical target container."""
+    labels = {service, target}
+    for ep_label, container in ENDPOINT_TO_CONTAINER.items():
+        if container == target:
+            labels.add(ep_label)
+    if target == hb.TELEGRAM_BOT_CONTAINER:
+        labels.add("telegram_polling")
+    return tuple(sorted(labels))
+
+
+def _target_heal_history(service: str, target: str, minutes: int) -> tuple[int, int]:
+    """Aggregate crash-loop breaker history across all labels sharing ``target``."""
+    total_failed = 0
+    total_gaveups = 0
+    for lbl in _related_history_labels(service, target):
+        f, g = _heal_history(lbl, minutes)
+        total_failed += f
+        total_gaveups += g
+    return (total_failed, total_gaveups)
 
 
 def _resolve_target(service: str, hint: str) -> str:
@@ -853,9 +877,10 @@ def heal_one(check: dict[str, Any], dry_run: bool = False) -> HealAction:
             service, hint, f"DRY-RUN: would call {playbook.__name__}({target})", True, "dry-run"
         )
 
-    # Crash-loop breaker: if we've already failed to heal this service
-    # MAX_HEAL_ATTEMPTS times in the window, stop churning and escalate.
-    failed, gaveups = _heal_history(service, HEAL_HISTORY_WINDOW_MIN)
+    # Crash-loop breaker: evaluate eligibility across all check labels sharing the
+    # resolved target so a container at MAX_HEAL_ATTEMPTS cannot be recreated via an
+    # endpoint alias regardless of check order.
+    failed, gaveups = _target_heal_history(service, target, HEAL_HISTORY_WINDOW_MIN)
     if failed >= MAX_HEAL_ATTEMPTS:
         logger.warning(
             "giving up on %s — %d failed heals in %dm; auto-heal suspended",
@@ -954,11 +979,12 @@ def log_actions(actions: list[HealAction], dry_run: bool = False) -> None:
     try:
         from sqlalchemy import create_engine, text
         from sqlalchemy.pool import NullPool
+
+        engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
     except Exception as exc:  # noqa: BLE001
-        logger.warning("log_actions failed (import): %s", exc)
+        logger.warning("log_actions failed (engine init): %s", type(exc).__name__)
         return
 
-    engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
     for attempt in range(3):
         try:
             with engine.begin() as conn:
@@ -984,11 +1010,13 @@ def log_actions(actions: list[HealAction], dry_run: bool = False) -> None:
         except Exception as exc:  # noqa: BLE001
             if hb.is_retryable_db_error(exc) and attempt < 2:
                 logger.warning(
-                    "log_actions: retryable DB error (attempt %d) — %s", attempt + 1, exc
+                    "log_actions: retryable DB error (attempt %d) — %s",
+                    attempt + 1,
+                    type(exc).__name__,
                 )
                 time.sleep(0.2 * (attempt + 1))
                 continue
-            logger.warning("log_actions failed: %s", exc)
+            logger.warning("log_actions failed: %s", type(exc).__name__)
             return
 
 
