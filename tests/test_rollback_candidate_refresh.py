@@ -1637,6 +1637,42 @@ def test_expired_attempt_1_artifact_with_old_created_at_does_not_poison_newer_ca
                 ]
             },
         ),
+        (
+            "rerun attempt 2 has successful Authorize + skipped Pre-deploy checks with missing Deploy job",
+            {
+                "jobs": [
+                    {
+                        "name": "Deploy MIRA to production VPS",
+                        "run_attempt": 1,
+                        "conclusion": "success",
+                        "completed_at": "2026-08-26T21:36:04Z",
+                        "steps": [
+                            {
+                                "name": "Deploy",
+                                "conclusion": "success",
+                                "completed_at": "2026-08-26T21:35:58Z",
+                            }
+                        ],
+                    },
+                    {
+                        "name": "Authorize production source",
+                        "run_attempt": 2,
+                        "conclusion": "success",
+                        "completed_at": "2026-09-20T09:00:00Z",
+                        "steps": [{"name": "Pin", "conclusion": "success"}],
+                    },
+                    {
+                        "name": "Pre-deploy checks",
+                        "run_attempt": 2,
+                        "conclusion": "skipped",
+                        "runner_id": None,
+                        "runner_name": None,
+                        "completed_at": "2026-09-20T09:01:00Z",
+                        "steps": [],
+                    },
+                ]
+            },
+        ),
     ],
 )
 def test_readable_rerun_receipt_with_missing_or_partial_attempt_history_fails_closed(
@@ -1960,6 +1996,18 @@ def test_cancelled_never_started_downstream_jobs_do_not_create_false_gap(tmp_pat
                 "steps": [{"name": "Set up job", "conclusion": "success"}],
             },
         ),
+        (
+            "trailing-LF conclusion stays valid TSV and fails closed across jq and gojq",
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "conclusion": "skipped\n",
+                "runner_id": 1000428247,
+                "runner_name": "GitHub Actions 1000428247",
+                "completed_at": "2026-10-05T21:43:10Z",
+                "steps": [{"name": "Set up job", "conclusion": "success"}],
+            },
+        ),
     ],
 )
 def test_midflight_or_ambiguous_cancelled_deploy_job_still_fails_closed(tmp_path, case, deploy_job):
@@ -2154,7 +2202,7 @@ def test_empty_upstream_steps_with_explicitly_skipped_deploy_job_is_not_a_gap(tm
                     "steps": [{"name": "Set up job", "conclusion": "success"}],
                 },
                 {
-                    "name": "Deploy MIRA to production VPS (secondary)",
+                    "name": "Deploy",
                     "run_attempt": 1,
                     "conclusion": "success",
                     "runner_id": 1000428248,
@@ -2200,7 +2248,7 @@ def test_empty_upstream_steps_with_explicitly_skipped_deploy_job_is_not_a_gap(tm
                     "steps": [{"name": "Deploy", "conclusion": "skipped"}],
                 },
                 {
-                    "name": "Deploy MIRA to production VPS (secondary)",
+                    "name": "Deploy",
                     "run_attempt": 1,
                     "conclusion": "success",
                     "runner_id": 1000428248,
@@ -2257,6 +2305,52 @@ def test_empty_upstream_steps_with_explicitly_skipped_deploy_job_is_not_a_gap(tm
             ],
         ),
         (
+            "successful Authorize + skipped Pre-deploy checks with missing Deploy job",
+            [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "runner_id": 1000428247,
+                    "runner_name": "GitHub Actions 1000428247",
+                    "completed_at": "2026-10-05T21:42:56Z",
+                    "steps": [{"name": "Pin", "conclusion": "success"}],
+                },
+                {
+                    "name": "Pre-deploy checks",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "runner_id": None,
+                    "runner_name": None,
+                    "completed_at": "2026-10-05T21:43:10Z",
+                    "steps": [],
+                },
+            ],
+        ),
+        (
+            "skipped Deploy job alongside zero-width-space obfuscated cancelled job with empty steps",
+            [
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "runner_id": None,
+                    "runner_name": None,
+                    "completed_at": "2026-10-05T21:43:10Z",
+                    "steps": [],
+                },
+                {
+                    "name": "D\u200b ep loy",
+                    "run_attempt": 1,
+                    "conclusion": "cancelled",
+                    "runner_id": 1000428247,
+                    "runner_name": "GitHub Actions 1000428247",
+                    "completed_at": "2026-10-05T21:43:11Z",
+                    "steps": [],
+                },
+            ],
+        ),
+        (
             "early executed Deploy step alongside later setup-only Deploy job",
             [
                 {
@@ -2275,7 +2369,7 @@ def test_empty_upstream_steps_with_explicitly_skipped_deploy_job_is_not_a_gap(tm
                     ],
                 },
                 {
-                    "name": "Deploy MIRA to production VPS (secondary)",
+                    "name": "Deploy",
                     "run_attempt": 1,
                     "conclusion": "failure",
                     "runner_id": 1000428248,
