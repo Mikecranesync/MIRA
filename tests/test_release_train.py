@@ -16,6 +16,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+if str(ROOT / "tools/release-train") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools/release-train"))
 
 import release_train as rt  # noqa: E402
 

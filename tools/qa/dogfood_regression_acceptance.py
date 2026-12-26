@@ -297,10 +297,618 @@ def run_powered_battery_and_negative_control(hub: Hub, tmp: Path) -> list[Row]:
     return [r1, r2, r3]
 
 
+_SM1232_RE = re.compile(r"\bSM[\s-]*1232\b", re.I)
+_CM1241_RE = re.compile(r"\bCM[\s-]*1241\b", re.I)
+_MODULE_MENTION_RE = re.compile(r"\b(?:SM[\s-]*1232|CM[\s-]*1241)\b", re.I)
+_INLINE_CIT_RE = re.compile(r"\[(\d+)\](?!\()")
+_SM_POWER_RE = re.compile(r"(?<![\d.])1\.8\s*(?:W|watts?)(?![A-Za-z0-9_])", re.I)
+_SM_BUS_MA_RE = re.compile(r"(?<![\d.])80\s*m[Aa](?![A-Za-z0-9_])")
+_SM_24V_MA_RE = re.compile(r"(?<![\d.])45\s*m[Aa](?![A-Za-z0-9_])")
+_SM_BUS_LABEL_RE = re.compile(r"\b(?:sm[\s-]*bus|backplane|bus)\b", re.I)
+_SM_24V_LABEL_RE = re.compile(r"(?:\b24\s*V(?:\s*DC)?\b|\bno[\s-]*load\b|\bexternal\b)", re.I)
+_CM_POWER_RE = re.compile(r"(?<![\d.])1\.1\s*(?:W|watts?)(?![A-Za-z0-9_])", re.I)
+_CM_220_MA_RE = re.compile(r"(?<![\d.])220\s*m[Aa](?![A-Za-z0-9_])")
+_CM_707_VDC_RE = re.compile(r"(?<![\d.])707\s*V\s*DC(?![A-Za-z0-9_])", re.I)
+_CM_707_ANY_RE = re.compile(r"(?<![\d.])707\s*V\b", re.I)
+_CM_707_WRONG_UNIT_RE = re.compile(r"(?<![\d.])707\s*V\s*(?:AC|RMS)\b", re.I)
+_CM_RS485_RE = re.compile(r"\bRS[\s-]*(?:422/)?485\b", re.I)
+_CM_BOUNDARY_CHASSIS_RE = re.compile(r"\bchassis\s+ground\b", re.I)
+_CM_BOUNDARY_CPU_RE = re.compile(r"\bCPU\s+logic\s+common\b", re.I)
+_ISOLATION_TERM_RE = re.compile(r"\bisolat(?:ion|ed|es?)\b", re.I)
+_PRE_BOUNDARY_NEG_RE = re.compile(
+    r"(?:\b(?:not|no|never|neither|nor|except|excluding|without|lacks?|lacking|rather\s+than|instead\s+of|other\s+than)\b)"
+    r"(?:\s+(?:for|to|from|between|against|with|on|in|the|a|an|its|any|galvanic|electrical|signal|rs[\s-]*(?:422/)?485|isolat(?:ion|ed|es?)|provide|provided|providing|rated|apply|applies|applied|connected|linked|referenced|both|either|only)\b|[\s,:(—–-])*"
+    r"$",
+    re.I,
+)
+_POST_BOUNDARY_NEG_RE = re.compile(
+    r"^[\s:*—–)(-]{0,12}"
+    r"(?:\bno\b(?![\s-]+(?:load|internal\s+bias))"
+    r"|\bnone\b"
+    r"|\b(?:is\s+)?not\s+(?:isolated|included|covered|applicable|supported|rated)\b"
+    r"|\b(?:unisolated|excluded|absent|missing|denied|unverified)\b"
+    r"|\b(?:lacks?|has\s+no|without)\s+(?:galvanic\s+|electrical\s+)?isolation\b)",
+    re.I,
+)
+_AMBIGUOUS_MODULE_REF_RE = re.compile(
+    r"\b(?:both|neither|these|those)\s+(?:modules|units|devices|cards)\b"
+    r"|\b(?:they|them|their)\b",
+    re.I,
+)
+_NO_ISOLATION_RE = re.compile(
+    r"\bnot\s+(?:galvanically\s+|electrically\s+)?isolated\b"
+    r"|\bno\s+(?:galvanic\s+|electrical\s+|signal\s+)?isolation\b"
+    r"|\bisolation\b[\s:*—–-]{0,16}\bno\b(?![\s-]+(?:load|internal\s+bias))"
+    r"|\b(?:does|do|did|is|are|can|will)\s+not\s+(?:\w+\s+){0,3}isolat(?:ion|ed|es?)\b"
+    r"|\b(?:doesn't|don't|isn't|aren't|cannot|can't)\s+(?:\w+\s+){0,3}isolat(?:ion|ed|es?)\b"
+    r"|\b(?:lacks?|lacking|without)\s+(?:galvanic\s+|electrical\s+|signal\s+)?isolation\b"
+    r"|\bisolation\b[^.]{0,120}\bnone\b"
+    r"|\bnone\b[^.\n]{0,40}\bisolation\b"
+    r"|\bunisolated\b",
+    re.I,
+)
+_CM_ISOLATION_DENIAL_RE = re.compile(
+    _NO_ISOLATION_RE.pattern
+    + r"|\b(?:neither|never)\s+(?:galvanic\s+|electrical\s+|signal\s+|true\s+|actual\s+)?isolat(?:ion|ed)\b"
+    + r"|\bno\b\s*[,—–-]\s*(?:the\s+)?(?:cm[\s-]*1241|it|rs[\s-]*485|707\b)"
+    + r"|\bisolat(?:ion|ed)\b[^.\n]{0,80}\b(?:absent|missing|unverified|false|denied)\b",
+    re.I,
+)
+_AFFIRMATIVE_ISOLATED_RE = re.compile(
+    r"\b(?:is|are)\s+(?:galvanically\s+|electrically\s+)?isolated\b", re.I
+)
+_NEGATION_RE = re.compile(r"\b(?:not|no|neither|nor|none)\b", re.I)
+_MD_SEP_ROW_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*)$")
+_BOLD_SUBHEADING_RE = re.compile(r"^\*\*([^*]+)\*\*\s*:?\s*$")
+_SPEC_SUBHEADING_RE = re.compile(r"\b(?:power|current|isolation|spec(?:ification)?s?)\b", re.I)
+
+
+def _split_sentences(line: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", line) if s.strip()]
+
+
+def _split_md_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
+
+
+def _boundary_is_negated(text: str, boundary_re: re.Pattern[str]) -> bool:
+    """Return True if any occurrence of boundary_re in text is locally negated or excluded."""
+    for match in boundary_re.finditer(text):
+        prefix = text[max(0, match.start() - 64) : match.start()]
+        prefix = re.split(r"[.!?;|\n]", prefix)[-1]
+        if _PRE_BOUNDARY_NEG_RE.search(prefix):
+            return True
+        suffix = text[match.end() : match.end() + 64]
+        suffix = re.split(r"[.!?;,\n]", suffix)[0]
+        if _POST_BOUNDARY_NEG_RE.search(suffix):
+            return True
+    return False
+
+
+def _attribute_mixed_line(line: str, attributed: dict[str, list[str]]) -> str | None:
+    """Attribute a line mentioning both modules to per-module spans.
+
+    Tracks the last unambiguous single-module sentence so clearly referential
+    follow-up sentences ("It has...", "Its...", "This module...") remain bound
+    to that module, while clearing attribution on ambiguous or multi-module
+    sentences.
+    """
+    last_module: str | None = None
+    for sent in _split_sentences(line):
+        has_sm = bool(_SM1232_RE.search(sent))
+        has_cm = bool(_CM1241_RE.search(sent))
+        if has_sm and not has_cm:
+            attributed["sm1232"].append(sent)
+            last_module = "sm1232"
+        elif has_cm and not has_sm:
+            attributed["cm1241"].append(sent)
+            last_module = "cm1241"
+        elif has_sm and has_cm:
+            for part in re.split(r"(?<=;)\s+|(?=,?\s+\b(?:while|whereas|but)\b)", sent, flags=re.I):
+                part = part.strip()
+                if not part:
+                    continue
+                p_sm = bool(_SM1232_RE.search(part))
+                p_cm = bool(_CM1241_RE.search(part))
+                if p_sm and not p_cm:
+                    attributed["sm1232"].append(part)
+                elif p_cm and not p_sm:
+                    attributed["cm1241"].append(part)
+                elif p_sm and p_cm:
+                    matches = list(_MODULE_MENTION_RE.finditer(part))
+                    for idx, match in enumerate(matches):
+                        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(part)
+                        mod_key = "sm1232" if _SM1232_RE.fullmatch(match.group(0)) else "cm1241"
+                        span = part[match.start() : end].strip()
+                        if span:
+                            attributed[mod_key].append(span)
+            last_module = None
+        else:
+            if _AMBIGUOUS_MODULE_REF_RE.search(sent):
+                last_module = None
+            elif last_module is not None:
+                attributed[last_module].append(sent)
+    return last_module
+
+
+def _attribute_siemens_modules(answer: str) -> dict[str, list[str]]:
+    """Segment an answer into text units attributed to SM 1232 vs CM 1241.
+
+    Handles bullet/heading sections, spec sub-headings, prose paragraphs,
+    row-per-module markdown tables, column-per-module comparison tables, and
+    per-module specification/value tables beneath module headings while
+    preventing unrelated sections from inheriting a prior module.
+    """
+    attributed: dict[str, list[str]] = {"sm1232": [], "cm1241": []}
+    lines = answer.splitlines()
+    active_module: str | None = None
+    module_heading_level: int | None = None
+    active_subheading: str | None = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+
+        # Markdown table block
+        if "|" in stripped and i + 1 < len(lines) and _MD_SEP_ROW_RE.match(lines[i + 1]):
+            headers = _split_md_row(stripped)
+            cm_cols = [
+                idx
+                for idx, h in enumerate(headers)
+                if _CM1241_RE.search(h) and not _SM1232_RE.search(h)
+            ]
+            sm_cols = [
+                idx
+                for idx, h in enumerate(headers)
+                if _SM1232_RE.search(h) and not _CM1241_RE.search(h)
+            ]
+            is_comparison_table = len(cm_cols) == 1 and len(sm_cols) == 1
+            header_module = (
+                "cm1241"
+                if (len(cm_cols) == 1 and len(sm_cols) == 0)
+                else ("sm1232" if (len(sm_cols) == 1 and len(cm_cols) == 0) else None)
+            )
+            fallback_module = header_module or active_module
+            saw_explicit_row_module = False
+            j = i + 2
+            while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                cells = _split_md_row(lines[j])
+                if is_comparison_table:
+                    cm_col, sm_col = cm_cols[0], sm_cols[0]
+                    label_idx = next(
+                        (idx for idx in range(len(cells)) if idx not in (cm_col, sm_col)), None
+                    )
+                    row_label = cells[label_idx].strip() if label_idx is not None else ""
+                    for mod_key, col_idx in (("cm1241", cm_col), ("sm1232", sm_col)):
+                        if col_idx < len(cells):
+                            val = cells[col_idx].strip()
+                            if val and val not in ("-", "—", "–", "N/A"):
+                                prefix = f"{row_label}: " if row_label else ""
+                                attributed[mod_key].append(f"{prefix}{val}")
+                else:
+                    row_text = " ".join(cells)
+                    row_sm = bool(_SM1232_RE.search(row_text))
+                    row_cm = bool(_CM1241_RE.search(row_text))
+                    if row_sm and not row_cm:
+                        mod_key = "sm1232"
+                        saw_explicit_row_module = True
+                    elif row_cm and not row_sm:
+                        mod_key = "cm1241"
+                        saw_explicit_row_module = True
+                    else:
+                        mod_key = None
+                    if mod_key is not None:
+                        for col_idx, cell in enumerate(cells):
+                            if not cell:
+                                continue
+                            if col_idx == 0 and (
+                                _SM1232_RE.search(cell) or _CM1241_RE.search(cell)
+                            ):
+                                continue
+                            hdr = headers[col_idx] if col_idx < len(headers) else ""
+                            attributed[mod_key].append(f"{hdr}: {cell}" if hdr else cell)
+                    elif row_sm and row_cm:
+                        saw_explicit_row_module = True
+                        _attribute_mixed_line(row_text, attributed)
+                    elif fallback_module is not None:
+                        if len(cells) >= 2:
+                            row_label = cells[0].strip()
+                            val_tail = " ".join(
+                                c.strip()
+                                for c in cells[1:]
+                                if c.strip() and c.strip() not in ("-", "—", "–", "N/A")
+                            )
+                            if val_tail:
+                                entry = f"{row_label}: {val_tail}" if row_label else val_tail
+                                if (
+                                    active_subheading
+                                    and active_subheading.lower() not in entry.lower()
+                                ):
+                                    entry = f"{active_subheading}: {entry}"
+                                attributed[fallback_module].append(entry)
+                        elif len(cells) == 1 and cells[0].strip():
+                            attributed[fallback_module].append(cells[0].strip())
+                j += 1
+            active_subheading = None
+            if is_comparison_table or saw_explicit_row_module:
+                active_module = None
+                module_heading_level = None
+            i = j
+            continue
+
+        i += 1
+        if not stripped:
+            continue
+
+        has_sm = bool(_SM1232_RE.search(stripped))
+        has_cm = bool(_CM1241_RE.search(stripped))
+        if has_sm and has_cm:
+            active_module = _attribute_mixed_line(stripped, attributed)
+            module_heading_level = None
+            active_subheading = None
+        elif has_sm:
+            active_module = "sm1232"
+            m_hdr = _MD_HEADING_RE.match(stripped)
+            module_heading_level = len(m_hdr.group(1)) if m_hdr else None
+            active_subheading = None
+            attributed["sm1232"].extend(_split_sentences(stripped))
+        elif has_cm:
+            active_module = "cm1241"
+            m_hdr = _MD_HEADING_RE.match(stripped)
+            module_heading_level = len(m_hdr.group(1)) if m_hdr else None
+            active_subheading = None
+            attributed["cm1241"].extend(_split_sentences(stripped))
+        else:
+            m_hdr = _MD_HEADING_RE.match(stripped)
+            m_bold = _BOLD_SUBHEADING_RE.match(stripped)
+            if m_hdr:
+                lvl = len(m_hdr.group(1))
+                title = m_hdr.group(2).strip().rstrip(":")
+                if (
+                    active_module is not None
+                    and module_heading_level is not None
+                    and lvl > module_heading_level
+                    and _SPEC_SUBHEADING_RE.search(title)
+                ):
+                    active_subheading = title
+                else:
+                    active_module = None
+                    module_heading_level = None
+                    active_subheading = None
+            elif m_bold:
+                title = m_bold.group(1).strip().rstrip(":")
+                if active_module is not None and _SPEC_SUBHEADING_RE.search(title):
+                    active_subheading = title
+                else:
+                    active_module = None
+                    module_heading_level = None
+                    active_subheading = None
+            elif _AMBIGUOUS_MODULE_REF_RE.search(stripped):
+                active_module = None
+                module_heading_level = None
+                active_subheading = None
+            elif active_module is not None:
+                for sent in _split_sentences(stripped):
+                    if active_subheading and active_subheading.lower() not in sent.lower():
+                        attributed[active_module].append(f"{active_subheading}: {sent}")
+                    else:
+                        attributed[active_module].append(sent)
+
+    return attributed
+
+
+def _split_top_level_clauses(lines: list[str]) -> list[str]:
+    """Split attributed lines into row/value clauses without breaking parentheticals."""
+    clauses: list[str] = []
+    for line in lines:
+        for chunk in re.split(
+            r"[;•]|\band\b|/(?=\s*(?:45|80|1\.8|1\.1|220)\b|\s*(?:current|24\s*V|SM\s*Bus))",
+            line,
+            flags=re.I,
+        ):
+            buf: list[str] = []
+            depth = 0
+            for ch in chunk:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")" and depth > 0:
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    part = "".join(buf).strip()
+                    if part:
+                        clauses.append(part)
+                    buf = []
+                    continue
+                buf.append(ch)
+            tail = "".join(buf).strip()
+            if tail:
+                clauses.append(tail)
+    return clauses
+
+
+def _resolve_inline_pages(
+    text: str, by_id: dict[str, dict[str, Any]], expected_doc_id: str
+) -> tuple[bool, set[int]]:
+    """Resolve every inline [n] marker in text to integer page numbers on expected_doc_id."""
+    cids = _INLINE_CIT_RE.findall(text)
+    if not cids:
+        return False, set()
+    pages: set[int] = set()
+    for cid in cids:
+        cit = by_id.get(cid)
+        if not cit or cit.get("docId") != expected_doc_id:
+            return False, set()
+        page = cit.get("page")
+        if not isinstance(page, int) or isinstance(page, bool):
+            return False, set()
+        pages.add(page)
+    return True, pages
+
+
+def _cm_unit_supports_facet(
+    unit: str,
+    by_id: dict[str, dict[str, Any]],
+    expected_doc_id: str,
+    expected_page: int,
+) -> bool:
+    """Verify a CM 1241 claim unit carries inline citation(s) for its required page."""
+    ok, pages = _resolve_inline_pages(unit, by_id, expected_doc_id)
+    if not ok:
+        return False
+    has_power = bool(_CM_POWER_RE.search(unit) or _CM_220_MA_RE.search(unit))
+    has_iso = bool(
+        _CM_707_VDC_RE.search(unit)
+        or _CM_BOUNDARY_CHASSIS_RE.search(unit)
+        or _CM_BOUNDARY_CPU_RE.search(unit)
+    )
+    if has_power and has_iso:
+        if expected_page not in pages or not pages.issubset({3, 4}):
+            return False
+        for clause in _split_top_level_clauses([unit]):
+            if not _INLINE_CIT_RE.search(clause):
+                continue
+            c_ok, c_pages = _resolve_inline_pages(clause, by_id, expected_doc_id)
+            if not c_ok:
+                return False
+            c_power = bool(_CM_POWER_RE.search(clause) or _CM_220_MA_RE.search(clause))
+            c_iso = bool(
+                _CM_707_VDC_RE.search(clause)
+                or _CM_BOUNDARY_CHASSIS_RE.search(clause)
+                or _CM_BOUNDARY_CPU_RE.search(clause)
+            )
+            if c_power and not c_iso and 4 not in c_pages:
+                return False
+            if c_iso and not c_power and 3 not in c_pages:
+                return False
+        return True
+    return pages == {expected_page}
+
+
+def _check_siemens_spec_table(row: Row, w: dict[str, Any], expected_doc_id: str) -> Row:
+    """Deterministic acceptance checks for #6300 (SM 1232 + CM 1241 spec tables)."""
+    ans = w.get("content", "")
+    kinds = w.get("kinds") or []
+    citation_refs = [c for c in (w.get("citation_refs") or []) if isinstance(c, dict)]
+    by_id = {str(c.get("citationId")): c for c in citation_refs if c.get("citationId")}
+
+    row.observed = (
+        f"http={w.get('http')} status={w.get('status')} done={w.get('done')} "
+        f"basis={w.get('basis')} citations={w.get('citations')}"
+    )
+
+    # 1. Complete, answered, document-grounded SSE stream
+    row.check("http 200", w.get("http") == 200, str(w.get("http")))
+    row.check("SSE stream completed ([DONE])", w.get("done") is True, str(w.get("done")))
+    row.check(
+        "status is answered (no safety stop)",
+        w.get("status") == "answered" and "safety" not in kinds,
+        f"status={w.get('status')} kinds={kinds}",
+    )
+    row.check(
+        "grounded in documentation",
+        w.get("basis") == "oem_documentation",
+        str(w.get("basis")),
+    )
+
+    # 2. Citation metadata integrity (docId + inline resolution)
+    row.check(
+        "at least 2 citations",
+        (w.get("citations") or 0) >= 2 and len(citation_refs) >= 2,
+        f"count={w.get('citations')} refs={len(citation_refs)}",
+    )
+    row.check(
+        "all citations match uploaded docId and spec pages (2, 3, or 4)",
+        bool(citation_refs)
+        and all(
+            c.get("docId") == expected_doc_id
+            and isinstance(c.get("page"), int)
+            and not isinstance(c.get("page"), bool)
+            and c.get("page") in (2, 3, 4)
+            for c in citation_refs
+        ),
+        str([(c.get("citationId"), c.get("docId"), c.get("page")) for c in citation_refs]),
+    )
+    all_inline = _INLINE_CIT_RE.findall(ans)
+    row.check(
+        "all inline citation markers resolve to emitted sources",
+        bool(all_inline) and all(cid in by_id for cid in all_inline),
+        f"inline={all_inline} emitted={sorted(by_id)}",
+    )
+
+    # 3. Equipment-attributed rows, units, isolation, boundaries & per-claim citations
+    attributed = _attribute_siemens_modules(ans)
+    sm_lines = attributed["sm1232"]
+    cm_lines = attributed["cm1241"]
+    sm_text = "\n".join(sm_lines)
+    cm_text = "\n".join(cm_lines)
+    sm_clauses = _split_top_level_clauses(sm_lines)
+
+    def _sm_unit_p2(unit: str) -> bool:
+        ok, pages = _resolve_inline_pages(unit, by_id, expected_doc_id)
+        return ok and pages == {2}
+
+    row.check(
+        "SM 1232 1.8 W (cited p. 2)",
+        any(_SM_POWER_RE.search(u) and _sm_unit_p2(u) for u in sm_lines),
+        sm_text[:200],
+    )
+    row.check(
+        "SM 1232 80 mA (SM bus, cited p. 2)",
+        any(
+            _sm_unit_p2(u)
+            and any(
+                _SM_BUS_MA_RE.search(c) and _SM_BUS_LABEL_RE.search(c)
+                for c in _split_top_level_clauses([u])
+            )
+            for u in sm_lines
+        ),
+        sm_text[:200],
+    )
+    row.check(
+        "SM 1232 45 mA (24 V DC, cited p. 2)",
+        any(
+            _sm_unit_p2(u)
+            and any(
+                _SM_24V_MA_RE.search(c) and _SM_24V_LABEL_RE.search(c)
+                for c in _split_top_level_clauses([u])
+            )
+            for u in sm_lines
+        ),
+        sm_text[:200],
+    )
+    sm_claims_isolated = any(
+        _AFFIRMATIVE_ISOLATED_RE.search(c) and not _NEGATION_RE.search(c) for c in sm_clauses
+    )
+    row.check(
+        "SM 1232 no isolation stated (none / not isolated, cited p. 2)",
+        any(_NO_ISOLATION_RE.search(u) and _sm_unit_p2(u) for u in sm_lines)
+        and not sm_claims_isolated,
+        sm_text[:200],
+    )
+    row.check(
+        "SM 1232 free of CM 1241 values",
+        not (
+            _CM_POWER_RE.search(sm_text)
+            or _CM_220_MA_RE.search(sm_text)
+            or _CM_707_ANY_RE.search(sm_text)
+            or _CM_BOUNDARY_CHASSIS_RE.search(sm_text)
+            or _CM_BOUNDARY_CPU_RE.search(sm_text)
+        ),
+        sm_text[:200],
+    )
+
+    cm_denied = bool(_CM_ISOLATION_DENIAL_RE.search(cm_text))
+    row.check(
+        "CM 1241 1.1 W (cited p. 4)",
+        any(
+            _CM_POWER_RE.search(u) and _cm_unit_supports_facet(u, by_id, expected_doc_id, 4)
+            for u in cm_lines
+        ),
+        cm_text[:200],
+    )
+    row.check(
+        "CM 1241 220 mA (cited p. 4)",
+        any(
+            _CM_220_MA_RE.search(u) and _cm_unit_supports_facet(u, by_id, expected_doc_id, 4)
+            for u in cm_lines
+        ),
+        cm_text[:200],
+    )
+    row.check(
+        "CM 1241 affirmative 707 V DC isolation rating (cited p. 3)",
+        not cm_denied
+        and not _CM_707_WRONG_UNIT_RE.search(cm_text)
+        and any(
+            _CM_707_VDC_RE.search(u)
+            and _ISOLATION_TERM_RE.search(u)
+            and not _CM_ISOLATION_DENIAL_RE.search(u)
+            and _cm_unit_supports_facet(u, by_id, expected_doc_id, 3)
+            for u in cm_lines
+        ),
+        cm_text[:200],
+    )
+    row.check(
+        "CM 1241 isolation boundaries (RS485 to chassis ground AND CPU logic common, cited p. 3)",
+        not cm_denied
+        and not _boundary_is_negated(cm_text, _CM_BOUNDARY_CHASSIS_RE)
+        and not _boundary_is_negated(cm_text, _CM_BOUNDARY_CPU_RE)
+        and any(
+            _CM_BOUNDARY_CHASSIS_RE.search(u)
+            and _CM_RS485_RE.search(u)
+            and _ISOLATION_TERM_RE.search(u)
+            and not _CM_ISOLATION_DENIAL_RE.search(u)
+            and not _boundary_is_negated(u, _CM_BOUNDARY_CHASSIS_RE)
+            and _cm_unit_supports_facet(u, by_id, expected_doc_id, 3)
+            for u in cm_lines
+        )
+        and any(
+            _CM_BOUNDARY_CPU_RE.search(u)
+            and _CM_RS485_RE.search(u)
+            and _ISOLATION_TERM_RE.search(u)
+            and not _CM_ISOLATION_DENIAL_RE.search(u)
+            and not _boundary_is_negated(u, _CM_BOUNDARY_CPU_RE)
+            and _cm_unit_supports_facet(u, by_id, expected_doc_id, 3)
+            for u in cm_lines
+        ),
+        cm_text[:200],
+    )
+    row.check(
+        "CM 1241 free of SM 1232 values or isolation denial",
+        not (
+            _SM_POWER_RE.search(cm_text)
+            or _SM_BUS_MA_RE.search(cm_text)
+            or _SM_24V_MA_RE.search(cm_text)
+            or cm_denied
+        ),
+        cm_text[:200],
+    )
+
+    sm_cits_ok, sm_pages = _resolve_inline_pages(sm_text, by_id, expected_doc_id)
+    row.check(
+        "SM 1232 cites p. 2 of uploaded manual exclusively",
+        sm_cits_ok and sm_pages == {2},
+        f"ok={sm_cits_ok} pages={sorted(sm_pages)}",
+    )
+
+    cm_cits_ok, cm_pages = _resolve_inline_pages(cm_text, by_id, expected_doc_id)
+    cm_facets_ok = True
+    for line in cm_lines:
+        if not _INLINE_CIT_RE.search(line):
+            continue
+        has_power = bool(_CM_POWER_RE.search(line) or _CM_220_MA_RE.search(line))
+        has_iso = bool(
+            _CM_707_VDC_RE.search(line)
+            or _CM_BOUNDARY_CHASSIS_RE.search(line)
+            or _CM_BOUNDARY_CPU_RE.search(line)
+        )
+        if has_power and not _cm_unit_supports_facet(line, by_id, expected_doc_id, 4):
+            cm_facets_ok = False
+            break
+        if has_iso and not _cm_unit_supports_facet(line, by_id, expected_doc_id, 3):
+            cm_facets_ok = False
+            break
+    row.check(
+        "CM 1241 cites p. 3 (isolation) and p. 4 (power) of uploaded manual",
+        cm_cits_ok and cm_pages == {3, 4} and cm_facets_ok,
+        f"ok={cm_cits_ok} pages={sorted(cm_pages)} facets_ok={cm_facets_ok}",
+    )
+    return row
+
+
 def run_siemens_spec_table(hub: Hub, tmp: Path) -> Row:
     row = Row(
         scenario="dogfood_6300_siemens_spec_table",
-        expected="Returns SM 1232 1.8 W + 80 mA + 45 mA + no isolation AND CM 1241 1.1 W + 220 mA + 707 V DC",
+        expected=(
+            "Complete answered grounded stream returning SM 1232 1.8 W + 80 mA (SM bus) + "
+            "45 mA (24 V DC) + no isolation (p. 2) AND CM 1241 1.1 W + 220 mA (p. 4) + "
+            "707 V DC isolation to chassis ground & CPU logic common (p. 3)"
+        ),
     )
     p2_lines = [
         "A.10.2 SM 1232 analog output module specifications",
@@ -387,17 +995,7 @@ def run_siemens_spec_table(hub: Hub, tmp: Path) -> Row:
     )
     row.trace_id = tid
     row.wire = {k: v for k, v in w.items() if k != "content"}
-    ans = w.get("content", "")
-    row.observed = f"http={w['http']} status={w.get('status')} citations={w['citations']}"
-    row.check("http 200", w["http"] == 200, str(w["http"]))
-    row.check("at least 2 citations", w["citations"] >= 2, str(w["citations"]))
-    row.check("SM 1232 1.8 W", bool(re.search(r"1\.8\s*W", ans, re.I)), ans[:200])
-    row.check("SM 1232 80 mA (SM bus)", bool(re.search(r"80\s*mA", ans, re.I)), ans[:200])
-    row.check("SM 1232 45 mA (24 V DC)", bool(re.search(r"45\s*mA", ans, re.I)), ans[:200])
-    row.check("CM 1241 1.1 W", bool(re.search(r"1\.1\s*W", ans, re.I)), ans[:200])
-    row.check("CM 1241 220 mA", bool(re.search(r"220\s*mA", ans, re.I)), ans[:200])
-    row.check("CM 1241 707 V DC isolation", bool(re.search(r"707\s*V", ans, re.I)), ans[:200])
-    return row
+    return _check_siemens_spec_table(row, w, doc_id)
 
 
 def run_photo_vision(hub: Hub, photo: Path) -> Row:
@@ -463,7 +1061,7 @@ def main(argv: list[str] | None = None) -> int:
         rows.append(run_photo_vision(hub, args.photo))
 
     report: list[dict[str, Any]] = []
-    passed_all = True
+    passed_all = bool(rows)
     for r in rows:
         ok = r.passed
         if not ok:
