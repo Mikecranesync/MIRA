@@ -23,7 +23,7 @@ Work that serves none of them is flagged to the orchestrator before it starts.
 | Any agent to any agent | `claude-peers` broker (`com.factorylm.claude-peers-broker`, port 7899) + mesh to BRAVO | CHARLIE and BRAVO | Messages for Codex and Antigravity peers; delivered when the agent checks | 12 peers reached, CHARLIE to BRAVO round trip |
 | Roster and claims | peer-hub (`com.factorylm.peer-hub`) + `peer-router.py` | `~/.claude/peer-roster/` on CHARLIE | Role cards, CLAIM / RELEASE, ANNOUNCE, WO routing | claims logged daily |
 | Codex wake-up | Codex automations with `target_thread_id` | Codex app on each machine | Scheduled turn inside an existing Codex thread | pattern proven 2026-10 |
-| Guard rails | Global rules in Antigravity (`~/.gemini/config/rules/`) and `~/.codex/AGENTS.md`; repo rules in `.agents/rules/` | each machine | Check Linear/messages, status summary, bounded CI waits, no authority via peers | updated 2026-12-26 |
+| Guard rails | Global rules in Antigravity (`~/.gemini/config/rules/`) and `~/.codex/AGENTS.md`; repo rules in `.agents/rules/` | each machine | Check Linear (read-only) and messages, status summary, bounded CI waits, no authority via peers | updated 2026-12-26 |
 
 ## Settings that must stay set
 
@@ -36,8 +36,8 @@ Work that serves none of them is flagged to the orchestrator before it starts.
 ## How a message travels
 
 1. Mike talks to the designated orchestrator (or directs an active Codex / Antigravity lane).
-2. The orchestrator reaches active Codex and Antigravity workers through `claude-peers` and durable GitHub `#5232` / Linear project context.
-3. Workers reply through `claude-peers` to the orchestrator's peer id and keep durable status in `#5232` / Linear.
+2. The orchestrator reaches active Codex and Antigravity workers through `claude-peers` and durable GitHub `#5232` assignments, consulting Linear read-only for project/issue context unless Mike separately authorizes a Linear update.
+3. Workers reply through `claude-peers` to the orchestrator's peer id and keep durable status in their existing GitHub `#5232` lane comment. Linear stays read-only context unless Mike separately authorizes a specific update; it does not replace `#5232`.
 4. Decisions that need Mike stop at the orchestrator and wait for his own words.
 
 ## Joining the team (every new session)

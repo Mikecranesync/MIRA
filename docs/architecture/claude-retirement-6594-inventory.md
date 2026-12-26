@@ -12,8 +12,8 @@
 | :--- | :--- | :--- |
 | `DELIVERY.md` | Dated `2026-11-27`; assigned active `CHARLIE Claude`, `BRAVO Claude`, `Claude Desktop` coordinator, and Claude/Codex review split; linked retired `.claude/rules/multi-session-protocol.md` | Updated active lanes to **Codex + Antigravity** (`CHARLIE-CODEX`, `CHARLIE-ANTIGRAVITY`, `BRAVO-CODEX`, `BRAVO-ANTIGRAVITY`), updated coordinator/review wording, linked `.agents/rules/03-session-and-tdd-protocol.md`, and preserved historical `#5232` lane-tag notes. |
 | `AGENTS.md` | Named `Claude Desktop` in active convergence loop and `Claude` as an active PR lifecycle agent | Updated active coordination and PR lifecycle roles to **Codex + Antigravity** while preserving the 5-line `CLAUDE.md` compatibility shim and historical `paperclip` archive entry (stays within `<= 140`-line budget in `tests/test_agents_md_portability.py`). |
-| `docs/ORCHESTRATOR.md` | Designated a cloud `Claude` session as orchestrator, `Claude Desktop` as coordinator, and Claude Code native messaging as an active channel | Updated active orchestrator/coordinator roles and channels to **Codex + Antigravity** + `claude-peers`/Linear while preserving the historical `2026-11-27` adoption record. |
-| `docs/FLEET_ARCHITECTURE.md` | Listed `claude.ai` orchestrator and Claude-to-Claude native messaging (`~/.claude/settings.json`) as active required components | Updated active fleet coordination layer to **Antigravity + Codex + Linear + `claude-peers`**, marking legacy Claude Code native messaging retired per `#6594`. |
+| `docs/ORCHESTRATOR.md` | Designated a cloud `Claude` session as orchestrator, `Claude Desktop` as coordinator, and Claude Code native messaging as an active channel | Updated active orchestrator/coordinator roles and channels to **Codex + Antigravity** + `claude-peers` + `#5232` (with Linear read-only unless authorized) while preserving the historical `2026-11-27` adoption record. |
+| `docs/FLEET_ARCHITECTURE.md` | Listed `claude.ai` orchestrator and Claude-to-Claude native messaging (`~/.claude/settings.json`) as active required components | Updated active fleet coordination layer to **Antigravity + Codex + `claude-peers` + GitHub `#5232`** (keeping Linear read-only unless Mike separately authorizes an update), marking legacy Claude Code native messaging retired per `#6594`. |
 | `.agents/rules/05-unified-ui-cutover.md` | Lines 210 & 221 stated `Claude owns implementation and remediation` and `Claude/subagent review output` | Updated to role-based `assigned implementer (Antigravity or separate worker)` and `Author/subagent review output` while keeping independent Codex exact-head merge gate intact. |
 | `wiki/hot.md` | Top entry stale since `2026-11-28` | Prepended `2026-12-26` build/Linear/governance snapshot preserving all prior historical entries below. |
 
@@ -32,20 +32,54 @@
 
 ---
 
-## 3. Flagged Active / Residual Dependencies Requiring Explicit Follow-Up Decision
+## 3. Repository-Wide Executable Anthropic / Claude Dependency Ledger (Flagged for Owner Decision)
 
-Per `#6594` (*"Where a non-Voice runtime still depends on Claude, flag it for an explicit replacement decision rather than silently rerouting live traffic or breaking a release"*), these items were **not** silently mutated in this governance PR:
+**Scan scope & method:** Repository-wide `git grep` at `origin/main` (`f3a4e70f3`) across executable code (`*.py`, `*.ts`, `*.tsx`, `*.js`, `*.mjs`, `*.sh`), package manifests (`*requirements*.txt`, `*pyproject.toml`, `package.json`), Docker/Compose files (`Dockerfile*`, `docker-compose*.yml`), and workflows (`.github/workflows/*`), matching `import anthropic`, `from anthropic`, `api.anthropic.com`, `ANTHROPIC_API_KEY`, `CLAUDE_MODEL`, `CLAUDE_BIN`, and `claude-*` model identifiers (excluding tests, historical fixtures, docs, and archived `paperclip/`). Runtime usage frequency in production/off-host crons is marked `unverified` where not proved from repo code alone.
 
-1. **PrintSense optional Anthropic fallback (`printsense/interpret.py:50, 60, 355, 721, 749` & `mira-bots/shared/engine.py:1877`):**
-   - Default `PRINT_VISION_PROVIDER` is already `openai` (since `2026-07-16`), and CI (`printsense-grader-gate.yml`) runs without the `anthropic` SDK installed.
-   - However, `"anthropic"` (`claude-opus-4-8` / `ANTHROPIC_API_KEY`) remains in the fallback order tuple at `printsense/interpret.py:749`.
-   - **Action needed:** Owner decision to remove `"anthropic"` from `printsense/interpret.py` in a dedicated runtime PR with PrintSense regression tests.
-2. **Autonomous remediation CLI default in `scripts/adversarial-review-loop.sh:66`:**
+Per `#6594` (*"Where a non-Voice runtime still depends on Claude, flag it for an explicit replacement decision rather than silently rerouting live traffic or breaking a release"*), none of these executable paths were silently mutated in this governance PR. **Do not revoke `ANTHROPIC_API_KEY` globally before resolving or retiring the active/required entries below:**
+
+### 3A. Runtime, Service, Packaging & Compose Consumers
+
+| Path & Evidence | Classification | Current Behavior | Follow-Up Owner Decision |
+| :--- | :--- | :--- | :--- |
+| `printsense/interpret.py:50,60,355,721,749`, `mira-bots/shared/engine.py:1877,1906`, `mira-bots/telegram/bot.py:2243` | **Optional fallback** | Default `PRINT_VISION_PROVIDER` is `openai` (since `2026-07-16`), and CI (`printsense-grader-gate.yml`) omits the `anthropic` SDK; however `"anthropic"` (`claude-opus-4-8`) stays selectable and in the fallback tuple at `interpret.py:749`. | Dedicated runtime PR to remove `"anthropic"` fallback & rename legacy `_interpret_print_anthropic*` helpers with PrintSense regression tests. |
+| `printsense/requirements.txt:11`, `mira-bots/telegram/requirements.txt:21`, `mira-bots/slack/requirements.txt:17`, `tools/requirements.txt:3`; `docker-compose.saas.yml:33,326,444`, `docker-compose.staging-vps.yml:682`, `docker-compose.pathb.yml:35` | **Optional packaging / env passthrough** | Installs `anthropic` SDK and passes `ANTHROPIC_API_KEY` into bot/tool containers behind opt-in knobs. | Remove SDK pins and compose passthrough once 3A/3B consumers are retired or ported. |
+| `mira-crawler/tasks/linkedin.py:31,161-164,185` | **Active scheduled task (required key; prod beat schedule unverified)** | Celery task `linkedin.draft_post` (Mon/Wed/Fri beat) calls `api.anthropic.com/v1/messages` (default `claude-sonnet-4-6`) and returns an error if `ANTHROPIC_API_KEY` is unset. | Port to OpenAI/free cascade or retire scheduled LinkedIn draft task. |
+| `mira_copy/client.py:31-33,150,158` | **Optional selectable provider** | Default `COPY_PROVIDER` is `cerebras` (free), with `groq` and selectable `"claude"` (`api.anthropic.com/v1/messages`, `ANTHROPIC_API_KEY`, default `claude-sonnet-4-6`). | Remove `"claude"` provider branch in a dedicated `mira_copy` PR. |
+| `mira-crawler/agents/self_healer.py:146` | **Passive env-check allowlist** | Lists `ANTHROPIC_API_KEY` as one of 6 `any_of` LLM keys in `mira-ask` health checks; makes no Anthropic API calls itself. | Drop `ANTHROPIC_API_KEY` from the `mira-ask` `any_of` tuple in a crawler cleanup PR. |
+
+### 3B. Manual / Offline Ingestion, Content & Active-Learning Scripts
+
+| Path & Evidence | Classification | Current Behavior | Follow-Up Owner Decision |
+| :--- | :--- | :--- | :--- |
+| `mira-core/scripts/extract_fault_codes.py:35,86-89,167,174-175` | **Manual CLI — required key (usage unverified)** | Exits if `ANTHROPIC_API_KEY` is unset; posts chunks to `api.anthropic.com/v1/messages` (default `claude-sonnet-4-6`). | Port to OpenAI/Gemini or archive if fault-code extraction is superseded. |
+| `mira-core/scripts/ingest_equipment_photos.py:74,186,813` | **Manual CLI — required key (usage unverified)** | Lazy-imports `anthropic` for equipment-photo vision classification (`CLAUDE_MODEL`, default `claude-sonnet-4-20250514`). | Port to OpenAI vision or retire. |
+| `mira-core/scripts/survey_equipment_photos.py:32,166,386,396-398` | **Manual CLI — required key (usage unverified)** | Top-level `import anthropic`; requires `ANTHROPIC_API_KEY` (`claude-haiku-4-5-20251001`). | Port or archive after photo survey is complete. |
+| `mira-core/scripts/build_case_corpus.py:134,152-153,177,182` | **Manual CLI — optional mode** | `--seed-only` has zero Anthropic calls; Reddit-thread structuring mode imports `anthropic` and requires `ANTHROPIC_API_KEY` (`claude-haiku-4-5-20251001`). | Port Reddit-structuring path or restrict to `--seed-only`. |
+| `tools/google_photos_ingest.py:40,241,285-287` | **Manual CLI — required key (usage unverified)** | Imports `anthropic` for nameplate filtering (`claude-sonnet-4-20250514`). | Port to OpenAI vision or archive. |
+| `tools/hybrid_classify_takeout.py:204,207,237-243,263` | **Manual CLI — optional Stage 3** | Stages 1–2 are local/free; Stage 3 imports `anthropic` (`claude-sonnet-4-20250514`) if `ANTHROPIC_API_KEY` is set. | Port Stage 3 or archive. |
+| `marketing/comic-pipeline/scripts/generate_vfd_comic.py:42,440,445,523-526` | **Manual CLI — required key (usage unverified)** | Top-level `import anthropic`; raises if `ANTHROPIC_API_KEY` is unset (`claude-haiku-4-5-20251001`). | Port focal calibration to OpenAI vision or archive. |
+| `mira-bots/tools/active_learner.py:43-44,114,625`, `mira-bots/tools/fix_proposer.py:49-50,321,362,635`, `mira-bots/tools/synthetic_pair_gen.py:37-38,164-165,362-364` | **Manual/batch CLIs — required key (cron usage unverified)** | Post to `api.anthropic.com/v1/messages` with `ANTHROPIC_API_KEY` (default `claude-sonnet-4-6`). | Port to OpenAI/Codex or retire. |
+
+### 3C. Offline Benchmarks, Evals & Measurement Harnesses (Zero Live Production Traffic)
+
+| Path & Evidence | Classification | Current Behavior | Follow-Up Owner Decision |
+| :--- | :--- | :--- | :--- |
+| `answer_radar/ai_panel.py:48,58,70,151-152` | **Optional competitor-measurement probe** | Queries external assistants (`openai`, `anthropic` / `claude-opus-5-5`, `gemini`) when `ANTHROPIC_API_KEY` is supplied to measure external AI visibility. | Keep explicitly exempted as external competitor benchmarking or disable the Anthropic column. |
+| `mira-bots/scripts/benchmark_loop.py:28,344,350`, `mira-bots/scripts/prejudged_benchmark_run.py:67-70,127,210,275`, `printsense/benchmarks/variance_study.py:22,49-51,69-75`, `tools/crew/believability.py:94,102-104,116-119` | **Optional / manual eval harnesses** | Offline benchmark/judge scripts (`prejudged_benchmark_run.py` already supports `--provider together`; `believability.py` skips the optional Anthropic judge when `ANTHROPIC_API_KEY` is unset). | Port judges to OpenAI/free cascade or archive. |
+
+### 3D. Governance Tooling, Non-Calling Scrubbers & Remaining `#6594` Gates
+
+1. **Autonomous remediation CLI default in `scripts/adversarial-review-loop.sh:66`:**
    - `--review-only` uses Codex read-only with zero Claude dependency, but autonomous remediation mode defaults `CLAUDE_BIN="${CLAUDE_BIN:-claude}"`.
    - **Action needed:** Dedicated trusted-base governance PR (`docs/adversarial-review-workflow.md`) to retire headless Claude remediation or swap to Antigravity/manual remediation.
-3. **Mission Control default lane tuple (`tools/mission-control/model.py:16`):**
+2. **Mission Control default lane tuple (`tools/mission-control/model.py:16`):**
    - `reports.py` (`MARKER_RE`) and `model.py:90` already dynamically parse and render `CHARLIE-ANTIGRAVITY` and `BRAVO-ANTIGRAVITY`, while `LANES` still hardcodes the original 4-lane tuple (`CHARLIE-CODEX`, `CHARLIE-CLAUDE`, `BRAVO-CODEX`, `BRAVO-CLAUDE`) asserted by `tests/test_mission_control_page.py:138`.
    - **Action needed:** Dedicated Mission Control PR updating `LANES` and its synthetic fixtures once legacy `#5232` Claude lane comments are archived.
+3. **Verified non-consumers matched by raw grep (no API call):**
+   - `tools/unseen_lane_runner.py:23` actively strips `ANTHROPIC_API_KEY` (`os.environ.pop(...)`) so the free lane cannot spend.
+   - `tools/factorylm_ai/review_console_v2/server.py:1245` uses `"claude-sonnet-independent"` only as a synthetic `--selftest` fixture string; zero API calls.
+   - `mira-bots/shared/inference/router.py:90` and `mira-hub/src/lib/inference/canonical-cascade.ts:76` actively *block* `anthropic`/`claude` model strings.
 4. **Voice phone verification & billing gate (`#6594` acceptance criterion #4):**
    - Reconciling `#6592` vs `#6591` and running an ordinary-phone mid-call equipment correction test on verified OpenAI credits remains **OPEN / HUMAN-GATED** (requires explicit billing/cost approval and live call verification; not satisfied by this governance PR).
 
