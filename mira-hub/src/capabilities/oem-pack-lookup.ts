@@ -386,10 +386,16 @@ export function parsePublicSource(raw: unknown): OemPackPublicSource | null {
     const { title, publication, revision, url } = value as Partial<OemPackPublicSource>;
     if (typeof title !== "string" || !title.trim() || typeof publication !== "string" ||
         typeof revision !== "string" || !(publication.trim() || revision.trim()) ||
-        typeof url !== "string" || !isPublicHttpsUrl(url) || isBlockedHost(new URL(url).hostname)) {
+        typeof url !== "string") {
       return null;
     }
-    return { title: title.trim(), publication: publication.trim(), revision: revision.trim(), url: url.trim() };
+    const trimmedUrl = url.trim();
+    if (!isPublicHttpsUrl(trimmedUrl)) return null;
+    const parsedUrl = new URL(trimmedUrl);
+    if (!parsedUrl.hostname.includes(".") || isBlockedHost(parsedUrl.hostname)) {
+      return null;
+    }
+    return { title: title.trim(), publication: publication.trim(), revision: revision.trim(), url: trimmedUrl };
   } catch {
     return null;
   }

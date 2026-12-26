@@ -11,26 +11,27 @@ import {
   displayCitationEdition,
   displayCitationPage,
   displayCitationTitle,
+  isVerifiedPublicHttpsUrl,
   safeExternalHref,
   type QuickstartCitation,
 } from "../QuickstartAnswer";
 
 const MAGNETEK_CITATION: QuickstartCitation = {
   index: 1,
-  title: "Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual",
-  url: "https://cdn.magnetek.example/impulse-g-vg-series-4-manual.pdf",
-  page: 354,
-  edition: { publication: "144-42000", revision: "Rev. F" },
+  title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual",
+  url: "https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+  page: 206,
+  edition: { publication: "144-23910", revision: "R8, Nov 2022" },
   verified: true,
 };
 
 const INTERNAL_CITATION: QuickstartCitation = {
   index: 2,
-  title: "PowerFlex 525 Adjustable Frequency AC Drive User Manual",
-  url: "gdrive://powerflex-525-520-um001.pdf",
-  page: 142,
-  pageLabel: "5-18",
-  verified: true,
+  title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
+  url: "gdrive://drives-g-vg-4-manual.pdf",
+  page: null,
+  verified: false,
+  unverifiedReason: "unresolved_source_locator",
 };
 
 describe("QuickstartAnswer — Markdown rendering", () => {
@@ -38,7 +39,7 @@ describe("QuickstartAnswer — Markdown rendering", () => {
     const md = [
       "## Most likely cause",
       "",
-      "**BE1 (Brake Release Encoder Feedback Fault)** occurs when encoder pulses exceed `C08-05` during *BE1 detection time* (`C08-04`) [1].",
+      "**BE1 Rollback Detect (Torque Proving Fault)** occurs when encoder pulses exceed `C08-05` during *Rollback Timer* (`C08-04`) [1].",
       "",
       "- Verify **motor and drive torque capacity** for the hoist load [1]",
       "- Inspect encoder coupling and cable shielding",
@@ -52,10 +53,10 @@ describe("QuickstartAnswer — Markdown rendering", () => {
 
     // Bold & italic rendered semantically — zero literal **bold** asterisks
     expect(html).toContain("<strong");
-    expect(html).toContain("BE1 (Brake Release Encoder Feedback Fault)</strong>");
+    expect(html).toContain("BE1 Rollback Detect (Torque Proving Fault)</strong>");
     expect(html).toContain("motor and drive torque capacity</strong>");
     expect(html).toContain("<em");
-    expect(html).toContain("BE1 detection time</em>");
+    expect(html).toContain("Rollback Timer</em>");
     expect(html).not.toContain("**BE1");
     expect(html).not.toContain("**motor");
 
@@ -137,13 +138,40 @@ describe("QuickstartAnswer — XSS & egress sanitization", () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
-  it("safeExternalHref permits only http(s) and mailto", () => {
+  it("safeExternalHref and isVerifiedPublicHttpsUrl reject invalid, plaintext, credentialed, and private HTTP(S) URLs", () => {
     expect(safeExternalHref("https://example.com/manual.pdf")).toBe("https://example.com/manual.pdf");
     expect(safeExternalHref("http://example.com")).toBe("http://example.com");
     expect(safeExternalHref("mailto:support@factorylm.com")).toBe("mailto:support@factorylm.com");
     expect(safeExternalHref("javascript:alert(1)")).toBeNull();
     expect(safeExternalHref("data:text/html;base64,PHNjcmlwdD4=")).toBeNull();
     expect(safeExternalHref("gdrive://drives-g-vg-4-manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://")).toBeNull();
+    expect(safeExternalHref("https://bad host/manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://127.0.0.1/manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://localhost/manual.pdf")).toBeNull();
+    expect(safeExternalHref("https://user:pass@www.magnetekdrives.com/manual.pdf")).toBeNull();
+
+    expect(
+      isVerifiedPublicHttpsUrl(
+        "https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      ),
+    ).toBe(true);
+    for (const bad of [
+      "http://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://",
+      "https://bad host/drives-g-vg-4-manual.pdf",
+      "https://127.0.0.1/drives-g-vg-4-manual.pdf",
+      "https://localhost/drives-g-vg-4-manual.pdf",
+      "https://[::1]/drives-g-vg-4-manual.pdf",
+      "https://169.254.169.254/latest/meta-data",
+      "https://10.0.0.1/drives-g-vg-4-manual.pdf",
+      "https://user:pass@www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://www.magnetekdrives.com:8443/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+      "https://intranet/drives-g-vg-4-manual.pdf",
+      "gdrive://drives-g-vg-4-manual.pdf",
+    ]) {
+      expect(isVerifiedPublicHttpsUrl(bad)).toBe(false);
+    }
   });
 });
 
@@ -161,27 +189,71 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
     expect(html).toContain('data-testid="quickstart-citation-pill-1"');
     expect(html).toContain('href="#quickstart-source-1"');
     expect(html).toContain(
-      'aria-label="Source 1: Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual, p.354"',
+      'aria-label="Source 1: Magnetek IMPULSE G+/VG+ Series 4 Technical Manual, p.206"',
     );
     expect(html).toContain('data-testid="quickstart-citation-pill-2"');
     expect(html).toContain(
-      'aria-label="Source 2: PowerFlex 525 Adjustable Frequency AC Drive User Manual, p.5-18 (PDF p.142)"',
+      'aria-label="Source 2: Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022) (unverified source)"',
     );
     // Unmatched [9] never becomes a pill
     expect(html).toContain("Unmatched [9] stays plain.");
     expect(html).not.toContain("quickstart-citation-pill-9");
 
-    // Source footnotes display full OEM manual title + edition + page
+    // Source footnotes display full OEM manual title + exact edition + page
     expect(html).toContain('id="quickstart-source-1"');
-    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Instruction Manual");
-    expect(html).toContain("144-42000 (Rev. F)");
-    expect(html).toContain("p.354");
-    expect(html).toContain('href="https://cdn.magnetek.example/impulse-g-vg-series-4-manual.pdf"');
+    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Technical Manual");
+    expect(html).toContain("144-23910 (R8, Nov 2022)");
+    expect(html).toContain("p.206");
+    expect(html).toContain('href="https://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf"');
+    expect(html).not.toContain('data-testid="quickstart-citation-unverified-1"');
 
-    // Internal gdrive:// citation renders title as plain text (no dead anchor), still with full title + page
-    expect(html).toContain("PowerFlex 525 Adjustable Frequency AC Drive User Manual");
-    expect(html).toContain("p.5-18 (PDF p.142)");
+    // Unresolved gdrive:// citation renders plain text (no dead anchor) + explicit "Unverified source" badge
+    expect(html).toContain("Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)");
+    expect(html).toContain('data-testid="quickstart-citation-unverified-2"');
+    expect(html).toContain("Unverified source");
     expect(html).not.toContain('href="gdrive://');
+  });
+
+  it("renders invalid/plaintext/loopback HTTP citation URLs as plain text with explicit Unverified source badges", () => {
+    const invalidCitations: QuickstartCitation[] = [
+      {
+        index: 1,
+        title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
+        url: "http://www.magnetekdrives.com/wp-content/uploads/sites/7/drives-g-vg-4-manual.pdf",
+        page: 206,
+        verified: true,
+      },
+      {
+        index: 2,
+        title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
+        url: "https://127.0.0.1/drives-g-vg-4-manual.pdf",
+        page: 206,
+        verified: true,
+      },
+      {
+        index: 3,
+        title: "Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022)",
+        url: "https://",
+        page: 206,
+        verified: true,
+      },
+    ];
+
+    const html = renderToStaticMarkup(
+      <QuickstartAnswer
+        answer="BE1 fault details [1] [2] [3]."
+        citations={invalidCitations}
+        provider="groq"
+      />,
+    );
+
+    for (const i of [1, 2, 3]) {
+      expect(html).toContain(`data-testid="quickstart-citation-unverified-${i}"`);
+      expect(html).toContain(`aria-label="Source ${i}: Magnetek IMPULSE G+/VG+ Series 4 Technical Manual (144-23910 R8, Nov 2022), p.206 (unverified source)"`);
+    }
+    expect(html).not.toContain('href="http://');
+    expect(html).not.toContain('href="https://127.0.0.1');
+    expect(html).not.toContain('href="https://"');
   });
 
   it("never renders an orphaned page number without a manual title when citation.title is empty or a raw URL", () => {
@@ -189,7 +261,7 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
       index: 1,
       title: "",
       url: "gdrive://drives-g-vg-4-manual.pdf",
-      page: 354,
+      page: 206,
     };
     const completelyBlankCite: QuickstartCitation = {
       index: 2,
@@ -201,7 +273,7 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
     expect(displayCitationTitle(bareUrlCite)).toBe("drives g vg 4 manual");
     expect(displayCitationTitle(completelyBlankCite)).toBe("OEM Manual");
     expect(displayCitationEdition({ publication: "520-UM001", revision: "" })).toBe("520-UM001");
-    expect(displayCitationPage({ page: 354, pageLabel: "354" })).toBe("p.354");
+    expect(displayCitationPage({ page: 206, pageLabel: "206" })).toBe("p.206");
 
     const html = renderToStaticMarkup(
       <QuickstartAnswer
@@ -212,8 +284,11 @@ describe("QuickstartAnswer — Full OEM manual title & page citation display", (
     );
 
     expect(html).toContain("drives g vg 4 manual");
-    expect(html).toContain("p.354");
+    expect(html).toContain("p.206");
     expect(html).toContain("OEM Manual");
     expect(html).toContain("p.12");
+    expect(html).toContain('data-testid="quickstart-citation-unverified-1"');
+    expect(html).toContain('data-testid="quickstart-citation-unverified-2"');
+    expect(html).not.toContain('href="gdrive://');
   });
 });
