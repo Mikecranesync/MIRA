@@ -2569,12 +2569,14 @@ def test_non_deploy_job_with_deploy_step_falls_back_to_updated_at_across_all_wal
         "impossible_calendar_date",
         "bad_artifact_id",
         "bad_artifact_id_space_injection",
+        "bad_artifact_id_float",
+        "bad_artifact_id_sci",
     ],
 )
 def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, bad_kind):
-    """Codex QC R5 LOW-1 + R6 MEDIUM-2/LOW-1: deploy-vps, refresh, and runbook all enforce
-    identical run ID, attempt, calendar-valid ISO-8601 updatedAt, and pre-split JSON artifact ID
-    validation and abort rather than silently skipping runs or misparsing injected fields."""
+    """Codex QC R5 LOW-1 + R6 MEDIUM-2/LOW-1 + R7 LOW-1: deploy-vps, refresh, and runbook all
+    enforce identical run ID, attempt, calendar-valid ISO-8601 updatedAt, and digits-only pre-split
+    JSON artifact ID validation and abort on non-decimal/float/scientific/injected fields."""
     fx = _prod_fixtures(tmp_path)
     first_run = fx["runs"][0] if isinstance(fx["runs"][0], str) else fx["runs"][0]["id"]
     if bad_kind == "bad_run_id":
@@ -2596,19 +2598,24 @@ def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, ba
         fx["runs"][0] = {"id": first_run, "updatedAt": "not-a-timestamp", "attempt": 1}
     elif bad_kind == "impossible_calendar_date":
         fx["runs"][0] = {"id": first_run, "updatedAt": "2026-02-31T00:00:00Z", "attempt": 1}
-    elif bad_kind == "bad_artifact_id":
+    elif bad_kind in (
+        "bad_artifact_id",
+        "bad_artifact_id_space_injection",
+        "bad_artifact_id_float",
+        "bad_artifact_id_sci",
+    ):
+        bad_val: object = {
+            "bad_artifact_id": "bad-id",
+            "bad_artifact_id_space_injection": "123 false junk",
+            "bad_artifact_id_float": 123.0,
+            "bad_artifact_id_sci": 1e16,
+        }[bad_kind]
         matched = False
         for art in fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]:
             if art["name"].startswith("production-receipt-"):
-                art["id"] = "bad-id"
-                matched = True
-        assert matched
-    else:
-        matched = False
-        for art in fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]:
-            if art["name"].startswith("production-receipt-"):
-                art["id"] = "123 false junk"
-                art["expired"] = True
+                art["id"] = bad_val
+                if bad_kind == "bad_artifact_id_space_injection":
+                    art["expired"] = True
                 matched = True
         assert matched
 

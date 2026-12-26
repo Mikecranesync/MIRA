@@ -236,6 +236,7 @@ def swap_bound(
                         att_deploy_ts.setdefault(att, []).append(ts_dt)
             elif kind == "indeterminate":
                 is_deploy_indet = True
+                is_unknown_indet = False
                 if len(parts) == 2:
                     att = 1
                     ts = parts[1].strip()
@@ -252,8 +253,10 @@ def swap_bound(
                             f"invalid deploy-job flag in indeterminate record: {raw!r}"
                         )
                     # Only affirmatively identified upstream jobs ("false") are upstream-only;
-                    # Deploy ("true") and unknown ("unknown") jobs always fail closed.
+                    # Deploy ("true") and unknown ("unknown") jobs always fail closed, and an
+                    # unknown role always forces fallback_updated regardless of attempt rows.
                     is_deploy_indet = role != "false"
+                    is_unknown_indet = role == "unknown"
                     ts = parts[3].strip()
                 else:
                     raise ValueError(f"malformed {kind} record: {raw!r}")
@@ -267,7 +270,7 @@ def swap_bound(
                     history_incomplete = True
                 elif is_deploy_indet:
                     att_deploy_indet[att] = att_deploy_indet.get(att, 0) + 1
-                    if ts_dt is None:
+                    if ts_dt is None or is_unknown_indet:
                         att_deploy_indet_missing_ts[att] = True
                     else:
                         att_deploy_indet_ts.setdefault(att, []).append(ts_dt)

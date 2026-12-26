@@ -1351,6 +1351,18 @@ def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skip
             expected_attempts=1,
         ) == (1, "2026-12-01T00:00:00Z"), legacy_mixed
 
+    # 16. Codex QC R7 MEDIUM-1: an unknown-role indeterminate record MUST force fallback_updated
+    # even without a matching unknown-role attempt record.
+    assert rc.swap_bound(
+        [
+            "attempt\t1\tskipped\ttrue\t2026-09-01T00:00:00Z",
+            "indeterminate\t1\tunknown\t2026-10-02T00:00:00Z",
+        ],
+        "2026-12-01T00:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-12-01T00:00:00Z")
+
 
 def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
     """#6694 F2: unresolved candidate and lost-designation messages label the conservative bound
