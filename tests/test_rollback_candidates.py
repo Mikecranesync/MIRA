@@ -1373,3 +1373,69 @@ def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
     assert "(deployment bound 2026-10-02T09:00:00Z)" in cands["mira-hub"]["reason"]
     d = rc.designate(receipts, inventory=ALL, gaps=gaps)
     assert "(deployment bound 2026-10-02T09:00:00Z)" in d["lost"]["mira-hub"]
+
+
+def test_parse_receipt_artifact_and_runs_enforce_raw_integer_tokens():
+    """#6696 F2: raw JSON numeric lexemes with decimals or exponents (1.23e2, 123e0, 123.0, 1e16),
+    booleans, string-injected IDs, duplicate keys, NaN/Infinity, and impossible calendar dates
+    MUST be rejected before shell splitting, while strict positive JSON integers succeed."""
+    # Positive integer succeeds (single-page and multi-page concatenated JSON streams).
+    assert (
+        rc.parse_receipt_artifact_json(
+            '{"artifacts":[{"id":123,"name":"production-receipt-abc","expired":true,"created_at":"2026-10-01T00:00:00Z"}]}'
+        )
+        == "123 true 2026-10-01T00:00:00Z"
+    )
+    assert (
+        rc.parse_receipt_artifact_json(
+            '{"artifacts":[{"id":10,"name":"other","expired":false}]}{"artifacts":[{"id":123,"name":"production-receipt-abc","expired":false}]}'
+        )
+        == "123 false "
+    )
+    assert rc.parse_receipt_artifact_json('{"artifacts":[]}') == ""
+
+    # Raw scientific notation, floats, booleans, strings, zero/negative, NaN, duplicate keys fail.
+    for bad_id in (
+        "1.23e2",
+        "123e0",
+        "123.0",
+        "1e16",
+        "0",
+        "-1",
+        "true",
+        '"123"',
+        '"123 false junk"',
+        "NaN",
+    ):
+        raw = f'{{"artifacts":[{{"id":{bad_id},"name":"production-receipt-abc","expired":true}}]}}'
+        with pytest.raises(ValueError):
+            rc.parse_receipt_artifact_json(raw)
+
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        rc.parse_receipt_artifact_json(
+            '{"artifacts":[{"id":123,"id":123,"name":"production-receipt-abc","expired":false}]}'
+        )
+    with pytest.raises(ValueError, match="more than one production receipt in run"):
+        rc.parse_receipt_artifact_json(
+            '{"artifacts":[{"id":1,"name":"production-receipt-a","expired":false},{"id":2,"name":"production-receipt-b","expired":false}]}'
+        )
+    with pytest.raises(ValueError):
+        rc.parse_receipt_artifact_json("")
+
+    # Runs parser: valid positive integers + calendar-valid UTC succeed; raw floats/exponents/bad dates fail.
+    assert rc.parse_runs_json(
+        '[{"databaseId":123,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]'
+    ) == ["123 2026-10-02T00:00:00Z 1"]
+    assert rc.parse_runs_json("[]") == []
+    for bad_run_json in (
+        '[{"databaseId":1.23e2,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        '[{"databaseId":123e0,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        '[{"databaseId":123.0,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        '[{"databaseId":123,"updatedAt":"2026-10-02T00:00:00Z","attempt":1.0}]',
+        '[{"databaseId":123,"updatedAt":"2026-10-02T00:00:00Z","attempt":1e0}]',
+        '[{"databaseId":123,"updatedAt":"2026-02-31T00:00:00Z","attempt":1}]',
+        '[{"databaseId":"123","updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        "",
+    ):
+        with pytest.raises(ValueError):
+            rc.parse_runs_json(bad_run_json)

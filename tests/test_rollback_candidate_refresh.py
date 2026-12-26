@@ -98,6 +98,8 @@ def emit(data, raw_payload=None):
 if args[:2] == ["repo", "view"]:
     emit({"nameWithOwner": "Mikecranesync/MIRA"})
 if args[:2] == ["run", "list"]:
+    if isinstance(fx["runs"], str):
+        emit(None, raw_payload=fx["runs"])
     runs = [r if isinstance(r, dict) else {"id": r} for r in fx["runs"]]
     want = args[args.index("--status") + 1] if "--status" in args else None
     runs = [r for r in runs if want in (None, r.get("status", "completed"), r.get("conclusion", "success"))]
@@ -111,6 +113,8 @@ if args and args[0] == "api":
         sys.stdout.buffer.write(open(fx["zips"][key], "rb").read()); sys.exit(0)
     if key in fx.get("api", {}):
         val = fx["api"][key]
+        if isinstance(val, str):
+            emit(None, raw_payload=val)
         if isinstance(val, list):
             if "--paginate" in args:
                 emit(None, raw_payload="\n".join(json.dumps(page) for page in val) + "\n")
@@ -2525,6 +2529,44 @@ def test_missing_deploy_with_unstarted_upstream_and_mixed_deploy_jobs_fail_close
                 }
             ],
         ),
+        (
+            "upstream_authorize_job_with_skipped_synthetic_deploy_step_and_skipped_deploy_job",
+            [
+                {
+                    "name": "Authorize production source",
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [{"name": "Deploy", "conclusion": "skipped"}],
+                },
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "completed_at": "2026-09-29T09:00:01Z",
+                    "steps": [],
+                },
+            ],
+        ),
+        (
+            "upstream_migration_job_with_skipped_synthetic_deploy_step_and_skipped_deploy_job",
+            [
+                {
+                    "name": "Verify production migration drift",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [{"name": "Deploy", "conclusion": "skipped"}],
+                },
+                {
+                    "name": "Deploy MIRA to production VPS",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "completed_at": "2026-09-29T09:00:01Z",
+                    "steps": [],
+                },
+            ],
+        ),
     ],
 )
 def test_non_deploy_job_with_deploy_step_falls_back_to_updated_at_across_all_walks(
@@ -2631,4 +2673,72 @@ def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, ba
     runbook_dir.mkdir()
     rb = _run_runbook(runbook_dir, fx)
     assert rb.returncode != 0, f"{bad_kind} runbook unexpectedly succeeded: {rb.stdout}"
+    assert '"designated"' not in rb.stdout
+
+
+@pytest.mark.parametrize(
+    "raw_id,expect_ok",
+    [
+        ("1.23e2", False),
+        ("123e0", False),
+        ("123.0", False),
+        ("1e16", False),
+        ("123", True),
+    ],
+)
+def test_raw_json_artifact_id_lexemes_across_all_three_walks(tmp_path, raw_id, expect_ok):
+    """#6696 F2: raw JSON numeric spellings with decimals or exponents (1.23e2, 123e0, 123.0, 1e16)
+    MUST abort all three walks before jq normalization, while a raw JSON integer (123) succeeds."""
+    fx = _prod_fixtures(tmp_path)
+    first_run = fx["runs"][0] if isinstance(fx["runs"][0], str) else fx["runs"][0]["id"]
+    orig_arts = fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]
+    receipt_art = next(a for a in orig_arts if a["name"].startswith("production-receipt-"))
+    orig_id = receipt_art["id"]
+    if expect_ok:
+        fx["zips"]["actions/artifacts/123/zip"] = fx["zips"][f"actions/artifacts/{orig_id}/zip"]
+    fx["api"][f"actions/runs/{first_run}/artifacts"] = (
+        '{"artifacts":[{"id":' + raw_id + ',"name":"' + receipt_art["name"] + '","expired":false}]}'
+    )
+
+    rec = _run_record(tmp_path, fx, ALL_SVCS)
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, _ = _run_refresh(refresh_dir, fx)
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+
+    if expect_ok:
+        assert rec.returncode == 0, rec.stderr
+        assert done[0].returncode == 0, [r.stderr for r in done]
+        assert rb.returncode == 0, rb.stderr
+    else:
+        assert rec.returncode != 0, f"deploy-vps accepted raw id {raw_id}: {rec.stdout}"
+        assert any(r.returncode != 0 for r in done), f"refresh accepted raw id {raw_id}"
+        assert rb.returncode != 0, f"runbook accepted raw id {raw_id}: {rb.stdout}"
+        assert '"designated"' not in rb.stdout
+
+
+@pytest.mark.parametrize("raw_field", ["run_1.23e2", "run_123e0", "attempt_1.0", "attempt_1e0"])
+def test_raw_json_run_metadata_lexemes_abort_all_three_walks(tmp_path, raw_field):
+    """#6696 F2: raw JSON scientific-notation or float databaseId/attempt abort all three walks."""
+    fx = _prod_fixtures(tmp_path)
+    raw_runs = {
+        "run_1.23e2": '[{"databaseId":1.23e2,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        "run_123e0": '[{"databaseId":123e0,"updatedAt":"2026-10-02T00:00:00Z","attempt":1}]',
+        "attempt_1.0": '[{"databaseId":36805202089,"updatedAt":"2026-10-02T00:00:00Z","attempt":1.0}]',
+        "attempt_1e0": '[{"databaseId":36805202089,"updatedAt":"2026-10-02T00:00:00Z","attempt":1e0}]',
+    }[raw_field]
+    fx["runs"] = raw_runs
+
+    rec = _run_record(tmp_path, fx, ALL_SVCS)
+    assert rec.returncode != 0, f"deploy-vps accepted {raw_field}: {rec.stdout}"
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, _ = _run_refresh(refresh_dir, fx)
+    assert any(r.returncode != 0 for r in done), f"refresh accepted {raw_field}"
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode != 0, f"runbook accepted {raw_field}: {rb.stdout}"
     assert '"designated"' not in rb.stdout
