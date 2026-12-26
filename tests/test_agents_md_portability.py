@@ -162,6 +162,7 @@ def test_owner_decision_6594_claude_retirement_recorded_across_coordination_docs
             "Current holder: the Claude session Mike designates",
             "- Claude workers: Claude Code cross-session messaging",
             "The working setup and its regression checks are in [FLEET_ARCHITECTURE.md]",
+            "before ending a turn (`AGENTS.md` / `.agents/rules/03-session-and-tdd-protocol.md`)",
         ),
     }
     for path, forbidden in retired_active_phrases.items():
@@ -171,25 +172,44 @@ def test_owner_decision_6594_claude_retirement_recorded_across_coordination_docs
                 f"{path.name} still contains retired active phrase: {phrase!r}"
             )
 
-    # F3: docs/ORCHESTRATOR.md must qualify FLEET_ARCHITECTURE.md as historical and
-    # explicitly supersede its retired Claude-only setup/messaging/regression checks.
+    # F6: AGENTS.md and DELIVERY.md must supersede Claude-specific implementation,
+    # remediation, and specialist-review assignments across referenced rulebooks/SDLC docs
+    # while preserving independent Codex review, specialist findings, safety, and gates.
+    for name, norm in (("AGENTS.md", agents_norm), ("DELIVERY.md", delivery_norm)):
+        assert (
+            "assign Claude implementation, remediation, or specialist reviews" in norm
+            and "supersedes Claude with Codex or Google Antigravity while preserving "
+            "independent Codex review, required specialist findings, safety controls, "
+            "and existing approval gates"
+            in norm
+        ), f"{name} missing #6594 supersession clause for referenced rulebooks/SDLC docs"
+
+    # F3 & F9: docs/ORCHESTRATOR.md must qualify FLEET_ARCHITECTURE.md as historical,
+    # explicitly supersede its retired Claude-only setup/messaging/regression checks,
+    # and attribute the end-of-turn message check accurately to charter/node-level rules.
     for needle in (
         "historical 2026-11-27 fleet baseline lives in [FLEET_ARCHITECTURE.md]",
         "its Claude orchestrator holder, native Claude Code messaging (`crossSessionInbound`), "
         "and Claude round-trip regression checks are superseded by Owner Decision [#6594]",
+        "Every agent checks pending coordination messages before ending a turn "
+        "(charter and node-level coordination rule, 2026-11-27).",
     ):
         assert needle in orchestrator_norm, (
-            f"docs/ORCHESTRATOR.md must qualify superseded FLEET_ARCHITECTURE.md checks: {needle}"
+            f"docs/ORCHESTRATOR.md missing required qualification/rule: {needle}"
         )
 
-    # F1 & F4: DELIVERY.md must document in-place lane retirement under <details> and
-    # explicitly supersede retired Claude roles in the linked 2026-11-27 convergence crosswalk.
+    # F1, F4 & F7: DELIVERY.md must document in-place lane retirement under <details>
+    # (qualified for independent board/other-lane sources) and explicitly supersede
+    # retired Claude roles in the linked 2026-11-27 convergence crosswalk.
     for needle in (
         "Retiring a Claude lane on `#5232` (in-place transition):",
         "reuse that same owner comment ID in place",
         "move the prior `[DELIVERY-UPDATE: CHARLIE-CLAUDE]` / `[DELIVERY-UPDATE: BRAVO-CLAUDE]` "
         "block into a `<details>` history block at the bottom of the comment",
-        "excluding obsolete `#n` candidates from `runtime.candidates()` and Mission Control readiness",
+        "excluding obsolete `#n` candidates from that lane report's `runtime.candidates()` "
+        "contribution and Mission Control readiness (note: `runtime.py` still independently "
+        "tracks open In-Progress board PR cards and items from other trusted lane reports, "
+        "which must be closed or transitioned separately)",
         "Product convergence (historical 2026-11-27 baseline):",
         "Adoption and first read order for each current session are in the historical 2026-11-27 "
         "[convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents); "
@@ -282,6 +302,12 @@ def test_delivery_md_template_remains_compatible_with_mission_control_reports_pa
     }
     missing_labels = sorted(set(reports.FIELDS) - template_labels)
     assert missing_labels == [], f"DELIVERY.md template missing parser fields: {missing_labels}"
+
+    # F8: First template field after the marker must start with the candidate full
+    # 40-hex head SHA placeholder (because reports.py takes the first 40-hex SHA).
+    assert template_lines[1].startswith("Goal / slice: <candidate full 40-hex head SHA>;"), (
+        f"DELIVERY.md template first field lost candidate head SHA placeholder: {template_lines[1]!r}"
+    )
 
     # F2: Validate advertised enum alternatives from the actual DELIVERY.md template
     # against tools/mission-control/reports.py (mutating any option must fail loud).
@@ -539,5 +565,30 @@ def test_retired_claude_lane_in_place_transition_unblocks_mission_control_readin
             sources_stale=False,
         )
         assert readiness_after["decision"] == "GO"
+
+        # F7 negative control: an open In-Progress board card for #5300 still feeds
+        # runtime.candidates() independently of the transitioned comment, keeping NO-GO.
+        board_with_obsolete = SimpleNamespace(
+            at=now,
+            error=None,
+            items=[
+                {
+                    "kind": "PR",
+                    "repo": runtime.REPO,
+                    "state": "OPEN",
+                    "status": "In Progress",
+                    "number": 5300,
+                }
+            ],
+        )
+        board_handler = SimpleNamespace(snapshot=SimpleNamespace(get=lambda: board_with_obsolete))
+        cands_with_board = runtime.candidates(board_handler, db, now=now)
+        assert cands_with_board == [5300, 6594]
+        readiness_with_board = lifecycle.readiness(
+            [_row_for(n, deployed_and_verified=(n == 6594)) for n in cands_with_board],
+            sources_stale=False,
+        )
+        assert readiness_with_board["decision"] == "NO-GO"
+        assert "#5300" in readiness_with_board["reason"]
     finally:
         db._db.close()

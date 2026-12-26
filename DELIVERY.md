@@ -205,7 +205,9 @@ same owner comment ID in place: move the prior `[DELIVERY-UPDATE: CHARLIE-CLAUDE
 the comment, and place the active `[DELIVERY-UPDATE: CHARLIE-ANTIGRAVITY]` /
 `[DELIVERY-UPDATE: BRAVO-ANTIGRAVITY]` block with current candidate data at the top. That
 preserves the historical receipt on `#5232` while excluding obsolete `#n` candidates from
-`runtime.candidates()` and Mission Control readiness. COMPLETE means the owned slice's acceptance is proven, not
+that lane report's `runtime.candidates()` contribution and Mission Control readiness (note:
+`runtime.py` still independently tracks open In-Progress board PR cards and items from
+other trusted lane reports, which must be closed or transitioned separately). COMPLETE means the owned slice's acceptance is proven, not
 that the entire product is accepted. FAIL is a valid test verdict; record it explicitly.
 Two constraints of the current cockpit parser (`tools/mission-control/reports.py`):
 
@@ -346,7 +348,11 @@ owner/action needed; continue only independent authorized work. Never bypass a g
 invent acceptance or turn a status report into permission. Follow
 [SDLC v1](docs/architecture/mira-sdlc-v1.md), the
 [session & TDD protocol](.agents/rules/03-session-and-tdd-protocol.md) and
-[environment rules](docs/environments.md).
+[environment rules](docs/environments.md). Wherever referenced governance docs (including
+SDLC v1 and `.agents/rules/05-unified-ui-cutover.md`) still assign Claude implementation,
+remediation, or specialist reviews, Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594)
+supersedes Claude with Codex or Google Antigravity while preserving independent Codex
+review, required specialist findings, safety controls, and existing approval gates.
 
 Adoption and first read order for each current session are in the historical 2026-11-27
 [convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents);

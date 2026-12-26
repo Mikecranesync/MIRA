@@ -62,7 +62,8 @@ Start every loop with `gh api rate_limit` and a scan for unbounded CI waiters.
     GitHub coordination threads (`#5232`, PRs/issues) for durable claims and receipts.
   - Codex workers and the claims roster: legacy-named `claude-peers` broker + peer-hub (`CARD`,
     `CLAIM`, `RELEASE`, `WO`) where active, plus GitHub claims and receipts. Every agent checks
-    pending coordination messages before ending a turn (`AGENTS.md` / `.agents/rules/03-session-and-tdd-protocol.md`).
+    pending coordination messages before ending a turn (charter and node-level coordination rule,
+    2026-11-27).
 - Retired channel (historical — effective 2026-12-15 per `#6594`): Claude Code cross-session
   messaging (`ListAgents` / `SendMessage`) is no longer used for new assignments.
 
