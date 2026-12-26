@@ -461,12 +461,13 @@ jobs:
           while IFS=$'\t' read -r run updated need; do
             [ -n "$run" ] && [ -n "$SINCE" ] || continue
             [[ "$updated" < "$SINCE" ]] && continue
-            SWAP_RAN="$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-              --jq '[.jobs[].steps[]? | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped")] | length' \
-              | awk '{ n += $1 } END { print n + 0 }')"
+            SWAP_INFO="$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
+              --jq '.jobs[] | {j: .completed_at, s: (.steps[]? | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | (.s.completed_at // .j // "")' \
+              | python3 -I "$TOOL" swap-bound --fallback-updated "$updated")"
+            read -r SWAP_RAN SWAP_AT <<< "$SWAP_INFO"
             if [ "$SWAP_RAN" -ge "$need" ]; then
               if [ "$need" = "1" ]; then why="production may have changed without a receipt (its Deploy step ran)"; else why="re-run: its Deploy step ran in $SWAP_RAN attempts, so its receipt may predate the last swap"; fi
-              printf '%s\t%s\t%s\n' "$run" "$updated" "$why" >> "$GAPS"
+              printf '%s\t%s\t%s\n' "$run" "$SWAP_AT" "$why" >> "$GAPS"
             fi
           done < "$SWAP_CHECKS"
           CANDIDATES="$(python3 -I "$TOOL" candidates --receipts-dir "$DIR" \

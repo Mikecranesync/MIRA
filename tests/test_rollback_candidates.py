@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import re
 import subprocess
@@ -892,3 +893,51 @@ def test_refresh_due_uses_the_earlier_expiry():
     assert rc.refresh_due(staging, acc_late, now, 72)[0] is False
     assert rc.refresh_due(staging, acc_soon, now, 72)[0] is True
     assert rc.refresh_due(staging, acc_late, now + timedelta(hours=30), 72)[0] is True
+
+
+# ── swap-bound (execution timestamp vs GitHub updatedAt churn) ───────────────
+
+
+def test_swap_bound_uses_deploy_step_completed_at_over_metadata_updated_at():
+    """Regression for #6600/#6601 (run 33016013877): GitHub bumped updatedAt on Dec 19 while
+    the Deploy step completed on Aug 26."""
+    count, bound = rc.swap_bound(["2026-08-26T21:35:58Z"], "2026-12-19T07:08:16Z")
+    assert (count, bound) == (1, "2026-08-26T21:35:58Z")
+
+
+def test_swap_bound_takes_latest_attempt_and_ceils_fractional_seconds():
+    count, bound = rc.swap_bound(
+        ["2026-08-26T21:35:58Z", "2026-12-19T07:08:00.123Z"],
+        "2026-12-19T07:08:16Z",
+    )
+    assert (count, bound) == (2, "2026-12-19T07:08:01Z")
+
+
+def test_swap_bound_fails_closed_to_fallback_when_any_step_lacks_timestamp():
+    assert rc.swap_bound([""], "2026-12-19T07:08:16Z") == (1, "2026-12-19T07:08:16Z")
+    assert rc.swap_bound(
+        ["2026-08-26T21:35:58Z", ""],
+        "2026-12-19T07:08:16Z",
+    ) == (2, "2026-12-19T07:08:16Z")
+    assert rc.swap_bound([], "2026-12-19T07:08:16Z") == (0, "2026-12-19T07:08:16Z")
+
+
+def test_swap_bound_rejects_malformed_or_non_utc_timestamps():
+    for bad in ("not-a-date", "2026-12-19T07:08:16-05:00", "2026-12-19 07:08:16Z"):
+        with pytest.raises(ValueError):
+            rc.swap_bound([bad], "2026-12-19T07:08:16Z")
+    with pytest.raises(ValueError):
+        rc.swap_bound([], "yesterday")
+
+
+def test_swap_bound_cli_reads_stdin_and_fails_closed_on_bad_input(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("2026-08-26T21:35:58Z\n"))
+    assert rc.main(["swap-bound", "--fallback-updated", "2026-12-19T07:08:16Z"]) == 0
+    assert capsys.readouterr().out.strip() == "1 2026-08-26T21:35:58Z"
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    assert rc.main(["swap-bound", "--fallback-updated", "2026-12-19T07:08:16Z"]) == 0
+    assert capsys.readouterr().out.strip() == "1 2026-12-19T07:08:16Z"
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("bogus\n"))
+    assert rc.main(["swap-bound", "--fallback-updated", "2026-12-19T07:08:16Z"]) == 2

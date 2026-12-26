@@ -70,6 +70,51 @@ def _parse_ts(value: object) -> datetime:
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def _parse_utc_ts(value: object) -> datetime:
+    """Parse a GitHub Actions UTC timestamp (``Z``, optional fractional seconds, or ``+00:00``).
+
+    Sub-second precision is rounded UP to the next whole second so upper-bound gap comparisons
+    never move earlier than the step's actual completion.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"not an ISO-8601 UTC timestamp: {value!r}")
+    m = re.fullmatch(
+        r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|\+00:00)",
+        value,
+    )
+    if not m:
+        raise ValueError(f"not an ISO-8601 UTC timestamp: {value!r}")
+    base = datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    frac = m.group(2)
+    if frac and int(frac) > 0:
+        base += timedelta(seconds=1)
+    return base
+
+
+def swap_bound(lines: list[str], fallback_updated: str) -> tuple[int, str]:
+    """Count executed ``Deploy`` steps and return the latest UTC completion bound.
+
+    GitHub can bump a completed run's ``updated_at`` months later during artifact/log retention
+    housekeeping without re-running any job. Using the maximum ``completed_at`` of the executed
+    ``Deploy`` steps prevents stale runs from falsely post-dating recent production receipts.
+
+    FAIL-CLOSED: if ANY executed ``Deploy`` step has an empty timestamp, fall back to
+    ``fallback_updated`` rather than trusting an older attempt's timestamp. Malformed non-empty
+    timestamps raise ``ValueError``.
+    """
+    fallback_dt = _parse_utc_ts(fallback_updated)
+    count = len(lines)
+    if count == 0:
+        return 0, _iso(fallback_dt)
+    parsed: list[datetime] = []
+    for raw in lines:
+        ts = raw.strip()
+        if not ts:
+            return count, _iso(fallback_dt)
+        parsed.append(_parse_utc_ts(ts))
+    return count, _iso(max(parsed))
+
+
 def _iso(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -547,6 +592,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     u.add_argument("--staging-receipt", required=True)
     u.add_argument("--acceptance-receipt", required=True)
     u.add_argument("--refresh-before-hours", type=float, default=72.0)
+    sb = sub.add_parser("swap-bound")
+    sb.add_argument("--fallback-updated", required=True)
     a = p.parse_args(argv)
 
     try:
@@ -623,6 +670,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
             print(("refresh due: " if due else "fresh: ") + why)
             return 3 if due else 0
+        elif a.cmd == "swap-bound":
+            count, bound = swap_bound(sys.stdin.read().splitlines(), a.fallback_updated)
+            print(f"{count} {bound}")
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
         print(f"::error::rollback_candidates {a.cmd}: {exc}", file=sys.stderr)
         return 2

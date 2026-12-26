@@ -73,10 +73,11 @@ done < "$DIR.runs"
 since=$(python3 tools/rollback_candidates.py since --receipts-dir "$DIR")
 while IFS=$'\t' read -r run updated need; do
   [ -n "$since" ] && [[ ! "$updated" < "$since" ]] || continue
-  ran=$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-    --jq '[.jobs[].steps[]? | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped")] | length' \
-    | awk '{ n += $1 } END { print n + 0 }')
-  [ "$ran" -lt "$need" ] || printf '%s\t%s\tproduction may have changed without a receipt\n' "$run" "$updated" >> "$GAPS"
+  swap_info=$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
+    --jq '.jobs[] | {j: .completed_at, s: (.steps[]? | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | (.s.completed_at // .j // "")' \
+    | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated")
+  read -r ran swap_at <<< "$swap_info"
+  [ "$ran" -lt "$need" ] || printf '%s\t%s\tproduction may have changed without a receipt\n' "$run" "$swap_at" >> "$GAPS"
 done < "$CHECKS"
 python3 tools/rollback_candidates.py designate --receipts-dir "$DIR" \
   --inventory "mira-hub mira-web mira-ask" --gaps "$GAPS" --out "$DIR.designation"   # what production designates now

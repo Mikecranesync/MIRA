@@ -1196,3 +1196,92 @@ def test_an_open_issue_gets_a_comment_not_a_duplicate(tmp_path):
     assert res.returncode == 1
     assert any(c[:3] == ["issue", "comment", "77"] for c in calls)
     assert not any(c[:2] == ["issue", "create"] for c in calls)
+
+
+def test_old_receiptless_run_with_housekeeping_bumped_updated_at_does_not_poison_candidates(
+    tmp_path,
+):
+    """Regression for #6600/#6601/#5374-#5378 (run 33016013877): an Aug-26 run whose
+    run-level updatedAt was later bumped past recent receipts by GitHub retention
+    housekeeping must be bounded by its Deploy step completed_at, not updatedAt."""
+    fx = _prod_fixtures(tmp_path)
+    stale_run = "33016013877"
+    fx["runs"].append({"id": stale_run, "updatedAt": "2026-10-05T07:08:16Z", "attempt": 1})
+    fx["api"][f"actions/runs/{stale_run}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{stale_run}/jobs?per_page=100&filter=all"] = {
+        "jobs": [
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "completed_at": "2026-08-26T21:36:04Z",
+                "steps": [
+                    {
+                        "name": "Deploy",
+                        "conclusion": "success",
+                        "completed_at": "2026-08-26T21:35:58Z",
+                    }
+                ],
+            }
+        ]
+    }
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert {s: e["sha"] for s, e in _cands(tmp_path).items()} == {
+        "mira-hub": C,
+        "mira-ask": C,
+        "mira-web": B,
+    }
+
+    refresh_dir = tmp_path / "refresh"
+    refresh_dir.mkdir()
+    done, d = _run_refresh(refresh_dir, fx)
+    assert [r.returncode for r in done] == [0, 0, 0, 0], [r.stderr for r in done]
+    assert d["lost"] == {}
+
+    runbook_dir = tmp_path / "runbook"
+    runbook_dir.mkdir()
+    rb = _run_runbook(runbook_dir, fx)
+    assert rb.returncode == 0, rb.stdout + rb.stderr
+    assert _designation(rb)["lost"] == {}
+
+
+def test_genuine_late_rerun_deploy_step_completed_at_still_poisons_candidates(tmp_path):
+    """Paired negative control: if a Deploy step actually completed AFTER the newest receipt,
+    it must still invalidate rollback candidates."""
+    fx = _prod_fixtures(tmp_path)
+    late_run = "33016013878"
+    fx["runs"].append({"id": late_run, "updatedAt": "2026-10-05T07:08:16Z", "attempt": 2})
+    fx["api"][f"actions/runs/{late_run}/artifacts"] = {"artifacts": []}
+    fx["api"][f"actions/runs/{late_run}/jobs?per_page=100&filter=all"] = {
+        "jobs": [
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 1,
+                "completed_at": "2026-08-26T21:36:04Z",
+                "steps": [
+                    {
+                        "name": "Deploy",
+                        "conclusion": "success",
+                        "completed_at": "2026-08-26T21:35:58Z",
+                    }
+                ],
+            },
+            {
+                "name": "Deploy MIRA to production VPS",
+                "run_attempt": 2,
+                "completed_at": "2026-10-05T07:08:10Z",
+                "steps": [
+                    {
+                        "name": "Deploy",
+                        "conclusion": "failure",
+                        "completed_at": "2026-10-05T07:08:05Z",
+                    }
+                ],
+            },
+        ]
+    }
+    res = _run_record(tmp_path, fx, ALL_SVCS)
+    assert res.returncode == 0, res.stdout + res.stderr
+    cands = _cands(tmp_path)
+    assert all(e["sha"] is None for e in cands.values()), cands
+    assert f"unresolved: run {late_run}" in cands["mira-hub"]["reason"]
