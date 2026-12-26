@@ -977,6 +977,48 @@ def swap_equipment_crosswalk(
     )
 
 
+@_mcp_tool
+def calculate_industrial_engineering(
+    operation: str,
+    params: dict,
+) -> dict:
+    """Deterministic industrial engineering calculator & unit converter (read-only, stdlib-only).
+
+    Supports dimensionally validated unit conversions and 7 engineering calculators:
+    three_phase_electrical, ohms_law_and_power, analog_signal_scaling,
+    motor_sync_speed_and_slip, pump_affinity_laws, bearing_defect_frequencies,
+    and cable_voltage_drop.
+    """
+    from engineering_calculator import (
+        calculate_industrial_engineering as _calculate_industrial_engineering,
+    )
+    from oem_pack_store import EXTERNAL_ADVISORY, screen_safety_terms_v2
+
+    if not isinstance(params, dict):
+        return {
+            "status": "error",
+            "operation": operation,
+            "error_code": "invalid_input",
+            "message": "Argument 'params' must be a dict.",
+        }
+    safety_terms = [operation] + [v for v in params.values() if isinstance(v, str) and v.strip()]
+    verdict, verdict_v2 = screen_safety_terms_v2(safety_terms)
+    if verdict["action"] == "BLOCK":
+        return {
+            "status": "safety_stop",
+            "operation": operation,
+            "safety": verdict,
+            "safety_v2": verdict_v2,
+            "advisory": EXTERNAL_ADVISORY,
+        }
+    res = _calculate_industrial_engineering(operation=operation, params=params)
+    if verdict["action"] == "WARN":
+        res["safety_notice"] = verdict
+        res["safety_notice_v2"] = verdict_v2
+    res["advisory"] = EXTERNAL_ADVISORY
+    return res
+
+
 if __name__ == "__main__":
     import uvicorn
     from exports import export_assets, export_work_orders

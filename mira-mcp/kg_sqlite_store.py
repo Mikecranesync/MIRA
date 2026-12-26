@@ -25,6 +25,7 @@ import re
 import sqlite3
 import sys
 import uuid
+from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,7 @@ for _p in (_THIS_DIR, _SAFETY_GUARD_DIR):
     if _p.is_dir() and _ps not in sys.path:
         sys.path.insert(0, _ps)
 
+import equipment_isolation  # noqa: E402
 import oem_pack_store  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -411,13 +413,21 @@ def _collect_citations(
     for item in (*nodes, *edges):
         doc_id = str(item.get("source_doc_id") or "").strip()
         page = str(item.get("source_page") or "").strip()
-        if not doc_id:
+        if not doc_id or equipment_isolation.is_quarantined_doc(doc_id):
             continue
         key = (doc_id, page)
         if key not in seen:
             seen.add(key)
-            citations.append({"source_doc_id": doc_id, "source_page": page})
+            citations.append(
+                {
+                    "source_doc_id": doc_id,
+                    "source_page": page,
+                    "viewer_url": equipment_isolation.build_viewer_url(doc_id, page),
+                }
+            )
     citations.sort(key=lambda c: (c["source_doc_id"], c["source_page"]))
+    for idx, cit in enumerate(citations, start=1):
+        cit["evidence_id"] = f"E{idx}"
     return citations
 
 
@@ -1247,60 +1257,393 @@ def _run_traverse_chain(
 
 
 def _screen_safety_terms(terms: Sequence[str]) -> dict[str, Any]:
-    """Evaluate mira_safety_guard on every field individually AND joined (BLOCK > WARN > ALLOW).
+    """Evaluate SafetyGuard v2 + legacy rules on every field individually AND joined.
 
     Mirrors ``mira-hub/src/lib/partner-api/partner-handler.ts::evaluatePartnerTerms`` so
     neither start-of-string anchored rules (e.g. skip-isolation, defeat-safeguard in a
     secondary field like ``manufacturer``) nor hazards split across fields can bypass screening.
     """
-    non_empty = [t.strip() for t in terms if isinstance(t, str) and t.strip()]
-    if not non_empty:
-        return {
-            "action": "ALLOW",
-            "hazard_class": None,
-            "standard_ref": None,
-            "message": "",
-            "matched_rules": [],
-        }
+    return oem_pack_store.screen_safety_terms(terms)
 
-    eval_inputs: list[str] = list(non_empty)
-    if len(non_empty) > 1:
-        joined_space = " ".join(non_empty)
-        joined_clause = ". ".join(non_empty)
-        eval_inputs.append(joined_space)
-        if joined_clause != joined_space:
-            eval_inputs.append(joined_clause)
 
-    verdicts = [oem_pack_store.screen_safety(inp) for inp in eval_inputs]
-    strongest = verdicts[0]
-    for v in verdicts[1:]:
-        if _ACTION_SEVERITY.get(str(v.get("action")), 0) > _ACTION_SEVERITY.get(
-            str(strongest.get("action")), 0
-        ):
-            strongest = v
+_ELECTRICAL_TRACE_REL_TYPES: tuple[str, ...] = (
+    "feeds",
+    "protects",
+    "controls",
+    "electrically_connected",
+)
 
-    if strongest.get("action") == "ALLOW":
-        return strongest
 
-    same_action = [v for v in verdicts if v.get("action") == strongest.get("action")]
-    matched_rules: list[str] = []
-    seen_rules: set[str] = set()
-    for v in same_action:
-        for rule in v.get("matched_rules") or []:
-            r_str = str(rule)
-            if r_str not in seen_rules:
-                seen_rules.add(r_str)
-                matched_rules.append(r_str)
+def _compact_server_side_entity(row: sqlite3.Row) -> dict[str, Any]:
+    props = sanitize_clean_room_dict(row["properties"])
+    out: dict[str, Any] = {
+        "entity_id": _strip_host_paths(str(row["entity_id"] or "")),
+        "name": _strip_host_paths(str(row["name"] or ""))[:180],
+        "entity_type": str(row["entity_type"] or ""),
+        "source_doc_id": _strip_host_paths(str(row["source_doc_id"] or "")),
+        "source_page": _strip_host_paths(str(row["source_page"] or "")),
+        "approval_state": str(row["approval_state"] or ""),
+    }
+    if props.get("code"):
+        out["code"] = str(props["code"])
+    if props.get("role"):
+        out["role"] = str(props["role"])[:140]
+    if props.get("device_type"):
+        out["device_type"] = str(props["device_type"])
+    return out
 
-    merged = dict(strongest)
-    merged["matched_rules"] = matched_rules
-    if strongest.get("action") == "WARN":
-        msgs = list(
-            dict.fromkeys(str(v.get("message") or "") for v in same_action if v.get("message"))
+
+def query_server_side_kg_context(
+    *,
+    kg_db_path: str | Path | None,
+    doc_ids: Sequence[str] = (),
+    codes: Sequence[str] = (),
+    series: str = "",
+    asset_tag: str = "",
+    max_per_relation: int = 5,
+    max_hops: int = 3,
+) -> dict[str, Any] | None:
+    """Query deterministic KG SQLite strictly read-only & verified for server-side embedding.
+
+    Strictly enforces:
+      - SQLite ``?mode=ro``
+      - ``approval_state = 'verified'`` on every entity and relationship
+      - Tier-4 ``QUARANTINED_DOC_IDS`` exclusion
+      - Clean-room property sanitization (zero verbatim prose / zero host paths)
+      - Typed Rosetta Stone semantics on cross-vendor ``similar_to`` links
+    """
+    path = resolve_kg_db_path(kg_db_path)
+    if path is None:
+        return None
+
+    empty_ctx: dict[str, Any] = {
+        "enrichment_mode": "server_side_embedded",
+        "kg_available": True,
+        "matched_entities": [],
+        "caused_by": [],
+        "resolved_by": [],
+        "controls": [],
+        "protects": [],
+        "feeds": [],
+        "electrical_trace": [],
+        "typed_cross_vendor_links": [],
+    }
+
+    try:
+        conn = _open_readonly(path)
+    except sqlite3.Error as exc:
+        logger.warning("Server-side KG context DB unreadable: %s", type(exc).__name__)
+        return {**empty_ctx, "kg_available": False}
+
+    try:
+        quarantine_params = sorted(equipment_isolation.QUARANTINED_DOC_IDS)
+        quarantine_ph = ",".join("?" for _ in quarantine_params)
+        seeds: list[sqlite3.Row] = []
+        seen_seed_ids: set[str] = set()
+        max_seeds = 8
+
+        def _add_rows(rows: Sequence[sqlite3.Row]) -> None:
+            for r in rows:
+                if equipment_isolation.is_quarantined_doc(str(r["source_doc_id"] or "")):
+                    continue
+                rid = str(r["id"])
+                if rid not in seen_seed_ids:
+                    seen_seed_ids.add(rid)
+                    seeds.append(r)
+
+        # 1. Exact doc_id:code match (canonical KG entity_id convention)
+        for did in doc_ids:
+            if equipment_isolation.is_quarantined_doc(did):
+                continue
+            for code_item in codes:
+                c_clean = str(code_item or "").strip()
+                if not c_clean:
+                    continue
+                for tok in re.split(r"[\s,/]+", c_clean):
+                    if not tok:
+                        continue
+                    target_eid = f"{did}:{tok}".lower()
+                    rows = conn.execute(
+                        f"""
+                        SELECT * FROM kg_entities
+                        WHERE lower(entity_id) = ?
+                          AND approval_state = 'verified'
+                          AND upper(coalesce(source_doc_id, '')) NOT IN ({quarantine_ph})
+                        LIMIT 4
+                        """,
+                        [target_eid, *quarantine_params],
+                    ).fetchall()
+                    _add_rows(rows)
+
+        # 2. Asset / electrical component tag match
+        if asset_tag.strip() and len(seeds) < max_seeds:
+            tag_low = asset_tag.strip().lower()
+            tag_esc = _escape_like(tag_low)
+            rows = conn.execute(
+                f"""
+                SELECT * FROM kg_entities
+                WHERE approval_state = 'verified'
+                  AND upper(coalesce(source_doc_id, '')) NOT IN ({quarantine_ph})
+                  AND (
+                    lower(entity_id) = ?
+                    OR lower(entity_id) LIKE ? ESCAPE '\\'
+                    OR lower(entity_id) LIKE ? ESCAPE '\\'
+                    OR lower(name) LIKE ? ESCAPE '\\'
+                  )
+                ORDER BY CASE WHEN lower(entity_id) = ? THEN 0 ELSE 1 END, entity_type, entity_id
+                LIMIT ?
+                """,
+                [
+                    *quarantine_params,
+                    tag_low,
+                    f"{tag_esc}:%",
+                    f"%:{tag_esc}",
+                    f"% {tag_esc} %",
+                    tag_low,
+                    max_seeds,
+                ],
+            ).fetchall()
+            _add_rows(rows)
+
+        # 3. Series + code lookup across verified kg_entities
+        if len(seeds) < max_seeds and codes and series.strip():
+            series_sql, series_params = oem_pack_store._build_series_sql_clause(
+                "series || ' ' || source_doc_id", series
+            )
+            for code_item in codes[:3]:
+                for tok in re.split(r"[\s,/]+", str(code_item or "").strip()):
+                    if not tok:
+                        continue
+                    tok_low = tok.lower()
+                    rows = conn.execute(
+                        f"""
+                        SELECT * FROM kg_entities
+                        WHERE approval_state = 'verified'
+                          AND upper(coalesce(source_doc_id, '')) NOT IN ({quarantine_ph})
+                          AND {series_sql}
+                          AND (
+                            lower(entity_id) LIKE ? ESCAPE '\\'
+                            OR lower(properties) LIKE ? ESCAPE '\\'
+                          )
+                        LIMIT 4
+                        """,
+                        [
+                            *quarantine_params,
+                            *series_params,
+                            f"%:{_escape_like(tok_low)}",
+                            f'%"code":"{_escape_like(tok_low)}"%',
+                        ],
+                    ).fetchall()
+                    _add_rows(rows)
+
+        seeds = seeds[:max_seeds]
+        if not seeds:
+            return empty_ctx
+
+        seed_ids = [str(s["id"]) for s in seeds]
+        seed_ph = ",".join("?" for _ in seed_ids)
+        target_rels = (
+            "caused_by",
+            "resolved_by",
+            "controls",
+            "protects",
+            "feeds",
+            "electrically_connected",
+            "similar_to",
         )
-        if msgs:
-            merged["message"] = " ".join(msgs)
-    return merged
+        rel_ph = ",".join("?" for _ in target_rels)
+
+        rows = conn.execute(
+            f"""
+            SELECT r.source_id, r.target_id, r.relationship_type, r.confidence,
+                   r.source_doc_id, r.source_page, r.approval_state, r.properties,
+                   s.entity_id AS src_eid, s.name AS src_name, s.entity_type AS src_type,
+                   s.series AS src_series, s.properties AS src_props,
+                   t.entity_id AS tgt_eid, t.name AS tgt_name, t.entity_type AS tgt_type,
+                   t.series AS tgt_series, t.properties AS tgt_props
+            FROM kg_relationships AS r
+            JOIN kg_entities AS s ON s.id = r.source_id AND s.approval_state = 'verified'
+            JOIN kg_entities AS t ON t.id = r.target_id AND t.approval_state = 'verified'
+            WHERE (r.source_id IN ({seed_ph}) OR r.target_id IN ({seed_ph}))
+              AND r.relationship_type IN ({rel_ph})
+              AND r.approval_state = 'verified'
+              AND upper(coalesce(r.source_doc_id, '')) NOT IN ({quarantine_ph})
+              AND upper(coalesce(s.source_doc_id, '')) NOT IN ({quarantine_ph})
+              AND upper(coalesce(t.source_doc_id, '')) NOT IN ({quarantine_ph})
+            ORDER BY r.confidence DESC, r.relationship_type, t.entity_id
+            LIMIT 120
+            """,
+            [
+                *seed_ids,
+                *seed_ids,
+                *target_rels,
+                *quarantine_params,
+                *quarantine_params,
+                *quarantine_params,
+            ],
+        ).fetchall()
+
+        buckets: dict[str, list[dict[str, Any]]] = {
+            "caused_by": [],
+            "resolved_by": [],
+            "controls": [],
+            "protects": [],
+            "feeds": [],
+        }
+        typed_similar: list[dict[str, Any]] = []
+        seen_edge_keys: set[tuple[str, str, str]] = set()
+
+        for r in rows:
+            if equipment_isolation.is_quarantined_doc(str(r["source_doc_id"] or "")):
+                continue
+            rel = str(r["relationship_type"])
+            src_eid = _strip_host_paths(str(r["src_eid"]))
+            tgt_eid = _strip_host_paths(str(r["tgt_eid"]))
+            ekey = (src_eid, rel, tgt_eid)
+            if ekey in seen_edge_keys:
+                continue
+            seen_edge_keys.add(ekey)
+            r_props = sanitize_clean_room_dict(r["properties"])
+
+            if rel == "similar_to":
+                if len(typed_similar) >= max_per_relation:
+                    continue
+                src_props = sanitize_clean_room_dict(r["src_props"])
+                tgt_props = sanitize_clean_room_dict(r["tgt_props"])
+                raw_pair = {
+                    "concept_id": str(r_props.get("concept_id") or ""),
+                    "concept_label": str(r_props.get("concept_label") or ""),
+                    "kind": str(src_props.get("item_kind") or r["src_type"] or ""),
+                    "source_entity_id": src_eid,
+                    "source_series": _strip_host_paths(str(r["src_series"] or "")),
+                    "source_code": str(r_props.get("source_code") or src_props.get("code") or ""),
+                    "source_title": _strip_host_paths(
+                        str(src_props.get("title") or r["src_name"] or "")
+                    )[:180],
+                    "source_facts": src_props,
+                    "source_structured_facts": src_props,
+                    "target_entity_id": tgt_eid,
+                    "target_series": _strip_host_paths(str(r["tgt_series"] or "")),
+                    "target_code": str(r_props.get("target_code") or tgt_props.get("code") or ""),
+                    "target_title": _strip_host_paths(
+                        str(tgt_props.get("title") or r["tgt_name"] or "")
+                    )[:180],
+                    "target_facts": tgt_props,
+                    "target_structured_facts": tgt_props,
+                    "confidence": round(float(r["confidence"] or 0.0), 4),
+                    "source_doc_id": _strip_host_paths(str(r["source_doc_id"] or "")),
+                    "source_page": _strip_host_paths(str(r["source_page"] or "")),
+                }
+                ver_meta = (
+                    r_props.get("replacement_verification")
+                    if isinstance(r_props.get("replacement_verification"), dict)
+                    else None
+                )
+                typed_similar.append(
+                    equipment_isolation.classify_crosswalk_pair(
+                        raw_pair, verification_metadata=ver_meta
+                    )
+                )
+            elif rel in buckets and len(buckets[rel]) < max_per_relation:
+                is_outgoing = str(r["source_id"]) in seed_ids
+                buckets[rel].append(
+                    {
+                        "direction": "outgoing" if is_outgoing else "incoming",
+                        "from_entity_id": src_eid,
+                        "from_name": _strip_host_paths(str(r["src_name"]))[:180],
+                        "to_entity_id": tgt_eid,
+                        "to_name": _strip_host_paths(str(r["tgt_name"]))[:180],
+                        "confidence": round(float(r["confidence"] or 0.0), 4),
+                        "source_doc_id": _strip_host_paths(str(r["source_doc_id"] or "")),
+                        "source_page": _strip_host_paths(str(r["source_page"] or "")),
+                        "approval_state": str(r["approval_state"]),
+                        "via": str(r_props.get("via") or r_props.get("signal") or ""),
+                    }
+                )
+
+        # Cycle-protected verified BFS electrical schematic trace
+        elec_ph = ",".join("?" for _ in _ELECTRICAL_TRACE_REL_TYPES)
+        visited_nodes: set[str] = set()
+        visited_elec: set[tuple[str, str, str]] = set()
+        queue: deque[tuple[str, int]] = deque()
+        for s in seeds:
+            sid = str(s["id"])
+            if sid not in visited_nodes:
+                visited_nodes.add(sid)
+                queue.append((sid, 0))
+
+        electrical_trace: list[dict[str, Any]] = []
+        bounded_hops = max(1, min(int(max_hops), 5))
+        while queue and len(electrical_trace) < 16:
+            curr_id, depth = queue.popleft()
+            if depth >= bounded_hops:
+                continue
+            e_rows = conn.execute(
+                f"""
+                SELECT r.source_id, r.target_id, r.relationship_type, r.confidence,
+                       r.source_doc_id, r.source_page, r.approval_state, r.properties,
+                       s.entity_id AS src_eid, s.name AS src_name, s.entity_type AS src_type,
+                       t.entity_id AS tgt_eid, t.name AS tgt_name, t.entity_type AS tgt_type
+                FROM kg_relationships AS r
+                JOIN kg_entities AS s ON s.id = r.source_id AND s.approval_state = 'verified'
+                JOIN kg_entities AS t ON t.id = r.target_id AND t.approval_state = 'verified'
+                WHERE (r.source_id = ? OR r.target_id = ?)
+                  AND r.relationship_type IN ({elec_ph})
+                  AND r.approval_state = 'verified'
+                  AND upper(coalesce(r.source_doc_id, '')) NOT IN ({quarantine_ph})
+                  AND (s.entity_type = 'electrical_component' OR t.entity_type = 'electrical_component')
+                ORDER BY r.confidence DESC, r.relationship_type, t.entity_id
+                LIMIT 12
+                """,
+                [curr_id, curr_id, *_ELECTRICAL_TRACE_REL_TYPES, *quarantine_params],
+            ).fetchall()
+            for r in e_rows:
+                ekey = (str(r["src_eid"]), str(r["relationship_type"]), str(r["tgt_eid"]))
+                if ekey in visited_elec:
+                    continue
+                visited_elec.add(ekey)
+                props = sanitize_clean_room_dict(r["properties"])
+                electrical_trace.append(
+                    {
+                        "hop": depth + 1,
+                        "from_entity_id": _strip_host_paths(str(r["src_eid"])),
+                        "from_name": _strip_host_paths(str(r["src_name"]))[:180],
+                        "relationship_type": str(r["relationship_type"]),
+                        "to_entity_id": _strip_host_paths(str(r["tgt_eid"])),
+                        "to_name": _strip_host_paths(str(r["tgt_name"]))[:180],
+                        "drawing_ref": _strip_host_paths(str(r["source_page"] or "")),
+                        "source_doc_id": _strip_host_paths(str(r["source_doc_id"] or "")),
+                        "wire_number": str(
+                            props.get("wire_number") or props.get("proposed_number") or ""
+                        ),
+                        "signal": str(props.get("signal") or props.get("label") or ""),
+                        "approval_state": str(r["approval_state"]),
+                    }
+                )
+                nxt = str(r["target_id"]) if str(r["source_id"]) == curr_id else str(r["source_id"])
+                if nxt not in visited_nodes:
+                    visited_nodes.add(nxt)
+                    queue.append((nxt, depth + 1))
+                if len(electrical_trace) >= 16:
+                    break
+
+        return {
+            "enrichment_mode": "server_side_embedded",
+            "kg_available": True,
+            "matched_entities": [_compact_server_side_entity(s) for s in seeds],
+            "caused_by": buckets["caused_by"],
+            "resolved_by": buckets["resolved_by"],
+            "controls": buckets["controls"],
+            "protects": buckets["protects"],
+            "feeds": buckets["feeds"],
+            "electrical_trace": electrical_trace,
+            "typed_cross_vendor_links": typed_similar,
+        }
+    except sqlite3.Error as exc:
+        logger.warning("Server-side KG context query failed: %s", type(exc).__name__)
+        return {**empty_ctx, "kg_available": False}
+    finally:
+        conn.close()
 
 
 def query_industrial_kg(
@@ -1327,14 +1670,15 @@ def query_industrial_kg(
     q_text = (entity_query or "").strip()
     mfg_text = (manufacturer or "").strip()
 
-    # 1. Deterministic OSHA 1910.147 / NFPA 70E / fuel-gas safety screening BEFORE DB open!
+    # 1. Deterministic SafetyGuard v2 (10-class OSHA/NFPA + legacy rules) BEFORE DB open!
     # Evaluate each field individually AND joined so secondary fields cannot bypass ^-anchored rules.
-    verdict = _screen_safety_terms((q_text, mfg_text))
+    verdict, verdict_v2 = oem_pack_store.screen_safety_terms_v2((q_text, mfg_text))
     if verdict["action"] == "BLOCK":
         return {
             "status": "safety_stop",
             "operation": op,
             "safety": verdict,
+            "safety_v2": verdict_v2,
             "anchor": None,
             "nodes": [],
             "edges": [],
@@ -1343,6 +1687,7 @@ def query_industrial_kg(
             "advisory": EXTERNAL_ADVISORY,
         }
     safety_notice = verdict if verdict["action"] == "WARN" else None
+    safety_notice_v2 = verdict_v2 if verdict["action"] == "WARN" else None
 
     # 2. Validate traverse_chain relationship allowlist strictly against canonical 19 types
     validated_chain: list[str] = []
@@ -1496,6 +1841,8 @@ def query_industrial_kg(
         **result["extra"],
         "advisory": EXTERNAL_ADVISORY,
     }
+    if safety_notice_v2 is not None:
+        payload["safety_notice_v2"] = safety_notice_v2
     if safety_prereqs:
         payload["safety_prerequisites"] = safety_prereqs
     return payload

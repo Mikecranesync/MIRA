@@ -13,6 +13,7 @@ import {
   type ManualSource,
 } from "@/lib/manual-rag";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
+import { isBlockedHost, isPublicHttpsUrl } from "@/lib/safe-download";
 import {
   flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
 } from "@/lib/safety-classifier";
@@ -26,6 +27,12 @@ import {
   oemPackItemToApprovedReference,
   type OemPackCitation,
 } from "@/capabilities/oem-pack-lookup";
+import {
+  chunkMatchesCodeToken,
+  evaluateQuickstartFallback,
+  mergeQuickstartChunks,
+  resolveQuickstartCitationTitle,
+} from "@/capabilities/quickstart-retrieval";
 
 export const dynamic = "force-dynamic";
 
@@ -68,7 +75,12 @@ interface AskPayload {
 
 interface AskResponse {
   answer: string;
-  citations: Array<ManualSource & Partial<OemPackCitation>>;
+  citations: Array<
+    ManualSource &
+      Partial<OemPackCitation> & {
+        unverifiedReason?: "unresolved_source_locator" | "unverified_corpus_row";
+      }
+  >;
   provider: string | null;
 }
 
@@ -125,6 +137,18 @@ export const SYSTEM_PROMPT = [
  * Returns: { answer, citations: [{ index, title, url, page }], provider }
  * A provider outage also returns error with the displayable warning and outage message.
  */
+function hasVerifiedPublicHttpsUrl(rawUrl: string | null | undefined): boolean {
+  const trimmed = (rawUrl ?? "").trim();
+  if (!trimmed || !isPublicHttpsUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname.includes(".")) return false;
+    return !isBlockedHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(req: Request) {
   if (!process.env.NEON_DATABASE_URL) {
     return NextResponse.json({ error: "DB not configured" }, { status: 503 });
@@ -192,25 +216,61 @@ export async function POST(req: Request) {
     // Continue — the model can still refuse with no context.
   }
 
-  if (chunks.length === 0) {
+  const fallback = evaluateQuickstartFallback(chunks, searchQuery, manufacturer);
+  if (fallback.shouldFallback) {
+    const structuredChunks: ManualChunk[] = [];
+    const codeFocusedChunks: ManualChunk[] = [];
     try {
       const items = await withTenantContext(quickstartTenantId(), (client) =>
         lookupOemPackItems(client, searchQuery, {
           manufacturer,
           approvedOnly: true,
           requirePublicSource: true,
+          allowManufacturerCodeLookup: true,
           limit: 6,
         }),
       );
       for (const item of items) {
         const reference = oemPackItemToApprovedReference(item);
         if (!reference) continue;
-        chunks.push(reference.chunk);
+        structuredChunks.push(reference.chunk);
         oemCitations.set(citationSourceKey(reference.chunk), reference.citation);
       }
     } catch (err) {
       console.error("[quickstart/ask] OEM pack retrieval failed:", err);
     }
+
+    // When the question names an explicit alphanumeric fault code that
+    // manual-rag's single-letter code pass does not extract (e.g. BE1, BE0-2,
+    // F4, OC1) and neither BM25 nor approved OEM packs matched it yet, run a
+    // terse code-focused pass against knowledge_entries so loose BM25 OR hits
+    // (e.g. "crane hoist" on a radio pendant) cannot starve the exact fault.
+    if (
+      fallback.unindexedCodePassTokens.length > 0 &&
+      !structuredChunks.some((c) =>
+        fallback.unindexedCodePassTokens.some((code) => chunkMatchesCodeToken(c, code)),
+      )
+    ) {
+      try {
+        const terseHits = await withTenantContext(quickstartTenantId(), async (client) =>
+          retrieveManualChunks(client, quickstartTenantId(), fallback.unindexedCodePassTokens.join(" "), {
+            manufacturer,
+            topK: 6,
+          }),
+        );
+        codeFocusedChunks.push(...terseHits);
+      } catch (err) {
+        console.error("[quickstart/ask] terse fault-code retrieval failed:", err);
+      }
+    }
+
+    chunks = mergeQuickstartChunks({
+      primary: chunks,
+      structured: structuredChunks,
+      codeFocused: codeFocusedChunks,
+      missingCodes: fallback.missingAlphanumericCodes,
+      topK: 6,
+    });
   }
 
   // Cross-vendor conflict strip (mirrors rag_worker.CROSS_VENDOR_FILTER): the
@@ -305,11 +365,39 @@ export async function POST(req: Request) {
   // Ship only the sources the answer actually cited: a general-guidance answer
   // must not arrive with six unrelated source cards (the #1875 contradiction,
   // generalized now that the route answers instead of refusing).
-  const uniquePageKeys = [...new Set(chunks.map(citationSourceKey))];
-  const allSources = chunksToSources(chunks).map((source, i) => ({
-    ...source,
-    ...oemCitations.get(uniquePageKeys[i]),
-  }));
+  const firstChunkByKey = new Map<string, ManualChunk>();
+  for (const c of chunks) {
+    const key = citationSourceKey(c);
+    if (!firstChunkByKey.has(key)) firstChunkByKey.set(key, c);
+  }
+  const uniquePageKeys = [...firstChunkByKey.keys()];
+  const allSources = chunksToSources(chunks).map((source, i) => {
+    const key = uniquePageKeys[i];
+    const firstChunk = firstChunkByKey.get(key);
+    const oemCitation = oemCitations.get(key);
+    const merged = {
+      ...source,
+      ...oemCitation,
+    };
+    const hasResolvedPublicUrl = hasVerifiedPublicHttpsUrl(merged.url);
+    const verified =
+      (Boolean(oemCitation) && hasResolvedPublicUrl) ||
+      (merged.verified === true && hasResolvedPublicUrl);
+    const base = {
+      ...merged,
+      title: resolveQuickstartCitationTitle(firstChunk, merged.title, oemCitation),
+      verified,
+    };
+    if (!verified) {
+      return {
+        ...base,
+        unverifiedReason: (hasResolvedPublicUrl
+          ? "unverified_corpus_row"
+          : "unresolved_source_locator") as "unresolved_source_locator" | "unverified_corpus_row",
+      };
+    }
+    return base;
+  });
   const availableCitations = allSources.map(({ index }) => ({ citationId: String(index) }));
   const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {
     docGrounded: chunks.length > 0,

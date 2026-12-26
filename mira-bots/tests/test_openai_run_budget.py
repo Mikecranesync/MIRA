@@ -499,6 +499,53 @@ async def test_reasoning_burn_retry_is_never_sent_when_it_no_longer_fits_the_cap
     assert any("not sending the retry" in rec.message for rec in caplog.records)
 
 
+async def test_denied_reasoning_retry_rejects_nonempty_truncated_first_reply(monkeypatch, caplog):
+    # F1: First attempt returns a PARTIAL maintenance reply with finish_reason="length"
+    # and positive reasoning_tokens. When the larger retry exceeds OPENAI_RUN_BUDGET_USD,
+    # the router MUST NOT return the stale partial text — it must cascade to the backup
+    # (or return "" when OpenAI is the only provider) while preserving attempt 0 usage.
+    _cloud(monkeypatch, cap="0.005")
+    partial_reasoning = {
+        "choices": [
+            {
+                "message": {"content": "Fault F004: cut power and"},
+                "finish_reason": "length",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 200,
+            "completion_tokens_details": {"reasoning_tokens": 150},
+        },
+    }
+    cm, sent = _scripted_client([partial_reasoning])
+    with caplog.at_level("WARNING"):
+        content, _usage = await _complete(cm, max_tokens=200)
+    assert _openai_caps(sent) == [200]
+    assert content == "from groq"
+    b = rb.get_openai_run_budget()
+    assert b.spent_usd <= b.cap_usd
+    assert b.held_usd == 0.0
+
+    # Direct single-provider call (no backup): returns "" while preserving attempt 0 usage.
+    rb.reset_openai_run_budget()
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    cm2, sent2 = _scripted_client([partial_reasoning])
+    with patch("shared.inference.router.httpx.AsyncClient", return_value=cm2):
+        r2 = InferenceRouter()
+        r2.write_api_usage = MagicMock()
+        openai_prov = r2.providers[0]
+        content2, usage2 = await r2._call_openai_compat(
+            openai_prov, MSGS, 200, "s-f1", has_image=False, reasoning_retry=True
+        )
+    assert _openai_caps(sent2) == [200]
+    assert content2 == ""
+    assert usage2["output_tokens"] == 200
+    assert usage2["finish_reason"] == "length"
+    assert usage2["truncated"] is True
+    assert rb.get_openai_run_budget().spent_usd <= rb.get_openai_run_budget().cap_usd
+
+
 async def test_control_reasoning_burn_retry_is_sent_and_booked_when_it_fits(monkeypatch):
     _cloud(monkeypatch)  # default USD 10 cap
     cm, sent = _scripted_client(

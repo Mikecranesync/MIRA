@@ -2445,7 +2445,7 @@ async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     headers = {}
     if MCP_REST_API_KEY:
         headers["Authorization"] = f"Bearer {MCP_REST_API_KEY}"
-    headers.update(get_trace_headers())
+    headers.update(get_trace_headers(url))
     try:
         async with typing_action(context, update.effective_chat.id):
             async with httpx.AsyncClient(timeout=10) as client:
@@ -2481,14 +2481,15 @@ async def equipment_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def faults_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Query active faults directly from MCP (no LLM)."""
     _bind_telegram_sentry_context(update, input_kind="command")
+    url = f"{MCP_BASE_URL}/api/faults/active"
     headers = {}
     if MCP_REST_API_KEY:
         headers["Authorization"] = f"Bearer {MCP_REST_API_KEY}"
-    headers.update(get_trace_headers())
+    headers.update(get_trace_headers(url))
     try:
         async with typing_action(context, update.effective_chat.id):
             async with httpx.AsyncClient(timeout=10) as client:
-                resp = await client.get(f"{MCP_BASE_URL}/api/faults/active", headers=headers)
+                resp = await client.get(url, headers=headers)
                 resp.raise_for_status()
                 faults = resp.json().get("active_faults", [])
         if not faults:

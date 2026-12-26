@@ -113,7 +113,7 @@ capabilities:
       connected_ci_missing until the capability-closure job carrying its rule
       tests has actually run green on main — a job declared in a PR is not a job
       that has executed.
-    review_by: "2026-12-31"
+    review_by: "2027-01-26"
     rollback: >-
       Delete `meta.provenance_enforced_from`. Every provenance rule then
       reports nothing, which is the pre-change behaviour.
@@ -121,6 +121,7 @@ capabilities:
     promotion_criteria:
       - "A capability whose evidence was REJECTED by these rules and then re-observed."
       - "The staging acceptance run records provenance rather than prose."
+      - "REVIEW DEFERRED 2026-12-31 -> 2027-01-26 (reason): moved without re-deciding by an owner-approved agent PR (Mike, in chat, 2026-12-26, Option B / CRA-319) ahead of 00:00 UTC 2027-01-01 expiry so CI Gate does not fail across main and open PRs. Both promotion criteria remain open (no other capability carries provenance or has been rejected and re-observed; staging acceptance does not yet record provenance) and ADR-0037 remains Proposed. Nothing about the capability changed. Re-decide at Phase 2 (2027-01-26)."
   # =========================================================================
   - id: run_diff_engine
     purpose: >-

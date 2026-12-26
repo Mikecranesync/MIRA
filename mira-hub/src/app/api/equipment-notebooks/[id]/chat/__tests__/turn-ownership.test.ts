@@ -392,6 +392,8 @@ describe("a zero-source SAFETY STOP is persisted like every other turn (asset sn
     return (nbMock.recordTurn.mock.calls.at(-1) as unknown[])[2] as {
       equipmentEntityId?: string | null;
       assetUnsPath?: string | null;
+      answerStatus?: string;
+      answerText?: string | null;
       evidence: Record<string, unknown>[];
     };
   }
