@@ -869,14 +869,13 @@ export function boundBm25Query(query: string): string {
   return tokens.join(" ");
 }
 
-// #1875 — fault-code token detector. A SINGLE letter followed by 2-4 digits:
-// matches F004, F0004, E001, A002 (and parameter tokens like b005 — boosting a
-// chunk that names them verbatim is still good retrieval). Deliberately does
-// NOT match two-letter model prefixes (PF525, GS10) or bare model numbers
-// (525) so the code pass never fires on a vendor/model token. Known limit:
-// single-digit codes ("F4") are not matched — widening to \d{1,4} would start
-// catching false positives, so terse codes rely on the normal BM25 path.
-const FAULT_CODE_RE = /\b[A-Za-z]\d{2,4}\b/g;
+// #1875 — fault-code token detector. A SINGLE letter followed by 2-4 digits
+// (F004, F0004, E001, A002, b005) OR a Siemens SINAMICS 5-digit F/A/C code
+// (F30001, F07900, A30001, C01700). Deliberately does NOT match two-letter
+// model prefixes (PF525, GS10) or bare model numbers (525) so the code pass
+// never fires on a vendor/model token. Known limit: single-digit codes ("F4")
+// are not matched — widening to \d{1,4} would start catching false positives.
+const FAULT_CODE_RE = /\b(?:[A-Za-z]\d{2,4}|[FAC]\d{5})\b/g;
 
 /**
  * Extract fault-code tokens from a query, uppercased and de-duplicated.
@@ -3007,7 +3006,17 @@ export async function retrieveNodeChunks(
   // Recall for the question's rare words. Not lexical coverage: the full OR pass
   // below must still run when the AND and synonym passes found nothing.
   if (!lexicalV2) add(await runRetrieval(RARE_TSQUERY, retrievalFocusQuery));
-  add(await runExactLane(expanded.exactTokens.map((t) => `%${t}%`)));
+  // Bare 4-digit table codes (emitted for ABB panel codes like F0001 -> 0001,
+  // A5001 -> 5001) MUST use whole-token regex (~*), never substring ILIKE '%0001%':
+  // substring ILIKE matches Modbus registers (40001), parameter codes (10001),
+  // and bitmasks (0001b) on pages 1-128 and exhausts LIMIT POOL before the
+  // Fault/Alarm listing table page is ever reached.
+  const bareFourDigitExact = expanded.exactTokens.filter((t) => /^\d{4}$/.test(t));
+  const otherExact = expanded.exactTokens.filter((t) => !/^\d{4}$/.test(t));
+  add(await runExactLane(otherExact.map((t) => `%${t}%`)));
+  if (bareFourDigitExact.length > 0) {
+    add(await runExactLane(bareFourDigitExact.map((t) => codeTokenMatcher(t).sql), "regex"));
+  }
   // Garage pilot L3: the record's own catalog number is one more exact term, so
   // the row chunk holding its column ("GS11N-20P2: CT Rated Input Current …")
   // is a candidate even when the question never names the number. Same lane,

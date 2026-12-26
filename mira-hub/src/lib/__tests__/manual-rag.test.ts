@@ -1231,6 +1231,16 @@ describe("extractFaultCodes (#1875)", () => {
     expect(extractFaultCodes("what is the torque spec")).toEqual([]);
     expect(extractFaultCodes("fault F4")).toEqual([]); // single digit — known limit
   });
+
+  it("extracts 5-digit Siemens SINAMICS fault, alarm, and message codes", () => {
+    expect(extractFaultCodes("SINAMICS fault F30001")).toEqual(["F30001"]);
+    expect(extractFaultCodes("drive trips F07900 with A30001 and C01700")).toEqual([
+      "F07900",
+      "A30001",
+      "C01700",
+    ]);
+    expect(extractFaultCodes("serial S12345 is not a fault")).toEqual([]);
+  });
 });
 
 describe("retrieveManualChunks fault-code prioritization (#1875)", () => {
@@ -2272,5 +2282,23 @@ describe("retrieveNodeChunks — rewrittenQuery variant", () => {
       expect(lanes(calls)[0].params[1]).toBe(Q);
       expect(lanes(calls)[1].params[1]).toBe(Q);
     }
+  });
+});
+
+describe("retrieveNodeChunks — ABB F0001 / A5001 bare 4-digit exact lane uses whole-token regex", () => {
+  it("queries bare 4-digit table code 0001 via whole-token regex (~*), never substring ILIKE '%0001%'", async () => {
+    const { client, calls } = makeClient([[]]);
+    await retrieveNodeChunks(client, "t-1", "What does ACS150 F0001 mean?", {
+      nodeId: "n-1",
+      unsPath: null,
+    });
+    const ilikeCalls = calls.filter((c) => c.sql.includes("ILIKE ANY($3::text[])"));
+    const regexCalls = calls.filter((c) => c.sql.includes("~* ANY($3::text[])"));
+    const ilikePatterns = ilikeCalls.flatMap((c) => (Array.isArray(c.params[2]) ? (c.params[2] as string[]) : []));
+    const regexPatterns = regexCalls.flatMap((c) => (Array.isArray(c.params[2]) ? (c.params[2] as string[]) : []));
+
+    expect(ilikePatterns).toContain("%F0001%");
+    expect(ilikePatterns).not.toContain("%0001%");
+    expect(regexPatterns).toContain("(^|[^[:alnum:]])0001([^[:alnum:]]|$)");
   });
 });
