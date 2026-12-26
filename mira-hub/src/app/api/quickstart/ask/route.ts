@@ -13,6 +13,7 @@ import {
   type ManualSource,
 } from "@/lib/manual-rag";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
+import { isBlockedHost, isPublicHttpsUrl } from "@/lib/safe-download";
 import {
   flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
 } from "@/lib/safety-classifier";
@@ -74,7 +75,12 @@ interface AskPayload {
 
 interface AskResponse {
   answer: string;
-  citations: Array<ManualSource & Partial<OemPackCitation>>;
+  citations: Array<
+    ManualSource &
+      Partial<OemPackCitation> & {
+        unverifiedReason?: "unresolved_source_locator" | "unverified_corpus_row";
+      }
+  >;
   provider: string | null;
 }
 
@@ -131,6 +137,18 @@ export const SYSTEM_PROMPT = [
  * Returns: { answer, citations: [{ index, title, url, page }], provider }
  * A provider outage also returns error with the displayable warning and outage message.
  */
+function hasVerifiedPublicHttpsUrl(rawUrl: string | null | undefined): boolean {
+  const trimmed = (rawUrl ?? "").trim();
+  if (!trimmed || !isPublicHttpsUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname.includes(".")) return false;
+    return !isBlockedHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(req: Request) {
   if (!process.env.NEON_DATABASE_URL) {
     return NextResponse.json({ error: "DB not configured" }, { status: 503 });
@@ -355,15 +373,30 @@ export async function POST(req: Request) {
   const uniquePageKeys = [...firstChunkByKey.keys()];
   const allSources = chunksToSources(chunks).map((source, i) => {
     const key = uniquePageKeys[i];
+    const firstChunk = firstChunkByKey.get(key);
     const oemCitation = oemCitations.get(key);
     const merged = {
       ...source,
       ...oemCitation,
     };
-    return {
+    const hasResolvedPublicUrl = hasVerifiedPublicHttpsUrl(merged.url);
+    const verified =
+      (Boolean(oemCitation) && hasResolvedPublicUrl) ||
+      (merged.verified === true && hasResolvedPublicUrl);
+    const base = {
       ...merged,
-      title: resolveQuickstartCitationTitle(firstChunkByKey.get(key), merged.title, oemCitation),
+      title: resolveQuickstartCitationTitle(firstChunk, merged.title, oemCitation),
+      verified,
     };
+    if (!verified) {
+      return {
+        ...base,
+        unverifiedReason: (hasResolvedPublicUrl
+          ? "unverified_corpus_row"
+          : "unresolved_source_locator") as "unresolved_source_locator" | "unverified_corpus_row",
+      };
+    }
+    return base;
   });
   const availableCitations = allSources.map(({ index }) => ({ citationId: String(index) }));
   const refused = isRefusalAnswer(answerText) || refusalVerdict(answerText, {

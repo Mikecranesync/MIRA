@@ -139,6 +139,12 @@ STATUS_DEGRADED = "degraded"
 STATUS_DOWN = "down"
 STATUS_UNKNOWN = "unknown"
 
+# DEGRADED hints that represent an unhealthy/flapping container eligible for
+# automatic self-healing (excludes transitional `(health: starting)` and latency).
+ACTIONABLE_DEGRADED_HINTS: frozenset[str] = frozenset(
+    {"container_unhealthy", "container_restarting", "env_missing"}
+)
+
 # How slow before a working service is "degraded" (per-check, can override)
 DEFAULT_DEGRADED_LATENCY_MS = 2_000
 # After this long in DEGRADED, escalate to Mike (single alert, then quiet)
@@ -244,9 +250,7 @@ def check_container(name: str) -> HealthCheck:
     if rc == 127:
         return HealthCheck(name, STATUS_UNKNOWN, latency, "docker not on PATH", "service")
     if rc != 0:
-        return HealthCheck(
-            name, STATUS_DOWN, latency, f"docker ps failed: {err.strip()[:120]}", "service"
-        )
+        return HealthCheck(name, STATUS_DOWN, latency, f"docker ps failed (rc={rc})", "service")
 
     line = out.strip()
     if not line:
@@ -271,6 +275,14 @@ def check_container(name: str) -> HealthCheck:
                 status_line,
                 "service",
                 extra={"remediation_hint": "container_unhealthy"},
+            )
+        if "(health: starting)" in status_line:
+            return HealthCheck(
+                name,
+                STATUS_DEGRADED,
+                latency,
+                status_line,
+                "service",
             )
         return HealthCheck(name, STATUS_HEALTHY, latency, status_line, "service")
     if status_line.startswith("Restarting"):
@@ -324,7 +336,7 @@ def check_http(label: str, url: str, expect: int, timeout: int) -> HealthCheck:
             label,
             STATUS_DOWN,
             latency,
-            f"{type(exc).__name__}: {str(exc)[:120]}",
+            f"http probe error ({type(exc).__name__})",
             "endpoint",
             extra={"remediation_hint": "endpoint_unreachable", "url": url},
         )
@@ -348,7 +360,7 @@ def check_telegram_polling() -> HealthCheck:
             "telegram_polling",
             STATUS_DOWN,
             latency,
-            f"docker logs failed: {err.strip()[:120]}",
+            f"docker logs failed (rc={rc})",
             "service",
         )
 
@@ -400,7 +412,7 @@ def check_neondb() -> HealthCheck:
             "neondb",
             STATUS_DOWN,
             latency,
-            f"{type(exc).__name__}: {str(exc)[:120]}",
+            f"neondb error ({type(exc).__name__})",
             "data",
             extra={"remediation_hint": "neondb_connection"},
         )
@@ -460,7 +472,9 @@ def check_disk() -> HealthCheck:
         return HealthCheck("disk", STATUS_HEALTHY, latency, details, "resource", extra={"pct": pct})
     except Exception as exc:  # noqa: BLE001
         latency = int((time.perf_counter() - start) * 1000)
-        return HealthCheck("disk", STATUS_UNKNOWN, latency, str(exc), "resource")
+        return HealthCheck(
+            "disk", STATUS_UNKNOWN, latency, f"disk probe error ({type(exc).__name__})", "resource"
+        )
 
 
 def check_memory() -> HealthCheck:
@@ -559,11 +573,11 @@ def persist(checks: list[HealthCheck], score: int, dry_run: bool = False) -> boo
     try:
         from sqlalchemy import create_engine, text
         from sqlalchemy.pool import NullPool
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("persist failed (sqlalchemy import): %s", exc)
-        return False
 
-    engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
+        engine = create_engine(url, poolclass=NullPool, connect_args={"sslmode": "require"})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("persist failed (engine init): %s", type(exc).__name__)
+        return False
 
     # Deadlock root cause (2026-07-08): running the DDL (CREATE TABLE + two
     # CREATE INDEX IF NOT EXISTS) inside the same transaction as the INSERTs, on
@@ -575,9 +589,7 @@ def persist(checks: list[HealthCheck], score: int, dry_run: bool = False) -> boo
     for attempt in range(3):
         try:
             with engine.begin() as conn:
-                exists = conn.execute(
-                    text("SELECT to_regclass('system_health_log')")
-                ).scalar()
+                exists = conn.execute(text("SELECT to_regclass('system_health_log')")).scalar()
                 if exists is None:
                     for stmt in CREATE_TABLE_SQL.strip().split(";"):
                         stmt = stmt.strip()
@@ -603,10 +615,12 @@ def persist(checks: list[HealthCheck], score: int, dry_run: bool = False) -> boo
             return True
         except Exception as exc:  # noqa: BLE001
             if is_retryable_db_error(exc) and attempt < 2:
-                logger.warning("persist: retryable DB error (attempt %d) — %s", attempt + 1, exc)
+                logger.warning(
+                    "persist: retryable DB error (attempt %d) — %s", attempt + 1, type(exc).__name__
+                )
                 time.sleep(0.2 * (attempt + 1))
                 continue
-            logger.warning("persist failed: %s", exc)
+            logger.warning("persist failed: %s", type(exc).__name__)
             return False
     return False
 
@@ -699,10 +713,10 @@ def _record_down_alert() -> None:
                 if is_retryable_db_error(exc) and attempt < 2:
                     time.sleep(0.2 * (attempt + 1))
                     continue
-                logger.warning("_record_down_alert failed: %s", exc)
+                logger.warning("_record_down_alert failed: %s", type(exc).__name__)
                 return
     except Exception as exc:  # noqa: BLE001
-        logger.warning("_record_down_alert failed: %s", exc)
+        logger.warning("_record_down_alert failed: %s", type(exc).__name__)
 
 
 # ── Reporting ────────────────────────────────────────────────────────────────
@@ -779,6 +793,9 @@ def main(argv: list[str] | None = None) -> int:
 
     down = [c for c in checks if c.status == STATUS_DOWN]
     degraded = [c for c in checks if c.status == STATUS_DEGRADED]
+    actionable_degraded = [
+        c for c in degraded if c.extra.get("remediation_hint") in ACTIONABLE_DEGRADED_HINTS
+    ]
 
     # Always emit JSON to stdout if asked — useful for piping into self_healer
     report = {
@@ -786,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
         "score": score,
         "down": [asdict(c) for c in down],
         "degraded": [asdict(c) for c in degraded],
+        "actionable": [asdict(c) for c in (*down, *actionable_degraded)],
         "all": [asdict(c) for c in checks],
     }
     if args.json:
@@ -794,16 +812,22 @@ def main(argv: list[str] | None = None) -> int:
     # Notify rules:
     # - DOWN  → immediate alert (every run while down — heartbeat is the bell)
     # - DEGRADED > 30min consecutively → one alert
+    # - actionable DEGRADED (unhealthy/restarting/env_missing, NOT starting) → exit 2
+    #   so cron triggers self_healer (standing down during deploys).
     # - daily summary if requested
     if args.dry_run:
         logger.info(
-            "dry-run: would alert: down=%d degraded=%d score=%d", len(down), len(degraded), score
+            "dry-run: would alert: down=%d degraded=%d actionable_degraded=%d score=%d",
+            len(down),
+            len(degraded),
+            len(actionable_degraded),
+            score,
         )
         return 0
 
     if args.daily_summary:
         notify("system", format_daily_summary(checks, score))
-        return 0 if not down else 2
+        return 0 if not (down or actionable_degraded) else 2
 
     if down:
         # Stand down during a deploy: the deploy force-recreates the core stack,
@@ -829,6 +853,22 @@ def main(argv: list[str] | None = None) -> int:
                 [c.service for c in down],
             )
         return 2  # exit code 2 — caller (self_healer wrapper) can branch on this
+
+    if actionable_degraded:
+        if deploy_in_progress():
+            logger.warning(
+                "actionable DEGRADED during deploy — suppressing self-heal: %s",
+                [c.service for c in actionable_degraded],
+            )
+            return 0
+        worst = max((degraded_for_minutes(c.service) or 0) for c in degraded)
+        if worst >= DEGRADED_ALERT_AFTER_MIN:
+            notify("system", format_alert(checks, score))
+        logger.warning(
+            "actionable DEGRADED (triggering self-healer): %s",
+            [c.service for c in actionable_degraded],
+        )
+        return 2
 
     if degraded:
         # Suppress the alert unless we've been degraded > threshold.
