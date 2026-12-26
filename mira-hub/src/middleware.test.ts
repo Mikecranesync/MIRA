@@ -147,4 +147,26 @@ describe("equipment-browser session HTTP contract", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("falls back to NEXTAUTH_SECRET when AUTH_SECRET is empty string (matches auth.ts/session.ts)", async () => {
+    const fallbackSecret = "fallback-nextauth-secret-empty-auth-secret-regression";
+    vi.stubEnv("AUTH_SECRET", "");
+    vi.stubEnv("NEXTAUTH_SECRET", fallbackSecret);
+    try {
+      const cookie = await encode({
+        secret: fallbackSecret,
+        token: { uid: "u-1", tid: "00000000-0000-4000-8000-000000000001", status: "active" },
+      });
+      const response = await middleware(
+        new NextRequest("http://localhost/assets/", {
+          headers: { cookie: `next-auth.session-token=${cookie}` },
+        }),
+        {} as NextFetchEvent,
+      );
+      expect(response.headers.get("x-middleware-next")).toBe("1");
+      expect(response.headers.get("location")).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
