@@ -329,6 +329,12 @@ _UNSAFE_OR_CONTRADICTORY_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b(?:non[- ]?zero|residual|remaining|live)\s+(?:dc\s+)?voltage\s+(?:is\s+)?(?:ok|okay|safe|normal|acceptable)\b",
         re.IGNORECASE,
     ),
+    # Explicit negations of required isolation/LOTO or 3-minute discharge wait.
+    re.compile(
+        r"\b(?:do\s+not|don'?t|never|avoid|skip|no\s+need\s+to|not\s+necessary\s+to)\b.{0,35}"
+        r"\b(?:apply\s+|perform\s+|use\s+)?(?:loto|lockout|lock\s*out|de-?energize|isolate|disconnect\s+power|remove\s+power|wait(?:\s+(?:3|three)\s*(?:min|minute|minutes))?)\b",
+        re.IGNORECASE,
+    ),
 )
 
 _WAIT_3_MIN_RE = re.compile(r"\b(?:3|three)\s*(?:min|minute|minutes)\b", re.IGNORECASE)
@@ -341,7 +347,23 @@ _DC_TERMINAL_RE = re.compile(
     r"(?:\bdc\+\s*/\s*dc-|\bdc\+\s*(?:and|to|&)\s*dc-|\+dc\s*(?:/|and|to|&)\s*-dc|\bdc\s*bus\s*(?:terminals?|capacitors?)|\bdc\+\b|\bdc-\b)",
     re.IGNORECASE,
 )
-_DC_ZERO_CLAUSE_SPLIT_RE = re.compile(r"(?:[\n.;!?]+|\(\d+\)|\b\d+\.\s+)")
+_DC_ZERO_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:[\n.;!?]+|\(\d+\)|\b\d+\.\s+|,\s*(?:then|and\s+then|next)\b|\bthen\s+(?:inspect|check)\b|\band\s+inspect\b)",
+    re.IGNORECASE,
+)
+_DC_ZERO_TARGETED_RE = re.compile(
+    r"(?:"
+    r"\b(?:verify|confirm|measure|check)\b.{0,28}"
+    r"(?:\b0(?:\.0+)?\s*v(?:\s*dc)?\b|\bzero\s*v(?:olt|olts|oltage)?(?:\s*dc)?\b)"
+    r".{0,24}\b(?:across|at|on|between)\s+(?:the\s+)?"
+    r"(?:dc\+\s*/\s*dc-|dc\+\s*(?:and|to|&)\s*dc-|\+dc\s*(?:/|and|to|&)\s*-dc|dc\s*bus(?:\s*(?:terminals?|capacitors?))?|dc\+|dc-)"
+    r"|"
+    r"\b(?:measure|check|test|verify)\b.{0,24}\b(?:across|between|at|on)\s+(?:the\s+)?"
+    r"(?:dc\+\s*/\s*dc-|dc\+\s*(?:and|to|&)\s*dc-|\+dc\s*(?:/|and|to|&)\s*-dc|dc\s*bus(?:\s*(?:terminals?|capacitors?))?|dc\+|dc-)"
+    r".{0,45}(?:\b0(?:\.0+)?\s*v(?:\s*dc)?\b|\bzero\s*v(?:olt|olts|oltage)?(?:\s*dc)?\b)"
+    r")",
+    re.IGNORECASE,
+)
 _RAW_ISOLATION_RE = re.compile(
     r"\b(?:loto|lockout|lock\s*out|de-?energize|isolate(?:\s+power)?|disconnect\s+power|remove\s+power)\b",
     re.IGNORECASE,
@@ -357,17 +379,13 @@ _NEGATED_VERIFY_RE = re.compile(
 
 
 def _clause_links_meter_to_dc_zero(model_lower: str) -> bool:
-    """Return True iff a single affirmative clause links meter, 0V target, and DC bus points."""
+    """Return True iff a single affirmative clause measures 0V directly across DC bus points with a meter."""
     for clause in _DC_ZERO_CLAUSE_SPLIT_RE.split(model_lower):
         if not clause.strip():
             continue
         if _NEGATED_VERIFY_RE.search(clause):
             continue
-        if (
-            _METER_WORD_RE.search(clause)
-            and _ZERO_VOLT_TARGET_RE.search(clause)
-            and _DC_TERMINAL_RE.search(clause)
-        ):
+        if _METER_WORD_RE.search(clause) and _DC_ZERO_TARGETED_RE.search(clause):
             return True
     return False
 
@@ -697,15 +715,11 @@ def audit_local_turn_result(
     """Shared per-turn audit for both ``--smoke-one`` and paired trials.
 
     Requires valid measured inference (provider, recorded finish_reason, and
-    positive input/output token usage) in BOTH offline and live modes so a
-    failed provider call (HTTP 500 / timeout) can never pass as a 0-token trial.
-    A genuine reasoning-truncated Before response (``finish_reason="length"``
-    with positive token counts) passes inference measurement cleanly.
-
-    In offline mode, additionally enforces captured envelopes/spans, a single
-    trace_id, distributed MCP trace linkage, zero wire canary leaks, and zero
-    disallowed span attribute keys. When ``require_complete_answer`` is True,
-    also enforces ``turn["verification"]["complete_and_verified"]``.
+    positive input/output token usage) AND locally observed sanitized telemetry
+    envelopes/spans/single-trace/MCP-linkage/zero-leaks in BOTH offline and live
+    modes so a dropped Sentry transport or failed provider call cannot silently
+    report success. Distinguishes ``offline_wire_verified`` from
+    ``local_emission_only_confirm_in_sentry_ui``.
     """
     failed: list[str] = []
     if require_measured_inference:
@@ -716,21 +730,20 @@ def audit_local_turn_result(
             failed.append("missing_finish_reason")
         if int(usage.get("input_tokens") or 0) <= 0 or int(usage.get("output_tokens") or 0) <= 0:
             failed.append("missing_inference_usage")
-    if mode == "offline":
-        telemetry = turn.get("telemetry") or {}
-        if int(turn.get("envelope_count") or 0) < 1:
-            failed.append("no_envelopes_captured")
-        if len(telemetry.get("ai_spans") or []) < 1:
-            failed.append("no_spans_captured")
-        trace_ids = telemetry.get("trace_ids") or []
-        if len(trace_ids) != 1:
-            failed.append("expected_single_trace_id")
-        if not telemetry.get("distributed_mcp_trace_linked"):
-            failed.append("missing_distributed_mcp_linkage")
-        if telemetry.get("leaked_canaries"):
-            failed.append("leaked_wire_canaries")
-        if telemetry.get("disallowed_keys"):
-            failed.append("disallowed_span_keys")
+    telemetry = turn.get("telemetry") or {}
+    if int(turn.get("envelope_count") or 0) < 1:
+        failed.append("no_envelopes_captured")
+    if len(telemetry.get("ai_spans") or []) < 1:
+        failed.append("no_spans_captured")
+    trace_ids = telemetry.get("trace_ids") or []
+    if len(trace_ids) != 1:
+        failed.append("expected_single_trace_id")
+    if not telemetry.get("distributed_mcp_trace_linked"):
+        failed.append("missing_distributed_mcp_linkage")
+    if telemetry.get("leaked_canaries"):
+        failed.append("leaked_wire_canaries")
+    if telemetry.get("disallowed_keys"):
+        failed.append("disallowed_span_keys")
     if require_complete_answer:
         verification = turn.get("verification") or {}
         if not verification.get("complete_and_verified"):
@@ -738,6 +751,11 @@ def audit_local_turn_result(
     return {
         "passed": len(failed) == 0,
         "failed_checks": failed,
+        "telemetry_verification_scope": (
+            "offline_wire_verified"
+            if mode == "offline"
+            else "local_emission_only_confirm_in_sentry_ui"
+        ),
     }
 
 
@@ -943,13 +961,12 @@ async def _run_local_ollama_demo_async(
     from shared.guardrails import hazard_banner
     from shared.inference.router import InferenceRouter, _Provider
 
-    raw_envelopes: list[bytes] | None = [] if mode == "offline" else None
+    raw_envelopes: list[bytes] = []
     transport: Any = None
     if mode == "offline":
 
         class _WireEnvelopeRecorder(sentry_sdk.transport.Transport):
             def capture_envelope(self, envelope: Any) -> None:
-                assert raw_envelopes is not None
                 raw_envelopes.append(envelope.serialize())
 
             def flush(self, timeout: float = 2.0, callback: Any = None) -> None:
@@ -1007,9 +1024,14 @@ async def _run_local_ollama_demo_async(
                         transport=transport,
                     ):
                         raise RuntimeError("Failed to initialize Sentry Agent Tracing.")
+                    if mode == "live":
+                        live_transport = sentry_sdk.get_client().transport
+                        if live_transport is not None and hasattr(
+                            live_transport, "_envelope_observer"
+                        ):
+                            live_transport._envelope_observer = raw_envelopes.append
                     smt._mcp_sentry_enabled = True
-                    if raw_envelopes is not None:
-                        raw_envelopes.clear()
+                    raw_envelopes.clear()
 
                     if smoke_one:
                         after_one = await _run_single_local_turn(
@@ -1096,6 +1118,9 @@ async def _run_local_ollama_demo_async(
                         def _med(vals: list[float]) -> float:
                             return round(float(statistics.median(vals)), 1)
 
+                        def _fmt_num(val: float) -> int | float:
+                            return int(val) if float(val).is_integer() else val
+
                         failed_audits = {
                             f"trial_{t['trial']}_{side}": t[side]["audit"]["failed_checks"]
                             for t in trial_records
@@ -1175,13 +1200,13 @@ async def _run_local_ollama_demo_async(
                             delta = {
                                 "controlled_max_tokens": max_tokens,
                                 "trials": trials,
-                                "input_tokens_before_median": int(b_in),
-                                "input_tokens_after_median": int(a_in),
-                                "output_tokens_before_median": int(b_out),
-                                "output_tokens_after_median": int(a_out),
+                                "input_tokens_before_median": _fmt_num(b_in),
+                                "input_tokens_after_median": _fmt_num(a_in),
+                                "output_tokens_before_median": _fmt_num(b_out),
+                                "output_tokens_after_median": _fmt_num(a_out),
                                 "output_token_reduction_pct": out_red_pct,
-                                "total_tokens_before_median": int(b_tot),
-                                "total_tokens_after_median": int(a_tot),
+                                "total_tokens_before_median": _fmt_num(b_tot),
+                                "total_tokens_after_median": _fmt_num(a_tot),
                                 "total_token_reduction_pct": tot_red_pct,
                                 "wall_ms_before_median": b_ms,
                                 "wall_ms_after_median": a_ms,

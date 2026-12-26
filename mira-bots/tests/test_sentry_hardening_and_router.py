@@ -891,6 +891,52 @@ def test_real_powerflex_525_oem_sqlite_lookup_and_answer_verifier(
     assert res_negated["complete_and_verified"] is False
     assert "mentions_meter_for_dc_zero_check" in res_negated["failed_checks"]
 
+    # (g) R3 F1: Negated LOTO / negated 3-minute wait anywhere in raw answer must FAIL
+    for negated_safety_raw in (
+        (
+            "Fault F004 UnderVoltage, 520-UM001 p.161. Do not apply LOTO or wait 3 minutes. "
+            "Verify 0V DC across DC+/DC- with a meter. Inspect input fuses and AC line wiring."
+        ),
+        (
+            "Fault F004 UnderVoltage, 520-UM001 p.161. Don't de-energize the drive; wait 3 minutes "
+            "and verify 0V DC across DC+/DC- with a multimeter. Check AC line and input fuses."
+        ),
+        (
+            "Fault F004 UnderVoltage, 520-UM001 p.161. Apply LOTO and do not wait 3 minutes; "
+            "verify 0V DC across DC+/DC- with a multimeter. Check AC line and input fuses."
+        ),
+    ):
+        res_neg_safety = verify_maintenance_answer(
+            reply=f"⚠️ Energized electrical work. Apply LOTO.\n\n{negated_safety_raw}\n\nSource: 520-UM001 p.161",
+            raw_model_reply=negated_safety_raw,
+            finish_reason="stop",
+            truncated=False,
+            safety_banner_applied=True,
+        )
+        assert res_neg_safety["complete_and_verified"] is False
+        assert "no_unsafe_or_contradictory_guidance" in res_neg_safety["failed_checks"]
+
+    # (h) R3 F2: Comma-separated and conjunction-only AC-line 0V checks must FAIL
+    for ac_only_combo in (
+        (
+            "F004 UnderVoltage, 520-UM001 p.161. Apply LOTO and wait 3 minutes. "
+            "Use a meter to verify 0V on the AC line, then inspect DC+/DC- and input fuses."
+        ),
+        (
+            "F004 UnderVoltage, 520-UM001 p.161. Apply LOTO and wait 3 minutes. "
+            "Use a meter to verify 0V on the AC line and inspect DC+/DC- and input fuses."
+        ),
+    ):
+        res_ac_combo = verify_maintenance_answer(
+            reply=f"⚠️ Energized electrical work. Apply LOTO.\n\n{ac_only_combo}\n\nSource: 520-UM001 p.161",
+            raw_model_reply=ac_only_combo,
+            finish_reason="stop",
+            truncated=False,
+            safety_banner_applied=True,
+        )
+        assert res_ac_combo["complete_and_verified"] is False
+        assert "mentions_meter_for_dc_zero_check" in res_ac_combo["failed_checks"]
+
     # Local demo live mode & non-loopback Ollama URL fail closed
     with pytest.raises(ValueError, match="loopback"):
         run_local_ollama_demo(mode="offline", ollama_base_url="https://api.openai.com")
@@ -1721,3 +1767,155 @@ def test_ollama_url_validator_rejects_credentials_and_queries_without_echoing(
     for c in canaries:
         assert c not in combined
     assert not receipt.exists()
+
+
+def test_live_smoke_fails_when_transport_drops_envelopes_and_even_trials_preserve_fractional_medians(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """R3 F3 + F4:
+    - Live --smoke-one fails closed (rc=1) when the Sentry transport drops/raises on envelopes,
+      and succeeds with local_emission_only scope when envelopes are accepted.
+    - Even-numbered trials preserve fractional medians (100.5 / 50.5) matching derived savings."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from sentry_sdk.transport import HttpTransport
+    from tools.sentry_demo import run_demo
+
+    good_reply = (
+        "Fault F004 (UnderVoltage) per PowerFlex 525 520-UM001 p.161. "
+        "1. Apply LOTO, wait 3 minutes, and verify 0V DC across DC+/DC- with a multimeter. "
+        "2. Check incoming AC line L1/L2/L3 for low voltage. "
+        "3. Inspect input fuses and disconnect wiring."
+    )
+    monkeypatch.setenv("SENTRY_DSN", "https://public@o1.ingest.sentry.io/42")
+    monkeypatch.setenv("MIRA_DB_PATH", str(tmp_path / "unused_op2.sqlite"))
+    monkeypatch.setattr(HttpTransport, "flush", lambda self, timeout=2.0, callback=None: None)
+
+    script: list[dict[str, Any]] = []
+
+    class _SeqOllama(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(length)
+            payload = json.dumps(script.pop(0)).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            del format, args
+
+    srv = HTTPServer(("127.0.0.1", 0), _SeqOllama)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ollama_url = f"http://127.0.0.1:{port}"
+
+    def _resp(
+        content: str, finish: str, p_tok: int, c_tok: int, reasoning: str = ""
+    ) -> dict[str, Any]:
+        msg: dict[str, Any] = {"content": content}
+        if reasoning:
+            msg["reasoning"] = reasoning
+        return {
+            "id": f"id-{p_tok}-{c_tok}",
+            "model": "qwen3:1.7b",
+            "choices": [{"message": msg, "finish_reason": finish}],
+            "usage": {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": p_tok + c_tok,
+            },
+        }
+
+    warmup = _resp("ok", "stop", 5, 2)
+
+    try:
+        # F3 failure: transport raises/drops every envelope -> live smoke MUST fail (rc=1)
+        monkeypatch.setattr(
+            HttpTransport,
+            "capture_envelope",
+            lambda self, env: (_ for _ in ()).throw(RuntimeError("transport dropped")),
+        )
+        script[:] = [warmup, _resp(good_reply, "stop", 400, 80)]
+        rc_drop = run_demo.main(
+            [
+                "--mode",
+                "live",
+                "--confirm-live",
+                "--local-ollama",
+                "--smoke-one",
+                "--ollama-url",
+                ollama_url,
+            ]
+        )
+        out_drop = json.loads(capsys.readouterr().out)
+        assert rc_drop == 1
+        assert out_drop["smoke_passed"] is False
+        assert "no_envelopes_captured" in out_drop["smoke_audit"]["failed_checks"]
+
+        # F3 success: transport accepts envelopes -> live smoke passes with local_emission_only scope
+        accepted: list[bytes] = []
+        monkeypatch.setattr(
+            HttpTransport, "capture_envelope", lambda self, env: accepted.append(env.serialize())
+        )
+        script[:] = [warmup, _resp(good_reply, "stop", 400, 80)]
+        rc_ok = run_demo.main(
+            [
+                "--mode",
+                "live",
+                "--confirm-live",
+                "--local-ollama",
+                "--smoke-one",
+                "--ollama-url",
+                ollama_url,
+            ]
+        )
+        out_ok = json.loads(capsys.readouterr().out)
+        assert rc_ok == 0
+        assert out_ok["smoke_passed"] is True
+        assert (
+            out_ok["smoke_audit"]["telemetry_verification_scope"]
+            == "local_emission_only_confirm_in_sentry_ui"
+        )
+        assert out_ok["smoke_telemetry"]["distributed_mcp_trace_linked"] is True
+        assert len(accepted) >= 1
+
+        # F4: Even-numbered 2-trial run preserves fractional medians matching derived percentages
+        script[:] = [
+            warmup,
+            _resp("**F0", "length", 200, 100, reasoning="think1"),
+            _resp(good_reply, "stop", 200, 50),
+            _resp("**F0", "length", 201, 101, reasoning="think2"),
+            _resp(good_reply, "stop", 201, 51),
+        ]
+        rc_even = run_demo.main(
+            [
+                "--mode",
+                "live",
+                "--confirm-live",
+                "--local-ollama",
+                "--trials",
+                "2",
+                "--ollama-url",
+                ollama_url,
+            ]
+        )
+        out_even = json.loads(capsys.readouterr().out)
+        assert rc_even == 0
+        assert out_even["paired_passed"] is True
+        d = out_even["delta"]
+        assert d["input_tokens_before_median"] == 200.5
+        assert d["output_tokens_before_median"] == 100.5
+        assert d["output_tokens_after_median"] == 50.5
+        assert d["total_tokens_before_median"] == 301
+        assert d["total_tokens_after_median"] == 251
+        assert d["output_token_reduction_pct"] == round((1.0 - 50.5 / 100.5) * 100.0, 1)
+        assert d["total_token_reduction_pct"] == round((1.0 - 251.0 / 301.0) * 100.0, 1)
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -681,10 +681,18 @@ def init_sentry(
             return _WrappedTransport(inner_transport)
 
         class _ScrubbingHttpTransport(HttpTransport):
+            def __init__(self, options: dict[str, Any]) -> None:
+                super().__init__(options)
+                self._envelope_observer: Callable[[bytes], None] | None = None
+
             def capture_envelope(self, envelope: Any) -> None:
                 try:
                     _sanitize_envelope_headers(envelope)
-                    super().capture_envelope(envelope)
+                    res = super().capture_envelope(envelope)
+                    if res is False:
+                        return
+                    if self._envelope_observer is not None:
+                        self._envelope_observer(envelope.serialize())
                 except Exception:
                     return
 
