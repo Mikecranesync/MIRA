@@ -30,12 +30,14 @@ export function createCv101SessionScope(overrides: Partial<HmiSessionScope> = {}
   };
 }
 
+export const CV101_DEFAULT_TENANT_ID = "tenant-garage-cv101";
+
 /** Case A (passing control): Stop command at -6 s, frequency 30.0 Hz -> 0.0 Hz at -4 s. */
-export function createCv101CaseAFixture(): Cv101ReplayTrace {
+export function createCv101CaseAFixture(tenantId: string = CV101_DEFAULT_TENANT_ID): Cv101ReplayTrace {
   return {
     assetId: CV101_CANONICAL_ASSET_ID,
     unsPath: CV101_CANONICAL_UNS_PATH,
-    tenantId: "tenant-garage-cv101",
+    tenantId,
     sourceSystem: "ignition_replay",
     sourceMode: "replay",
     evalTimeIso: CASE_T0_ISO,
@@ -89,25 +91,26 @@ export function createCv101CaseAFixture(): Cv101ReplayTrace {
 }
 
 /** Case B (single-record mutation): deep clone of Case A with ONLY the Stop command removed. */
-export function createCv101CaseBFixture(): Cv101ReplayTrace {
-  const base = createCv101CaseAFixture();
+export function createCv101CaseBFixture(tenantId: string = CV101_DEFAULT_TENANT_ID): Cv101ReplayTrace {
+  const base = createCv101CaseAFixture(tenantId);
   return {
     ...base,
     driveCommands: [],
     samples: base.samples.map((s) => ({ ...s })),
-    alarms: [...base.alarms],
+    alarms: base.alarms ? [...base.alarms] : null,
     photoeye: { ...base.photoeye },
   };
 }
 
-/** Missing live feed control (AC02): must show unavailable + "--", never replay or 0.0 Hz. */
-export function createCv101MissingLiveFixture(): Cv101ReplayTrace {
-  const base = createCv101CaseAFixture();
+/** Missing live feed control (AC02, F10): must show unavailable + "--" and unknown/unavailable alarms. */
+export function createCv101MissingLiveFixture(tenantId: string = CV101_DEFAULT_TENANT_ID): Cv101ReplayTrace {
+  const base = createCv101CaseAFixture(tenantId);
   return {
     ...base,
     sourceSystem: "ignition_live",
     sourceMode: "live",
     driveCommands: [],
     samples: [],
+    alarms: null,
   };
 }

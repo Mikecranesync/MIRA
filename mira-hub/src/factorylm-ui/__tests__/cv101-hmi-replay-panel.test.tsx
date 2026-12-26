@@ -130,6 +130,224 @@ describe("Cv101HmiReplayPanel — Stage 1 Shared-UI Replica (AC01–AC07)", () =
     expect(html).toContain(">Unavailable<");
     expect(html).toContain(">--<");
     expect(html).not.toContain("0.0 Hz");
+    // F10: missing telemetry must NEVER claim "None active" for alarms.
+    expect(html).not.toContain("None active");
+    expect(html).toMatch(/Alarms:.*(?:Unavailable|unknown)/i);
+
+    // Passing control for F10: verified empty alarm snapshot in Case A replay DOES state "None active".
+    const verifiedReplay = createCv101CaseAFixture();
+    const replayScope = createCv101SessionScope();
+    const htmlVerified = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={openHmiSession(createInitialHmiSessionState(), replayScope)}
+        trace={verifiedReplay}
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(htmlVerified).toContain("Alarms: None active");
+  });
+
+  it("F5: mixed-quality, reverse-ordered, and mixed-signal traces never display uncertain, older, or DI_05 values as drive frequency", () => {
+    const scope = createCv101SessionScope({ sourceSystem: "ignition_live" });
+    const baseState = openHmiSession(createInitialHmiSessionState(), scope);
+    const t0 = Date.parse("2026-12-23T06:00:00.000Z");
+
+    // Mixed quality: trailing uncertain 0.0 Hz after 2 good readings -> must downgrade to Stale and render "--", NOT Live / 0.0 Hz.
+    const mixedQualityTrace = {
+      ...createCv101CaseAFixture(),
+      sourceSystem: "ignition_live",
+      sourceMode: "live" as const,
+      samples: [
+        {
+          eventId: "f1",
+          signal: "vfd_frequency" as const,
+          value: 30.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 4_000).toISOString(),
+          receiptTime: new Date(t0 - 3_900).toISOString(),
+        },
+        {
+          eventId: "f2",
+          signal: "vfd_frequency" as const,
+          value: 25.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 2_000).toISOString(),
+          receiptTime: new Date(t0 - 1_900).toISOString(),
+        },
+        {
+          eventId: "f3-uncertain",
+          signal: "vfd_frequency" as const,
+          value: 0.0,
+          unit: "Hz",
+          quality: "uncertain" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 1_000).toISOString(),
+          receiptTime: new Date(t0 - 950).toISOString(),
+        },
+      ],
+    };
+    const htmlMixed = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={baseState}
+        trace={mixedQualityTrace}
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(htmlMixed).toContain('data-provenance-mode="stale"');
+    expect(htmlMixed).not.toContain('data-provenance-mode="live"');
+    expect(htmlMixed).not.toContain("0.0 Hz");
+    expect(htmlMixed).toContain(">--<");
+
+    // Reverse-ordered good frequency samples -> displays newest (28.5 Hz), NOT array tail (12.0 Hz).
+    const reversedTrace = {
+      ...mixedQualityTrace,
+      samples: [
+        {
+          eventId: "f-new",
+          signal: "vfd_frequency" as const,
+          value: 28.5,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 2_000).toISOString(),
+          receiptTime: new Date(t0 - 1_900).toISOString(),
+        },
+        {
+          eventId: "f-old",
+          signal: "vfd_frequency" as const,
+          value: 12.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 6_000).toISOString(),
+          receiptTime: new Date(t0 - 5_900).toISOString(),
+        },
+      ],
+    };
+    const htmlReversed = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={baseState}
+        trace={reversedTrace}
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(htmlReversed).toContain('data-provenance-mode="live"');
+    expect(htmlReversed).toContain("28.5 Hz");
+    expect(htmlReversed).not.toContain("12.0 Hz");
+
+    // Mixed-signal trace with trailing DI_05 -> displays frequency (20.0 Hz), NOT DI_05 (1.0).
+    const mixedSignalTrace = {
+      ...mixedQualityTrace,
+      samples: [
+        {
+          eventId: "f1",
+          signal: "vfd_frequency" as const,
+          value: 30.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 4_000).toISOString(),
+          receiptTime: new Date(t0 - 3_900).toISOString(),
+        },
+        {
+          eventId: "f2",
+          signal: "vfd_frequency" as const,
+          value: 20.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 2_000).toISOString(),
+          receiptTime: new Date(t0 - 1_900).toISOString(),
+        },
+        {
+          eventId: "di1",
+          signal: "di_05" as const,
+          value: 1,
+          unit: "bool",
+          quality: "good" as const,
+          source: "ignition_live:di_05",
+          acquisitionTime: new Date(t0 - 1_000).toISOString(),
+          receiptTime: new Date(t0 - 950).toISOString(),
+        },
+      ],
+    };
+    const htmlMixedSignal = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={baseState}
+        trace={mixedSignalTrace}
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(htmlMixedSignal).toContain("20.0 Hz");
+    expect(htmlMixedSignal).not.toContain("1.0 bool");
+  });
+
+  it("F9: uses native modal <dialog> with showModal() for FactoryLMShell Escape/Back compatibility", () => {
+    const src = readFileSync(join(__dirname, "../Cv101HmiReplayPanel.tsx"), "utf8");
+    expect(src).toContain("<dialog");
+    expect(src).toContain(".showModal()");
+    expect(src).not.toMatch(/<section[^>]*role="dialog"/);
+  });
+
+  it("F1: unauthorized scope renders explicit denial with zero fixture display while keeping Stop and Close active", () => {
+    const scope = createCv101SessionScope({
+      tenantId: "11111111-2222-3333-4444-555555555555",
+      assetId: "unauthorized-asset",
+      unsPath: "unauthorized.scope",
+      sourceSystem: "unauthorized",
+    });
+    const open = openHmiSession(createInitialHmiSessionState(), scope);
+    const html = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={open}
+        trace={null}
+        denyMessage="CV-101 Stage 1 replay is only available on notebooks bound to CV-101."
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(html).toContain('data-testid="cv101-scope-denied"');
+    expect(html).toContain("CV-101 Stage 1 replay is only available on notebooks bound to CV-101.");
+    expect(html).toContain('data-testid="cv101-stop-btn"');
+    expect(html).toContain('data-testid="cv101-close-btn"');
+    // Must NEVER display garage fixture values or UNS path on an unauthorized scope.
+    expect(html).not.toContain("0.0 Hz");
+    expect(html).not.toContain("30.0 Hz");
+    expect(html).not.toContain("enterprise.home_garage.conveyor_lab.conveyor_1");
+    expect(html).not.toContain("None active");
   });
 
   it("renders distinct Stop silence banner, Stop-the-belt refusal, and Emergency hold alert (AC05, AC07)", () => {

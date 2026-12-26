@@ -2188,6 +2188,16 @@ export function HubShellHost() {
           notebookId={selection.notebookId}
           userId={accountId ?? null}
           tenantId={authSession?.user?.tenantId ?? null}
+          assetTag={
+            detail?.notebook.id === selection.notebookId
+              ? (detail.notebook.asset?.assetTag ?? detail.notebook.assetTag ?? null)
+              : null
+          }
+          assetId={
+            detail?.notebook.id === selection.notebookId
+              ? (detail.notebook.asset?.entityId ?? null)
+              : null
+          }
           onSilenceAudio={() => readAloud?.stop()}
         />
       )}

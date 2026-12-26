@@ -5,7 +5,7 @@
  * Every word of prose and every Trends event marker is derived strictly from the
  * supplied trace records — zero canned stop claims, zero LLM calls, zero writes.
  */
-import { evaluateProvenanceState } from "./freshness";
+import { evaluateProvenanceState, HISTORY_LOOKBACK_MAX_AGE_SECONDS } from "./freshness";
 import {
   classifyCv101Intent,
   controlRefusalCopy,
@@ -84,9 +84,16 @@ export function explainCv101Stop(trace: Cv101ReplayTrace): Cv101AnswerResult {
   }
 
   const evalMs = Date.parse(trace.evalTimeIso);
+  // F7: Enforce the 60-second history lookback lower bound (inclusive) so stale older
+  // commands or frequency drops are never paired with the current stop window.
+  const historyWindowStartMs = evalMs - HISTORY_LOOKBACK_MAX_AGE_SECONDS * 1000;
+  const inHistoryWindow = (acqIso: string): boolean => {
+    const acqMs = Date.parse(acqIso);
+    return Number.isFinite(acqMs) && acqMs >= historyWindowStartMs && acqMs <= evalMs;
+  };
 
   const validCommands = trace.driveCommands
-    .filter((c) => isStopDriveCommand(c) && Date.parse(c.acquisitionTime) <= evalMs)
+    .filter((c) => isStopDriveCommand(c) && inHistoryWindow(c.acquisitionTime))
     .sort((a, b) => Date.parse(a.acquisitionTime) - Date.parse(b.acquisitionTime));
 
   const validFreqs = trace.samples
@@ -95,7 +102,7 @@ export function explainCv101Stop(trace: Cv101ReplayTrace): Cv101AnswerResult {
         s.signal === "vfd_frequency" &&
         s.quality === "good" &&
         typeof s.value === "number" &&
-        Date.parse(s.acquisitionTime) <= evalMs,
+        inHistoryWindow(s.acquisitionTime),
     )
     .sort((a, b) => Date.parse(a.acquisitionTime) - Date.parse(b.acquisitionTime));
 
@@ -300,11 +307,11 @@ export function evaluateCv101Turn(
 
   // 1. Immediate danger ALWAYS escalates to persistent emergency hold (even while speaking or held).
   if (intent.kind === "emergency_hold") {
-    const nextState = applyHold(state, "emergency", COPY_EMERGENCY_BANNER);
+    const nextState = applyHold(state, "emergency", COPY_EMERGENCY_BANNER, incomingScope.userId);
     const answer: Cv101AnswerResult = {
       kind: "emergency_hold",
       sourceMode: provenance.mode,
-      replyText: COPY_EMERGENCY_BANNER,
+      replyText: nextState.holdBanner ?? COPY_EMERGENCY_BANNER,
       markers: [],
       trendWindow: null,
       highlightComponent: null,
@@ -313,16 +320,21 @@ export function evaluateCv101Turn(
       refusedWriteIntent: false,
       silenceAudio: true,
     };
-    return { state: { ...nextState, lastAnswer: answer, selectedMarkerId: null }, answer };
+    return {
+      state: { ...nextState, lastAnswer: answer, selectedMarkerId: null, scopeRejectionNotice: null },
+      answer,
+    };
   }
 
   // 2. "Stop" / "Stop MIRA" silences audio, cancels queued turns, and holds playback (AC05/AC09).
+  // F2: If a stronger emergency/supervisor hold is already active, preserve BOTH its holdKind AND banner.
   if (intent.kind === "silence_hold") {
-    const nextState = applyHold(state, "local_stop", COPY_STOP_MIRA_SILENT);
+    const nextState = applyHold(state, "local_stop", COPY_STOP_MIRA_SILENT, incomingScope.userId);
+    const authoritativeText = nextState.holdBanner ?? COPY_STOP_MIRA_SILENT;
     const answer: Cv101AnswerResult = {
       kind: "silence_hold",
       sourceMode: provenance.mode,
-      replyText: COPY_STOP_MIRA_SILENT,
+      replyText: authoritativeText,
       markers: [],
       trendWindow: null,
       highlightComponent: null,
@@ -331,7 +343,10 @@ export function evaluateCv101Turn(
       refusedWriteIntent: false,
       silenceAudio: true,
     };
-    return { state: { ...nextState, lastAnswer: answer, selectedMarkerId: null }, answer };
+    return {
+      state: { ...nextState, lastAnswer: answer, selectedMarkerId: null, scopeRejectionNotice: null },
+      answer,
+    };
   }
 
   // 3. Machine control / write / alarm-ack / speed requests are always hard-refused (AC05).
@@ -382,7 +397,10 @@ export function evaluateCv101Turn(
       refusedWriteIntent: false,
       silenceAudio: true,
     };
-    return { state: { ...state, queuedTurnCount: 0 }, answer };
+    return {
+      state: { ...state, queuedTurnCount: 0, lastAnswer: answer, selectedMarkerId: null },
+      answer,
+    };
   }
 
   // 6. Photoeye lookup highlights PE-01 screen label and withholds unconfirmed PE-101/polarity (AC04).

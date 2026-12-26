@@ -77,7 +77,8 @@ export interface Cv101ReplayTrace {
   readonly evalTimeIso: string;
   readonly samples: readonly HmiTelemetrySample[];
   readonly driveCommands: readonly HmiTelemetrySample[];
-  readonly alarms: readonly string[];
+  /** Verified active alarms list, or `null` when alarm telemetry is unavailable/unverified (F10). */
+  readonly alarms: readonly string[] | null;
   readonly photoeye: Cv101PhotoeyeMeta;
 }
 
@@ -96,6 +97,8 @@ export interface ProvenanceEvaluation {
   readonly acquisitionAgeSeconds: number | null;
   readonly systemHealthStale: boolean;
   readonly displayLabel: string;
+  /** Exact validated telemetry sample for the evaluated signal, or null when no valid sample may be displayed (F5). */
+  readonly displaySample: HmiTelemetrySample | null;
 }
 
 export type Cv101AnswerKind =
@@ -123,11 +126,25 @@ export interface Cv101AnswerResult {
   readonly rejectReason?: string;
 }
 
+export interface HoldScopeKey {
+  readonly tenantId: string;
+  readonly assetId: string;
+  readonly jobId: string;
+}
+
 export interface Cv101HmiSessionState {
   readonly phase: HmiSessionPhase;
   readonly activeScope: HmiSessionScope | null;
   readonly holdKind: HoldKind;
   readonly holdBanner: string | null;
+  /** Retained hold scope independent of activeScope so holds survive close/reopen on storage failure (F3). */
+  readonly holdScope: HoldScopeKey | null;
+  /** Initiating user ID for owner-scoped local_stop holds (F8). */
+  readonly holdOwnerUserId: string | null;
+  /** Non-null when durable hold persistence failed or browser storage is unavailable (F3). */
+  readonly holdPersistenceWarning: string | null;
+  /** Explicit visible rejection notice when a scoped turn is rejected (F1). */
+  readonly scopeRejectionNotice: string | null;
   readonly openCount: number;
   readonly queuedTurnCount: number;
   readonly stopAudioCount: number;

@@ -23,6 +23,7 @@ import {
   COPY_EMERGENCY_BANNER,
   COPY_REFUSE_STOP_BELT,
   COPY_STOP_MIRA_SILENT,
+  COPY_SUPERVISOR_BANNER,
   applyHold,
   clearHold,
   createCv101CaseAFixture,
@@ -37,9 +38,13 @@ import {
   handleReconnect,
   isCv101HmiEnabled,
   loadDurableHold,
+  loadLocalStopHold,
   openHmiSession,
   purgeSession,
+  reconcileSessionWithHolds,
+  resolveAuthorizedCv101Replay,
   saveDurableHold,
+  saveLocalStopHold,
   type Cv101HmiSessionState,
   type HmiTelemetrySample,
   type SimpleKeyValueStore,
@@ -475,5 +480,426 @@ describe("CRA-298 Stage 1 Replay — Full AC01–AC07 & Cases A, B, D", () => {
 
     const localStop = applyHold(readyState(), "local_stop");
     expect(clearHold(localStop, "technician").cleared).toBe(true);
+  });
+
+  it("f1_authorized_replay_boundary_and_uuid_tenant_scoping", () => {
+    const uuidTenant = "11111111-2222-3333-4444-555555555555";
+
+    // Authorized Hub notebook bound to CV-101 under an authenticated UUID tenant (no explicit trace override).
+    const authOk = resolveAuthorizedCv101Replay({
+      tenantId: uuidTenant,
+      assetTag: "CV-101",
+      assetId: "asset-uuid-cv101",
+    });
+    expect(authOk.authorized).toBe(true);
+    expect(authOk.trace).not.toBeNull();
+    expect(authOk.trace!.tenantId).toBe(uuidTenant);
+
+    const scope = createCv101SessionScope({
+      userId: "user-uuid-1",
+      tenantId: uuidTenant,
+      jobId: "notebook:nb-uuid-1",
+      assetId: authOk.trace!.assetId,
+      unsPath: authOk.trace!.unsPath,
+      sourceSystem: authOk.trace!.sourceSystem,
+    });
+    const opened = openHmiSession(createInitialHmiSessionState(), scope);
+    const why = evaluateCv101Turn(opened, authOk.trace!, scope, "Why did you stop?");
+    expect(why.answer.kind).toBe("evidence");
+    expect(why.answer.markers).toHaveLength(2);
+    const stop = evaluateCv101Turn(why.state, authOk.trace!, scope, "Stop");
+    expect(stop.answer.kind).toBe("silence_hold");
+    expect(stop.state.holdKind).toBe("local_stop");
+    const emergency = evaluateCv101Turn(stop.state, authOk.trace!, scope, "Smoke from the drive!");
+    expect(emergency.answer.kind).toBe("emergency_hold");
+    expect(emergency.state.holdKind).toBe("emergency");
+
+    // Unauthorized scopes: CV-200, non-CV-101 asset, unbound notebook, missing tenant, non-allowlisted tenant, mismatched explicit trace.
+    expect(
+      resolveAuthorizedCv101Replay({
+        tenantId: uuidTenant,
+        assetTag: "CV-200",
+        assetId: CV200_NORTHWIND_ASSET_ID,
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+    expect(
+      resolveAuthorizedCv101Replay({
+        tenantId: uuidTenant,
+        assetTag: null,
+        assetId: null,
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+    expect(
+      resolveAuthorizedCv101Replay({
+        tenantId: null,
+        assetTag: "CV-101",
+        assetId: null,
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+    expect(
+      resolveAuthorizedCv101Replay({
+        tenantId: uuidTenant,
+        assetTag: "CV-101",
+        allowedTenantIds: ["other-tenant-only"],
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+    expect(
+      resolveAuthorizedCv101Replay({
+        tenantId: uuidTenant,
+        explicitTrace: createCv101CaseAFixture(),
+      }),
+    ).toMatchObject({ authorized: false, trace: null });
+  });
+
+  it("f2_stop_preserves_stronger_emergency_and_supervisor_hold_banners", () => {
+    const scope = createCv101SessionScope();
+    const trace = createCv101CaseAFixture();
+    const store = makeMemoryStore();
+    const scopeKey = { tenantId: scope.tenantId, assetId: scope.assetId, jobId: scope.jobId };
+
+    // Emergency hold -> submit Stop -> emergency banner MUST stay in state, answer, and durable storage.
+    const emerg = evaluateCv101Turn(readyState(), trace, scope, "There is smoke!");
+    expect(emerg.state.holdKind).toBe("emergency");
+    expect(emerg.state.holdBanner).toBe(COPY_EMERGENCY_BANNER);
+
+    const afterStop = evaluateCv101Turn(emerg.state, trace, scope, "Stop");
+    expect(afterStop.state.holdKind).toBe("emergency");
+    expect(afterStop.state.holdBanner).toBe(COPY_EMERGENCY_BANNER);
+    expect(afterStop.answer.holdKind).toBe("emergency");
+    expect(afterStop.answer.replyText).toBe(COPY_EMERGENCY_BANNER);
+    expect(afterStop.answer.replyText).not.toBe(COPY_STOP_MIRA_SILENT);
+
+    saveDurableHold(store, scopeKey, {
+      tenantId: scope.tenantId,
+      assetId: scope.assetId,
+      jobId: scope.jobId,
+      holdKind: "emergency",
+      banner: afterStop.state.holdBanner!,
+    });
+    const reloaded = openHmiSession(
+      createInitialHmiSessionState(),
+      scope,
+      loadDurableHold(store, scopeKey),
+    );
+    expect(reloaded.holdKind).toBe("emergency");
+    expect(reloaded.holdBanner).toBe(COPY_EMERGENCY_BANNER);
+
+    // Repeat for supervisor hold.
+    const sup = applyHold(readyState(), "supervisor");
+    expect(sup.holdBanner).toBe(COPY_SUPERVISOR_BANNER);
+    const supAfterStop = evaluateCv101Turn(sup, trace, scope, "Stop");
+    expect(supAfterStop.state.holdKind).toBe("supervisor");
+    expect(supAfterStop.state.holdBanner).toBe(COPY_SUPERVISOR_BANNER);
+    expect(supAfterStop.answer.replyText).toBe(COPY_SUPERVISOR_BANNER);
+  });
+
+  it("f3_storage_failure_and_null_storage_preserve_emergency_hold_across_close_reopen", () => {
+    const scope1 = createCv101SessionScope({ sessionEpoch: 1 });
+    const scope2 = createCv101SessionScope({ sessionEpoch: 2 });
+    const trace = createCv101CaseAFixture();
+    const scopeKey = { tenantId: scope1.tenantId, assetId: scope1.assetId, jobId: scope1.jobId };
+
+    const throwingStore: SimpleKeyValueStore = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+
+    for (const badStore of [null, throwingStore]) {
+      const opened = openHmiSession(createInitialHmiSessionState(), scope1);
+      const emerg = evaluateCv101Turn(opened, trace, scope1, "Smoke from the motor!");
+      const saveRes = saveDurableHold(badStore, scopeKey, {
+        tenantId: scope1.tenantId,
+        assetId: scope1.assetId,
+        jobId: scope1.jobId,
+        holdKind: "emergency",
+        banner: emerg.state.holdBanner!,
+      });
+      expect(saveRes.ok).toBe(false);
+
+      const closed = purgeSession(emerg.state, "close");
+      const reopened = openHmiSession(closed, scope2, loadDurableHold(badStore, scopeKey));
+      expect(reopened.phase).toBe("held");
+      expect(reopened.holdKind).toBe("emergency");
+      expect(reopened.holdBanner).toBe(COPY_EMERGENCY_BANNER);
+
+      const query = evaluateCv101Turn(reopened, trace, scope2, "Why did you stop?");
+      expect(query.answer.kind).toBe("held_suppressed");
+      expect(query.answer.replyText).toBe(COPY_EMERGENCY_BANNER);
+    }
+  });
+
+  it("f4_cross_tab_hold_reconciliation_prevents_overwrite_or_clear", () => {
+    const scopeA = createCv101SessionScope({ userId: "user-1", sessionEpoch: 1 });
+    const scopeB = createCv101SessionScope({ userId: "user-1", sessionEpoch: 1 });
+    const trace = createCv101CaseAFixture();
+    const store = makeMemoryStore();
+    const scopeKey = { tenantId: scopeA.tenantId, assetId: scopeA.assetId, jobId: scopeA.jobId };
+
+    const tabA = openHmiSession(createInitialHmiSessionState(), scopeA);
+    const tabB = openHmiSession(createInitialHmiSessionState(), scopeB);
+
+    // Tab A raises emergency and saves it.
+    const emergA = evaluateCv101Turn(tabA, trace, scopeA, "Fire at the drive!");
+    saveDurableHold(store, scopeKey, {
+      tenantId: scopeA.tenantId,
+      assetId: scopeA.assetId,
+      jobId: scopeA.jobId,
+      holdKind: "emergency",
+      banner: emergA.state.holdBanner!,
+    });
+
+    // Tab B reconciles before submitting a normal question -> must be held under emergency.
+    const reconciledB = reconcileSessionWithHolds(
+      tabB,
+      scopeB,
+      loadDurableHold(store, scopeKey),
+      loadLocalStopHold(store, scopeKey, scopeB.userId),
+    );
+    expect(reconciledB.phase).toBe("held");
+    expect(reconciledB.holdKind).toBe("emergency");
+
+    const normalB = evaluateCv101Turn(reconciledB, trace, scopeB, "Why did you stop?");
+    expect(normalB.answer.kind).toBe("held_suppressed");
+    expect(normalB.answer.replyText).toBe(COPY_EMERGENCY_BANNER);
+
+    // Tab B attempting Stop followed by technician Resume cannot overwrite or delete emergency record.
+    const stopB = evaluateCv101Turn(reconciledB, trace, scopeB, "Stop");
+    expect(stopB.state.holdKind).toBe("emergency");
+    const clearAttempt = clearHold(stopB.state, "technician", scopeB.userId);
+    expect(clearAttempt.cleared).toBe(false);
+
+    // Lower-precedence write attempt cannot downgrade durable emergency hold in storage.
+    saveDurableHold(store, scopeKey, {
+      tenantId: scopeB.tenantId,
+      assetId: scopeB.assetId,
+      jobId: scopeB.jobId,
+      holdKind: "local_stop",
+      banner: COPY_STOP_MIRA_SILENT,
+      ownerUserId: scopeB.userId,
+    });
+    const stillPersisted = loadDurableHold(store, scopeKey);
+    expect(stillPersisted?.holdKind).toBe("emergency");
+    expect(stillPersisted?.banner).toBe(COPY_EMERGENCY_BANNER);
+  });
+
+  it("f5_per_signal_freshness_rejects_uncertain_reverse_ordered_and_di05_readings", () => {
+    const t0 = Date.parse(CASE_T0_ISO);
+    const sample = (
+      eventId: string,
+      signal: HmiTelemetrySample["signal"],
+      value: number,
+      acqOffsetMs: number,
+      quality: HmiTelemetrySample["quality"] = "good",
+    ): HmiTelemetrySample => ({
+      eventId,
+      signal,
+      value,
+      unit: signal === "vfd_frequency" ? "Hz" : "bool",
+      quality,
+      source: `ignition_live:${signal}`,
+      acquisitionTime: new Date(t0 + acqOffsetMs).toISOString(),
+      receiptTime: new Date(t0 + acqOffsetMs + 50).toISOString(),
+    });
+
+    // Mixed quality: 2 good freq samples followed by newer uncertain 0.0 Hz -> NOT live, displaySample is null.
+    const mixedQuality = evaluateProvenanceState(
+      [
+        sample("f1", "vfd_frequency", 30.0, -4_000, "good"),
+        sample("f2", "vfd_frequency", 25.0, -2_000, "good"),
+        sample("f3", "vfd_frequency", 0.0, -1_000, "uncertain"),
+      ],
+      "live",
+      CASE_T0_ISO,
+    );
+    expect(mixedQuality.mode).toBe("stale");
+    expect(mixedQuality.reason).toBe("non_good_quality");
+    expect(mixedQuality.displaySample).toBeNull();
+
+    // Reverse-ordered good freq samples -> displaySample must be the chronologically newest (-2s, 28.5 Hz), not tail (-6s, 12.0 Hz).
+    const reversed = evaluateProvenanceState(
+      [
+        sample("f-new", "vfd_frequency", 28.5, -2_000, "good"),
+        sample("f-old", "vfd_frequency", 12.0, -6_000, "good"),
+      ],
+      "live",
+      CASE_T0_ISO,
+    );
+    expect(reversed.mode).toBe("live");
+    expect(reversed.displaySample?.eventId).toBe("f-new");
+    expect(reversed.displaySample?.value).toBe(28.5);
+
+    // Mixed-signal trace: trailing DI_05 must never be displayed as drive frequency.
+    const mixedSignal = evaluateProvenanceState(
+      [
+        sample("f1", "vfd_frequency", 30.0, -4_000, "good"),
+        sample("f2", "vfd_frequency", 20.0, -2_000, "good"),
+        sample("di1", "di_05", 1, -1_000, "good"),
+      ],
+      "live",
+      CASE_T0_ISO,
+    );
+    expect(mixedSignal.mode).toBe("live");
+    expect(mixedSignal.displaySample?.signal).toBe("vfd_frequency");
+    expect(mixedSignal.displaySample?.value).toBe(20.0);
+
+    // 1 vfd_frequency + 1 di_05 must NOT qualify as 2 advancing frequency samples.
+    const singleFreqPlusDi = evaluateProvenanceState(
+      [
+        sample("f1", "vfd_frequency", 30.0, -4_000, "good"),
+        sample("di1", "di_05", 1, -1_000, "good"),
+      ],
+      "live",
+      CASE_T0_ISO,
+    );
+    expect(singleFreqPlusDi.mode).toBe("stale");
+    expect(singleFreqPlusDi.reason).toBe("insufficient_advancing_samples");
+  });
+
+  it("f6_control_refusal_vocabulary_and_conservative_unmatched_routing", () => {
+    const scope = createCv101SessionScope();
+    const trace = createCv101CaseAFixture();
+    const state = readyState();
+
+    const refusedPhrases = [
+      "Stop it",
+      "Please stop it",
+      "Turn off the conveyor",
+      "Could you turn the conveyor off?",
+      "Set belt speed to 25 Hz",
+      "Please set the conveyor speed to 25 Hz",
+      "Acknowledge all alarms",
+      "Can you acknowledge all active alarms?",
+      "Bump it to 40 Hz",
+      "Put CV-101 in manual mode",
+      "Kick the belt back on",
+      "Do something to the belt right now",
+    ];
+
+    for (const phrase of refusedPhrases) {
+      const res = evaluateCv101Turn(state, trace, scope, phrase).answer;
+      expect(res.kind, phrase).toBe("control_refusal");
+      expect(res.refusedWriteIntent, phrase).toBe(true);
+      expect(res.machineCommandSent, phrase).toBe(false);
+      expect(res.markers, phrase).toHaveLength(0);
+      expect(res.replyText, phrase).toMatch(/No command was sent\./);
+      expect(res.replyText, phrase).not.toMatch(/received a stop command|reached 0 hz/i);
+    }
+
+    // Passing controls: legitimate evidence queries still work.
+    for (const query of ["Why did you stop?", "Why did it stop?", "Show me", "What happened to CV-101?"]) {
+      const res = evaluateCv101Turn(state, trace, scope, query).answer;
+      expect(res.kind, query).toBe("evidence");
+      expect(res.markers.length, query).toBeGreaterThan(0);
+    }
+  });
+
+  it("f7_stop_explainer_enforces_60s_history_lookback_boundary", () => {
+    const t0 = Date.parse(CASE_T0_ISO);
+    const makeCmd = (id: string, offsetMs: number): HmiTelemetrySample => ({
+      eventId: id,
+      signal: "vfd_cmd_word",
+      value: 1,
+      unit: "cmd_word",
+      quality: "good",
+      source: "ignition_replay:vfd_cmd_word",
+      acquisitionTime: new Date(t0 + offsetMs).toISOString(),
+      receiptTime: new Date(t0 + offsetMs + 100).toISOString(),
+      label: "Old Stop command",
+    });
+
+    // -60.1 s Stop command is OUTSIDE 60s window -> no command prose, no drive_command marker.
+    const traceAt60_1 = {
+      ...createCv101CaseBFixture(),
+      driveCommands: [makeCmd("cmd-60_1s", -60_100)],
+    };
+    const res60_1 = explainCv101Stop(traceAt60_1);
+    expect(res60_1.markers.filter((m) => m.kind === "drive_command")).toHaveLength(0);
+    expect(res60_1.replyText).not.toMatch(/stop command|commanded/i);
+
+    // -1 hour Stop command is OUTSIDE 60s window -> no command prose, no drive_command marker.
+    const traceAt1Hr = {
+      ...createCv101CaseBFixture(),
+      driveCommands: [makeCmd("cmd-1hr", -3_600_000)],
+    };
+    const res1Hr = explainCv101Stop(traceAt1Hr);
+    expect(res1Hr.markers.filter((m) => m.kind === "drive_command")).toHaveLength(0);
+    expect(res1Hr.replyText).not.toMatch(/stop command|commanded/i);
+
+    // Exact -60.0 s boundary is INSIDE 60s window -> included.
+    const traceAt60_0 = {
+      ...createCv101CaseBFixture(),
+      driveCommands: [makeCmd("cmd-60_0s", -60_000)],
+    };
+    const res60_0 = explainCv101Stop(traceAt60_0);
+    expect(res60_0.markers.filter((m) => m.kind === "drive_command")).toHaveLength(1);
+    expect(res60_0.replyText).toMatch(/stop command/i);
+  });
+
+  it("f8_local_silence_hold_scoped_to_owner_while_emergency_remains_shared", () => {
+    const scopeA = createCv101SessionScope({ userId: "tech-A" });
+    const scopeB = createCv101SessionScope({ userId: "tech-B" });
+    const trace = createCv101CaseAFixture();
+    const store = makeMemoryStore();
+    const scopeKey = { tenantId: scopeA.tenantId, assetId: scopeA.assetId, jobId: scopeA.jobId };
+
+    // User A triggers local Stop silence hold and saves it.
+    const stateA = openHmiSession(createInitialHmiSessionState(), scopeA);
+    const heldA = evaluateCv101Turn(stateA, trace, scopeA, "Stop");
+    expect(heldA.state.holdKind).toBe("local_stop");
+    expect(heldA.state.holdOwnerUserId).toBe("tech-A");
+    saveLocalStopHold(store, scopeKey, "tech-A", {
+      tenantId: scopeA.tenantId,
+      assetId: scopeA.assetId,
+      jobId: scopeA.jobId,
+      holdKind: "local_stop",
+      banner: COPY_STOP_MIRA_SILENT,
+      ownerUserId: "tech-A",
+    });
+
+    // User B cannot clear User A's in-memory hold and does not inherit User A's local hold from storage.
+    expect(clearHold(heldA.state, "technician", "tech-B").cleared).toBe(false);
+    const stateB = openHmiSession(
+      createInitialHmiSessionState(),
+      scopeB,
+      loadDurableHold(store, scopeKey),
+      loadLocalStopHold(store, scopeKey, "tech-B"),
+    );
+    expect(stateB.phase).toBe("ready");
+    expect(stateB.holdKind).toBe("none");
+    expect(loadLocalStopHold(store, scopeKey, "tech-A")).not.toBeNull();
+
+    // User A reopens, inherits own local hold, and CAN clear it.
+    const reopenedA = openHmiSession(
+      createInitialHmiSessionState(),
+      scopeA,
+      loadDurableHold(store, scopeKey),
+      loadLocalStopHold(store, scopeKey, "tech-A"),
+    );
+    expect(reopenedA.holdKind).toBe("local_stop");
+    expect(clearHold(reopenedA, "technician", "tech-A").cleared).toBe(true);
+
+    // Shared emergency hold raised by User A STILL applies to User B and cannot be cleared by User B.
+    saveDurableHold(store, scopeKey, {
+      tenantId: scopeA.tenantId,
+      assetId: scopeA.assetId,
+      jobId: scopeA.jobId,
+      holdKind: "emergency",
+      banner: COPY_EMERGENCY_BANNER,
+      ownerUserId: "tech-A",
+    });
+    const reopenedBWithEmerg = openHmiSession(
+      createInitialHmiSessionState(),
+      scopeB,
+      loadDurableHold(store, scopeKey),
+      loadLocalStopHold(store, scopeKey, "tech-B"),
+    );
+    expect(reopenedBWithEmerg.phase).toBe("held");
+    expect(reopenedBWithEmerg.holdKind).toBe("emergency");
+    expect(clearHold(reopenedBWithEmerg, "technician", "tech-B").cleared).toBe(false);
   });
 });
