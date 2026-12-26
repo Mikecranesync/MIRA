@@ -7,7 +7,7 @@ vi.mock("@/lib/session", () => ({
   sessionOr401: () => mockSessionOr401(),
 }));
 
-import { GET } from "../route";
+import { GET } from "@/app/api/cv101-hmi/config/route";
 
 describe("GET /api/cv101-hmi/config — runtime kill switch & role/tenant boundary (CRA-298 R2-F6)", () => {
   const savedEnv = { ...process.env };
