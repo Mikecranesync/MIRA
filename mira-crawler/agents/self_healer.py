@@ -289,6 +289,11 @@ class HealAction:
     # already logged in the window, so main() can dedupe repeat escalations.
     gave_up: bool = False
     prior_gaveups: int = 0
+    # True for sibling checks deduplicated onto an earlier recovery for the same
+    # physical container in the same run; logged as `heal_dedup` so each physical
+    # recovery counts once against MAX_HEAL_ATTEMPTS.
+    deduplicated: bool = False
+    target: str = ""
 
 
 def _run(cmd: list[str], timeout: int = 60, cwd: str | None = None) -> tuple[int, str, str]:
@@ -903,6 +908,7 @@ def heal_one(check: dict[str, Any], dry_run: bool = False) -> HealAction:
     logger.info("healing %s via %s (target=%s)", service, playbook.__name__, target)
     action = playbook(target, hint)
     action.service = service  # preserve original service label for logging
+    action.target = target
     return action
 
 
@@ -930,10 +936,14 @@ def heal_all(checks: list[dict[str, Any]], dry_run: bool = False) -> list[HealAc
                     escalated=prior.escalated,
                     gave_up=prior.gave_up,
                     prior_gaveups=prior.prior_gaveups,
+                    deduplicated=True,
+                    target=target,
                 )
             )
             continue
         action = heal_one(c, dry_run=dry_run)
+        if not action.target:
+            action.target = target
         actions.append(action)
         if not dry_run and playbook in _CONTAINER_PLAYBOOKS:
             handled_containers[target] = action
@@ -989,9 +999,16 @@ def log_actions(actions: list[HealAction], dry_run: bool = False) -> None:
         try:
             with engine.begin() as conn:
                 for a in actions:
-                    status = (
-                        "healed" if a.succeeded else "heal_gaveup" if a.gave_up else "heal_failed"
-                    )
+                    if a.deduplicated:
+                        status = "heal_dedup"
+                    else:
+                        status = (
+                            "healed"
+                            if a.succeeded
+                            else "heal_gaveup"
+                            if a.gave_up
+                            else "heal_failed"
+                        )
                     conn.execute(
                         text(
                             "INSERT INTO system_health_log "
@@ -1003,7 +1020,13 @@ def log_actions(actions: list[HealAction], dry_run: bool = False) -> None:
                             "status": status,
                             "details": a.details[:500],
                             "action": a.action[:200],
-                            "extra": json.dumps({"hint": a.hint, "escalated": a.escalated}),
+                            "extra": json.dumps(
+                                {
+                                    "hint": a.hint,
+                                    "escalated": a.escalated,
+                                    "deduplicated": a.deduplicated,
+                                }
+                            ),
                         },
                     )
             return
@@ -1117,6 +1140,16 @@ def main(argv: list[str] | None = None) -> int:
             if a.succeeded and post and post != hb.STATUS_HEALTHY:
                 a.succeeded = False
                 a.details = f"{a.details} (recheck: {post})"
+        # If a deduplicated sibling failed recheck while its primary succeeded, promote
+        # that failure to the primary's single physical-attempt slot so the failure is
+        # still counted ONCE against MAX_HEAL_ATTEMPTS (never 0 and never 2).
+        primary_by_target = {a.target: a for a in actions if not a.deduplicated and a.target}
+        for a in actions:
+            if a.deduplicated and not a.succeeded and a.target in primary_by_target:
+                primary = primary_by_target[a.target]
+                if primary.succeeded:
+                    primary.succeeded = False
+                    primary.details = f"{primary.details} (sibling {a.service} recheck failed)"
     log_actions(actions, dry_run=args.dry_run)
     summary = format_telegram_summary(actions, post_status)
 

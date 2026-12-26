@@ -732,6 +732,87 @@ def test_shared_target_breaker_is_order_independent_and_db_logs_never_leak_dsn(
     assert dsn_canary not in caplog.text
 
 
+def test_deduplicated_recovery_counts_once_per_physical_attempt_in_both_orders(healer, monkeypatch):
+    """Codex QC R5 HIGH: simultaneous checks sharing mira-hub must count ONCE per physical
+    recovery attempt (not twice), suspending on run MAX_HEAL_ATTEMPTS+1 in both orders."""
+    import sqlalchemy
+
+    ep = {
+        "service": "app.factorylm.com/api/health",
+        "category": "endpoint",
+        "extra": {"remediation_hint": "api_5xx"},
+    }
+    hub = {
+        "service": "mira-hub",
+        "category": "service",
+        "extra": {"remediation_hint": "container_unhealthy"},
+    }
+
+    for order in ([ep, hub], [hub, ep]):
+        rows = []
+
+        class FakeConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, query, params):
+                if "INSERT" in str(query):
+                    rows.append(params)
+                    return self
+                self._svc = params["svc"]
+                return self
+
+            def first(self):
+                return (
+                    sum(
+                        1
+                        for r in rows
+                        if r["service"] == self._svc and r["status"] == "heal_failed"
+                    ),
+                    sum(
+                        1
+                        for r in rows
+                        if r["service"] == self._svc and r["status"] == "heal_gaveup"
+                    ),
+                )
+
+        class FakeEngine:
+            def begin(self):
+                return FakeConn()
+
+            def connect(self):
+                return FakeConn()
+
+        compose_calls = []
+        monkeypatch.setenv("NEON_DATABASE_URL", "postgres://fake")
+        monkeypatch.setattr(sqlalchemy, "create_engine", lambda *a, **kw: FakeEngine())
+        monkeypatch.setattr(
+            healer,
+            "_compose_up",
+            lambda svc, force_recreate=False: compose_calls.append(svc) or (1, "", "boom"),
+        )
+        monkeypatch.setattr(healer, "_await_container_health", lambda s: healer.hb.STATUS_HEALTHY)
+
+        # Runs 1..MAX_HEAL_ATTEMPTS each execute 1 physical recreate and record 1 heal_failed.
+        for run_num in range(1, healer.MAX_HEAL_ATTEMPTS + 1):
+            acts = healer.heal_all(order)
+            healer.log_actions(acts)
+            assert len(compose_calls) == run_num
+            assert sum(1 for r in rows if r["status"] == "heal_failed") == run_num
+            assert sum(1 for r in rows if r["status"] == "heal_dedup") == run_num
+            assert all(not a.gave_up for a in acts)
+
+        # Run MAX_HEAL_ATTEMPTS + 1 suspends without recreating (1 heal_gaveup + 1 heal_dedup).
+        acts_final = healer.heal_all(order)
+        healer.log_actions(acts_final)
+        assert len(compose_calls) == healer.MAX_HEAL_ATTEMPTS
+        assert all(a.gave_up is True for a in acts_final)
+        assert sum(1 for r in rows if r["status"] == "heal_gaveup") == 1
+
+
 def test_inherited_cron_doppler_avoids_nesting_and_rejects_mismatched_context(healer, monkeypatch):
     """Codex QC M3: cron runs under `doppler run --`; healer reuses validated inherited
     Doppler env without nesting, and fails closed on project/config mismatch or inner auth fail."""
