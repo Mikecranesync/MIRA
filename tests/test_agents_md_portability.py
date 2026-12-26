@@ -8,10 +8,12 @@ ADR-0040, and `docs/architecture/container-map.md`.
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[1]
 AGENTS = REPO / "AGENTS.md"
@@ -159,6 +161,7 @@ def test_owner_decision_6594_claude_retirement_recorded_across_coordination_docs
         ORCHESTRATOR: (
             "Current holder: the Claude session Mike designates",
             "- Claude workers: Claude Code cross-session messaging",
+            "The working setup and its regression checks are in [FLEET_ARCHITECTURE.md]",
         ),
     }
     for path, forbidden in retired_active_phrases.items():
@@ -167,6 +170,30 @@ def test_owner_decision_6594_claude_retirement_recorded_across_coordination_docs
             assert phrase not in text, (
                 f"{path.name} still contains retired active phrase: {phrase!r}"
             )
+
+    # F3: docs/ORCHESTRATOR.md must qualify FLEET_ARCHITECTURE.md as historical and
+    # explicitly supersede its retired Claude-only setup/messaging/regression checks.
+    for needle in (
+        "historical 2026-11-27 fleet baseline lives in [FLEET_ARCHITECTURE.md]",
+        "its Claude orchestrator holder, native Claude Code messaging (`crossSessionInbound`), "
+        "and Claude round-trip regression checks are superseded by Owner Decision [#6594]",
+    ):
+        assert needle in orchestrator_norm, (
+            f"docs/ORCHESTRATOR.md must qualify superseded FLEET_ARCHITECTURE.md checks: {needle}"
+        )
+
+    # F1: DELIVERY.md must document in-place lane retirement under <details> so retired
+    # Claude lane candidates cannot keep blocking Mission Control readiness.
+    for needle in (
+        "Retiring a Claude lane on `#5232` (in-place transition):",
+        "reuse that same owner comment ID in place",
+        "move the prior `[DELIVERY-UPDATE: CHARLIE-CLAUDE]` / `[DELIVERY-UPDATE: BRAVO-CLAUDE]` "
+        "block into a `<details>` history block at the bottom of the comment",
+        "excluding obsolete `#n` candidates from `runtime.candidates()` and Mission Control readiness",
+    ):
+        assert needle in delivery_norm, (
+            f"DELIVERY.md missing in-place retired lane transition rule: {needle}"
+        )
 
     # Complete historical records and acceptance targets must stay intact.
     paperclip_row = (
@@ -241,22 +268,50 @@ def test_delivery_md_template_remains_compatible_with_mission_control_reports_pa
     missing_labels = sorted(set(reports.FIELDS) - template_labels)
     assert missing_labels == [], f"DELIVERY.md template missing parser fields: {missing_labels}"
 
-    # Render the actual DELIVERY.md template block by filling each line's value slot.
-    filled_values = {
-        "goal / slice": "a" * 40 + "; #6594 docs alignment; candidate #6594; branch: test",
-        "updated": "2026-12-26T00:00:00Z; session: s1; claim: https://github.com/o/r/issues/5232",
-        "state": "ACTIVE",
-        "evidence": "VERIFIED — pytest green",
-        "stage": "review/CI",
-        "changed": "updated coordination docs",
-        "next": "merge PR; target: not agreed",
-        "blocked by / needs": "none",
-        "decision for mike": "none",
-    }
+    # F2: Validate advertised enum alternatives from the actual DELIVERY.md template
+    # against tools/mission-control/reports.py (mutating any option must fail loud).
+    template_field_values: dict[str, str] = {}
+    for line in template_lines[1:]:
+        if ":" in line:
+            label, _, val = line.partition(":")
+            template_field_values.setdefault(label.strip().lower(), val.strip())
 
-    stored_reports: list[dict] = []
-    all_lanes = (*lanes, "CHARLIE-CLAUDE", "BRAVO-CLAUDE")
-    for idx, lane in enumerate(all_lanes):
+    advertised_states = tuple(tok.strip() for tok in template_field_values["state"].split("|"))
+    advertised_evidence = tuple(
+        tok.strip() for tok in template_field_values["evidence"].partition("—")[0].split("|")
+    )
+    advertised_stages = tuple(tok.strip() for tok in template_field_values["stage"].split("|"))
+    assert advertised_states == reports.STATES, (
+        f"DELIVERY.md State options {advertised_states} != reports.STATES {reports.STATES}"
+    )
+    assert advertised_evidence == reports.EVIDENCE, (
+        f"DELIVERY.md Evidence options {advertised_evidence} != reports.EVIDENCE {reports.EVIDENCE}"
+    )
+    assert advertised_stages == reports.STAGES, (
+        f"DELIVERY.md Stage options {advertised_stages} != reports.STAGES {reports.STAGES}"
+    )
+
+    # Render the actual DELIVERY.md template block by filling each line's value slot.
+    def _render_template(
+        lane: str,
+        *,
+        candidate: int,
+        state: str,
+        evidence: str,
+        stage: str,
+        updated: str = "2026-12-26T00:00:00Z",
+    ) -> str:
+        filled_values = {
+            "goal / slice": f"{'a' * 40}; #{candidate} docs alignment; branch: test",
+            "updated": f"{updated}; session: s1; claim: https://github.com/o/r/issues/5232",
+            "state": state,
+            "evidence": f"{evidence} — pytest green",
+            "stage": stage,
+            "changed": "updated coordination docs",
+            "next": "merge PR; target: not agreed",
+            "blocked by / needs": "none",
+            "decision for mike": "none",
+        }
         rendered_lines = [f"[DELIVERY-UPDATE: {lane}]"]
         for line in template_lines[1:]:
             label, sep, _ = line.partition(":")
@@ -265,14 +320,61 @@ def test_delivery_md_template_remains_compatible_with_mission_control_reports_pa
                 rendered_lines.append(f"{label}: {filled_values[key]}")
             else:
                 rendered_lines.append(line)
-        parsed = reports.parse("\n".join(rendered_lines) + "\n")
+        return "\n".join(rendered_lines) + "\n"
+
+    # Exercise every advertised enum value extracted from DELIVERY.md through reports.parse.
+    for state in advertised_states:
+        parsed_s = reports.parse(
+            _render_template(
+                lanes[0],
+                candidate=6594,
+                state=state,
+                evidence=advertised_evidence[0],
+                stage=advertised_stages[0],
+            )
+        )
+        assert parsed_s is not None and parsed_s["state"] == state
+    for evidence in advertised_evidence:
+        parsed_e = reports.parse(
+            _render_template(
+                lanes[0],
+                candidate=6594,
+                state=advertised_states[0],
+                evidence=evidence,
+                stage=advertised_stages[0],
+            )
+        )
+        assert parsed_e is not None and parsed_e["evidence"] == evidence
+    for stage in advertised_stages:
+        parsed_st = reports.parse(
+            _render_template(
+                lanes[0],
+                candidate=6594,
+                state=advertised_states[0],
+                evidence=advertised_evidence[0],
+                stage=stage,
+            )
+        )
+        assert parsed_st is not None and parsed_st["stage"] == stage
+
+    stored_reports: list[dict] = []
+    all_lanes = (*lanes, "CHARLIE-CLAUDE", "BRAVO-CLAUDE")
+    for idx, lane in enumerate(all_lanes):
+        rendered = _render_template(
+            lane,
+            candidate=6594,
+            state=advertised_states[0],
+            evidence=advertised_evidence[0],
+            stage=advertised_stages[1],
+        )
+        parsed = reports.parse(rendered)
         assert parsed is not None, (
             f"reports.parse rejected rendered DELIVERY.md template for {lane}"
         )
         assert parsed["lane"] == lane
-        assert parsed["state"] == "ACTIVE"
-        assert parsed["evidence"] == "VERIFIED"
-        assert parsed["stage"] == "review/CI"
+        assert parsed["state"] == advertised_states[0]
+        assert parsed["evidence"] == advertised_evidence[0]
+        assert parsed["stage"] == advertised_stages[1]
         assert parsed["sha"] == "a" * 40
         assert parsed["items"] == [6594]
         stored_reports.append(
@@ -289,7 +391,137 @@ def test_delivery_md_template_remains_compatible_with_mission_control_reports_pa
     by_name = {row["lane"]: row for row in lane_rows}
     for lane in all_lanes:
         assert lane in by_name, f"model.lanes_from dropped lane {lane}"
-        assert by_name[lane]["state"] == "ACTIVE"
-        assert by_name[lane]["evidence"] == "VERIFIED"
-        assert by_name[lane]["stage"] == "review/CI"
+        assert by_name[lane]["state"] == advertised_states[0]
+        assert by_name[lane]["evidence"] == advertised_evidence[0]
+        assert by_name[lane]["stage"] == advertised_stages[1]
         assert by_name[lane]["freshness"] == "fresh"
+
+
+def test_retired_claude_lane_in_place_transition_unblocks_mission_control_readiness(
+    tmp_path: Path,
+) -> None:
+    """F1 regression: retiring CHARLIE-CLAUDE in place under <details> preserves history
+    while excluding obsolete #n candidates from runtime.candidates() and readiness."""
+    reports = _load_mission_control_module("mc_reports_transition_check", "reports.py")
+    store_mod = _load_mission_control_module("mc_store_transition_check", "store.py")
+    runtime = _load_mission_control_module("mc_runtime_transition_check", "runtime.py")
+    lifecycle = _load_mission_control_module("mc_lifecycle_transition_check", "lifecycle.py")
+
+    now = dt.datetime(2026, 12, 26, 1, 0, 0, tzinfo=dt.timezone.utc)
+    snap = SimpleNamespace(at=now, error=None, items=[])
+    handler = SimpleNamespace(snapshot=SimpleNamespace(get=lambda: snap))
+
+    def _row_for(item: int, *, deployed_and_verified: bool) -> dict:
+        cells = {s: {"on": deployed_and_verified} for s in lifecycle.STATES}
+        return {"item": item, "title": f"PR #{item}", "cells": cells}
+
+    db = store_mod.Store(tmp_path / "mc-transition.sqlite")
+    try:
+        # Step 1: Retired CHARLIE-CLAUDE comment holds obsolete unshipped candidate #5300.
+        historical_block = (
+            "[DELIVERY-UPDATE: CHARLIE-CLAUDE]\n"
+            f"Goal / slice: {'b' * 40}; obsolete candidate #5300; branch: legacy\n"
+            "Updated: 2026-12-14T20:00:00Z; session: old-claude\n"
+            "State: BLOCKED\n"
+            "Evidence: REPORTED — pre-retirement\n"
+            "Stage: local\n"
+            "Changed: prior slice\n"
+            "Next: handoff\n"
+            "Blocked by / needs: retirement\n"
+            "Decision for Mike: none\n"
+        )
+        parsed_old = reports.parse(historical_block)
+        assert parsed_old is not None and parsed_old["items"] == [5300]
+        assert db.put_report(
+            {
+                "id": 101,
+                "lane": parsed_old["lane"],
+                "author": "Mikecranesync",
+                "trusted": 1,
+                "updated_at": "2026-12-14T20:00:00Z",
+                "url": "https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-101",
+                "raw": historical_block,
+                "parsed": parsed_old,
+            }
+        )
+
+        # Negative control: if a replacement creates a *second* comment without retiring
+        # comment 101 in place, #5300 stays in runtime.candidates() and forces NO-GO.
+        replacement_top = (
+            "[DELIVERY-UPDATE: CHARLIE-ANTIGRAVITY]\n"
+            f"Goal / slice: {'c' * 40}; current candidate #6594; branch: active\n"
+            "Updated: 2026-12-26T00:30:00Z; session: agy-1\n"
+            "State: COMPLETE\n"
+            "Evidence: VERIFIED — shipped and verified\n"
+            "Stage: production\n"
+            "Changed: completed #6594 slice\n"
+            "Next: none\n"
+            "Blocked by / needs: none\n"
+            "Decision for Mike: none\n"
+        )
+        parsed_new = reports.parse(replacement_top)
+        assert parsed_new is not None and parsed_new["items"] == [6594]
+        assert db.put_report(
+            {
+                "id": 202,
+                "lane": parsed_new["lane"],
+                "author": "Mikecranesync",
+                "trusted": 1,
+                "updated_at": "2026-12-26T00:30:00Z",
+                "url": "https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-202",
+                "raw": replacement_top,
+                "parsed": parsed_new,
+            }
+        )
+        cands_before = runtime.candidates(handler, db, now=now)
+        assert 5300 in cands_before and 6594 in cands_before
+        readiness_before = lifecycle.readiness(
+            [_row_for(n, deployed_and_verified=(n == 6594)) for n in cands_before],
+            sources_stale=False,
+        )
+        assert readiness_before["verdict"] == "NO-GO"
+
+        # Step 2: Execute the documented DELIVERY.md in-place transition on comment 101
+        # (and remove duplicate comment 202): current block on top, retired Claude block
+        # preserved under <details>.
+        db.delete_report(202, after="2026-12-26T00:35:00Z", permanent=True)
+        transitioned_body = (
+            replacement_top
+            + "\n<details><summary>Historical retired lane record — CHARLIE-CLAUDE</summary>\n\n"
+            + historical_block
+            + "\n</details>\n"
+        )
+        parsed_transitioned = reports.parse(transitioned_body)
+        assert parsed_transitioned is not None
+        assert parsed_transitioned["lane"] == "CHARLIE-ANTIGRAVITY"
+        assert parsed_transitioned["items"] == [6594]
+        assert db.put_report(
+            {
+                "id": 101,
+                "lane": parsed_transitioned["lane"],
+                "author": "Mikecranesync",
+                "trusted": 1,
+                "updated_at": "2026-12-26T00:40:00Z",
+                "url": "https://github.com/Mikecranesync/MIRA/issues/5232#issuecomment-101",
+                "raw": transitioned_body,
+                "parsed": parsed_transitioned,
+            }
+        )
+
+        # Historical receipt remains preserved in raw comment body, while obsolete #5300
+        # is excluded from runtime.candidates() and no longer blocks GO readiness.
+        rows = db.reports()
+        assert len(rows) == 1
+        assert "[DELIVERY-UPDATE: CHARLIE-CLAUDE]" in rows[0]["raw"]
+        assert "#5300" in rows[0]["raw"]
+        assert rows[0]["lane"] == "CHARLIE-ANTIGRAVITY"
+
+        cands_after = runtime.candidates(handler, db, now=now)
+        assert cands_after == [6594]
+        readiness_after = lifecycle.readiness(
+            [_row_for(n, deployed_and_verified=(n == 6594)) for n in cands_after],
+            sources_stale=False,
+        )
+        assert readiness_after["verdict"] == "GO"
+    finally:
+        db.close()

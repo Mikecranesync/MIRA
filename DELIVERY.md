@@ -186,7 +186,17 @@ Choose one lane marker, state, evidence label, stage and acknowledgment status p
 update; use extra short lines when evidence spans stages. Historical lane markers
 (`CHARLIE-CLAUDE`, `BRAVO-CLAUDE`) remain recognized by `tools/mission-control/reports.py`
 (`[A-Z0-9-]+`) and `tools/mission-control/model.py` for existing `#5232` records, but must
-not receive new Claude assignments (Owner Decision #6594, effective `2026-12-15`). COMPLETE means the owned slice's acceptance is proven, not
+not receive new Claude assignments (Owner Decision #6594, effective `2026-12-15`).
+**Retiring a Claude lane on `#5232` (in-place transition):** because
+`tools/mission-control/runtime.py` collects `#n` candidates from every top-level trusted
+report in `store.py`, a replacement lane (`CHARLIE-ANTIGRAVITY` or `BRAVO-ANTIGRAVITY`)
+taking over an existing `#5232` Claude lane after an acknowledged handoff MUST reuse that
+same owner comment ID in place: move the prior `[DELIVERY-UPDATE: CHARLIE-CLAUDE]` /
+`[DELIVERY-UPDATE: BRAVO-CLAUDE]` block into a `<details>` history block at the bottom of
+the comment, and place the active `[DELIVERY-UPDATE: CHARLIE-ANTIGRAVITY]` /
+`[DELIVERY-UPDATE: BRAVO-ANTIGRAVITY]` block with current candidate data at the top. That
+preserves the historical receipt on `#5232` while excluding obsolete `#n` candidates from
+`runtime.candidates()` and Mission Control readiness. COMPLETE means the owned slice's acceptance is proven, not
 that the entire product is accepted. FAIL is a valid test verdict; record it explicitly.
 Two constraints of the current cockpit parser (`tools/mission-control/reports.py`):
 
