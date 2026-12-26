@@ -119,6 +119,11 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def _iter_json_docs(raw: str) -> list[object]:
     """Decode one or more concatenated RFC 8259 JSON documents without normalizing floats to ints."""
+    # Reject surrogate-escaped invalid UTF-8 or unpaired surrogates before JSON decoding.
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"invalid UTF-8 input: {exc}") from exc
     decoder = json.JSONDecoder(
         parse_constant=_reject_json_constant,
         object_pairs_hook=_no_duplicate_keys,
@@ -1012,6 +1017,17 @@ def _services(arg: str) -> tuple[str, ...]:
     return services
 
 
+def _read_strict_utf8_stdin() -> str:
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        raw_bytes = buf.read()
+        try:
+            return raw_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"invalid UTF-8 on stdin: {exc}") from exc
+    return sys.stdin.read()
+
+
 def _write(obj: object, out: str) -> None:
     text = json.dumps(obj, sort_keys=True, separators=(",", ":"))
     if out:
@@ -1143,10 +1159,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
             print(f"{count} {bound}")
         elif a.cmd == "parse-runs":
-            for line in parse_runs_json(sys.stdin.read()):
+            for line in parse_runs_json(_read_strict_utf8_stdin()):
                 print(line)
         elif a.cmd == "parse-receipt-artifact":
-            out = parse_receipt_artifact_json(sys.stdin.read())
+            out = parse_receipt_artifact_json(_read_strict_utf8_stdin())
             if out:
                 print(out)
     except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:

@@ -1439,3 +1439,22 @@ def test_parse_receipt_artifact_and_runs_enforce_raw_integer_tokens():
     ):
         with pytest.raises(ValueError):
             rc.parse_runs_json(bad_run_json)
+
+    # Codex QC LOW-1: raw invalid UTF-8 bytes (e.g. 0xFF) MUST fail closed in both parser CLIs.
+    tool = Path(__file__).resolve().parents[1] / "tools" / "rollback_candidates.py"
+    for cmd, bad_bytes in (
+        (
+            "parse-runs",
+            b'[{"databaseId":123,"updatedAt":"2026-10-02T00:00:00Z","attempt":1,"extra":"\xff"}]',
+        ),
+        (
+            "parse-receipt-artifact",
+            b'{"artifacts":[{"id":123,"name":"production-receipt-\xff","expired":false}]}',
+        ),
+    ):
+        res = subprocess.run(
+            [sys.executable, "-I", str(tool), cmd],
+            input=bad_bytes,
+            capture_output=True,
+        )
+        assert res.returncode != 0, (cmd, res.stdout, res.stderr)
