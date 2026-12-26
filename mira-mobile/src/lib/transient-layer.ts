@@ -11,7 +11,7 @@
 // Grew out of #3429's viewer-only registry; renamed and moved here so it is
 // the ONE home for BACK-ordering state instead of a per-component invention.
 
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 let stack: Array<() => void> = [];
 
@@ -39,11 +39,15 @@ export function _resetTransientLayersForTest(): void {
 /**
  * Hook form for components that keep their own chrome (e.g. the centered
  * delete-confirm alertdialog): registers this mounted surface as a transient
- * layer for the hardware-BACK stack. Registers once; the latest `close` is
+ * layer for the hardware-BACK stack. Uses `useLayoutEffect` so registration
+ * completes synchronously during DOM commit — eliminating the window between
+ * DOM mutation and React 18's passive-effect flush where BACK (or a
+ * MutationObserver) could observe a newly mounted dialog while its parent
+ * layer still sat on top of the stack. Registers once; the latest `close` is
  * read through a ref so re-renders never reorder the LIFO stack.
  */
 export function useTransientLayer(close: () => void): void {
   const closeRef = useRef(close);
   closeRef.current = close;
-  useEffect(() => registerTransientLayer(() => closeRef.current()), []);
+  useLayoutEffect(() => registerTransientLayer(() => closeRef.current()), []);
 }
