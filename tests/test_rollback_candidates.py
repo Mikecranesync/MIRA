@@ -1325,6 +1325,32 @@ def test_swap_bound_cancelled_never_started_and_upstream_indeterminate_with_skip
             expected_attempts=1,
         ) == (1, "2026-10-06T00:00:00Z"), synthetic_deploy_lines
 
+    # 14. Codex QC R6 HIGH-1: skipped Deploy paired with a skipped unknown job MUST fall back to
+    # updatedAt rather than bounding by the earlier skipped Deploy job's completed_at.
+    assert rc.swap_bound(
+        [
+            "attempt\t1\tskipped\ttrue\t2026-09-01T00:00:00Z",
+            "attempt\t1\tskipped\tunknown\t2026-10-02T00:00:00Z",
+        ],
+        "2026-12-01T00:00:00Z",
+        require_jobs=True,
+        expected_attempts=1,
+    ) == (1, "2026-12-01T00:00:00Z")
+
+    # 15. Codex QC R6 MEDIUM-1: attempt-scoped tagged records paired only with legacy `job\t`
+    # records (zero `attempt\t` records identifying Deploy job role) MUST fail closed to updatedAt.
+    for legacy_mixed in (
+        ["job\t", "deploy\t1\t2026-09-01T00:00:00Z"],
+        ["job\t", "indeterminate\t1\ttrue\t2026-09-01T00:00:00Z"],
+        ["job\t", "deploy_skipped\t1\t"],
+    ):
+        assert rc.swap_bound(
+            legacy_mixed,
+            "2026-12-01T00:00:00Z",
+            require_jobs=True,
+            expected_attempts=1,
+        ) == (1, "2026-12-01T00:00:00Z"), legacy_mixed
+
 
 def test_gap_messages_label_timestamp_as_deployment_bound(tmp_path):
     """#6694 F2: unresolved candidate and lost-designation messages label the conservative bound

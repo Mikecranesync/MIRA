@@ -103,7 +103,7 @@ if args[:2] == ["run", "list"]:
     runs = [r for r in runs if want in (None, r.get("status", "completed"), r.get("conclusion", "success"))]
     if "--limit" in args:
         runs = runs[: int(args[args.index("--limit") + 1])]
-    emit([{"databaseId": int(r["id"]), "updatedAt": r.get("updatedAt", "2026-10-03T12:00:00Z"), "attempt": r.get("attempt", 1)} for r in runs])
+    emit([{"databaseId": int(r["id"]) if isinstance(r["id"], int) or (isinstance(r["id"], str) and r["id"].isdigit()) else r["id"], "updatedAt": r.get("updatedAt", "2026-10-03T12:00:00Z"), "attempt": r.get("attempt", 1)} for r in runs])
 if args and args[0] == "api":
     raw = next(a for a in args[1:] if a.lstrip("/").startswith("repos/"))
     key = raw.lstrip("/").split("/", 3)[3]
@@ -2494,6 +2494,37 @@ def test_missing_deploy_with_unstarted_upstream_and_mixed_deploy_jobs_fail_close
                 },
             ],
         ),
+        (
+            "skipped_deploy_with_skipped_unknown_job",
+            [
+                {
+                    "name": "Deploy",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [],
+                },
+                {
+                    "name": "Pre-deploy checks",
+                    "run_attempt": 1,
+                    "conclusion": "skipped",
+                    "completed_at": "2026-09-29T09:00:01Z",
+                    "steps": [],
+                },
+            ],
+        ),
+        (
+            "null_named_job_with_skipped_synthetic_deploy_step",
+            [
+                {
+                    "name": None,
+                    "run_attempt": 1,
+                    "conclusion": "success",
+                    "completed_at": "2026-09-29T09:00:00Z",
+                    "steps": [{"name": "Deploy", "conclusion": "skipped"}],
+                }
+            ],
+        ),
     ],
 )
 def test_non_deploy_job_with_deploy_step_falls_back_to_updated_at_across_all_walks(
@@ -2530,26 +2561,54 @@ def test_non_deploy_job_with_deploy_step_falls_back_to_updated_at_across_all_wal
 
 @pytest.mark.parametrize(
     "bad_kind",
-    ["bad_run_id", "bad_attempt", "bad_updated_at", "bad_artifact_id"],
+    [
+        "bad_run_id",
+        "bad_run_id_space_injection",
+        "bad_attempt",
+        "bad_updated_at",
+        "impossible_calendar_date",
+        "bad_artifact_id",
+        "bad_artifact_id_space_injection",
+    ],
 )
 def test_malformed_run_and_artifact_metadata_aborts_all_three_walks(tmp_path, bad_kind):
-    """Codex QC R5 LOW-1: deploy-vps, refresh, and runbook all enforce identical run ID, attempt,
-    ISO-8601 updatedAt, and artifact ID validation and abort rather than silently skipping runs."""
+    """Codex QC R5 LOW-1 + R6 MEDIUM-2/LOW-1: deploy-vps, refresh, and runbook all enforce
+    identical run ID, attempt, calendar-valid ISO-8601 updatedAt, and pre-split JSON artifact ID
+    validation and abort rather than silently skipping runs or misparsing injected fields."""
     fx = _prod_fixtures(tmp_path)
     first_run = fx["runs"][0] if isinstance(fx["runs"][0], str) else fx["runs"][0]["id"]
     if bad_kind == "bad_run_id":
         fx["runs"].insert(
             0, {"id": "not-a-number", "updatedAt": "2026-10-02T00:00:00Z", "attempt": 1}
         )
+    elif bad_kind == "bad_run_id_space_injection":
+        fx["runs"].insert(
+            0,
+            {
+                "id": "123 2026-10-02T00:00:00Z 1",
+                "updatedAt": "2026-10-02T00:00:00Z",
+                "attempt": 1,
+            },
+        )
     elif bad_kind == "bad_attempt":
         fx["runs"][0] = {"id": first_run, "updatedAt": "2026-10-02T00:00:00Z", "attempt": 0}
     elif bad_kind == "bad_updated_at":
         fx["runs"][0] = {"id": first_run, "updatedAt": "not-a-timestamp", "attempt": 1}
-    else:
+    elif bad_kind == "impossible_calendar_date":
+        fx["runs"][0] = {"id": first_run, "updatedAt": "2026-02-31T00:00:00Z", "attempt": 1}
+    elif bad_kind == "bad_artifact_id":
         matched = False
         for art in fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]:
             if art["name"].startswith("production-receipt-"):
                 art["id"] = "bad-id"
+                matched = True
+        assert matched
+    else:
+        matched = False
+        for art in fx["api"][f"actions/runs/{first_run}/artifacts"]["artifacts"]:
+            if art["name"].startswith("production-receipt-"):
+                art["id"] = "123 false junk"
+                art["expired"] = True
                 matched = True
         assert matched
 

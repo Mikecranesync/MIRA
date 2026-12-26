@@ -153,6 +153,7 @@ def swap_bound(
     parsed: list[datetime] = []
     missing_ts = False
     has_attempt_records = False
+    has_attempt_scoped_records = False
     history_incomplete = False
 
     # Per-attempt execution state when `attempt\t...` records are emitted.
@@ -201,6 +202,7 @@ def swap_bound(
             elif kind == "deploy_skipped":
                 if len(parts) not in (2, 3):
                     raise ValueError(f"malformed deploy_skipped record: {raw!r}")
+                has_attempt_scoped_records = True
                 att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                 if len(parts) == 3 and parts[2].strip():
                     _parse_utc_ts(parts[2].strip())
@@ -213,6 +215,7 @@ def swap_bound(
                     att = 1
                     ts = parts[1].strip()
                 elif len(parts) == 3:
+                    has_attempt_scoped_records = True
                     att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                     ts = parts[2].strip()
                 else:
@@ -237,9 +240,11 @@ def swap_bound(
                     att = 1
                     ts = parts[1].strip()
                 elif len(parts) == 3:
+                    has_attempt_scoped_records = True
                     att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                     ts = parts[2].strip()
                 elif len(parts) == 4:
+                    has_attempt_scoped_records = True
                     att = _parse_attempt_num(parts[1], expected_attempts=expected_attempts)
                     role = parts[2].strip().lower()
                     if role not in ("true", "false", "unknown"):
@@ -322,6 +327,12 @@ def swap_bound(
                 conc == "cancelled_never_started" and role != "true" for conc, role, _ in jobs
             )
             has_unknown_job = any(role == "unknown" for _, role, _ in jobs)
+            if has_unknown_job:
+                # Any unrecognized job identity fails closed to fallback_updated regardless of
+                # other jobs or step records in the same attempt.
+                swapping_attempts.add(att_num)
+                attempt_missing_ts = True
+                continue
             upstream_blocked = (
                 (not has_deploy_job)
                 and (not has_upstream_cancelled_never_started)
@@ -431,8 +442,9 @@ def swap_bound(
             #  - non-unstarted Deploy job lacking any Deploy step (e.g. only "Set up job"), OR
             #  - only non-failed upstream jobs with Deploy job missing/purged -> fail closed.
             swapping_attempts.add(att_num)
-            if not has_deploy_job:
-                # Missing Deploy job cannot be upper-bounded by an upstream job's completed_at.
+            if not has_deploy_job or has_unknown_job:
+                # Missing Deploy job or unrecognized job identity cannot be upper-bounded by an
+                # earlier job's completed_at.
                 attempt_missing_ts = True
             else:
                 deploy_times = [dt for _, role, dt in jobs if role == "true"]
@@ -444,7 +456,7 @@ def swap_bound(
         parsed = attempt_parsed
         missing_ts = attempt_missing_ts
 
-    if (
+    if (has_attempt_scoped_records and not has_attempt_records) or (
         require_jobs
         and has_tags
         and (jobs_seen == 0 or (expected_attempts > 1 and not has_attempt_records))
