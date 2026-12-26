@@ -213,10 +213,10 @@ def test_compose_up_wraps_with_doppler_enforces_no_build_and_checks_secrets(heal
     rc, _, _ = healer._compose_up("mira-pipeline-saas")
 
     assert rc == 0
-    assert len(seen_cmds) == 2
-    # 1. Secret preflight runs inside Doppler before Compose.
-    preflight_cmd, preflight_timeout, _ = seen_cmds[0]
-    assert preflight_cmd[:7] == [
+    # Single atomic doppler run invocation validates secrets AND runs compose in the same env.
+    assert len(seen_cmds) == 1
+    cmd, timeout, _ = seen_cmds[0]
+    assert cmd[:7] == [
         "doppler",
         "run",
         "--project",
@@ -225,18 +225,9 @@ def test_compose_up_wraps_with_doppler_enforces_no_build_and_checks_secrets(heal
         "prd",
         "--",
     ]
-    assert "PIPELINE_API_KEY" in preflight_cmd[-1]
-    assert preflight_timeout == 30
-    # 2. Compose command enforces --no-deps --no-build --pull never and maps service key.
-    compose_cmd, compose_timeout, _ = seen_cmds[1]
-    assert compose_cmd == [
-        "doppler",
-        "run",
-        "--project",
-        "factorylm",
-        "--config",
-        "prd",
-        "--",
+    assert "PIPELINE_API_KEY" in cmd[11]
+    sep = cmd.index("--", 7)
+    assert cmd[sep + 1 :] == [
         "docker",
         "compose",
         "-f",
@@ -249,8 +240,8 @@ def test_compose_up_wraps_with_doppler_enforces_no_build_and_checks_secrets(heal
         "never",
         "mira-pipeline",
     ]
-    assert "--build" not in compose_cmd
-    assert compose_timeout == 180
+    assert "--build" not in cmd
+    assert timeout == 180
 
 
 def test_recreate_polls_health_by_container_name_while_composing_service_key(healer, monkeypatch):
@@ -272,10 +263,10 @@ def test_recreate_polls_health_by_container_name_while_composing_service_key(hea
     action = healer.recreate_container("mira-mcp-saas", "container_missing")
 
     assert action.succeeded is True
-    assert len(seen_cmds) == 2
-    assert seen_cmds[-1][-1] == "mira-mcp"
-    assert "--no-build" in seen_cmds[-1]
-    assert "--pull" in seen_cmds[-1] and "never" in seen_cmds[-1]
+    assert len(seen_cmds) == 1
+    assert seen_cmds[0][-1] == "mira-mcp"
+    assert "--no-build" in seen_cmds[0]
+    assert "--pull" in seen_cmds[0] and "never" in seen_cmds[0]
     assert seen_health == ["mira-mcp-saas"]
     assert "doppler run" in action.action
     assert "compose up" in action.action
@@ -326,6 +317,100 @@ def test_existing_saas_container_recovery_force_recreates_with_doppler_while_ext
     assert seen_cmds == [["docker", "restart", "mira-scan-backend"]]
 
 
+def test_heartbeat_to_healer_routes_unhealthy_and_restarting_while_excluding_starting(
+    healer, monkeypatch, capsys
+):
+    """Codex QC R2 H1: heartbeat exits 2 and pipes actionable DEGRADED (unhealthy/restarting)
+    checks into self_healer, while `(health: starting)` stays non-actionable (exit 0)."""
+    import io
+    import json
+
+    monkeypatch.setattr(healer.hb, "persist", lambda *a, **kw: None)
+    monkeypatch.setattr(healer.hb, "deploy_in_progress", lambda: False)
+    monkeypatch.setattr(healer.hb, "degraded_for_minutes", lambda s: 0)
+    monkeypatch.setattr(healer.hb, "notify", lambda *a, **kw: True)
+
+    # 1. Unhealthy + restarting containers trigger exit 2 from heartbeat and are healed via stdin.
+    for docker_status, expected_hint in (
+        ("mira-pipeline-saas Up 5 minutes (unhealthy)", "container_unhealthy"),
+        ("mira-pipeline-saas Restarting (1) 2 seconds ago", "container_restarting"),
+    ):
+        monkeypatch.setattr(
+            healer.hb, "_run_cmd", lambda cmd, timeout=15, s=docker_status: (0, s, "")
+        )
+        chk = healer.hb.check_container("mira-pipeline-saas")
+        assert chk.status == healer.hb.STATUS_DEGRADED
+        assert chk.extra["remediation_hint"] == expected_hint
+
+        monkeypatch.setattr(healer.hb, "run_all_checks", lambda c=chk: [c])
+        rc = healer.hb.main(["--json", "--quiet"])
+        assert rc == 2
+        report_json = capsys.readouterr().out
+        report = json.loads(report_json)
+        actionable = healer._extract_actionable_checks(report)
+        assert [a["service"] for a in actionable] == ["mira-pipeline-saas"]
+        assert actionable[0]["extra"]["remediation_hint"] == expected_hint
+
+        # End-to-end self_healer --stdin consumes the heartbeat JSON and force-recreates.
+        seen_cmds = []
+        _clear_doppler_env(monkeypatch)
+        monkeypatch.setattr(
+            healer,
+            "_run",
+            lambda cmd, timeout=60, cwd=None: seen_cmds.append(cmd) or (0, "ok", ""),
+        )
+        monkeypatch.setattr(healer, "_await_container_health", lambda s: healer.hb.STATUS_HEALTHY)
+        monkeypatch.setattr(healer, "_heal_history", lambda svc, mins: (0, 0))
+        monkeypatch.setattr(healer, "log_actions", lambda *a, **kw: None)
+        monkeypatch.setattr(healer, "notify", lambda *a, **kw: True)
+        monkeypatch.setattr(
+            healer,
+            "reverify",
+            lambda checks: {c["service"]: healer.hb.STATUS_HEALTHY for c in checks},
+        )
+        monkeypatch.setattr(sys, "stdin", io.StringIO(report_json))
+        assert healer.main(["--stdin", "--quiet"]) == 0
+        assert len(seen_cmds) == 1 and "--force-recreate" in seen_cmds[0]
+
+    # 2. `(health: starting)` returns exit 0 from heartbeat and zero actionable checks.
+    monkeypatch.setattr(
+        healer.hb,
+        "_run_cmd",
+        lambda cmd, timeout=15: (0, "mira-pipeline-saas Up 1 second (health: starting)", ""),
+    )
+    starting_chk = healer.hb.check_container("mira-pipeline-saas")
+    monkeypatch.setattr(healer.hb, "run_all_checks", lambda: [starting_chk])
+    assert healer.hb.main(["--json", "--quiet"]) == 0
+    starting_report = json.loads(capsys.readouterr().out)
+    assert healer._extract_actionable_checks(starting_report) == []
+
+
+def test_fresh_process_rejects_mismatched_inherited_doppler_context():
+    """Codex QC R2 H2: a fresh process launched under the wrong DOPPLER_PROJECT/DOPPLER_CONFIG
+    must fail closed instead of capturing the wrong context as default at import time."""
+    import subprocess
+
+    script = (
+        f"import sys; sys.path.insert(0, {str(AGENTS_DIR)!r}); "
+        "import self_healer as sh; "
+        "sh._doppler_strategy()"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env={
+            "PATH": "/usr/bin:/bin",
+            "DOPPLER_ENVIRONMENT": "stg",
+            "DOPPLER_PROJECT": "other",
+            "DOPPLER_CONFIG": "stg",
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode != 0
+    assert "Doppler context mismatch" in proc.stderr
+
+
 @pytest.mark.parametrize(
     "bad_target",
     [
@@ -361,54 +446,162 @@ def test_unallowlisted_or_option_shaped_targets_are_rejected_everywhere(
     assert called == [], f"subprocess must never be invoked for {bad_target!r}: {called}"
 
 
-def test_required_secret_preflight_blocks_empty_pipeline_key_without_leaking_values(
+def test_required_secret_preflight_blocks_empty_keys_atomically_without_leaking_values(
     healer, monkeypatch
 ):
-    """Codex QC H3: missing PIPELINE_API_KEY or LLM provider key aborts recreation before
-    docker compose up runs, reporting ONLY missing key names — never secret values."""
+    """Codex QC R2 H3 & H4: atomic wrapper validates secrets in the EXACT environment before
+    invoking compose (never runs compose when missing, runs compose in same env when present),
+    covers nango-server and all services, and never leaks confidential stderr into details/Telegram."""
+    import json
     import subprocess
 
     _clear_doppler_env(monkeypatch)
-    # 1. Execute the real secret-check snippet with empty PIPELINE_API_KEY and a real secret value.
+    # 1. Atomic wrapper aborts BEFORE invoking target command when PIPELINE_API_KEY is empty.
     spec = healer.REQUIRED_SECRETS_BY_SERVICE["mira-pipeline"]
-    payload = __import__("json").dumps(
-        {"all": list(spec["all"]), "any_of": [list(g) for g in spec["any_of"]]}
-    )
+    payload = json.dumps({"all": list(spec["all"]), "any_of": [list(g) for g in spec["any_of"]]})
     canary = "SUPER_SECRET_CANARY_VALUE_999"
-    proc = subprocess.run(
-        [sys.executable, "-I", "-c", healer._SECRET_CHECK_SNIPPET, payload],
+    proc_miss = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            healer._ATOMIC_COMPOSE_WRAPPER,
+            payload,
+            "--",
+            sys.executable,
+            "-c",
+            "print('SHOULD_NOT_RUN')",
+        ],
         env={"NEON_DATABASE_URL": canary, "PIPELINE_API_KEY": "", "OPENAI_API_KEY": ""},
         capture_output=True,
         text=True,
         timeout=15,
     )
-    assert proc.returncode == 2
-    assert "PIPELINE_API_KEY" in proc.stderr
-    assert "OPENAI_API_KEY|OPENROUTER_API_KEY" in proc.stderr
-    assert canary not in proc.stderr and canary not in proc.stdout
+    assert proc_miss.returncode == 2
+    assert "SHOULD_NOT_RUN" not in proc_miss.stdout
+    assert "PIPELINE_API_KEY" in proc_miss.stderr
+    assert "OPENAI_API_KEY|OPENROUTER_API_KEY" in proc_miss.stderr
+    assert canary not in proc_miss.stderr and canary not in proc_miss.stdout
 
-    # 2. Inherited cron Doppler mode checks os.environ directly and blocks compose up if missing.
+    # 2. When all secrets are present, the atomic wrapper executes the child in that EXACT env.
+    proc_ok = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            healer._ATOMIC_COMPOSE_WRAPPER,
+            payload,
+            "--",
+            sys.executable,
+            "-c",
+            "import os; print(os.environ['PIPELINE_API_KEY'] == 'ok-key')",
+        ],
+        env={
+            "NEON_DATABASE_URL": "postgres://ok",
+            "PIPELINE_API_KEY": "ok-key",
+            "OPENAI_API_KEY": "ok-openai",
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc_ok.returncode == 0
+    assert proc_ok.stdout.strip() == "True"
+
+    # 3. nango-server rejects empty environment in inherited mode (R2 H3).
     called = []
     monkeypatch.setattr(healer, "_run", lambda *a, **kw: called.append(a) or (0, "", ""))
     monkeypatch.setenv("DOPPLER_ENVIRONMENT", "prd")
     monkeypatch.setenv("DOPPLER_PROJECT", "factorylm")
     monkeypatch.setenv("DOPPLER_CONFIG", "prd")
-    monkeypatch.setenv("NEON_DATABASE_URL", canary)
-    monkeypatch.delenv("PIPELINE_API_KEY", raising=False)
-    for k in (
-        "OPENAI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "GROQ_API_KEY",
-        "TOGETHERAI_API_KEY",
-        "CEREBRAS_API_KEY",
-    ):
+    for k in ("NANGO_ENCRYPTION_KEY", "NANGO_SECRET_KEY", "NANGO_DB_PASSWORD"):
         monkeypatch.delenv(k, raising=False)
+    nango_action = healer.recreate_container("nango-server", "container_missing")
+    assert nango_action.succeeded is False
+    assert "NANGO_ENCRYPTION_KEY" in nango_action.details
+    assert "NANGO_SECRET_KEY" in nango_action.details
+    assert "NANGO_DB_PASSWORD" in nango_action.details
+    assert called == []
 
-    action = healer.recreate_container("mira-pipeline-saas", "container_missing")
-    assert action.succeeded is False
-    assert "PIPELINE_API_KEY" in action.details
-    assert canary not in action.details
-    assert called == [], "compose up must not run when mandatory secrets are missing"
+    # 4. H4: secret values injected into raw subprocess stderr NEVER reach HealAction or Telegram.
+    _clear_doppler_env(monkeypatch)
+    monkeypatch.setattr(
+        healer,
+        "_run",
+        lambda cmd, timeout=60, cwd=None: (
+            1,
+            f"LEAKED_STDOUT={canary}",
+            f"LEAKED_STDERR={canary}",
+        ),
+    )
+    fail_action = healer.recreate_container("mira-pipeline-saas", "container_missing")
+    assert fail_action.succeeded is False
+    assert canary not in fail_action.details
+    summary = healer.format_telegram_summary([fail_action], {"mira-pipeline-saas": "down"})
+    assert canary not in summary
+
+
+def test_telegram_polling_resolves_to_bot_container_and_duplicates_dedupe_with_http_reverify(
+    healer, monkeypatch
+):
+    """Codex QC R2 M1 & M2: telegram_polling resolves to mira-bot-telegram; simultaneous
+    api_5xx checks sharing mira-web trigger ONE recreate and reverify BOTH endpoints."""
+    seen_cmds = []
+    _clear_doppler_env(monkeypatch)
+    monkeypatch.setattr(
+        healer, "_run", lambda cmd, timeout=60, cwd=None: seen_cmds.append(cmd) or (0, "ok", "")
+    )
+    monkeypatch.setattr(healer, "_await_container_health", lambda s: healer.hb.STATUS_HEALTHY)
+    monkeypatch.setattr(healer, "_heal_history", lambda svc, mins: (0, 0))
+
+    # M1: telegram_polling -> mira-bot-telegram
+    tg_action = healer.heal_one(
+        {
+            "service": "telegram_polling",
+            "category": "service",
+            "extra": {"remediation_hint": "bot_not_polling"},
+        }
+    )
+    assert tg_action.succeeded is True
+    assert tg_action.service == "telegram_polling"
+    assert seen_cmds[-1][-1] == "mira-bot-telegram"
+    assert "--force-recreate" in seen_cmds[-1]
+
+    # M2: two endpoints backed by mira-web -> ONE compose recreate, BOTH endpoints re-probed.
+    seen_cmds.clear()
+    checks = [
+        {
+            "service": "app.factorylm.com/api/health",
+            "category": "endpoint",
+            "extra": {"remediation_hint": "api_5xx"},
+        },
+        {
+            "service": "factorylm.com",
+            "category": "endpoint",
+            "extra": {"remediation_hint": "api_5xx"},
+        },
+    ]
+    actions = healer.heal_all(checks)
+    assert len(actions) == 2
+    assert len(seen_cmds) == 1, f"mira-web must be recreated once, saw: {seen_cmds}"
+    assert actions[0].succeeded is True and actions[1].succeeded is True
+    assert "deduplicated" in actions[1].action
+
+    probed = []
+    monkeypatch.setattr(
+        healer.hb,
+        "check_http",
+        lambda label, url, expect, timeout: (
+            probed.append(label)
+            or healer.hb.HealthCheck(label, healer.hb.STATUS_HEALTHY, 10, "HTTP 200", "endpoint")
+        ),
+    )
+    post = healer.reverify(checks)
+    assert post == {
+        "app.factorylm.com/api/health": healer.hb.STATUS_HEALTHY,
+        "factorylm.com": healer.hb.STATUS_HEALTHY,
+    }
+    assert probed == ["app.factorylm.com/api/health", "factorylm.com"]
 
 
 def test_inherited_cron_doppler_avoids_nesting_and_rejects_mismatched_context(healer, monkeypatch):
@@ -451,19 +644,20 @@ def test_inherited_cron_doppler_avoids_nesting_and_rejects_mismatched_context(he
     assert "mismatch" in bad.details
     assert seen_cmds == []
 
-    # Standalone mode: inner Doppler auth failure aborts before compose up.
+    # Standalone mode: inner Doppler auth failure aborts with controlled diagnostic.
     _clear_doppler_env(monkeypatch)
     seen_cmds.clear()
 
     def failing_doppler(cmd, timeout=60, cwd=None):
         seen_cmds.append(cmd)
-        return (1, "", "Doppler Error: Invalid token")
+        return (1, "", "Doppler Error: Invalid token SYNTHETIC_TOKEN_CANARY_42")
 
     monkeypatch.setattr(healer, "_run", failing_doppler)
     auth_fail = healer.recreate_container("mira-pipeline-saas", "container_missing")
     assert auth_fail.succeeded is False
-    assert "Invalid token" in auth_fail.details
-    assert len(seen_cmds) == 1, "stopped at preflight; compose up never invoked"
+    assert "doppler auth/config error" in auth_fail.details
+    assert "SYNTHETIC_TOKEN_CANARY_42" not in auth_fail.details
+    assert len(seen_cmds) == 1
 
 
 def test_health_starting_is_not_healthy_in_heartbeat_or_recreate(healer, monkeypatch):
@@ -544,7 +738,8 @@ def test_compose_up_fails_closed_when_doppler_project_or_config_empty_or_flag_li
 
 
 def test_container_allowlist_and_critical_containers_classification_match_compose(healer):
-    """Codex QC L1: every SaaS compose container is allowlisted with its exact service key,
+    """Codex QC L1 & R2 H3: every SaaS compose container is allowlisted with its exact service
+    key, every service has an explicit credential policy or credential-free classification,
     and every heartbeat CRITICAL_CONTAINER is explicitly classified as SaaS or external."""
     import yaml
 
@@ -560,6 +755,13 @@ def test_container_allowlist_and_critical_containers_classification_match_compos
         if isinstance(cfg, dict)
     }
     assert healer.SAAS_COMPOSE_SERVICES == saas_containers
+
+    # Complete, disjoint credential policy coverage across all 21 SaaS compose services.
+    all_svc_keys = set(saas_containers.values())
+    req_keys = set(healer.REQUIRED_SECRETS_BY_SERVICE)
+    free_keys = set(healer.CREDENTIAL_FREE_SERVICES)
+    assert req_keys & free_keys == set()
+    assert req_keys | free_keys == all_svc_keys
 
     # Explicit, disjoint partition of heartbeat CRITICAL_CONTAINERS: zero silent skips.
     critical = set(healer.hb.CRITICAL_CONTAINERS)

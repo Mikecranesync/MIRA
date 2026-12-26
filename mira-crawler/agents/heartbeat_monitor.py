@@ -139,6 +139,12 @@ STATUS_DEGRADED = "degraded"
 STATUS_DOWN = "down"
 STATUS_UNKNOWN = "unknown"
 
+# DEGRADED hints that represent an unhealthy/flapping container eligible for
+# automatic self-healing (excludes transitional `(health: starting)` and latency).
+ACTIONABLE_DEGRADED_HINTS: frozenset[str] = frozenset(
+    {"container_unhealthy", "container_restarting", "env_missing"}
+)
+
 # How slow before a working service is "degraded" (per-check, can override)
 DEFAULT_DEGRADED_LATENCY_MS = 2_000
 # After this long in DEGRADED, escalate to Mike (single alert, then quiet)
@@ -785,6 +791,9 @@ def main(argv: list[str] | None = None) -> int:
 
     down = [c for c in checks if c.status == STATUS_DOWN]
     degraded = [c for c in checks if c.status == STATUS_DEGRADED]
+    actionable_degraded = [
+        c for c in degraded if c.extra.get("remediation_hint") in ACTIONABLE_DEGRADED_HINTS
+    ]
 
     # Always emit JSON to stdout if asked — useful for piping into self_healer
     report = {
@@ -792,6 +801,7 @@ def main(argv: list[str] | None = None) -> int:
         "score": score,
         "down": [asdict(c) for c in down],
         "degraded": [asdict(c) for c in degraded],
+        "actionable": [asdict(c) for c in (*down, *actionable_degraded)],
         "all": [asdict(c) for c in checks],
     }
     if args.json:
@@ -800,16 +810,22 @@ def main(argv: list[str] | None = None) -> int:
     # Notify rules:
     # - DOWN  → immediate alert (every run while down — heartbeat is the bell)
     # - DEGRADED > 30min consecutively → one alert
+    # - actionable DEGRADED (unhealthy/restarting/env_missing, NOT starting) → exit 2
+    #   so cron triggers self_healer (standing down during deploys).
     # - daily summary if requested
     if args.dry_run:
         logger.info(
-            "dry-run: would alert: down=%d degraded=%d score=%d", len(down), len(degraded), score
+            "dry-run: would alert: down=%d degraded=%d actionable_degraded=%d score=%d",
+            len(down),
+            len(degraded),
+            len(actionable_degraded),
+            score,
         )
         return 0
 
     if args.daily_summary:
         notify("system", format_daily_summary(checks, score))
-        return 0 if not down else 2
+        return 0 if not (down or actionable_degraded) else 2
 
     if down:
         # Stand down during a deploy: the deploy force-recreates the core stack,
@@ -835,6 +851,22 @@ def main(argv: list[str] | None = None) -> int:
                 [c.service for c in down],
             )
         return 2  # exit code 2 — caller (self_healer wrapper) can branch on this
+
+    if actionable_degraded:
+        if deploy_in_progress():
+            logger.warning(
+                "actionable DEGRADED during deploy — suppressing self-heal: %s",
+                [c.service for c in actionable_degraded],
+            )
+            return 0
+        worst = max((degraded_for_minutes(c.service) or 0) for c in degraded)
+        if worst >= DEGRADED_ALERT_AFTER_MIN:
+            notify("system", format_alert(checks, score))
+        logger.warning(
+            "actionable DEGRADED (triggering self-healer): %s",
+            [c.service for c in actionable_degraded],
+        )
+        return 2
 
     if degraded:
         # Suppress the alert unless we've been degraded > threshold.
