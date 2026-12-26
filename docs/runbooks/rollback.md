@@ -60,29 +60,29 @@ if [ "$(grep -c . "$DIR.runs" || true)" -ge "$CAP" ]; then   # truncated: older 
 fi
 while read -r run updated attempt; do
   art=$(gh api --paginate "/repos/$REPO/actions/runs/$run/artifacts" \
-    | jq -rs '[.[].artifacts[] | select(.name | startswith("production-receipt-"))] | if length > 1 then error("more than one production receipt in run") elif length == 0 then empty else "\(.[0].id) \(.[0].expired) \(.[0].created_at // "")" end')
-  if [ -z "$art" ]; then printf '%s\t%s\t1\n' "$run" "$updated" >> "$CHECKS"; continue; fi
+    | jq -rs '[.[].artifacts[] | select(.name | startswith("production-receipt-"))] | if length > 1 then error("more than one production receipt in run") elif length == 0 then empty else "\(.[0].id) \(if .[0].expired == true then "true" elif .[0].expired == false then "false" else "unknown" end) \(.[0].created_at // "")" end')
+  if [ -z "$art" ]; then printf '%s\t%s\t1\t%s\n' "$run" "$updated" "$attempt" >> "$CHECKS"; continue; fi
   read -r id expired created <<< "$art"
   if [ "$expired" != "false" ]; then
     gap_at="$updated"
-    if [ "$attempt" = "1" ] && [ -n "$created" ]; then
+    if [ "$expired" = "true" ] && [ "$attempt" = "1" ] && [ -n "$created" ]; then
       exp_bound=$(printf 'job\t\ndeploy\t%s\n' "$created" | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated")
       read -r _ gap_at <<< "$exp_bound"
     fi
     printf '%s\t%s\treceipt expired\n' "$run" "$gap_at" >> "$GAPS"; continue
   fi
-  [ "$attempt" = "1" ] || printf '%s\t%s\t2\n' "$run" "$updated" >> "$CHECKS"   # a re-run may have swapped again
+  [ "$attempt" = "1" ] || printf '%s\t%s\t2\t%s\n' "$run" "$updated" "$attempt" >> "$CHECKS"   # a re-run may have swapped again
   mkdir -p "$DIR/$run"
   gh api "/repos/$REPO/actions/artifacts/$id/zip" > "$DIR/$run.zip"
   unzip -o -q "$DIR/$run.zip" -d "$DIR/$run"
   rm "$DIR/$run.zip"
 done < "$DIR.runs"
 since=$(python3 tools/rollback_candidates.py since --receipts-dir "$DIR")
-while IFS=$'\t' read -r run updated need; do
+while IFS=$'\t' read -r run updated need attempt; do
   [ -n "$since" ] && [[ ! "$updated" < "$since" ]] || continue
   swap_info=$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-    --jq '.jobs[] | {j: .completed_at, c: (.conclusion // ""), st: (.steps // [])} | ("job\t", ({j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.s.completed_at // .j // "")"), ({j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and (.st | length) == 0) | "indeterminate\t\(.j // "")"))' \
-    | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated" --require-jobs --min-indeterminate "$need")
+    --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (.conclusion // ""), d: ((.name // "") | test("deploy"; "i")), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | "deploy\t\(.a)\t\(.s.completed_at // .j // "")"), ({a: .a, s: (.st[] | select(.name == "Deploy" and .conclusion == "skipped"))} | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | "indeterminate\t\(.a)\t\(.s.completed_at // .j // "")"), (select(.c != "skipped" and (.st | length) == 0) | "indeterminate\t\(.a)\t\(.j // "")"))' \
+    | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated" --require-jobs --expect-attempts "$attempt" --min-indeterminate "$need")
   read -r ran swap_at <<< "$swap_info"
   [ "$ran" -lt "$need" ] || printf '%s\t%s\tproduction may have changed without a receipt\n' "$run" "$swap_at" >> "$GAPS"
 done < "$CHECKS"

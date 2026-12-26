@@ -998,6 +998,8 @@ def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(mon
                 "--fallback-updated",
                 "2026-12-19T07:08:16Z",
                 "--require-jobs",
+                "--expect-attempts",
+                "2",
                 "--min-indeterminate",
                 "2",
             ]
@@ -1005,3 +1007,44 @@ def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(mon
         == 0
     )
     assert capsys.readouterr().out.strip() == "2 2026-12-19T07:08:16Z"
+
+    # Attempt-2 run where only attempt 1 survives fails closed to (2, fallback_updated).
+    only_att1 = [
+        "attempt\t1\tsuccess\ttrue\t2026-08-26T21:36:04Z",
+        "deploy\t1\t2026-08-26T21:35:58Z",
+    ]
+    assert rc.swap_bound(
+        only_att1,
+        "2026-10-05T07:08:16Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T07:08:16Z")
+
+    # Attempt-2 run where attempt 2 retains only a setup step (no Deploy step) fails closed.
+    setup_only = [
+        "attempt\t1\tsuccess\ttrue\t2026-08-26T21:36:04Z",
+        "deploy\t1\t2026-08-26T21:35:58Z",
+        "attempt\t2\tfailure\ttrue\t2026-10-05T07:08:10Z",
+    ]
+    assert rc.swap_bound(
+        setup_only,
+        "2026-10-05T07:08:16Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T07:08:10Z")
+
+    # Attempt-2 run where attempt 1 failed upstream and attempt 2 deployed -> proven 1 swap.
+    proven_single = [
+        "attempt\t1\tfailure\tfalse\t2026-10-01T00:00:00Z",
+        "attempt\t2\tsuccess\ttrue\t2026-10-01T00:05:00Z",
+        "deploy\t2\t2026-10-01T00:04:55Z",
+    ]
+    assert rc.swap_bound(
+        proven_single,
+        "2026-10-05T07:08:16Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (1, "2026-10-01T00:04:55Z")
