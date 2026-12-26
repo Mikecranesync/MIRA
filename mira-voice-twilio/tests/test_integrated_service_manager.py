@@ -666,7 +666,20 @@ def test_field_ws_snapshot_sheet_ack_proof_and_two_phase_lease() -> None:
         )
         assert ws.receive_json()["code"] == "STALE_RENEWAL_SEQ"
 
-        # u2 (dev2) reserves correction lease while u1 (dev1) is connected -> lease_reserved
+        # Unauthorized non-supervisor technician u2 (dev2) cannot reserve u1's job lease -> 403
+        r_denied = _req(
+            client,
+            "POST",
+            f"/api/voice/jobs/{s1['job_id']}/lease/reserve",
+            tenant_id="t1",
+            user_id="u2",
+            device_id="dev2",
+            secret=sec2,
+            json_body={},
+        )
+        assert r_denied.status_code == 403
+
+        # Supervisor u2 (dev2) reserves lease while u1 (dev1) is connected -> lease_reserved
         r_res = _req(
             client,
             "POST",
@@ -675,6 +688,7 @@ def test_field_ws_snapshot_sheet_ack_proof_and_two_phase_lease() -> None:
             user_id="u2",
             device_id="dev2",
             secret=sec2,
+            roles="supervisor",
             json_body={},
         )
         assert r_res.status_code == 200

@@ -615,9 +615,7 @@ def test_settle_livekit_disconnect_meters_spend_and_releases_active_slot(
     assert res_video["settled"] is True
     assert res_video["settled_uusd"] == 24_500
     assert (
-        res_voice["settled_uusd"]
-        < res_video["settled_uusd"]
-        <= LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN
+        res_voice["settled_uusd"] < res_video["settled_uusd"] <= LIVEKIT_GEMINI4_RATE_UUSD_PER_MIN
     )
 
     # 4. Zero-duration disconnect settles cleanly at 0 uUSD and releases slot

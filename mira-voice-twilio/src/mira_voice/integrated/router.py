@@ -28,6 +28,11 @@ from mira_voice.integrated.nameplate import (
     OfflineNameplateExtractor,
     resolve_nameplate_citations,
 )
+from mira_voice.integrated.passdown_catalog import (
+    build_passdown_draft_text,
+    format_citations_for_field_sheet,
+    match_manual_citations,
+)
 from mira_voice.integrated.sessions import IntegratedSessionError, IntegratedSessionService
 from mira_voice.integrated.ws_field import IntegratedFieldBroker
 from mira_voice.integrated.ws_relay import (
@@ -36,6 +41,7 @@ from mira_voice.integrated.ws_relay import (
     _format_citation_for_field,
 )
 from mira_voice.interfaces import EvidenceProvider
+from mira_voice.oem_knowledge import OEMKnowledgeStore
 from mira_voice.safety_enforcer import HOLD_REFUSAL_MESSAGE, TERMINAL_EMERGENCY_MESSAGE
 
 
@@ -50,9 +56,9 @@ class IntegratedAppState:
     field_broker: IntegratedFieldBroker
     relay_broker: Optional[IntegratedRelayBroker] = None
     livekit_broker: Optional[LiveKitSessionBroker] = None
+    oem_store: Optional[EvidenceProvider] = None
     twilio_auth_token: str = ""
     nameplate_extractor: Optional[NameplateExtractor] = None
-    oem_store: Optional[EvidenceProvider] = None
 
 
 class EnrollDeviceBody(BaseModel):
@@ -160,6 +166,23 @@ class PublishDisclosureBody(BaseModel):
 
 class RevokeDisclosureBody(BaseModel):
     audience: str = Field(..., description="shift or management")
+
+
+class ConfirmPassdownDraftBody(BaseModel):
+    draft_id: str = Field(..., min_length=1)
+    draft_revision: int = Field(..., ge=1)
+    draft_digest: str = Field(..., min_length=1)
+    operation_id: Optional[str] = None
+
+
+class CorrectPassdownModelBody(BaseModel):
+    model: str = Field(..., min_length=1, max_length=128)
+    context_note: str = Field(default="")
+    operation_id: Optional[str] = None
+
+
+class StopPlaybackBody(BaseModel):
+    reason: str = Field(default="user_stop")
 
 
 def _error_response(exc: Exception) -> JSONResponse:
@@ -399,7 +422,7 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
     async def get_job(request: Request, job_id: str) -> Response:
         try:
             auth = await _auth(request)
-            snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id, auth=auth)
             return JSONResponse(
                 status_code=200, content=snap, headers={"Cache-Control": "no-store"}
             )
@@ -555,10 +578,53 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
         except Exception as exc:
             return _error_response(exc)
 
+    def _make_passdown_resolver(*, job_id: str, context_note: str = "") -> Any:
+        def _resolve(
+            raw_model: str, asset_id: str, asset_epoch: int, fact_epoch: int
+        ) -> dict[str, Any]:
+            oem = state.oem_store or OEMKnowledgeStore()
+            model_label, matched, supported = match_manual_citations(
+                oem,
+                raw_model,
+                explicit_model=raw_model,
+            )
+            formatted = format_citations_for_field_sheet(
+                matched,
+                asset_epoch=asset_epoch,
+                fact_epoch=fact_epoch,
+            )
+            notice = (
+                None
+                if supported
+                else (
+                    f"No verified OEM manual page available for {model_label}. "
+                    "Previous citation removed."
+                )
+            )
+            draft_text = build_passdown_draft_text(
+                equipment_model=model_label,
+                citations=formatted,
+                job_id=job_id,
+                asset_id=asset_id,
+                context_note=context_note,
+            )
+            return {
+                "equipment_model": model_label,
+                "citations": formatted,
+                "citation_status": "verified" if supported else "unsupported_model",
+                "unsupported_notice": notice,
+                "summary_text": draft_text,
+            }
+
+        return _resolve
+
     @router.post("/api/voice/jobs/{job_id}/operations")
     async def apply_operation(request: Request, job_id: str, body: OperationBody) -> Response:
         try:
             auth = await _auth(request)
+            resolver = (
+                _make_passdown_resolver(job_id=job_id) if body.kind == "correct_equipment" else None
+            )
             res = state.ledger.apply_operation(
                 auth=auth,
                 job_id=job_id,
@@ -572,10 +638,19 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 payload=body.payload,
                 resolved_candidate_ids=body.resolved_candidate_ids,
                 expected_correction_fence_version=body.expected_correction_fence_version,
+                passdown_draft_resolver=resolver,
             )
+            if isinstance(res, dict) and res.get("deduplicated"):
+                return JSONResponse(
+                    status_code=200, content=res, headers={"Cache-Control": "no-store"}
+                )
             if body.kind == "correct_equipment":
                 state.field_broker.invalidate_job_acks(auth.tenant_id, job_id)
-            job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            job_snap = (
+                res["snapshot"]
+                if isinstance(res, dict) and isinstance(res.get("snapshot"), dict)
+                else state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+            )
             await state.field_broker.broadcast_to_job(
                 tenant_id=auth.tenant_id,
                 job_id=job_id,
@@ -597,6 +672,90 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                         speak_message=None,
                     )
             return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/passdown-draft/confirm")
+    async def confirm_passdown_draft(
+        request: Request, job_id: str, body: ConfirmPassdownDraftBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.confirm_passdown_draft(
+                auth=auth,
+                job_id=job_id,
+                draft_id=body.draft_id,
+                draft_revision=body.draft_revision,
+                draft_digest=body.draft_digest,
+                operation_id=body.operation_id,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=res["snapshot"],
+            )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/passdown-draft/correct-model")
+    async def correct_passdown_model(
+        request: Request, job_id: str, body: CorrectPassdownModelBody
+    ) -> Response:
+        try:
+            auth = await _auth(request)
+            res = state.ledger.correct_passdown_model(
+                auth=auth,
+                job_id=job_id,
+                model=body.model,
+                context_note=body.context_note,
+                operation_id=body.operation_id,
+                resolver=_make_passdown_resolver(job_id=job_id, context_note=body.context_note),
+            )
+            if not res.get("deduplicated"):
+                await state.field_broker.broadcast_to_job(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    message=res["snapshot"],
+                )
+            return JSONResponse(status_code=200, content=res, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _error_response(exc)
+
+    @router.post("/api/voice/jobs/{job_id}/stop-playback")
+    async def stop_playback(request: Request, job_id: str, body: StopPlaybackBody) -> Response:
+        try:
+            auth = await _auth(request)
+            snap = state.ledger.set_playback_stopped(
+                auth=auth,
+                job_id=job_id,
+                stopped=True,
+                reason=body.reason,
+            )
+            await state.field_broker.broadcast_to_job(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                message=snap,
+            )
+            if state.relay_broker is not None:
+                await state.relay_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="user_stop_playback",
+                    speak_message=None,
+                )
+            if state.livekit_broker is not None:
+                await state.livekit_broker.notify_job_suppressed(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="user_stop_playback",
+                    speak_message=None,
+                )
+            return JSONResponse(
+                status_code=200,
+                content={"stopped": True, "job_id": job_id, "snapshot": snap},
+                headers={"Cache-Control": "no-store"},
+            )
         except Exception as exc:
             return _error_response(exc)
 
@@ -629,67 +788,108 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
 
             formatted_citations: list[dict[str, Any]] = []
             extracted_payload: Optional[dict[str, Any]] = None
+            equipment_conflict = False
+            reconciliation_required = False
+            correction_candidate: Optional[dict[str, Any]] = None
             if analysis is not None and analysis.has_equipment_or_fault:
                 extracted_payload = analysis.to_dict()
                 pre_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
                 matched_cits = resolve_nameplate_citations(state.oem_store, analysis)
-                formatted_citations = [
-                    _format_citation_for_field(
-                        c,
-                        asset_epoch=int(pre_snap["asset_epoch"]),
-                        fact_epoch=int(pre_snap["fact_epoch"]),
-                    )
-                    for c in matched_cits
-                ]
-                resolved_fault = (
-                    matched_cits[0].fault_code if matched_cits else analysis.fault_code
-                )
-                state.ledger.update_extracted_equipment(
+                resolved_fault = matched_cits[0].fault_code if matched_cits else analysis.fault_code
+                update_res = state.ledger.update_extracted_equipment(
                     tenant_id=auth.tenant_id,
                     job_id=job_id,
                     vendor=analysis.vendor,
                     model=analysis.model,
                     fault_code=resolved_fault,
                 )
-                if formatted_citations:
-                    state.ledger.upsert_job_citations(
+                equipment_conflict = bool(update_res.get("equipment_conflict"))
+                reconciliation_required = bool(update_res.get("reconciliation_required"))
+                correction_candidate = update_res.get("correction_candidate")
+
+                if equipment_conflict:
+                    # Conflicting nameplate photo opened a pending equipment-correction fence,
+                    # bumped asset_epoch, and invalidated obsolete passdown draft & citations.
+                    # Never persist or broadcast unconfirmed citations or proactive advice!
+                    formatted_citations = []
+                    job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                    await state.field_broker.broadcast_to_job(
                         tenant_id=auth.tenant_id,
                         job_id=job_id,
-                        citations=formatted_citations,
+                        message=job_snap,
                     )
-
-                job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
-                await state.field_broker.broadcast_to_job(
-                    tenant_id=auth.tenant_id,
-                    job_id=job_id,
-                    message=job_snap,
-                )
-
-                photo_analysis_event: dict[str, Any] = {
-                    "type": "photo_analysis",
-                    "job_id": job_id,
-                    "attachment_id": att["attachment_id"],
-                    "vendor": analysis.vendor,
-                    "model": analysis.model,
-                    "fault_code": resolved_fault,
-                    "citations": formatted_citations,
-                    "spoken": False,
-                    "ts": att["created_at"],
-                }
-                if state.relay_broker is not None:
-                    await state.relay_broker.inject_photo_context(
-                        tenant_id=auth.tenant_id,
-                        job_id=job_id,
-                        analysis=analysis,
-                        citations=formatted_citations,
-                        photo_analysis_event=photo_analysis_event,
-                    )
-                else:
+                    photo_analysis_event: dict[str, Any] = {
+                        "type": "photo_analysis",
+                        "job_id": job_id,
+                        "session_id": job_snap.get("session"),
+                        "asset_epoch": int(job_snap["asset_epoch"]),
+                        "attachment_id": att["attachment_id"],
+                        "vendor": analysis.vendor,
+                        "model": analysis.model,
+                        "fault_code": resolved_fault,
+                        "citations": [],
+                        "spoken": False,
+                        "conflict": True,
+                        "reconciliation_required": True,
+                        "ts": att["created_at"],
+                    }
                     await state.field_broker.broadcast_to_job(
                         tenant_id=auth.tenant_id,
                         job_id=job_id,
                         message=photo_analysis_event,
                     )
+                else:
+                    formatted_citations = [
+                        _format_citation_for_field(
+                            c,
+                            asset_epoch=int(pre_snap["asset_epoch"]),
+                            fact_epoch=int(pre_snap["fact_epoch"]),
+                        )
+                        for c in matched_cits
+                    ]
+                    if formatted_citations:
+                        state.ledger.upsert_job_citations(
+                            tenant_id=auth.tenant_id,
+                            job_id=job_id,
+                            citations=formatted_citations,
+                        )
+
+                    job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
+                    await state.field_broker.broadcast_to_job(
+                        tenant_id=auth.tenant_id,
+                        job_id=job_id,
+                        message=job_snap,
+                    )
+
+                    photo_analysis_event = {
+                        "type": "photo_analysis",
+                        "job_id": job_id,
+                        "session_id": job_snap.get("session"),
+                        "asset_epoch": int(job_snap["asset_epoch"]),
+                        "attachment_id": att["attachment_id"],
+                        "vendor": analysis.vendor,
+                        "model": analysis.model,
+                        "fault_code": resolved_fault,
+                        "citations": formatted_citations,
+                        "spoken": False,
+                        "conflict": False,
+                        "reconciliation_required": False,
+                        "ts": att["created_at"],
+                    }
+                    if state.relay_broker is not None:
+                        await state.relay_broker.inject_photo_context(
+                            tenant_id=auth.tenant_id,
+                            job_id=job_id,
+                            analysis=analysis,
+                            citations=formatted_citations,
+                            photo_analysis_event=photo_analysis_event,
+                        )
+                    else:
+                        await state.field_broker.broadcast_to_job(
+                            tenant_id=auth.tenant_id,
+                            job_id=job_id,
+                            message=photo_analysis_event,
+                        )
             else:
                 job_snap = state.ledger.get_snapshot(tenant_id=auth.tenant_id, job_id=job_id)
                 await state.field_broker.broadcast_to_job(
@@ -702,6 +902,10 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 **att,
                 "extracted": extracted_payload,
                 "citations": formatted_citations,
+                "asset_epoch": int(job_snap["asset_epoch"]),
+                "equipment_conflict": equipment_conflict,
+                "reconciliation_required": reconciliation_required,
+                "correction_candidate": correction_candidate,
             }
             return JSONResponse(
                 status_code=201, content=response_body, headers={"Cache-Control": "no-store"}
@@ -716,7 +920,7 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
         try:
             auth = await _auth(request)
             res = state.ledger.record_spoken_correction(
-                tenant_id=auth.tenant_id, job_id=job_id, details=body.details
+                tenant_id=auth.tenant_id, job_id=job_id, details=body.details, auth=auth
             )
             state.field_broker.invalidate_job_acks(auth.tenant_id, job_id)
             await state.field_broker.broadcast_to_job(

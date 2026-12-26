@@ -27,6 +27,8 @@ import {
   type FieldObservation,
   type FieldSnapshotFrame,
   type ManualCitation,
+  type PassdownDraftState,
+  type PassdownLookupStatus,
   type PhotoAnalysisResult,
   type SessionHistoryItem,
   type TranscriptTurn,
@@ -307,6 +309,9 @@ export interface UploadAttachmentResponse {
   readonly isPrivate: boolean;
   readonly extracted?: ExtractedPhotoMetadata | null;
   readonly citations?: readonly ManualCitation[];
+  readonly assetEpoch?: number;
+  readonly equipmentConflict?: boolean;
+  readonly reconciliationRequired?: boolean;
 }
 
 export interface ReserveLeaseResponse {
@@ -327,6 +332,7 @@ export interface SheetAckGrantedEvent {
 export interface GreetingReadyEvent {
   readonly sessionId: string;
   readonly jobId: string;
+  readonly assetEpoch?: number;
   readonly text: string;
   readonly ts: string;
 }
@@ -461,6 +467,31 @@ export interface IntegratedServiceManagerClient {
     readonly reportedCorrections: readonly Record<string, unknown>[];
     readonly pendingEscalationsPresent: boolean;
   }): Promise<{ readonly reconciled: boolean }>;
+  confirmPassdownDraft?(
+    jobId: string,
+    opts: {
+      readonly draftId: string;
+      readonly draftRevision: number;
+      readonly draftDigest: string;
+      readonly operationId?: string;
+    },
+  ): Promise<{
+    readonly saved: boolean;
+    readonly alreadySaved: boolean;
+    readonly obsId: string;
+    readonly snapshot?: FieldSnapshotFrame;
+  }>;
+  correctPassdownModel?(
+    jobId: string,
+    opts: {
+      readonly model: string;
+      readonly contextNote?: string;
+    },
+  ): Promise<{ readonly snapshot?: FieldSnapshotFrame }>;
+  stopPlayback?(
+    jobId: string,
+    reason?: string,
+  ): Promise<{ readonly stopped: boolean; readonly snapshot?: FieldSnapshotFrame }>;
   openFieldSocket(wsTicket: string, handlers: FieldSocketHandlers): FieldSocketHandle;
 }
 
@@ -574,14 +605,61 @@ export function normalizeCitation(raw: Record<string, unknown>): ManualCitation 
     typeof pageNumRaw === "number" && Number.isInteger(pageNumRaw) && pageNumRaw >= 1
       ? pageNumRaw
       : undefined;
+  const rawOffline = (raw.offlinePage ?? raw.offline_page) as Record<string, unknown> | undefined;
+  const offlinePage =
+    rawOffline && typeof rawOffline === "object"
+      ? {
+          entryId: String(rawOffline.entryId ?? rawOffline.entry_id ?? ""),
+          manufacturer: String(rawOffline.manufacturer ?? ""),
+          model: String(rawOffline.model ?? ""),
+          publicationId: String(rawOffline.publicationId ?? rawOffline.publication_id ?? ""),
+          edition: String(rawOffline.edition ?? ""),
+          chapterLabel: String(rawOffline.chapterLabel ?? rawOffline.chapter_label ?? ""),
+          pageNumber: Number(rawOffline.pageNumber ?? rawOffline.page_number ?? 0),
+          printedPageLabel: String(
+            rawOffline.printedPageLabel ?? rawOffline.printed_page_label ?? "",
+          ),
+          pageLabel: String(rawOffline.pageLabel ?? rawOffline.page_label ?? ""),
+          sourceUrl: String(rawOffline.sourceUrl ?? rawOffline.source_url ?? ""),
+          pdfSha256: String(rawOffline.pdfSha256 ?? rawOffline.pdf_sha256 ?? ""),
+          faultCode: String(rawOffline.faultCode ?? rawOffline.fault_code ?? ""),
+          excerpt: String(rawOffline.excerpt ?? ""),
+          safetyNotes: String(rawOffline.safetyNotes ?? rawOffline.safety_notes ?? ""),
+          nonClaims: String(rawOffline.nonClaims ?? rawOffline.non_claims ?? ""),
+          contentDigest: String(rawOffline.contentDigest ?? rawOffline.content_digest ?? ""),
+        }
+      : undefined;
+  const sourceUrlCandidate = raw.sourceUrl ?? raw.source_url ?? fileUrlCandidate;
+  const pdfSha256Candidate = raw.pdfSha256 ?? raw.pdf_sha256;
   return {
     id: String(raw.id ?? raw.citation_id ?? `cit_${Date.now()}`),
     model: String(raw.model ?? raw.equipment_model ?? "Unknown OEM Model"),
     edition: String(raw.edition ?? raw.manual_edition ?? "Verified OEM Edition"),
     documentHash: String(raw.documentHash ?? raw.document_hash ?? "unverified"),
     pageLabel: String(raw.pageLabel ?? raw.page_label ?? raw.page ?? "p. 1"),
+    printedPageLabel:
+      typeof (raw.printedPageLabel ?? raw.printed_page_label) === "string"
+        ? String(raw.printedPageLabel ?? raw.printed_page_label)
+        : undefined,
     pageNumber: parsedPage,
     fileUrl: typeof fileUrlCandidate === "string" && fileUrlCandidate.trim() ? fileUrlCandidate.trim() : undefined,
+    sourceUrl:
+      typeof sourceUrlCandidate === "string" && sourceUrlCandidate.trim()
+        ? sourceUrlCandidate.trim()
+        : undefined,
+    pdfSha256:
+      typeof pdfSha256Candidate === "string" && pdfSha256Candidate.trim()
+        ? pdfSha256Candidate.trim()
+        : undefined,
+    publicationId:
+      typeof (raw.publicationId ?? raw.publication_id) === "string"
+        ? String(raw.publicationId ?? raw.publication_id)
+        : undefined,
+    chapterLabel:
+      typeof (raw.chapterLabel ?? raw.chapter_label) === "string"
+        ? String(raw.chapterLabel ?? raw.chapter_label)
+        : undefined,
+    offlinePage,
     title: String(raw.title ?? raw.section ?? "OEM Reference"),
     available: raw.available !== false,
     excerpt: typeof raw.excerpt === "string" ? raw.excerpt : typeof raw.text === "string" ? raw.text : undefined,
@@ -590,9 +668,69 @@ export function normalizeCitation(raw: Record<string, unknown>): ManualCitation 
   };
 }
 
+function normalizeLookupStatus(raw: unknown): PassdownLookupStatus {
+  if (
+    raw === "idle" ||
+    raw === "searching" ||
+    raw === "ready" ||
+    raw === "unsupported" ||
+    raw === "canceled"
+  ) {
+    return raw;
+  }
+  return "idle";
+}
+
+export function normalizePassdownDraft(
+  raw: Record<string, unknown> | null | undefined,
+): PassdownDraftState | null {
+  if (!raw || typeof raw !== "object") return null;
+  const draftId = String(raw.draftId ?? raw.draft_id ?? "").trim();
+  const summaryText = String(raw.summaryText ?? raw.summary_text ?? "").trim();
+  if (!draftId || !summaryText) return null;
+  const saved = raw.saved === true || raw.status === "saved";
+  return {
+    draftId,
+    draftRevision: Number(raw.draftRevision ?? raw.draft_revision ?? 1),
+    draftDigest: String(raw.draftDigest ?? raw.draft_digest ?? ""),
+    equipmentModel: String(raw.equipmentModel ?? raw.equipment_model ?? ""),
+    summaryText,
+    citationStatus: String(raw.citationStatus ?? raw.citation_status ?? "idle"),
+    unsupportedNotice:
+      typeof (raw.unsupportedNotice ?? raw.unsupported_notice) === "string"
+        ? String(raw.unsupportedNotice ?? raw.unsupported_notice)
+        : null,
+    lookupStatus: normalizeLookupStatus(raw.lookupStatus ?? raw.lookup_status),
+    lookupQuery:
+      typeof (raw.lookupQuery ?? raw.lookup_query) === "string"
+        ? String(raw.lookupQuery ?? raw.lookup_query)
+        : null,
+    lookupGeneration: Number(raw.lookupGeneration ?? raw.lookup_generation ?? 0),
+    status: saved ? "saved" : "unsaved",
+    saved,
+    priorApprovalInvalidated: Boolean(
+      raw.priorApprovalInvalidated ?? raw.prior_approval_invalidated ?? false,
+    ),
+    approvalVersion: Number(raw.approvalVersion ?? raw.approval_version ?? 1),
+    savedObsId:
+      typeof (raw.savedObsId ?? raw.saved_obs_id) === "string"
+        ? String(raw.savedObsId ?? raw.saved_obs_id)
+        : null,
+    savedAt:
+      typeof (raw.savedAt ?? raw.saved_at) === "string"
+        ? String(raw.savedAt ?? raw.saved_at)
+        : null,
+  };
+}
+
 export function normalizeFieldSnapshotFrame(raw: Record<string, unknown>): FieldSnapshotFrame {
   const obsRaw = Array.isArray(raw.observations) ? raw.observations : undefined;
   const citRaw = Array.isArray(raw.citations) ? raw.citations : undefined;
+  const hasDraftKey = "passdown_draft" in raw || "passdownDraft" in raw;
+  const draftRaw = (raw.passdown_draft ?? raw.passdownDraft) as
+    | Record<string, unknown>
+    | null
+    | undefined;
   return {
     v: Number(raw.v ?? 1),
     type: raw.type === "delta" ? "delta" : "snapshot",
@@ -643,6 +781,15 @@ export function normalizeFieldSnapshotFrame(raw: Record<string, unknown>): Field
           .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
           .map(normalizeCitation)
       : undefined,
+    ...(hasDraftKey ? { passdown_draft: normalizePassdownDraft(draftRaw) } : {}),
+    ...(raw.lookup_status !== undefined || raw.lookupStatus !== undefined
+      ? { lookup_status: normalizeLookupStatus(raw.lookup_status ?? raw.lookupStatus) }
+      : {}),
+    ...(typeof raw.playback_stopped === "boolean"
+      ? { playback_stopped: raw.playback_stopped }
+      : typeof raw.playbackStopped === "boolean"
+        ? { playback_stopped: raw.playbackStopped }
+        : {}),
   };
 }
 
@@ -1207,6 +1354,12 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
       isPrivate: data.is_private !== false,
       extracted,
       citations,
+      assetEpoch:
+        typeof data.asset_epoch === "number" && Number.isFinite(data.asset_epoch)
+          ? data.asset_epoch
+          : undefined,
+      equipmentConflict: data.equipment_conflict === true,
+      reconciliationRequired: data.reconciliation_required === true,
     };
   }
 
@@ -1387,6 +1540,82 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
     return { reconciled: Boolean(data.reconciled ?? true) };
   }
 
+  async confirmPassdownDraft(
+    jobId: string,
+    opts: {
+      readonly draftId: string;
+      readonly draftRevision: number;
+      readonly draftDigest: string;
+      readonly operationId?: string;
+    },
+  ): Promise<{
+    readonly saved: boolean;
+    readonly alreadySaved: boolean;
+    readonly obsId: string;
+    readonly snapshot?: FieldSnapshotFrame;
+  }> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/passdown-draft/confirm`,
+      {
+        body: {
+          draft_id: opts.draftId,
+          draft_revision: opts.draftRevision,
+          draft_digest: opts.draftDigest,
+          ...(opts.operationId ? { operation_id: opts.operationId } : {}),
+        },
+      },
+    );
+    const snapRaw = data.snapshot as Record<string, unknown> | undefined;
+    return {
+      saved: Boolean(data.saved ?? true),
+      alreadySaved: Boolean(data.already_saved ?? false),
+      obsId: String(data.obs_id ?? ""),
+      snapshot: snapRaw ? normalizeFieldSnapshotFrame(snapRaw) : undefined,
+    };
+  }
+
+  async correctPassdownModel(
+    jobId: string,
+    opts: {
+      readonly model: string;
+      readonly contextNote?: string;
+    },
+  ): Promise<{ readonly snapshot?: FieldSnapshotFrame }> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/passdown-draft/correct-model`,
+      {
+        body: {
+          model: opts.model,
+          ...(opts.contextNote ? { context_note: opts.contextNote } : {}),
+        },
+      },
+    );
+    const snapRaw = data.snapshot as Record<string, unknown> | undefined;
+    return {
+      snapshot: snapRaw ? normalizeFieldSnapshotFrame(snapRaw) : undefined,
+    };
+  }
+
+  async stopPlayback(
+    jobId: string,
+    reason = "user_stop",
+  ): Promise<{ readonly stopped: boolean; readonly snapshot?: FieldSnapshotFrame }> {
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/api/voice/jobs/${encodeURIComponent(jobId)}/stop-playback`,
+      {
+        body: { reason },
+      },
+    );
+    const snapRaw = data.snapshot as Record<string, unknown> | undefined;
+    return {
+      stopped: Boolean(data.stopped ?? true),
+      snapshot: snapRaw ? normalizeFieldSnapshotFrame(snapRaw) : undefined,
+    };
+  }
+
   openFieldSocket(wsTicket: string, handlers: FieldSocketHandlers): FieldSocketHandle {
     const wsBase = this.baseUrl.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
     // Spec §4: NEVER pass credentials in URL query string — authenticate via first frame!
@@ -1428,6 +1657,10 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
           handlers.onGreetingReady?.({
             sessionId: String(msg.session_id ?? ""),
             jobId: String(msg.job_id ?? ""),
+            assetEpoch:
+              typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                ? msg.asset_epoch
+                : undefined,
             text: String(msg.text ?? ""),
             ts: String(msg.ts ?? new Date().toISOString()),
           });
@@ -1440,6 +1673,10 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
             turnId: String(msg.turn_id ?? `turn_${Date.now()}`),
             sessionId: typeof msg.session_id === "string" ? msg.session_id : undefined,
             jobId: typeof msg.job_id === "string" ? msg.job_id : undefined,
+            assetEpoch:
+              typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                ? msg.asset_epoch
+                : undefined,
             speaker,
             text: String(msg.text ?? ""),
             final: msg.final !== false,
@@ -1482,6 +1719,13 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
                       ? "Manual email queued for delivery."
                       : "No verified OEM citation available to email.";
             handlers.onVoiceCommand?.({
+              jobId: typeof msg.job_id === "string" && msg.job_id ? msg.job_id : undefined,
+              sessionId:
+                typeof msg.session_id === "string" && msg.session_id ? msg.session_id : undefined,
+              assetEpoch:
+                typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                  ? msg.asset_epoch
+                  : undefined,
               command: cmdRaw,
               route,
               status,
@@ -1496,6 +1740,12 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
           const citationsRaw = Array.isArray(msg.citations) ? msg.citations : [];
           handlers.onPhotoAnalysis?.({
             jobId: String(msg.job_id ?? ""),
+            sessionId:
+              typeof msg.session_id === "string" && msg.session_id ? msg.session_id : undefined,
+            assetEpoch:
+              typeof msg.asset_epoch === "number" && Number.isFinite(msg.asset_epoch)
+                ? msg.asset_epoch
+                : undefined,
             attachmentId: String(msg.attachment_id ?? ""),
             vendor: typeof msg.vendor === "string" && msg.vendor ? msg.vendor : undefined,
             model: typeof msg.model === "string" && msg.model ? msg.model : undefined,
@@ -1505,6 +1755,8 @@ export class HttpIntegratedServiceManagerClient implements IntegratedServiceMana
               .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === "object"))
               .map(normalizeCitation),
             spoken: Boolean(msg.spoken),
+            conflict: msg.conflict === true,
+            reconciliationRequired: msg.reconciliation_required === true,
             ts: String(msg.ts ?? new Date().toISOString()),
           });
         }
