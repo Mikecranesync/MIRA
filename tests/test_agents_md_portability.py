@@ -182,18 +182,33 @@ def test_owner_decision_6594_claude_retirement_recorded_across_coordination_docs
             f"docs/ORCHESTRATOR.md must qualify superseded FLEET_ARCHITECTURE.md checks: {needle}"
         )
 
-    # F1: DELIVERY.md must document in-place lane retirement under <details> so retired
-    # Claude lane candidates cannot keep blocking Mission Control readiness.
+    # F1 & F4: DELIVERY.md must document in-place lane retirement under <details> and
+    # explicitly supersede retired Claude roles in the linked 2026-11-27 convergence crosswalk.
     for needle in (
         "Retiring a Claude lane on `#5232` (in-place transition):",
         "reuse that same owner comment ID in place",
         "move the prior `[DELIVERY-UPDATE: CHARLIE-CLAUDE]` / `[DELIVERY-UPDATE: BRAVO-CLAUDE]` "
         "block into a `<details>` history block at the bottom of the comment",
         "excluding obsolete `#n` candidates from `runtime.candidates()` and Mission Control readiness",
+        "Product convergence (historical 2026-11-27 baseline):",
+        "Adoption and first read order for each current session are in the historical 2026-11-27 "
+        "[convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents); "
+        "per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) (effective "
+        "`2026-12-15`), its retired Claude Desktop coordinator and `CHARLIE Claude` / `BRAVO Claude` "
+        "worker designations are superseded by the designated Antigravity / Codex coordinator and "
+        "active Antigravity / Codex lanes above while preserving historical claims and acceptance "
+        "requirements.",
+        "updating `model.py`'s default roster is tracked as a separate Mission Control code follow-up",
     ):
         assert needle in delivery_norm, (
-            f"DELIVERY.md missing in-place retired lane transition rule: {needle}"
+            f"DELIVERY.md missing required #6594 transition/supersession rule: {needle}"
         )
+
+    assert (
+        "Adoption and first read order for each current session are in the "
+        "[convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents)."
+        not in delivery_norm
+    ), "DELIVERY.md must not link the 2026-11-27 adoption crosswalk without #6594 supersession"
 
     # Complete historical records and acceptance targets must stay intact.
     paperclip_row = (

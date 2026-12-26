@@ -13,9 +13,14 @@ implementation and integration claims retain their owners until an acknowledged 
 Strategy: [NORTH_STAR.md](NORTH_STAR.md).
 Live acceptance and agent updates: [#5232](https://github.com/Mikecranesync/MIRA/issues/5232).
 
-Product convergence: [acceptance matrix and recovery order](docs/plans/2026-11-27-product-convergence.md),
+Product convergence (historical 2026-11-27 baseline):
+[acceptance matrix and recovery order](docs/plans/2026-11-27-product-convergence.md),
 [observed resources and ownership](docs/plans/2026-11-27-product-convergence-inventory.md).
-These are evidence crosswalks for the existing queue, not additional assignment queues.
+These are historical evidence crosswalks for the existing queue, not additional assignment
+queues; per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594)
+(effective `2026-12-15`), their retired Claude Desktop coordinator and `CHARLIE Claude` /
+`BRAVO Claude` worker designations (and legacy `.claude/rules/` links) are superseded by
+the active Codex / Google Antigravity roles below and `.agents/rules/`.
 
 ## North stars and end goals
 
@@ -187,6 +192,10 @@ update; use extra short lines when evidence spans stages. Historical lane marker
 (`CHARLIE-CLAUDE`, `BRAVO-CLAUDE`) remain recognized by `tools/mission-control/reports.py`
 (`[A-Z0-9-]+`) and `tools/mission-control/model.py` for existing `#5232` records, but must
 not receive new Claude assignments (Owner Decision #6594, effective `2026-12-15`).
+*(Known follow-up under #6594: `tools/mission-control/model.py` still seeds its default
+`LANES` roster with the four historical baseline names while dynamically surfacing
+`CHARLIE-ANTIGRAVITY` and `BRAVO-ANTIGRAVITY` once reported; updating `model.py`'s default
+roster is tracked as a separate Mission Control code follow-up.)*
 **Retiring a Claude lane on `#5232` (in-place transition):** because
 `tools/mission-control/runtime.py` collects `#n` candidates from every top-level trusted
 report in `store.py`, a replacement lane (`CHARLIE-ANTIGRAVITY` or `BRAVO-ANTIGRAVITY`)
@@ -339,8 +348,13 @@ invent acceptance or turn a status report into permission. Follow
 [session & TDD protocol](.agents/rules/03-session-and-tdd-protocol.md) and
 [environment rules](docs/environments.md).
 
-Adoption and first read order for each current session are in the
-[convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents).
+Adoption and first read order for each current session are in the historical 2026-11-27
+[convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents);
+per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) (effective
+`2026-12-15`), its retired Claude Desktop coordinator and `CHARLIE Claude` / `BRAVO Claude`
+worker designations are superseded by the designated Antigravity / Codex coordinator and
+active Antigravity / Codex lanes above while preserving historical claims and acceptance
+requirements.
 
 ## Qualification and receipts
 
