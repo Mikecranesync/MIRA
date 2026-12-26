@@ -1,8 +1,8 @@
 # MIRA — Build State
 
-**Version:** derived from latest `v*` tag (`docs/versioning.md`) | **Updated:** 2026-12-22
+**Version:** derived from latest `v*` tag (`docs/versioning.md`) | **Updated:** 2026-12-26
 **One-liner:** MIRA = AI assistant for industrial maintenance; FactoryLM = industrial context layer underneath.
-**Inference:** `INFERENCE_BACKEND=cloud` → OpenAI → OpenRouter (live cascade; Groq/Together deprecated, Anthropic removed PR #610 except PrintSynth vision carve-out PR #2661 — see `docs/known-issues.md`) | `local` → Open WebUI → qwen2.5vl:7b
+**Inference:** `INFERENCE_BACKEND=cloud` → OpenAI → OpenRouter (live cascade; Groq/Together deprecated, Anthropic removed PR #610; historical PrintSynth vision opt-in carve-out PR #2661 defaults to OpenAI and is flagged for explicit replacement review per [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) — see `docs/known-issues.md`) | `local` → Open WebUI → qwen2.5vl:7b
 **Chat path (VPS):** User phone → Open WebUI / Hub → mira-pipeline (:9099) → Supervisor (`shared/engine.py`) → OpenAI / OpenRouter
 
 ---
@@ -11,7 +11,7 @@
 
 At session start/resume, read [DELIVERY.md](DELIVERY.md) for goals, ET deadlines and lane ownership, then refresh your existing owner status in [#5232](https://github.com/Mikecranesync/MIRA/issues/5232). Record the plan revision you read; update at material changes, handoff and session end, and link that comment from delivery PRs. Follow the plan's evidence and same-lane ownership rules. This adds no merge/deploy/spend authority or replacement for existing claims/reviews. Coordination roles, message templates and the review-operator rule: [docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md).
 
-Follow its **Product convergence operating loop**: the orchestrator Mike designates ([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)) is the single sequencing and dispatch authority, Claude Desktop supports coordination, Codex Desktop independently audits, and CLI workers execute existing claims. Report intended outcome, plan, reuse, progress/evidence, blockers and next action using its template. Consume the linked acceptance/recovery crosswalk; recover and reuse before new code. Active sessions acknowledge the exact revision; existing ownership and safety/SDLC gates persist.
+Follow its **Product convergence operating loop**: the orchestrator Mike designates ([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)) is the single sequencing and dispatch authority. Per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) (effective `2026-12-15`), Claude is retired indefinitely across MIRA (no new Claude assignments, reviews, required credentials, inference, or failover); Codex and Google Antigravity are the paid AI development tools (approved no-cost tools remain permitted). Codex independently audits and CLI/swarm workers execute existing claims. Report intended outcome, plan, reuse, progress/evidence, blockers and next action using its template. Consume the linked acceptance/recovery crosswalk; recover and reuse before new code. Active sessions acknowledge the exact revision; existing ownership and safety/SDLC gates persist.
 
 ## Authoritative product vision
 
@@ -19,7 +19,7 @@ Follow its **Product convergence operating loop**: the orchestrator Mike designa
 
 ## Canonical Agent Rules (`.agents/rules/`) & Skills
 
-Single source of truth for all agents (Codex, Antigravity, Claude via 5-line `CLAUDE.md` shim):
+Single source of truth for all agents (Codex and Google Antigravity; legacy 5-line `CLAUDE.md` shim retained for historical tooling compatibility per [#6594](https://github.com/Mikecranesync/MIRA/issues/6594); wherever referenced rulebooks or SDLC/governance docs still assign Claude implementation, remediation, or specialist reviews, Owner Decision #6594 supersedes Claude with Codex or Google Antigravity while preserving independent Codex review, required specialist findings, safety controls, and existing approval gates):
 - **Always-on:** `.agents/rules/01-safety-and-security.md` (destructive floor, secrets/PII/Docker, fieldbus read-only, train-before-deploy) · `.agents/rules/02-uns-and-tenant-law.md` (UNS paths, ADR-0040 gate, direct connections, hybrid `knowledge_entries` scoping) · `.agents/rules/03-session-and-tdd-protocol.md` (multi-session claims/adversarial gate, session discipline, worktrees, workflow guardrails, skill routing, red-before-green TDD) · `.agents/rules/04-evidence-and-engineering.md` (materialized evidence, zero-token spend law, Karpathy principles, debugging, Graphify excluded) · `.agents/rules/05-unified-ui-cutover.md` (shared shell cutover & lifecycle guard, [#3626](https://github.com/Mikecranesync/MIRA/issues/3626)).
 - **Path-scoped:** `.agents/rules/06-frontend-and-ui-style.md` (tokens `--fl-*`, commodity-before-custom) · `.agents/rules/07-backend-python-and-codegraph.md` (Python 3.12/ruff/httpx, fast-path pattern, CodeGraph preflight) · `.agents/rules/08-data-migrations-and-ingest.md` (`mira-hub` migrations, OEM crawler trust, one-pipeline ingest).
 - **Skills:** `.agents/skills/<name>/SKILL.md` (symlinks into `.claude/skills/`; lint via `python3 tools/skills_lint.py`). Consult `bot-grounding-tests`, `retrieval-diagnostics`, `qa`, `finish-capability`, `session-handoff` before broad exploration. Acting skills require manual invocation.
@@ -100,7 +100,7 @@ To restore an archived module: `git checkout archive/<branch> -- <module-dir>` t
 
 ---
 
-## PR lifecycle (every agent — Codex, Antigravity, Claude)
+## PR lifecycle (every agent — Codex, Google Antigravity)
 
 - One PR per slice. Substantial work uses the exact-head adversarial review gate (`docs/architecture/mira-sdlc-v1.md` §4.3): `GREEN` or `CONVERGED` (zero BLOCKER/HIGH + `[REVIEW-FOLLOWUPS]` issue per MEDIUM) clears review; merge/deploy remain human-gated.
 - **Idle PRs are swept** (`docs/architecture/mira-sdlc-v1.md` §1.5): 14 days idle → `stale`; 7 more days → closed (branch kept). Label `keep` only for owner-preserved work.
