@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import re
 import subprocess
@@ -892,3 +893,236 @@ def test_refresh_due_uses_the_earlier_expiry():
     assert rc.refresh_due(staging, acc_late, now, 72)[0] is False
     assert rc.refresh_due(staging, acc_soon, now, 72)[0] is True
     assert rc.refresh_due(staging, acc_late, now + timedelta(hours=30), 72)[0] is True
+
+
+# ── swap-bound (execution timestamp vs GitHub updatedAt churn) ───────────────
+
+
+def test_swap_bound_uses_deploy_step_completed_at_over_metadata_updated_at():
+    """Regression for #6600/#6601 (run 33016013877): GitHub bumped updatedAt on Dec 19 while
+    the Deploy step completed on Aug 26."""
+    count, bound = rc.swap_bound(["2026-08-26T21:35:58Z"], "2026-12-19T07:08:16Z")
+    assert (count, bound) == (1, "2026-08-26T21:35:58Z")
+
+
+def test_swap_bound_takes_latest_attempt_and_ceils_fractional_seconds():
+    count, bound = rc.swap_bound(
+        ["2026-08-26T21:35:58Z", "2026-12-19T07:08:00.123Z"],
+        "2026-12-19T07:08:16Z",
+    )
+    assert (count, bound) == (2, "2026-12-19T07:08:01Z")
+
+
+def test_swap_bound_fails_closed_to_fallback_when_any_step_lacks_timestamp():
+    assert rc.swap_bound([""], "2026-12-19T07:08:16Z") == (1, "2026-12-19T07:08:16Z")
+    assert rc.swap_bound(
+        ["2026-08-26T21:35:58Z", ""],
+        "2026-12-19T07:08:16Z",
+    ) == (2, "2026-12-19T07:08:16Z")
+    assert rc.swap_bound([], "2026-12-19T07:08:16Z") == (0, "2026-12-19T07:08:16Z")
+
+
+def test_swap_bound_rejects_malformed_or_non_utc_timestamps():
+    for bad in ("not-a-date", "2026-12-19T07:08:16-05:00", "2026-12-19 07:08:16Z"):
+        with pytest.raises(ValueError):
+            rc.swap_bound([bad], "2026-12-19T07:08:16Z")
+    with pytest.raises(ValueError):
+        rc.swap_bound([], "yesterday")
+
+
+def test_swap_bound_cli_reads_stdin_and_fails_closed_on_bad_input(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("2026-08-26T21:35:58Z\n"))
+    assert rc.main(["swap-bound", "--fallback-updated", "2026-12-19T07:08:16Z"]) == 0
+    assert capsys.readouterr().out.strip() == "1 2026-08-26T21:35:58Z"
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
+    assert rc.main(["swap-bound", "--fallback-updated", "2026-12-19T07:08:16Z"]) == 0
+    assert capsys.readouterr().out.strip() == "1 2026-12-19T07:08:16Z"
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("bogus\n"))
+    assert rc.main(["swap-bound", "--fallback-updated", "2026-12-19T07:08:16Z"]) == 2
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["", "bad"],
+        ["bad", ""],
+        ["deploy\t", "deploy\tbad"],
+        ["deploy\tbad", "deploy\t"],
+        ["job\t", "indeterminate\t", "deploy\tbad"],
+        ["job\t", "untagged-line"],
+        ["unknown\t2026-10-01T00:00:00Z"],
+        ["job\tnot-a-date"],
+    ],
+)
+def test_swap_bound_validates_every_line_regardless_of_order(lines):
+    """Codex QC LOW: an empty timestamp must never short-circuit validation of later malformed lines."""
+    with pytest.raises(ValueError):
+        rc.swap_bound(lines, "2026-12-19T07:08:16Z")
+
+
+def test_swap_bound_tagged_preserves_indeterminate_timestamp_and_purged_jobs(monkeypatch, capsys):
+    """Codex QC HIGH: incomplete rerun history never downgrades the gap timestamp."""
+    # Attempt 1 deployed Oct 1; attempt 2 completed Oct 5 with empty/purged steps.
+    lines = [
+        "job\t",
+        "deploy\t2026-10-01T00:00:00Z",
+        "job\t",
+        "indeterminate\t2026-10-05T00:00:05Z",
+    ]
+    assert rc.swap_bound(lines, "2026-12-19T07:08:16Z", require_jobs=True) == (
+        2,
+        "2026-10-05T00:00:05Z",
+    )
+
+    # Indeterminate job with missing timestamp fails closed to fallback_updated.
+    assert rc.swap_bound(
+        ["job\t", "deploy\t2026-10-01T00:00:00Z", "job\t", "indeterminate\t"],
+        "2026-12-19T07:08:16Z",
+        require_jobs=True,
+    ) == (2, "2026-12-19T07:08:16Z")
+
+    # Confirmed skipped run (jobs present, zero deploy/indeterminate lines) returns 0.
+    assert rc.swap_bound(["job\t", "job\t"], "2026-12-19T07:08:16Z", require_jobs=True) == (
+        0,
+        "2026-12-19T07:08:16Z",
+    )
+
+    # Completely empty/purged job list with --require-jobs fails closed to min_indeterminate.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert (
+        rc.main(
+            [
+                "swap-bound",
+                "--fallback-updated",
+                "2026-12-19T07:08:16Z",
+                "--require-jobs",
+                "--expect-attempts",
+                "2",
+                "--min-indeterminate",
+                "2",
+            ]
+        )
+        == 0
+    )
+    assert capsys.readouterr().out.strip() == "2 2026-12-19T07:08:16Z"
+
+    # Attempt-2 run where only attempt 1 survives fails closed to (2, fallback_updated).
+    only_att1 = [
+        "attempt\t1\tsuccess\ttrue\t2026-08-26T21:36:04Z",
+        "deploy\t1\t2026-08-26T21:35:58Z",
+    ]
+    assert rc.swap_bound(
+        only_att1,
+        "2026-10-05T07:08:16Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T07:08:16Z")
+
+    # Attempt-2 run where attempt 2 retains only a setup step (no Deploy step) fails closed.
+    setup_only = [
+        "attempt\t1\tsuccess\ttrue\t2026-08-26T21:36:04Z",
+        "deploy\t1\t2026-08-26T21:35:58Z",
+        "attempt\t2\tfailure\ttrue\t2026-10-05T07:08:10Z",
+    ]
+    assert rc.swap_bound(
+        setup_only,
+        "2026-10-05T07:08:16Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T07:08:10Z")
+
+    # Attempt-2 run where attempt 1 failed upstream and attempt 2 deployed -> proven 1 swap.
+    proven_single = [
+        "attempt\t1\tfailure\tfalse\t2026-10-01T00:00:00Z",
+        "attempt\t2\tsuccess\ttrue\t2026-10-01T00:05:00Z",
+        "deploy\t2\t2026-10-01T00:04:55Z",
+    ]
+    assert rc.swap_bound(
+        proven_single,
+        "2026-10-05T07:08:16Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (1, "2026-10-01T00:04:55Z")
+
+    # Codex QC R3 HIGH (case 1): indeterminate upstream job (09:00) MUST NOT mask a later
+    # setup-only Deploy job (11:00) in the same attempt — in either job order.
+    upstream_then_deploy = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+        "attempt\t2\tfailure\ttrue\t2026-10-05T11:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_then_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T11:00:00Z")
+
+    deploy_then_upstream = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tfailure\ttrue\t2026-10-05T11:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        deploy_then_upstream,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T11:00:00Z")
+
+    # Codex QC R3 HIGH (case 2): only successful upstream job survives (Deploy job missing) ->
+    # cannot bound missing Deploy by upstream 09:00; must fall back to updatedAt (12:00).
+    upstream_only = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_only,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T12:00:00Z")
+
+    upstream_indeterminate_no_deploy = [
+        "attempt\t1\tsuccess\ttrue\t2026-10-05T08:00:00Z",
+        "deploy\t1\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+    ]
+    assert rc.swap_bound(
+        upstream_indeterminate_no_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (2, "2026-10-05T12:00:00Z")
+
+    # Codex QC R4 MEDIUM: indeterminate upstream job + successful Deploy in the SAME attempt
+    # count as ONE swapping attempt (not two) while retaining the conservative 11:00 bound.
+    same_attempt_indet_and_deploy = [
+        "attempt\t1\tfailure\tfalse\t2026-10-05T08:00:00Z",
+        "attempt\t2\tsuccess\tfalse\t2026-10-05T09:00:00Z",
+        "indeterminate\t2\t2026-10-05T09:00:00Z",
+        "attempt\t2\tsuccess\ttrue\t2026-10-05T11:00:00Z",
+        "deploy\t2\t2026-10-05T10:59:00Z",
+    ]
+    assert rc.swap_bound(
+        same_attempt_indet_and_deploy,
+        "2026-10-05T12:00:00Z",
+        require_jobs=True,
+        expected_attempts=2,
+        min_indeterminate=2,
+    ) == (1, "2026-10-05T11:00:00Z")
