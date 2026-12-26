@@ -49,34 +49,52 @@ DIR=$(mktemp -d); GAPS="$DIR.gaps"; CHECKS="$DIR.swap-checks"; : > "$GAPS"; : > 
 # Same walk as deploy-vps.yml and rollback-candidate-refresh.yml: only main-branch dispatches (a run
 # dispatched from another ref executes ITS copy of the workflow and could upload a receipt of its own
 # making), any conclusion, created in the last 121 days. Pass 1 reads every readable receipt; an
-# unreadable one is a gap bounded by its run's updatedAt. Pass 2 counts the attempts whose Deploy step
-# ran (the swap precedes the receipt) for a receipt-less run, or a re-run with a receipt, that could
-# post-date them: one such attempt without a receipt, or two in a re-run, is a gap.
+# unreadable one is a gap bounded by a conservative deployment upper bound (executed Deploy step
+# completed_at, job completed_at, expired attempt-1 artifact created_at, or run updatedAt fallback).
+# Pass 2 counts the attempts whose Deploy step ran (or stayed indeterminate) for a receipt-less run,
+# or a re-run with a receipt, that could post-date them: one such attempt without a receipt, or two
+# in a re-run, is a gap. Jobs explicitly skipped or cancelled before a runner was ever assigned
+# (conclusion=="cancelled", runner_id==null, runner_name==null, steps==[]) never ran; mid-flight
+# cancellations (non-null runner) fail closed.
 gh run list --workflow deploy-vps.yml --branch main --event workflow_dispatch --status completed \
   --created ">=$(python3 tools/rollback_candidates.py window-start --days 121)" --limit "$CAP" \
-  --json databaseId,updatedAt,attempt --jq '.[] | "\(.databaseId) \(.updatedAt) \(.attempt)"' > "$DIR.runs"
+  --json databaseId,updatedAt,attempt --jq '.[] | if ((.databaseId | type) == "number" or (.databaseId | type) == "string") and ((.databaseId | tostring) | test("^[1-9]") and (test("[^0-9]") | not)) and ((.attempt | type) == "number" or (.attempt | type) == "string") and ((.attempt | tostring) | test("^[1-9]") and (test("[^0-9]") | not)) and ((.updatedAt | type) == "string" and (.updatedAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and (.updatedAt | test("[^0-9TZ:-]") | not)) then "\(.databaseId) \(.updatedAt) \(.attempt)" else error("invalid run metadata") end' > "$DIR.runs"
 if [ "$(grep -c . "$DIR.runs" || true)" -ge "$CAP" ]; then   # truncated: older runs unread
   printf '%s\t%s\trun listing truncated\n' "$(tail -n 1 "$DIR.runs" | cut -d' ' -f1)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GAPS"
 fi
 while read -r run updated attempt; do
-  art=$(gh api "/repos/$REPO/actions/runs/$run/artifacts" \
-    --jq '[.artifacts[] | select(.name|startswith("production-receipt-"))] | if length > 1 then error("more than one production receipt in run") elif length == 0 then empty else "\(.[0].id) \(.[0].expired)" end')
-  if [ -z "$art" ]; then printf '%s\t%s\t1\n' "$run" "$updated" >> "$CHECKS"; continue; fi
-  read -r id expired <<< "$art"
-  if [ "$expired" != "false" ]; then printf '%s\t%s\treceipt expired\n' "$run" "$updated" >> "$GAPS"; continue; fi
-  [ "$attempt" = "1" ] || printf '%s\t%s\t2\n' "$run" "$updated" >> "$CHECKS"   # a re-run may have swapped again
+  [ -n "$run" ] || continue
+  [[ "$run" =~ ^[1-9][0-9]*$ ]] || { echo "unexpected run id '$run'" >&2; exit 1; }
+  [[ "$attempt" =~ ^[1-9][0-9]*$ ]] || { echo "unexpected attempt '$attempt' for run $run" >&2; exit 1; }
+  [[ "$updated" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && python3 -c 'import datetime, sys; datetime.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ")' "$updated" 2>/dev/null || { echo "unexpected updatedAt '$updated' for run $run" >&2; exit 1; }
+  art=$(gh api --paginate "/repos/$REPO/actions/runs/$run/artifacts" \
+    | jq -rs '[.[].artifacts[] | select(.name | startswith("production-receipt-"))] | if length > 1 then error("more than one production receipt in run") elif length == 0 then empty else (.[0] | if ((.id | type) == "number" or (.id | type) == "string") and ((.id | tostring) | test("^[1-9]") and (test("[^0-9]") | not)) and (.created_at == null or ((.created_at | type) == "string" and (.created_at | test("[\r\n]") | not))) then "\(.id) \(if .expired == true then "true" elif .expired == false then "false" else "unknown" end) \(.created_at // "")" else error("invalid artifact metadata") end) end')
+  if [ -z "$art" ]; then printf '%s\t%s\t1\t%s\n' "$run" "$updated" "$attempt" >> "$CHECKS"; continue; fi
+  read -r id expired created <<< "$art"
+  [[ "$id" =~ ^[1-9][0-9]*$ ]] || { echo "unexpected artifact id '$id'" >&2; exit 1; }
+  if [ "$expired" != "false" ]; then
+    gap_at="$updated"
+    if [ "$expired" = "true" ] && [ "$attempt" = "1" ] && [ -n "$created" ]; then
+      exp_bound=$(printf 'job\t\ndeploy\t%s\n' "$created" | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated")
+      read -r _ gap_at <<< "$exp_bound"
+    fi
+    printf '%s\t%s\treceipt expired\n' "$run" "$gap_at" >> "$GAPS"; continue
+  fi
+  [ "$attempt" = "1" ] || printf '%s\t%s\t2\t%s\n' "$run" "$updated" "$attempt" >> "$CHECKS"   # a re-run may have swapped again
   mkdir -p "$DIR/$run"
   gh api "/repos/$REPO/actions/artifacts/$id/zip" > "$DIR/$run.zip"
   unzip -o -q "$DIR/$run.zip" -d "$DIR/$run"
   rm "$DIR/$run.zip"
 done < "$DIR.runs"
 since=$(python3 tools/rollback_candidates.py since --receipts-dir "$DIR")
-while IFS=$'\t' read -r run updated need; do
-  [ -n "$since" ] && [[ ! "$updated" < "$since" ]] || continue
-  ran=$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
-    --jq '[.jobs[].steps[]? | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped")] | length' \
-    | awk '{ n += $1 } END { print n + 0 }')
-  [ "$ran" -lt "$need" ] || printf '%s\t%s\tproduction may have changed without a receipt\n' "$run" "$updated" >> "$GAPS"
+while IFS=$'\t' read -r run updated need attempt; do
+  [ -n "$run" ] && [ -n "$since" ] || continue
+  [[ "$updated" < "$since" ]] && continue
+  swap_info=$(gh api --paginate "/repos/$REPO/actions/runs/$run/jobs?per_page=100&filter=all" \
+    --jq '.jobs[] | {a: (.run_attempt // ""), j: .completed_at, c: (if (.conclusion == "cancelled" and has("runner_id") and .runner_id == null and has("runner_name") and .runner_name == null and (.steps | type == "array") and (.steps | length) == 0) then "cancelled_never_started" elif (.conclusion | type) == "string" and (.conclusion | length) > 0 and (.conclusion | test("^[A-Za-z]")) and (.conclusion | test("[^A-Za-z0-9_-]") | not) and ((.conclusion | ascii_downcase) != "cancelled_never_started") then .conclusion elif .conclusion == null then "" else "invalid_conclusion" end), d: (if (.name == "Deploy MIRA to production VPS" or .name == "Deploy") then "true" elif (.name == "Authorize production source" or .name == "Verify production migration drift") then "false" else "unknown" end), st: (.steps // [])} | ("attempt\t\(.a)\t\(.c)\t\(.d)\t\(.j // "")", ({a: .a, j: .j, d: .d, s: (.st[] | select(.name == "Deploy" and .conclusion != null and .conclusion != "skipped"))} | if .d == "true" then "deploy\t\(.a)\t\(.s.completed_at // .j // "")" else "indeterminate\t\(.a)\ttrue\t" end), (select(.d == "true" and .c != "skipped" and .c != "cancelled_never_started" and any(.st[]; .name == "Deploy" and .conclusion == "skipped") and (any(.st[]; .name == "Deploy" and .conclusion != "skipped") | not)) | "deploy_skipped\t\(.a)\t"), ({a: .a, j: .j, d: .d, s: (.st[] | select(.name == "Deploy" and .conclusion == null))} | if .d == "true" then "indeterminate\t\(.a)\ttrue\t\(.s.completed_at // .j // "")" else "indeterminate\t\(.a)\ttrue\t" end), (select(.c != "skipped" and .c != "cancelled_never_started" and ((.st | length) == 0 or (.d != "false" and (any(.st[]; .name == "Deploy") | not)))) | "indeterminate\t\(.a)\t\(.d)\t\(.j // "")"))' \
+    | python3 tools/rollback_candidates.py swap-bound --fallback-updated "$updated" --require-jobs --expect-attempts "$attempt" --min-indeterminate "$need")
+  read -r ran swap_at <<< "$swap_info"
+  [ "$ran" -lt "$need" ] || printf '%s\t%s\tproduction may have changed without a receipt\n' "$run" "$swap_at" >> "$GAPS"
 done < "$CHECKS"
 python3 tools/rollback_candidates.py designate --receipts-dir "$DIR" \
   --inventory "mira-hub mira-web mira-ask" --gaps "$GAPS" --out "$DIR.designation"   # what production designates now

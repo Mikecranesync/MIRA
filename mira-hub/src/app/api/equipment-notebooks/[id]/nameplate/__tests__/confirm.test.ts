@@ -169,6 +169,8 @@ function importableDiscovery() {
     oemHost: true,
     trustedDistributorHost: false,
     reason: "validated OEM PDF",
+    oemRequestUrl: null,
+    quotaExceeded: false,
   };
 }
 
@@ -310,6 +312,8 @@ describe("the confirmed nameplate becomes a citable source", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "no official manual found",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
 
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
@@ -351,6 +355,8 @@ describe("the confirmed nameplate becomes a citable source", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "search service unavailable",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
@@ -378,6 +384,8 @@ describe("discovery terminal states", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "search service unavailable",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     expect(res.status).toBe(200);
@@ -402,6 +410,8 @@ describe("discovery terminal states", () => {
       oemHost: false,
       trustedDistributorHost: false,
       reason: "no official manual found",
+      oemRequestUrl: null,
+      quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     expect((await res.json()).status).toBe("no_manual_found");
@@ -1071,6 +1081,7 @@ describe("atomic, idempotent materialization (Codex P1, 2026-08-16)", () => {
     vi.mocked(discoverManual).mockResolvedValue({
       serviceAvailable: false, found: false, candidate: null, validated: false,
       isDirectPdf: false, oemHost: false, trustedDistributorHost: false, reason: "unavailable",
+      oemRequestUrl: null, quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     const body = await res.json();
@@ -1111,6 +1122,7 @@ describe("atomic, idempotent materialization (Codex P1, 2026-08-16)", () => {
     vi.mocked(discoverManual).mockResolvedValue({
       serviceAvailable: false, found: false, candidate: null, validated: false,
       isDirectPdf: false, oemHost: false, trustedDistributorHost: false, reason: "unavailable",
+      oemRequestUrl: null, quotaExceeded: false,
     });
     const res = await POST(makeReq(baseBody), makeParams(NOTEBOOK_ID));
     const body = await res.json();
