@@ -13,6 +13,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createRoot } from "react-dom/client";
+import { useEffect, useState } from "react";
 
 vi.mock("@capacitor/core", () => ({
   Capacitor: { isNativePlatform: () => false, convertFileSrc: (p: string) => p },
@@ -262,5 +264,82 @@ describe("Sensor READ (S3)", () => {
     expect(screen.getByRole("dialog", { name: "Sensor" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "LOOK" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "READ" })).toBeNull();
+  });
+
+  // Regression for Staging V&V failure on fc03b06ff (run 51943982957):
+  // When Commit 2 (mode + scan BackDismiss mount) exceeds React 18 Scheduler's
+  // 5ms frame yield budget under CI CPU contention, React yields between DOM
+  // commit and passive useEffect flush. MutationObserver (and hardware BACK)
+  // fires in that window: with useEffect, Sheet.onClose was still on top of
+  // the stack and closed the whole sheet; with useLayoutEffect, nested
+  // BackDismiss layers are already registered before the yield.
+  it("registers nested BackDismiss synchronously in useLayoutEffect before React yields to MutationObserver", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const closed: string[] = [];
+
+    const { BackDismiss, Sheet } = await import("../Sheet");
+
+    function SlowScanView() {
+      // Cross React Scheduler's 5ms frameInterval so shouldYieldToHost() yields
+      // between DOM commit and passive useEffect flush (same window hit under
+      // parallel CI worker contention).
+      const deadline = performance.now() + 10;
+      while (performance.now() < deadline) {
+        // intentional busy-wait to cross scheduler's 5ms yield threshold
+      }
+      return (
+        <div role="dialog" aria-label="Scan FactoryLM QR">
+          <BackDismiss onDismiss={() => closed.push("scan")} />
+        </div>
+      );
+    }
+
+    function Harness() {
+      const [mode, setMode] = useState<string | null>(null);
+      useEffect(() => {
+        // Mirror SensorSheet's Commit 1 -> Commit 2 promotion.
+        setMode("read");
+      }, []);
+      return (
+        <Sheet label="Sensor" onClose={() => closed.push("sheet")}>
+          {mode !== null && (
+            <>
+              <BackDismiss onDismiss={() => closed.push("mode")} />
+              <SlowScanView />
+            </>
+          )}
+        </Sheet>
+      );
+    }
+
+    let pressedBackOnCommit = false;
+    const observer = new MutationObserver(() => {
+      if (pressedBackOnCommit) return;
+      if (container.querySelector('[role="dialog"][aria-label="Scan FactoryLM QR"]')) {
+        pressedBackOnCommit = true;
+        observer.disconnect();
+        expect(closeTopTransientLayer()).toBe(true);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+
+    try {
+      // Render without act() so React 18 Scheduler runs its real yield loop
+      // (identical to async getNotebookDetail resolution during findByRole).
+      root.render(<Harness />);
+      await waitFor(() => expect(pressedBackOnCommit).toBe(true));
+
+      // BACK on the MutationObserver microtask must unwind ONLY "scan",
+      // never the outer "sheet".
+      expect(closed).toEqual(["scan"]);
+    } finally {
+      observer.disconnect();
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
   });
 });
