@@ -1420,6 +1420,9 @@ def test_smoke_audit_and_cli_fail_closed_on_every_violation(
                 "ai_spans": [{"op": "gen_ai.invoke_agent"}],
                 "trace_ids": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
                 "distributed_mcp_trace_linked": True,
+                "verify_span_present": True,
+                "verify_span_in_agent_trace": True,
+                "verify_passed_in_span": True,
                 "leaked_canaries": [],
                 "disallowed_keys": [],
             },
@@ -1440,6 +1443,18 @@ def test_smoke_audit_and_cli_fail_closed_on_every_violation(
         (
             "missing_distributed_mcp_linkage",
             lambda t: t["telemetry"].update({"distributed_mcp_trace_linked": False}),
+        ),
+        (
+            "missing_verify_span",
+            lambda t: t["telemetry"].update({"verify_span_present": False}),
+        ),
+        (
+            "verify_span_outside_agent_trace",
+            lambda t: t["telemetry"].update({"verify_span_in_agent_trace": False}),
+        ),
+        (
+            "verify_span_result_mismatch",
+            lambda t: t["telemetry"].update({"verify_passed_in_span": False}),
         ),
         (
             "expected_single_trace_id",

@@ -106,6 +106,15 @@ ALLOWED_SPAN_ATTR_KEYS: frozenset[str] = frozenset(
         "mira.inference.rate_limit_retry",
         "mira.inference.quota_exhausted",
         "mira.inference.truncated",
+        "mira.verify.passed",
+        "mira.verify.citation_ok",
+        "mira.verify.page_check_status",
+        "mira.verify.safety_ok",
+        "mira.verify.checks_passed",
+        "mira.verify.checks_total",
+        "mira.verify.failed_count",
+        "mira.verify.failed_checks",
+        "mira.verify.scope",
         "error.type",
         "demo.scenario",
     }
@@ -120,7 +129,51 @@ _ALLOWED_EVENT_TAG_KEYS: frozenset[str] = ALLOWED_SPAN_ATTR_KEYS | frozenset(
     }
 )
 
-_SAFE_DEGRADED_REASONS: frozenset[str] = frozenset({"no_kb_coverage", "tool_error_code"})
+_SAFE_DEGRADED_REASONS: frozenset[str] = frozenset(
+    {"no_kb_coverage", "tool_error_code", "verification_failed", "citation_mismatch"}
+)
+_SAFE_VERIFY_CHECK_NAMES: frozenset[str] = frozenset(
+    {
+        "non_empty",
+        "not_truncated",
+        "mentions_f004_undervoltage",
+        "no_wrong_fault_identity",
+        "mentions_concrete_oem_checks",
+        "raw_mentions_isolation_loto",
+        "mentions_wait_3_min",
+        "mentions_dc_bus_zero_voltage",
+        "mentions_dc_bus_terminals",
+        "mentions_meter_for_dc_zero_check",
+        "mentions_oem_discharge_safety",
+        "no_unsafe_or_contradictory_guidance",
+        "has_oem_manual_doc",
+        "has_exact_oem_page",
+        "no_wrong_oem_page",
+        "has_oem_citation",
+        "deterministic_safety_banner_applied",
+        "safety_checked",
+        "other_check",
+    }
+)
+_SAFE_PAGE_CHECK_STATUSES: frozenset[str] = frozenset(
+    {
+        "matched",
+        "wrong_page",
+        "extra_ungrounded_page",
+        "missing_page",
+        "wrong_manual_doc",
+        "missing_manual_doc",
+        "empty_reply",
+        "invalid_status",
+    }
+)
+_SAFE_VERIFY_SCOPES: frozenset[str] = frozenset({"automated_checks_only"})
+_VERIFY_BOOL_KEYS: frozenset[str] = frozenset(
+    {"mira.verify.passed", "mira.verify.citation_ok", "mira.verify.safety_ok"}
+)
+_VERIFY_INT_KEYS: frozenset[str] = frozenset(
+    {"mira.verify.checks_passed", "mira.verify.checks_total", "mira.verify.failed_count"}
+)
 _REDACTED_METADATA_ONLY = "[REDACTED_METADATA_ONLY]"
 
 # Canonical OPSEC / PII redaction regexes matching mira-bots/shared/inference/router.py (#3305).
@@ -274,6 +327,40 @@ def _clamp_degraded_reason(value: Any) -> str:
     return "tool_error_code"
 
 
+def _clamp_verify_attr(key: str, value: Any) -> tuple[bool, Any]:
+    """Fail-closed clamp for ``mira.verify.*`` attributes in metadata-only mode."""
+    if key in _VERIFY_BOOL_KEYS:
+        if isinstance(value, bool):
+            return True, value
+        return False, None
+    if key in _VERIFY_INT_KEYS:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return True, value
+        return False, None
+    if key == "mira.verify.page_check_status":
+        if isinstance(value, str) and value in _SAFE_PAGE_CHECK_STATUSES:
+            return True, value
+        return True, "invalid_status"
+    if key == "mira.verify.scope":
+        if isinstance(value, str) and value in _SAFE_VERIFY_SCOPES:
+            return True, value
+        return True, "unknown"
+    if key == "mira.verify.failed_checks":
+        if not isinstance(value, str):
+            return True, "other_check"
+        raw = value.strip()
+        if not raw:
+            return True, ""
+        clamped: set[str] = set()
+        for part in raw.split(","):
+            tok = part.strip()
+            if not tok:
+                continue
+            clamped.add(tok if tok in _SAFE_VERIFY_CHECK_NAMES else "other_check")
+        return True, ",".join(sorted(clamped))
+    return False, None
+
+
 def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
     """Strip free-text and host/runtime payloads from error events in metadata-only mode."""
     event.pop("extra", None)
@@ -306,6 +393,10 @@ def _apply_metadata_only_event(event: dict[str, Any]) -> dict[str, Any]:
                 continue
             if key_str == "mira.tool.degraded_reason":
                 filtered_tags[key_str] = _clamp_degraded_reason(v)
+            elif key_str.startswith("mira.verify."):
+                keep, clamped = _clamp_verify_attr(key_str, v)
+                if keep:
+                    filtered_tags[key_str] = clamped
             elif key_str == "gen_ai.conversation.id" and v is not None:
                 filtered_tags[key_str] = pseudonymize_identifier(str(v), prefix="conv")
             else:
@@ -541,6 +632,10 @@ def init_mcp_sentry(
                             unwrapped = _unwrap_attr_val(v)
                             if key_str == "mira.tool.degraded_reason":
                                 filtered[key_str] = _clamp_degraded_reason(unwrapped)
+                            elif key_str.startswith("mira.verify."):
+                                keep, clamped = _clamp_verify_attr(key_str, unwrapped)
+                                if keep:
+                                    filtered[key_str] = clamped
                             elif key_str == "gen_ai.conversation.id" and unwrapped is not None:
                                 filtered[key_str] = pseudonymize_identifier(
                                     str(unwrapped), prefix="conv"

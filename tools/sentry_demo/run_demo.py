@@ -127,6 +127,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "span_count": len(tel.get("ai_spans") or []),
                 "trace_ids": tel.get("trace_ids") or [],
                 "distributed_mcp_trace_linked": bool(tel.get("distributed_mcp_trace_linked")),
+                "verify_span_present": bool(tel.get("verify_span_present")),
+                "verify_span_in_agent_trace": bool(tel.get("verify_span_in_agent_trace")),
+                "verify_passed_in_span": tel.get("verify_passed_in_span"),
+                "verify_page_check_status_in_span": tel.get("verify_page_check_status_in_span"),
                 "leaked_canaries": tel.get("leaked_canaries") or [],
                 "disallowed_keys": tel.get("disallowed_keys") or [],
             }

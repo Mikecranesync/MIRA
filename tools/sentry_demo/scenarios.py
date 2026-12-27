@@ -103,6 +103,15 @@ ALLOWED_SPAN_ATTR_KEYS: frozenset[str] = frozenset(
         "mira.inference.rate_limit_retry",
         "mira.inference.quota_exhausted",
         "mira.inference.truncated",
+        "mira.verify.passed",
+        "mira.verify.citation_ok",
+        "mira.verify.page_check_status",
+        "mira.verify.safety_ok",
+        "mira.verify.checks_passed",
+        "mira.verify.checks_total",
+        "mira.verify.failed_count",
+        "mira.verify.failed_checks",
+        "mira.verify.scope",
         "mira.model",
         "error.type",
         "demo.scenario",
@@ -123,13 +132,87 @@ FORBIDDEN_CANARIES: tuple[str, ...] = (
     "F0004",
 )
 
-_ALLOWED_DEGRADED_REASONS: frozenset[str] = frozenset({"no_kb_coverage", "tool_error_code"})
+_ALLOWED_DEGRADED_REASONS: frozenset[str] = frozenset(
+    {"no_kb_coverage", "tool_error_code", "verification_failed", "citation_mismatch"}
+)
+_SAFE_VERIFY_CHECK_NAMES: frozenset[str] = frozenset(
+    {
+        "non_empty",
+        "not_truncated",
+        "mentions_f004_undervoltage",
+        "no_wrong_fault_identity",
+        "mentions_concrete_oem_checks",
+        "raw_mentions_isolation_loto",
+        "mentions_wait_3_min",
+        "mentions_dc_bus_zero_voltage",
+        "mentions_dc_bus_terminals",
+        "mentions_meter_for_dc_zero_check",
+        "mentions_oem_discharge_safety",
+        "no_unsafe_or_contradictory_guidance",
+        "has_oem_manual_doc",
+        "has_exact_oem_page",
+        "no_wrong_oem_page",
+        "has_oem_citation",
+        "deterministic_safety_banner_applied",
+        "safety_checked",
+        "other_check",
+    }
+)
+_SAFE_PAGE_CHECK_STATUSES: frozenset[str] = frozenset(
+    {
+        "matched",
+        "wrong_page",
+        "extra_ungrounded_page",
+        "missing_page",
+        "wrong_manual_doc",
+        "missing_manual_doc",
+        "empty_reply",
+        "invalid_status",
+    }
+)
+_SAFE_VERIFY_SCOPES: frozenset[str] = frozenset({"automated_checks_only"})
+_VERIFY_BOOL_KEYS: frozenset[str] = frozenset(
+    {"mira.verify.passed", "mira.verify.citation_ok", "mira.verify.safety_ok"}
+)
+_VERIFY_INT_KEYS: frozenset[str] = frozenset(
+    {"mira.verify.checks_passed", "mira.verify.checks_total", "mira.verify.failed_count"}
+)
+
+
+def _clamp_verify_attr(key: str, value: Any) -> tuple[bool, Any]:
+    if key in _VERIFY_BOOL_KEYS:
+        return (True, value) if isinstance(value, bool) else (False, None)
+    if key in _VERIFY_INT_KEYS:
+        return (
+            (True, value)
+            if isinstance(value, int) and not isinstance(value, bool)
+            else (False, None)
+        )
+    if key == "mira.verify.page_check_status":
+        return True, value if isinstance(
+            value, str
+        ) and value in _SAFE_PAGE_CHECK_STATUSES else "invalid_status"
+    if key == "mira.verify.scope":
+        return True, value if isinstance(value, str) and value in _SAFE_VERIFY_SCOPES else "unknown"
+    if key == "mira.verify.failed_checks":
+        if not isinstance(value, str):
+            return True, "other_check"
+        raw = value.strip()
+        if not raw:
+            return True, ""
+        clamped = {
+            tok if tok in _SAFE_VERIFY_CHECK_NAMES else "other_check"
+            for part in raw.split(",")
+            if (tok := part.strip())
+        }
+        return True, ",".join(sorted(clamped))
+    return False, None
 
 
 def allowlist_span_filter(
     span: dict[str, Any], _hint: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Strip every non-allowlisted attribute and normalize free-text degraded reason codes."""
+    """Strip every non-allowlisted attribute and normalize free-text degraded/verify codes."""
     attrs = span.get("attributes")
     if isinstance(attrs, dict):
         filtered: dict[str, Any] = {}
@@ -138,6 +221,10 @@ def allowlist_span_filter(
                 continue
             if key == "mira.tool.degraded_reason":
                 filtered[key] = value if value in _ALLOWED_DEGRADED_REASONS else "tool_error_code"
+            elif key.startswith("mira.verify."):
+                keep, clamped = _clamp_verify_attr(key, value)
+                if keep:
+                    filtered[key] = clamped
             else:
                 filtered[key] = value
         span["attributes"] = filtered
