@@ -568,6 +568,7 @@ async def test_non_blocking_tools_metadata_oem_citation_private_note_and_vision_
     by_name = {d["name"]: d for d in decls}
     assert set(by_name.keys()) == {
         "lookup_oem_citation",
+        "stage_passdown_draft",
         "record_private_note",
         "request_visual_inspection",
         "handle_show_component_location",
@@ -577,6 +578,7 @@ async def test_non_blocking_tools_metadata_oem_citation_private_note_and_vision_
     for decl in decls:
         assert decl["behavior"] == TOOL_BEHAVIOR_NON_BLOCKING == "NON_BLOCKING"
     assert by_name["lookup_oem_citation"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
+    assert by_name["stage_passdown_draft"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
     assert by_name["record_private_note"]["scheduling"] == TOOL_SCHEDULING_SILENT
     assert by_name["request_visual_inspection"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
     assert by_name["handle_show_component_location"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
@@ -893,9 +895,10 @@ async def test_build_livekit_entrypoint_wires_agents_sdk_and_handles_missing_sdk
     assert captured["sampler"] == {"speaking_fps": 1.0, "silent_fps": 0.0}
     assert captured["room_options"]["video_input"] is True
     assert captured["agent"]["tools"] is not None
-    assert len(captured["agent"]["tools"]) == 6
+    assert len(captured["agent"]["tools"]) == 7
     assert {fn.__name__ for fn in captured["agent"]["tools"]} == {
         "lookup_oem_citation",
+        "stage_passdown_draft",
         "record_private_note",
         "request_visual_inspection",
         "handle_show_component_location",

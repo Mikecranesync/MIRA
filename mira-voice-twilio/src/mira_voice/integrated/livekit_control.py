@@ -115,9 +115,7 @@ def create_livekit_control_app(
         raw_speak = body.get("speak_message")
         speak_message = str(raw_speak) if raw_speak is not None else None
         if not tenant_id or not job_id:
-            return JSONResponse(
-                status_code=400, content={"detail": "MISSING_TENANT_OR_JOB_ID"}
-            )
+            return JSONResponse(status_code=400, content={"detail": "MISSING_TENANT_OR_JOB_ID"})
 
         notified = await livekit_broker.notify_job_suppressed(
             tenant_id=tenant_id,
@@ -147,9 +145,7 @@ def create_livekit_control_app(
         job_id = str(body.get("job_id") or "").strip()
         session_id = str(body.get("session_id") or "").strip()
         if not tenant_id or not job_id or not session_id:
-            return JSONResponse(
-                status_code=400, content={"detail": "MISSING_REQUIRED_FIELDS"}
-            )
+            return JSONResponse(status_code=400, content={"detail": "MISSING_REQUIRED_FIELDS"})
 
         notified = await livekit_broker.notify_sheet_ack_granted(
             tenant_id=tenant_id,

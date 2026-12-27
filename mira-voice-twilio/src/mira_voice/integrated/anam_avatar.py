@@ -16,6 +16,7 @@ Safety, compliance, and cost invariants:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import os
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_AVATAR_PROVIDER = "none"
 ALLOWED_AVATAR_PROVIDERS: frozenset[str] = frozenset({"none", "anam"})
 ANAM_AUDIO_START_BUFFER_MS = 480
+DEFAULT_AVATAR_STOP_TIMEOUT_S = 0.25
 EU_AI_ACT_ART50_WATERMARK = "AI Avatar — Synthetic Presenter (EU AI Act Art. 50)"
 
 _FALSY = frozenset({"0", "false", "no", "off"})
@@ -150,15 +152,18 @@ class AnamAvatarAdapter:
         self,
         config: Optional[AnamAvatarConfig] = None,
         *,
+        stop_timeout_s: float = DEFAULT_AVATAR_STOP_TIMEOUT_S,
         _plugin_importer: Optional[Callable[[], Any]] = None,
     ) -> None:
         self._config = config or AnamAvatarConfig()
+        self._stop_timeout_s = max(0.01, float(stop_timeout_s))
         self._plugin_importer = _plugin_importer or _default_anam_plugin_importer
         self._state: AvatarSessionState = AvatarSessionState.HIDDEN_BY_DEFAULT
         self._state_history: list[AvatarSessionState] = [AvatarSessionState.HIDDEN_BY_DEFAULT]
         self._active_clip_media_id: Optional[str] = None
         self._sdk_avatar_session: Optional[Any] = None
         self._last_hold_reason: Optional[str] = None
+        self._last_stop_timed_out: bool = False
 
     @property
     def config(self) -> AnamAvatarConfig:
@@ -246,6 +251,81 @@ class AnamAvatarAdapter:
             return self._transition(AvatarSessionState.HIDDEN_BY_DEFAULT)
         return self._state
 
+    @staticmethod
+    async def _teardown_sdk_handle(sess: Any) -> None:
+        """Invoke best-effort buffer clear + close on an Anam AvatarSession handle."""
+        for clear_name in ("clear_buffer", "interrupt"):
+            clear_fn = getattr(sess, clear_name, None)
+            if callable(clear_fn):
+                res = clear_fn()
+                if inspect.isawaitable(res):
+                    await res
+                break
+        for stop_name in ("stop", "aclose", "close"):
+            stop_fn = getattr(sess, stop_name, None)
+            if callable(stop_fn):
+                res = stop_fn()
+                if inspect.isawaitable(res):
+                    await res
+                break
+
+    async def stop_sdk_session_bounded(
+        self,
+        *,
+        reason: str = "user_stop",
+        timeout_s: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Synchronously hold/hide & detach SDK avatar, then bound teardown to avoid #8469 lockups.
+
+        LiveKit #8469: a stalled avatar output stream can block teardown or lock an
+        AgentSession in `thinking`. By transitioning to `STOPPED_ON_HOLD` and detaching
+        `self._sdk_avatar_session` BEFORE any `await`, and bounding any SDK close/clear
+        calls with `asyncio.wait_for`, Stop and safety holds always complete promptly.
+        """
+        self.stop_on_hold(reason=reason)
+        sess = self._sdk_avatar_session
+        self._sdk_avatar_session = None
+
+        if sess is None:
+            return {
+                "stopped": True,
+                "had_sdk_session": False,
+                "timed_out": False,
+                "error": None,
+                "avatar_session_state": self._state.value,
+            }
+
+        eff_timeout = self._stop_timeout_s if timeout_s is None else max(0.01, float(timeout_s))
+        timed_out = False
+        error: Optional[str] = None
+        try:
+            await asyncio.wait_for(self._teardown_sdk_handle(sess), timeout=eff_timeout)
+        except asyncio.TimeoutError:
+            timed_out = True
+            self._last_stop_timed_out = True
+            logger.warning(
+                "Anam avatar SDK teardown timed out after %.2fs (reason=%s); "
+                "detached session handle to prevent LiveKit #8469 thinking-state freeze",
+                eff_timeout,
+                reason,
+            )
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "Anam avatar SDK teardown failed (reason=%s): %s",
+                reason,
+                error,
+                exc_info=True,
+            )
+
+        return {
+            "stopped": True,
+            "had_sdk_session": True,
+            "timed_out": timed_out,
+            "error": error,
+            "avatar_session_state": self._state.value,
+        }
+
     async def start_sdk_session(self, sdk_session: Any, sdk_room: Any) -> Optional[Any]:
         """Lazily import `livekit.plugins.anam` and attach avatar ONLY when enabled."""
         if not self._config.enabled:
@@ -278,6 +358,12 @@ class AnamAvatarAdapter:
         if inspect.isawaitable(start_res):
             await start_res
 
+        # Guard against a Stop or safety hold arriving while avatar startup awaited.
+        if self._state == AvatarSessionState.STOPPED_ON_HOLD:
+            self._sdk_avatar_session = avatar_session
+            await self.stop_sdk_session_bounded(reason="stopped_during_avatar_start")
+            return None
+
         self._sdk_avatar_session = avatar_session
         self.activate_presenter()
         logger.info(
@@ -298,6 +384,8 @@ class AnamAvatarAdapter:
                 "viewport_owner": self.viewport_owner,
                 "active_clip_media_id": self._active_clip_media_id,
                 "last_hold_reason": self._last_hold_reason,
+                "sdk_session_active": self._sdk_avatar_session is not None,
+                "last_stop_timed_out": self._last_stop_timed_out,
                 "state_history": [s.value for s in self._state_history],
             }
         )

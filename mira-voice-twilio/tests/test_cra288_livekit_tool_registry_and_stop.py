@@ -43,6 +43,7 @@ REVOKED_STATUS_SHA = "a" * 64
 
 EXPECTED_SIX_TOOLS = {
     "lookup_oem_citation",
+    "stage_passdown_draft",
     "record_private_note",
     "request_visual_inspection",
     "handle_show_component_location",
