@@ -26,6 +26,7 @@ from .citation_compliance import citation_enforce_enabled as _citation_enforce_e
 from .citation_compliance import enforce_citation_via_rewrite as _enforce_citation_via_rewrite
 from .citation_compliance import established_context_text as _established_context_text
 from .citation_compliance import trusted_uns_context as _trusted_uns_context
+from .citation_verifier import verify_engine_answer_citations as _verify_engine_answer_citations
 from .conversation_router import accounting_session_id, route_intent
 from .ctx_enrichment import fetch_ctx_approved_signals as _fetch_ctx_approved_signals
 from .detection.recurring_fault import check_recurring_and_annotate
@@ -2260,6 +2261,7 @@ class Supervisor:
             "chunks": parsed.get("_last_chunks") or [],
             "sources": parsed.get("_sources") or [],
             "no_kb": parsed.get("_no_kb", False),
+            "raw_model_reply": parsed.get("reply") or "",
             # #3213 — labels the compliance gate stripped THIS turn; the rewrite
             # bridge passes them as disallowed so a rejected citation cannot be
             # silently re-inserted by the salvage pass.
@@ -3100,6 +3102,64 @@ class Supervisor:
                         root_span.set_attribute("mira.route", result["route"])
                     if result.get("model"):
                         root_span.set_attribute("mira.model", result["model"])
+                    # In-trace OEM citation & page validation (ADR-0040 compliant:
+                    # non-blocking, non-fatal, metadata-only attributes emitted BEFORE
+                    # root_span closes).
+                    try:
+                        with tool_span(
+                            "answer_verification",
+                            agent_name="mira-supervisor",
+                            description="Verify OEM manual/page citations against retrieved evidence",
+                        ) as verify_span:
+                            ver = _verify_engine_answer_citations(
+                                reply=str(result.get("reply") or ""),
+                                citation_evidence=result.get("_citation_evidence"),
+                                safety_flag=is_safety,
+                            )
+                            ver_passed = bool(ver["passed"])
+                            failed_sorted = sorted(ver["failed_checks"])
+                            verify_span.set_attribute("mira.verify.passed", ver_passed)
+                            verify_span.set_attribute(
+                                "mira.verify.citation_ok", bool(ver["citation_ok"])
+                            )
+                            verify_span.set_attribute(
+                                "mira.verify.page_check_status", str(ver["page_check_status"])
+                            )
+                            verify_span.set_attribute(
+                                "mira.verify.safety_ok", bool(ver["safety_ok"])
+                            )
+                            verify_span.set_attribute(
+                                "mira.verify.checks_passed", int(ver["checks_passed"])
+                            )
+                            verify_span.set_attribute(
+                                "mira.verify.checks_total", int(ver["checks_total"])
+                            )
+                            verify_span.set_attribute(
+                                "mira.verify.failed_count", len(failed_sorted)
+                            )
+                            verify_span.set_attribute(
+                                "mira.verify.failed_checks", ",".join(failed_sorted)
+                            )
+                            verify_span.set_attribute(
+                                "mira.verify.scope", str(ver["verification_scope"])
+                            )
+                            if ver_passed:
+                                verify_span.set_attribute("mira.tool.status", "ok")
+                            else:
+                                verify_span.record_degraded("citation_mismatch")
+                                verify_span.set_status("error")
+                                verify_span.set_attribute("error.type", "CitationVerificationError")
+                            root_span.set_attribute("mira.verify.passed", ver_passed)
+                            root_span.set_attribute(
+                                "mira.verify.citation_ok", bool(ver["citation_ok"])
+                            )
+                            root_span.set_attribute(
+                                "mira.verify.page_check_status", str(ver["page_check_status"])
+                            )
+                            root_span.set_attribute("mira.verify.failed_count", len(failed_sorted))
+                            result["verification"] = ver
+                    except Exception as _ver_exc:  # noqa: BLE001 — verification must never break a reply
+                        logger.debug("ANSWER_VERIFICATION_SPAN_ERROR %s", _ver_exc)
                     if result.get("reply"):
                         root_span.set_output(str(result["reply"]))
                 return result
@@ -3783,12 +3843,26 @@ class Supervisor:
                         reply = f"(Static pack reference — not from live telemetry.)\n\n{reply}"
                     self._record_exchange(chat_id, state, message, reply)
                     tl_flush()
+                    _dp_evidence = {
+                        "kb_status": {
+                            "status": "covered",
+                            "citations": [dict(c) for c in _dp_answer.citations],
+                        },
+                        "chunks": [
+                            {"manual_doc": c.get("doc", ""), "page": c.get("page", "")}
+                            for c in _dp_answer.citations
+                        ],
+                        "sources": [],
+                        "no_kb": False,
+                        "raw_model_reply": reply,
+                    }
                     return self._make_result(
                         reply,
                         "high",
                         trace_id,
                         state.get("state", "IDLE"),
                         dispatch_kind="drive_pack",
+                        citation_evidence=_dp_evidence,
                     )
                 # else: matched=False — the question doesn't map to this pack's
                 # fault/parameter content; fall through to the existing
@@ -4364,12 +4438,26 @@ class Supervisor:
                             _pf_reply = f"{_pf_reply}\n\n{' '.join(_pf_cites)}"
                         self._record_exchange(chat_id, state, message, _pf_reply)
                         tl_flush()
+                        _pf_evidence = {
+                            "kb_status": {
+                                "status": "covered",
+                                "citations": [dict(c) for c in _pf_ans.citations],
+                            },
+                            "chunks": [
+                                {"manual_doc": c.get("doc", ""), "page": c.get("page", "")}
+                                for c in _pf_ans.citations
+                            ],
+                            "sources": [],
+                            "no_kb": False,
+                            "raw_model_reply": _pf_reply,
+                        }
                         return self._make_result(
                             _pf_reply,
                             "high",
                             trace_id,
                             state.get("state", "IDLE"),
                             dispatch_kind="drive_pack",
+                            citation_evidence=_pf_evidence,
                         )
 
                 # Auto-diagnose: inject fault context into message and route to RAG
@@ -6678,6 +6766,7 @@ class Supervisor:
                 }
                 parsed = self._parse_response(raw_resp)
                 raw = parsed.get("reply", "") if parsed else ""
+                _evidence["raw_model_reply"] = raw
                 if raw:
                     reply = self._format_simple_response(
                         raw,

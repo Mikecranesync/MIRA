@@ -152,6 +152,7 @@ _SAFE_VERIFY_CHECK_NAMES: frozenset[str] = frozenset(
         "has_oem_citation",
         "deterministic_safety_banner_applied",
         "safety_checked",
+        "no_ungrounded_page_citation",
         "other_check",
     }
 )
@@ -165,9 +166,11 @@ _SAFE_PAGE_CHECK_STATUSES: frozenset[str] = frozenset(
         "missing_manual_doc",
         "empty_reply",
         "invalid_status",
+        "not_applicable",
+        "ungrounded_page_citation",
     }
 )
-_SAFE_VERIFY_SCOPES: frozenset[str] = frozenset({"automated_checks_only"})
+_SAFE_VERIFY_SCOPES: frozenset[str] = frozenset({"automated_checks_only", "engine_citation_check"})
 _VERIFY_BOOL_KEYS: frozenset[str] = frozenset(
     {"mira.verify.passed", "mira.verify.citation_ok", "mira.verify.safety_ok"}
 )

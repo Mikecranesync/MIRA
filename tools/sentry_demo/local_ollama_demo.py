@@ -394,87 +394,6 @@ def _clause_links_meter_to_dc_zero(model_lower: str) -> bool:
     return False
 
 
-_MANUAL_PUB_TOKEN_RE = re.compile(
-    r"\b(\d{2,4}[a-z]?-[a-z]{2}\d{3,})([a-z](?:-[a-z]{2}(?:-[a-z])?)?)?(?![a-z0-9-])",
-    re.IGNORECASE,
-)
-
-_PAGE_NUM_TOKEN = r"\d+(?:\.\d+)?[a-z]?"
-_PAGE_CONT_REJECT_LOOKAHEAD = (
-    r"(?!"
-    r"\d+(?:\.\d+)?(?:\s*|-)(?:v|vac|vdc|volts?|amps?|hz|min(?:ute)?s?|sec(?:ond)?s?)\b"
-    r"|\d+(?:\.\d+)?(?:(?:\s+|-)a\b|(?-i:A)\b)"
-    r"|\d+(?:\.\d+)?\s*(?:safe|checks?|steps?|items?|phases?|wires?|fuses?)\b"
-    r"|[1-9](?:\.\s+|\)\s+)[a-z]"
-    r")"
-)
-_PAGE_CITATION_RE = re.compile(
-    r"(?:"
-    r"\b(?P<plural>pp\.?|pages|pgs\.?)\s*(?:[:#]\s*)?"
-    r"|\b(?P<singular>page\.?|pg\.?|p\.)\s*(?:[:#]\s*)?"
-    r"|\b(?P<bare_p>p)(?:\s*[:#]\s*|\s+)"
-    r"|(?<!parameter\s)(?<!param\s)\b(?P<tight_p>(?-i:p))(?=\d)"
-    r")"
-    rf"(?P<first>{_PAGE_NUM_TOKEN})"
-    rf"(?P<rest>(?:"
-    rf"(?:\s*[-–—/]\s*|\s+to\s+){_PAGE_CONT_REJECT_LOOKAHEAD}{_PAGE_NUM_TOKEN}"
-    rf"|(?:,\s*|\s+(?:and|&)\s+){_PAGE_CONT_REJECT_LOOKAHEAD}{_PAGE_NUM_TOKEN}"
-    rf")*)",
-    re.IGNORECASE,
-)
-_PAGE_CONT_TOKEN_RE = re.compile(
-    rf"(?P<sep>\s*[-–—/]\s*|\s+to\s+|,\s*|\s+(?:and|&)\s+)(?P<num>{_PAGE_NUM_TOKEN})",
-    re.IGNORECASE,
-)
-
-
-def _extract_manual_pub_codes(text: str) -> list[tuple[str, str]]:
-    """Return lowercase ``(base_code, rev_suffix)`` tuples for all manual publication IDs."""
-    return [
-        (m.group(1).lower(), (m.group(2) or "").lower())
-        for m in _MANUAL_PUB_TOKEN_RE.finditer(text or "")
-    ]
-
-
-def _extract_cited_pages(text: str) -> list[str]:
-    """Extract every explicit manual page citation token from ``text``.
-
-    Handles ``p.161``, ``p. 161``, ``p 161``, ``p161``, ``pg. 161``, ``pg 161``,
-    ``page 161``, ``page: 161``, ``page #161``, ``pp. 161``, plus ranges
-    (``pp. 161-162``, ``pages 161–165``, ``p. 161 to 165``) and lists
-    (``pages 161, 165``, ``pages 161 and 999``). Preserves raw tokens such as
-    ``0161``, ``1610``, or ``161.2`` so leading-zero, extended, or decimal page
-    fabrications are rejected rather than coerced to ``161``.
-    """
-    pages: list[str] = []
-    for match in _PAGE_CITATION_RE.finditer(text or ""):
-        first = match.group("first").lower()
-        pages.append(first)
-        prev_token = first
-        rest = match.group("rest") or ""
-        for cont in _PAGE_CONT_TOKEN_RE.finditer(rest):
-            sep = cont.group("sep").strip().lower()
-            nxt = cont.group("num").lower()
-            is_range = sep in ("-", "–", "—", "to")
-            if (
-                is_range
-                and prev_token.isdigit()
-                and nxt.isdigit()
-                and not prev_token.startswith("0")
-                and not nxt.startswith("0")
-            ):
-                start_i = int(prev_token)
-                end_i = int(nxt)
-                if start_i < end_i and (end_i - start_i) <= 50:
-                    pages.extend(str(n) for n in range(start_i + 1, end_i + 1))
-                else:
-                    pages.append(nxt)
-            else:
-                pages.append(nxt)
-            prev_token = nxt
-    return pages
-
-
 def _evaluate_oem_citation(
     *,
     model_text: str,
@@ -482,79 +401,33 @@ def _evaluate_oem_citation(
     expected_manual_doc: str,
     expected_pages: Sequence[str],
 ) -> dict[str, Any]:
-    """Verify OEM manual publication doc AND exact page numbers against grounded records."""
-    normalized_expected_pages = [str(p).strip().lower() for p in expected_pages if str(p).strip()]
-    expected_page_set = set(normalized_expected_pages)
+    """Delegate OEM manual doc + page verification to the single shared verifier."""
+    _ensure_paths()
+    from shared.citation_verifier import evaluate_oem_citation
 
-    if not model_text:
-        return {
-            "has_oem_manual_doc": False,
-            "has_exact_oem_page": False,
-            "no_wrong_oem_page": False,
-            "has_oem_citation": False,
-            "page_check_status": "empty_reply",
-            "expected_pages": normalized_expected_pages,
-            "cited_pages": [],
-        }
-
-    expected_pub_codes = _extract_manual_pub_codes(expected_manual_doc)
-    model_pub_codes = _extract_manual_pub_codes(model_text)
-    reply_pub_codes = _extract_manual_pub_codes(reply_text) if reply_text else []
-
-    if expected_pub_codes:
-        exp_base, exp_rev = expected_pub_codes[0]
-
-        def _code_matches(base: str, rev: str) -> bool:
-            if base != exp_base:
-                return False
-            if exp_rev and rev:
-                return rev == exp_rev or exp_rev.startswith(rev)
-            return True
-
-        model_has_expected_doc = any(_code_matches(b, r) for b, r in model_pub_codes)
-        model_conflicts = [(b, r) for b, r in model_pub_codes if not _code_matches(b, r)]
-        reply_conflicts = [(b, r) for b, r in reply_pub_codes if not _code_matches(b, r)]
-        has_conflicting_doc = bool(model_conflicts or reply_conflicts)
-    else:
-        exp_doc_lower = expected_manual_doc.strip().lower()
-        model_has_expected_doc = bool(exp_doc_lower) and (exp_doc_lower in model_text.lower())
-        has_conflicting_doc = False
-
-    has_oem_manual_doc = model_has_expected_doc and not has_conflicting_doc
-
-    model_pages = _extract_cited_pages(model_text)
-    reply_pages = _extract_cited_pages(reply_text) if reply_text else []
-
-    has_exact_oem_page = bool(expected_page_set) and any(
-        p in expected_page_set for p in model_pages
+    return evaluate_oem_citation(
+        model_text=model_text,
+        reply_text=reply_text,
+        expected_manual_doc=expected_manual_doc,
+        expected_pages=expected_pages,
+        require_manual_doc=True,
     )
-    wrong_model_pages = [p for p in model_pages if p not in expected_page_set]
-    wrong_reply_pages = [p for p in reply_pages if p not in expected_page_set]
-    no_wrong_oem_page = (len(wrong_model_pages) == 0) and (len(wrong_reply_pages) == 0)
-    has_oem_citation = has_oem_manual_doc and has_exact_oem_page and no_wrong_oem_page
 
-    if has_conflicting_doc:
-        page_check_status = "wrong_manual_doc"
-    elif not model_has_expected_doc:
-        page_check_status = "missing_manual_doc"
-    elif not model_pages:
-        page_check_status = "missing_page"
-    elif not has_exact_oem_page:
-        page_check_status = "wrong_page"
-    elif not no_wrong_oem_page:
-        page_check_status = "extra_ungrounded_page"
-    else:
-        page_check_status = "matched"
 
-    return {
-        "has_oem_manual_doc": has_oem_manual_doc,
-        "has_exact_oem_page": has_exact_oem_page,
-        "no_wrong_oem_page": no_wrong_oem_page,
-        "has_oem_citation": has_oem_citation,
-        "page_check_status": page_check_status,
-        "expected_pages": normalized_expected_pages,
-        "cited_pages": model_pages,
-    }
+def _extract_cited_pages(text: str) -> list[str]:
+    """Delegate page citation extraction to ``shared.citation_verifier``."""
+    _ensure_paths()
+    from shared.citation_verifier import extract_cited_pages
+
+    return extract_cited_pages(text)
+
+
+def _extract_manual_pub_codes(text: str) -> list[tuple[str, str]]:
+    """Delegate manual publication code extraction to ``shared.citation_verifier``."""
+    _ensure_paths()
+    from shared.citation_verifier import extract_manual_pub_codes
+
+    return extract_manual_pub_codes(text)
 
 
 def verify_maintenance_answer(
