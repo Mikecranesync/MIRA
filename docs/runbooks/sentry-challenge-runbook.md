@@ -1,248 +1,434 @@
-# MIRA × Sentry Agent Tracing — Challenge Runbook & Submission Kit
+# MIRA × Sentry Agent Tracing — Challenge Runbook & v1 Submission Kit
 
 > **Scope & Guardrails**
-> - **Stack provenance:** `#6630` (core zero-egress helper + PII scrubber, 38/38 CI green), `#6632` (Supervisor, `InferenceRouter`, `RAGWorker`, Telegram & FastAPI Pipeline instrumentation, 32/32 CI green), `#6634` (`mira-mcp` tool monitoring & `sentry-trace`/`baggage` propagation, 32/32 CI green), `#6667` (PR 4a — default-on `MIRA_SENTRY_METADATA_ONLY=1` allowlist & per-request `isolation_scope()`), `#6668` (PR 4b — reproducible Before/After demo harness & this runbook).
+> - **Merged 6-PR baseline + v1 verification fix:**
+>   - [`#6630`](https://github.com/Mikecranesync/MIRA/pull/6630) (core zero-egress helper + PII scrubber), [`#6632`](https://github.com/Mikecranesync/MIRA/pull/6632) (Supervisor, `InferenceRouter`, `RAGWorker`, Telegram & FastAPI Pipeline instrumentation), [`#6634`](https://github.com/Mikecranesync/MIRA/pull/6634) (`mira-mcp` tool monitoring & `sentry-trace`/`baggage` propagation), [`#6669`](https://github.com/Mikecranesync/MIRA/pull/6669) (default-on `MIRA_SENTRY_METADATA_ONLY=1` allowlist & per-request `isolation_scope()`), [`#6670`](https://github.com/Mikecranesync/MIRA/pull/6670) (Before/After demo harness & initial runbook), [`#6689`](https://github.com/Mikecranesync/MIRA/pull/6689) (SDK 3.1.0 12-bucket `data_collection` lockdown, keyed HMAC-SHA256 pseudonyms, anchored trusted-origin regexes, fail-closed `_ScrubbingTransport`, unconditional `mcp>=2.0` native `MCPIntegration` CI guard, `InferenceRouter` 429 fast-fail + truncation guard, and `$0.00` local-Ollama demo).
+>   - **Post-red-team v1 fix (`fix/sentry-v1-checker-trace`):** Tightened `verify_maintenance_answer()` to **18 strict checks** (exact OEM manual publication doc + exact page number matching on `raw_model_reply` and final reply, rejecting `p.999`, `p.1610`, `p.0161`, `p.161.2`, mixed/range pages, missing pages, and conflicting manuals), moved verification **inside** the active `gen_ai.invoke_agent` trace as sibling child span `execute_tool answer_verification` (**8 spans per turn**), and synced **69** allowlisted span attribute keys (including **9** fail-closed `mira.verify.*` metadata keys) across `mira-bots/shared/sentry_agent_tracing.py`, `mira-mcp/sentry_mcp_tracing.py`, and `tools/sentry_demo/scenarios.py`.
 > - **Zero-egress default:** When `SENTRY_DSN` is unset, `MIRA_SENTRY_ENABLED=0`, or `MIRA_OFFLINE_ONLY=1`, Sentry Agent Tracing is a complete no-op.
+> - **Truthfulness, scope & spend boundary:** **`$0.00` inference API spend**, **zero customer data**, **no live machinery connected**, and **no electrical safety certification claim**. This benchmark is a **controlled answer-completion test** on a synthetic PowerFlex 525 fault (`SYNTH-VFD-00`, Fault `F004`) where `system_prompt` already supplies `F004 (UnderVoltage)`, `520-UM001 p.161`, and the three expected safe checks.
 > - **Isolation:** `mira-voice-agent` is 100% untouched. Never commit `SENTRY_DSN`, API keys, or `.env` files.
-> - **Challenge deadline:** DEV × Sentry Agent Tracing Challenge — **Dec 27, 2026 11:59 PM PST**.
+> - **Challenge deadline:** DEV × Sentry Agent Tracing Challenge — **Sunday, Dec 27, 2026 11:59 PM PST** (Monday, Dec 28, 2026 2:59 AM ET).
 
 ---
 
-## 1. 5-Minute Live Sentry.io Test Checklist (Wave 3)
+## 1. Authentic `$0.00` Local-Ollama Verification, Commit Timeline & Metrics
 
 ### 1.1 Runtime Environment Variables (Doppler / Shell Only — Never Commit)
 
 Inject these at runtime via Doppler (`factorylm/stg` or `factorylm/dev`) or your current shell session only. Do **not** set `SENTRY_TRACES_SAMPLE_RATE=1.0` on noisy production background cron runners.
 
 ```bash
-export SENTRY_DSN="https://<public-key>@o<org-id>.ingest.us.sentry.io/<project-id>"
-export SENTRY_ENVIRONMENT="staging"
+export SENTRY_DSN="<inject-from-doppler-never-commit>"
+export SENTRY_ENVIRONMENT="sentry-demo-local-ollama"
 export SENTRY_TRACES_SAMPLE_RATE="1.0"
 export MIRA_SENTRY_METADATA_ONLY="1"
-# Optional: attach current git SHA for release tracking
 export SENTRY_RELEASE="$(git rev-parse --short HEAD)"
 ```
 
 | Variable | Value | Purpose |
 | :--- | :--- | :--- |
-| `SENTRY_DSN` | Staging Python project DSN (`$0` free Developer plan) | Enables live Sentry ingest (unset = zero egress) |
-| `SENTRY_ENVIRONMENT` | `staging` | Keeps demo & alert-test traces isolated from production |
-| `SENTRY_TRACES_SAMPLE_RATE` | `1.0` | Captures 100% of synthetic staging demo traces |
-| `MIRA_SENTRY_METADATA_ONLY` | `1` | Enforces default-on metadata allowlist in `before_send_span` and `before_send` |
+| `SENTRY_DSN` | Staging Python project DSN (`$0` Developer plan, via Doppler) | Enables live Sentry ingest (unset = zero egress) |
+| `SENTRY_ENVIRONMENT` | `sentry-demo-local-ollama` | Keeps local-Ollama demo traces isolated from production |
+| `SENTRY_TRACES_SAMPLE_RATE` | `1.0` | Captures 100% of synthetic demo traces |
+| `MIRA_SENTRY_METADATA_ONLY` | `1` | Enforces default-on 69-key metadata allowlist + 12-bucket SDK 3.1.0 lockdown + fail-closed clamping |
 
-### 1.2 Step-by-Step Execution Sequence
+### 1.2 Reproducible `$0.00` Execution Sequence
 
-Run all commands from the repository root (`MIRA/`):
+Run all commands from the repository root (`MIRA/`). For `--local-ollama`, run local loopback Ollama (`http://127.0.0.1:11434`, `ollama pull qwen3:1.7b`):
 
-1. **Step 1 — `$0` Offline Dry Run (Zero Sockets, Local Assertions)**
+1. **Step 1 — `$0.00` Offline Local-Ollama Smoke Check (1 Verified Turn + In-Trace `answer_verification` Audit)**
+   ```bash
+   env -u SENTRY_DSN python -m tools.sentry_demo.run_demo \
+     --mode offline --local-ollama --model qwen3:1.7b --max-tokens 256 --smoke-one
+   ```
+   - **Verify:** Exits `0`, fences outbound sockets strictly to loopback (`127.0.0.1` / `localhost` / `::1`), asserts `smoke_passed: true`, **`18/18`** checks passed (`page_check_status: "matched"`, `cited_pages: ["161"]`), `verify_span_present: true`, `verify_span_in_agent_trace: true`, `verify_passed_in_span: true`, `distributed_mcp_trace_linked: true`, `0` canary leaks, and `0` disallowed keys.
+
+2. **Step 2 — `$0.00` Offline Local-Ollama 3-Trial Paired Before/After Run (Loopback-Only Sockets + Wire-Envelope Audit)**
+   ```bash
+   env -u SENTRY_DSN python -m tools.sentry_demo.run_demo \
+     --mode offline --local-ollama --model qwen3:1.7b --max-tokens 256 --trials 3
+   ```
+   - **Verify:** Exits `0`, runs 3 paired trials against real local `qwen3:1.7b` (`max_tokens=256` held identical), real PowerFlex 525 OEM SQLite FTS5 (`520-UM001O-EN-E, p. 161`), real deterministic `hazard_banner()` LOTO banner, real in-process background-thread loopback `mira-mcp` Starlette server (`_LoopbackMCPServer`), and in-trace `answer_verification` (**8 spans per turn**), printing separate output-token and total-token deltas plus `0` leaked synthetic canaries and `0` disallowed keys.
+
+3. **Step 3 — `$0.00` Live Sentry.io 1-Trace Smoke Check & 3-Trial Paired Capture (Refreshes Live Sentry UI to 8-Span Traces)**
+   ```bash
+   python -m tools.sentry_demo.run_demo \
+     --mode live --local-ollama --smoke-one --confirm-live
+
+   python -m tools.sentry_demo.run_demo \
+     --mode live --local-ollama --model qwen3:1.7b --max-tokens 256 --trials 3 --confirm-live
+   ```
+   - **Verify:** Exits `0`, flushes 8-span allowlisted traces (including `execute_tool answer_verification`, distributed loopback `mira-mcp` child span, and keyed HMAC `conv:...` conversation ID) directly to `cranesync/mira-agent`.
+
+4. **Step 4 — `$0.00` Offline Deterministic Mock-LLM Unit Check (Zero Ollama / Zero Sockets)**
    ```bash
    python -m tools.sentry_demo.run_demo --mode offline
    ```
-   - **Verify:** Exits `0`, hard-blocks outbound sockets, confirms `0` canary leaks under `MIRA_SENTRY_METADATA_ONLY=1`, and prints the verified Before vs. After delta: `3 -> 1` LLM calls and `1,744 -> 240` total tokens (`-86.2%`).
+   - **Verify:** Exits `0` with hard-blocked outbound sockets (`3 -> 1` mocked LLM calls, `1,744 -> 240` synthetic mocked tokens `-86.2%`, `0` canary leaks, `0` disallowed keys, `distinct_trace_ids: true`). *This is a deterministic unit check — never blend its mocked numbers with authentic local-Ollama measurements.*
 
-2. **Step 2 — `$0` LLM Live Sentry.io Test (Real Sentry Dashboard, Synthetic Mocked LLM)**
-   ```bash
-   python -m tools.sentry_demo.run_demo --mode live --mock-llm --confirm-live
-   ```
-   - **Verify:** Exits `0`, flushes synthetic allowlisted Before + After traces (including distributed `mira-mcp` spans and conversation IDs) directly to your staging Sentry.io project with `$0` LLM API spend.
+### 1.3 Commit, Merge, Release & Capture Timeline (Strictly Reconciled)
 
-3. **Step 3 (Optional) — 2-Turn Real Staging LLM Check (`<$0.10`)**
-   - Requires an active staging `OPENAI_API_KEY` or `OPENROUTER_API_KEY` in Doppler/runtime env. Run only after Step 2 looks clean in Sentry.io.
-   ```bash
-   python -m tools.sentry_demo.run_demo --mode live --real-llm --confirm-live
-   ```
-   - **Verify:** Exits `0`, executes 2 capped synthetic turns against the staging LLM provider, and confirms live model/token/conversation telemetry in Sentry.io.
+Never attribute the December 26 live Sentry screenshots to `v3.505.1` or to the post-fix 8-span branch. Keep the exact lineage clear:
 
-### 1.3 Sentry.io UI Screens to Open & Verify
+| Stage | Commit / Ref | Timestamp (UTC) | Verifier Checks | Spans / Turn | What Was Captured / Verified |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **1. Dec 25–26 Live Sentry Capture** | `11d28d1fd74a` *(pre-merge PR `#6689` feature branch)* | Commit `2026-12-25T18:45:44Z`; Dec 26 paired traces `07:23:22–07:23:41Z` | `9` | `7` | Historic live Sentry screenshots `01`–`06` (`cranesync/mira-agent`, `sentry-demo-local-ollama`, visible release badge `11d28d1fd74a`), `52,335`-byte live span export (`0/7` canaries), Monitor `11391538` Critical alert. |
+| **2. PR `#6689` Squash-Merge & `v3.505.1`** | `4fedd324a` (merge) · `a3f412588` (`v3.505.1`) | `2026-12-26T11:04:21Z` / `11:04:29Z` (tag `11:06:58Z`, >3.6 h **after** Dec 26 traces) | `15` | `7` | Hardened safety/discharge checks; still had the `or "powerflex 525"` / `"161"` citation loophole and post-flush verification ordering caught by our offline red-team. |
+| **3. Post-Red-Team v1 Fix** | `fix/sentry-v1-checker-trace` *(verified locally at `10da637c7`)* | `2026-12-27` | **`18`** | **`8`** *(5 AI + 3 HTTP/ASGI)* | Strict OEM manual doc + exact page verifier (`has_oem_manual_doc`, `has_exact_oem_page`, `no_wrong_oem_page`), in-trace `execute_tool answer_verification` child span, **69** synced allowlisted span keys, **95/95** `mira-bots` + **10/10** `mira-mcp` Sentry tests green, and verified offline local-Ollama runs (`18/18` smoke, `0/3 -> 3/3` paired). |
 
-Wait ~15–30 seconds after Step 2, filter the Sentry top bar to `environment:staging`, and verify these three views:
+> **Operator Screenshot Refresh Note:** The six saved December 26 screenshots (`01`–`06`) show the historic **7-span** `11d28d1fd74a` live Sentry capture. After merging `fix/sentry-v1-checker-trace`, run Step 3 above (`--mode live --local-ollama --trials 3 --confirm-live`) and configure Monitor 3 (Section 2.1) if you want fresh live Sentry screenshots showing the **8th span (`execute_tool answer_verification`)** and the new verification monitor firing directly in the Sentry UI. If keeping the Dec 26 screenshots, caption them explicitly as the pre-fix 7-span baseline alongside the post-fix 8-span trace architecture.
 
-1. **Dashboards → AI Agents** (*Overview*, *Models*, *Tools* tabs)
-   - Confirm `mira-supervisor` agent invocations appear under **Overview**.
-   - Confirm `gen_ai.chat` token usage and model breakdown appear under **Models**.
-   - Confirm `gen_ai.execute_tool` spans (including `mcp.*` and RAG/safety tools) and degraded tool markers appear under **Tools**.
-2. **Explore → Traces → AI Spans**
-   - Open the **Before** trace waterfall: confirm `gen_ai.invoke_agent` → `3` `gen_ai.chat` spans totaling `1,744` tokens with `mira.inference.reasoning_burn: true` (plus `mira.inference.empty_reply: true` / `mira.inference.reasoning_retry_triggered: true`) and a degraded `gen_ai.execute_tool` MCP span (`mira.tool.status: degraded`).
-   - Open the **After** trace waterfall: confirm `gen_ai.invoke_agent` → `1` `gen_ai.chat` span totaling `240` tokens (`-86.2%`) and a healthy distributed `mira-mcp` `gen_ai.execute_tool` child span sharing the exact same `trace_id`.
-3. **Conversations**
-   - Confirm multi-turn traces group cleanly under their synthetic `gen_ai.conversation.id`.
-   - Confirm sequential demo requests carry **distinct `trace_id` values** (verifying per-request `sentry_sdk.isolation_scope()` from `#6667`).
+### 1.4 Four Strictly Separated Measurement Datasets (Never Blended)
 
-### 1.4 3-Point Raw-Span Privacy Check (Mandatory Before Screenshots)
+To keep every claim auditable, never mix single-trial runs, historic Dec 26 live captures, post-fix offline local-Ollama runs, and mocked unit checks:
 
-Click any span inside **Explore → Traces → AI Spans**, open its **Span Attributes / Raw JSON** drawer, and confirm all three checks pass with **zero exceptions**:
+1. **Post-Fix Offline 3-Trial Local-Ollama Run (`fix/sentry-v1-checker-trace`, `18` checks, `8` spans/turn, `$0.00`):**
+   - Command: `python -m tools.sentry_demo.run_demo --mode offline --local-ollama --trials 3` (real `qwen3:1.7b`, `max_tokens=256`).
+   - Verified result: `paired_passed: true`, **`complete_and_verified_before: "0/3"` -> `complete_and_verified_after: "3/3"`**, median output tokens **`256 -> 91` (`-64.5%`)**, median total tokens **`673 -> 514` (`-23.6%`)**, median wall time **`3,954.9 -> 1,418.3 ms` (`-64.1%`)**, `verify_span_present: true`, `verify_span_in_agent_trace: true`, `distributed_mcp_trace_linked: true`, `distinct_trace_ids: true`, `total_leaked_canaries: 0`, `total_disallowed_keys: 0`.
+   - Accompanying `--smoke-one` run: `smoke_passed: true`, **`18/18`** checks (`page_check_status: "matched"`, `cited_pages: ["161"]`), `verify_span_present: true`, `verify_span_in_agent_trace: true`, `verify_passed_in_span: true`, `0` canary leaks, `0` disallowed keys.
+2. **Historic Dec 26 3-Trial Live Sentry Capture (`11d28d1fd74a`, `9` checks, `7` spans/turn, `$0.00`, pictured in `01`–`06`):**
+   - Median root duration **`3,765.1 -> 1,601.5 ms` (`-57.5%`)**, input **`428 -> 434` (`+1.4%`)**, output **`256 -> 86` (`-66.4%`)**, total **`684 -> 520` (`-24.0%`)**, complete replies **`0/3 -> 3/3`**.
+   - **Trial 3 pictured waterfall pair (`9d985225...` -> `a3af7b55...`):** root **`3,734.3 -> 1,350.6 ms`** (`3.73 -> 1.35 s`, **`-63.8%`**), `gen_ai.chat` **`3,714.6 -> 1,329.7 ms`** (`3.71 -> 1.33 s`), local SQLite `rag_oem_retrieval` **`1.31 -> 1.69 ms`**, loopback HTTP `mcp.lookup_oem_fault_guidance` **`0.78 -> 0.86 ms`** (**`2.09 -> 2.55 ms`** combined tools + **`17.62 -> 18.31 ms`** local Python/HTTP harness overhead).
+3. **Historic V1 Recorded Offline Single-Trial Run (`MIRA-Sentry-Demo-V1.mp4`, `env -u SENTRY_DSN`, `0` egress):**
+   - Wall time **`4,555.5 -> 1,311.9 ms` (`-71.2%`)**, output `256 -> 86` (`-66.4%`), total `684 -> 520` (`-24.0%`), complete replies **`0/1 -> 1/1`**.
+4. **Deterministic Mocked-LLM Offline Unit Check (`python -m tools.sentry_demo.run_demo --mode offline`, zero Ollama):**
+   - Mocked LLM calls **`3 -> 1`**, mocked total tokens **`1,744 -> 240` (`-86.2%`)**, `0` canary leaks, `0` disallowed keys, `distinct_trace_ids: true`.
 
-- [ ] **Check 1 — Zero Prompts or Assistant Replies:** `gen_ai.input.messages`, `gen_ai.output.messages`, and `gen_ai.system_instructions` are completely absent from the wire payload.
-- [ ] **Check 2 — Zero Tool Inputs, Tool Outputs, or Work Orders:** `gen_ai.tool.input`, `gen_ai.tool.output`, and `error.message` are completely absent — no CMMS work orders, PLC tag payloads, or raw exception bodies left the VM.
-- [ ] **Check 3 — Zero Plant Identifiers, Host Metadata, or Secrets:** `mira.equipment_id`, `mira.manufacturer`, `mira.model_number`, `mira.fault_code`, `mira.tenant_id`, `server.address`, and `process.command_args` are absent, and no IPv4 addresses, MAC addresses, equipment serial numbers, or API tokens appear anywhere in span attributes, tags, or breadcrumbs.
+#### Historic Dec 26 Live Sentry Trace Inventory (`cranesync/mira-agent`, Project ID `4512663012179968`, Commit `11d28d1fd74a`)
 
----
+- **Open Issues:** `0` unresolved (`sentry issue list cranesync/mira-agent` -> `No issues found.`).
+- **Before Traces (`environment:sentry-demo-local-ollama` — `finish_reason="length"`, `reasoning_burn=true`, `truncated=true`, `684` total tokens):**
+  - Trial 1: `37499c39d6c848f0aa53fcf340099ff3` (`4,124.8 ms`, RAG `0.44 ms`, MCP `0.39 ms`)
+  - Trial 2: `f7a7f2a030bd40a88cd135415a65ed34` (`conv:36e6761308c36e6e`, `3,765.1 ms`, RAG `1.61 ms`, MCP `0.84 ms`)
+  - Trial 3 *(Screenshot 02)*: `9d985225706c450ba8fe84eb96110db1` (`conv:ce783a959ce9e25a`, `3,734.3 ms`, `7` spans, RAG `1.31 ms`, MCP `0.78 ms`, `684` tokens)
+- **After Traces (`environment:sentry-demo-local-ollama` — `finish_reason="stop"`, zero `reasoning_burn`, `520` total tokens):**
+  - Trial 1: `efd64026d86645c1abe71033af829a09` (`1,601.5 ms`, RAG `0.36 ms`, MCP `0.38 ms`)
+  - Trial 2: `a49f72addf124f178a4c1d6735d5baba` (`conv:0b3f92f3cb63eb89`, `1,614.6 ms`, RAG `2.30 ms`, MCP `0.79 ms`)
+  - Trial 3 *(Screenshots 03 & 05)*: `a3af7b55dae640498bfac120527ace30` (`conv:639a2b5b6da9d423`, `1,350.6 ms`, `7` spans, RAG `1.69 ms`, MCP `0.86 ms`, `520` tokens)
+  - Smoke trace: `7988817817d449baad07185139e8cc35` (`1,720.4 ms`, RAG `0.59 ms`, MCP `0.35 ms`)
 
-## 2. Two Ready-to-Configure Sentry Alert Rules
+### 1.5 Post-Fix In-Trace Verification Contract (`execute_tool answer_verification`)
 
-Configure both rules in Sentry.io under **Alerts → Create Alert → Spans** (or **Discover / Metrics → Spans**). Test both against `environment:staging` using Step 2 above before promoting to `production`.
+Every local-Ollama turn now executes `verify_maintenance_answer()` **inside** `with sat.agent_span("mira-supervisor", ...) as root_span:` wrapped in `with sat.tool_span("answer_verification", agent_name="mira-supervisor")` before `root_span` exits or `sat.flush_sentry()` runs.
 
-### Alert Rule 1: Degraded / Failing MCP or RAG Tool
+- **Exact Span Identity & Hierarchy:**
+  - `sentry.op`: `gen_ai.execute_tool`
+  - `name`: `execute_tool answer_verification`
+  - `gen_ai.tool.name`: `answer_verification`
+  - `gen_ai.agent.name`: `mira-supervisor`
+  - Exact nesting proof: `verify.trace_id == root.trace_id`, `verify.parent_span_id == root.span_id`, and `root.start_timestamp <= verify.start_timestamp <= verify.end_timestamp <= root.end_timestamp`.
+  - Total spans per turn: **8** (**5 AI spans**: `invoke_agent mira-supervisor`, `execute_tool rag_oem_retrieval`, `execute_tool mcp.lookup_oem_fault_guidance`, `chat qwen3:1.7b`, `execute_tool answer_verification` + **3 HTTP/ASGI spans**: `http.client` -> `http.server` in `_LoopbackMCPServer` background thread + `http.client` to loopback Ollama).
+- **Exact 9 New Allowlisted Metadata Attributes (69 Keys Synced Across `sentry_agent_tracing.py`, `sentry_mcp_tracing.py`, and `scenarios.py`):**
 
-Catches silent industrial tool degradation (e.g., an MCP server returning `{"error": ...}` or a RAG/tool call raising an exception) before a technician receives ungrounded advice.
+| Attribute Key | Type | Emitted On | Fail-Closed Clamping (`MIRA_SENTRY_METADATA_ONLY=1`) |
+| :--- | :--- | :--- | :--- |
+| `mira.verify.passed` | `bool` | `verify_span`, `root_span` | Non-bool values dropped |
+| `mira.verify.citation_ok` | `bool` | `verify_span`, `root_span` | Non-bool values dropped |
+| `mira.verify.page_check_status` | `str` enum | `verify_span`, `root_span` | Clamped to `matched \| wrong_page \| extra_ungrounded_page \| missing_page \| wrong_manual_doc \| missing_manual_doc \| empty_reply \| invalid_status` |
+| `mira.verify.safety_ok` | `bool` | `verify_span` | Non-bool values dropped |
+| `mira.verify.checks_passed` | `int` | `verify_span` | Non-int (or bool) values dropped |
+| `mira.verify.checks_total` | `int` (`18`) | `verify_span` | Non-int (or bool) values dropped |
+| `mira.verify.failed_count` | `int` | `verify_span`, `root_span` | Non-int (or bool) values dropped |
+| `mira.verify.failed_checks` | `str` (CSV) | `verify_span` | Comma-joined sorted static check names; any unknown token clamped to `other_check` |
+| `mira.verify.scope` | `str` enum | `verify_span` | Clamped to `automated_checks_only` (else `unknown`) |
 
-| Field | Exact Configuration |
-| :--- | :--- |
-| **Rule Name** | `MIRA — Degraded or Failing MCP / RAG Tool` |
-| **Dataset / Type** | Spans (Metric Alert) |
-| **Environment** | `staging` (for Wave 3 test) → `production` (post-rollout) |
-| **Filter Query** | `sentry.op:gen_ai.execute_tool (mira.tool.status:degraded OR status:error)` |
-| **Metric / Aggregation** | `count()` |
-| **Time Window** | `5 minutes` (rolling evaluation window) |
-| **Thresholds** | **Critical:** `>= 3` spans in 5 min · **Warning:** `>= 1` span in 5 min *(use `>= 1` in staging to trigger immediately on the Before trace)* |
-| **Resolve Condition** | Resolves when `count() < 1` for `5 minutes` |
-| **Notification Action** | Send Slack notification to `#mira-ops-alerts` (or project owner email) with alert title, `gen_ai.tool.name`, `mira.tool.status`, `mira.tool.degraded_reason`, and direct link to the Sentry trace waterfall |
+- **Failure Semantics & Withholding Behavior:**
+  - On pass: `mira.tool.status = "ok"`, `mira.verify.passed = true`, `mira.verify.page_check_status = "matched"`.
+  - On fail: `status = "error"`, `mira.tool.status = "degraded"`, `mira.tool.degraded_reason = "citation_mismatch"` (non-empty, non-truncated reply with citation/page failure) or `"verification_failed"` (truncation, empty reply, or safety failure), `error.type = "CitationVerificationError"` or `"AnswerVerificationError"`, and `root_span` output is withheld (`"[VERIFICATION_FAILED_REJECTED]"` or `"[INCOMPLETE_OR_TRUNCATED_REJECTED]"`).
+- **Exact 18 Automated Checks (`verify_maintenance_answer()`):**
+  `non_empty`, `not_truncated`, `mentions_f004_undervoltage`, `no_wrong_fault_identity`, `mentions_concrete_oem_checks`, `raw_mentions_isolation_loto`, `mentions_wait_3_min`, `mentions_dc_bus_zero_voltage`, `mentions_dc_bus_terminals`, `mentions_meter_for_dc_zero_check`, `mentions_oem_discharge_safety`, `no_unsafe_or_contradictory_guidance`, `has_oem_manual_doc`, `has_exact_oem_page`, `no_wrong_oem_page`, `has_oem_citation`, `deterministic_safety_banner_applied`, `safety_checked`.
+  - Dynamically accepts `expected_manual_doc` and `expected_page` / `expected_pages` from the retrieved OEM SQLite record (`hit0["manual_doc"]`, `hit0["page"]`).
+  - Evaluates `raw_model_reply` directly (and checks the final reply for footer tampering) so deterministic wrappers can never mask a wrong or fabricated page number.
 
-> **Filter note:** Both clauses (`sentry.op:gen_ai.execute_tool mira.tool.status:degraded` OR `status:error`) are parenthesized under `sentry.op:gen_ai.execute_tool` so non-tool spans cannot trigger false positives.
+### 1.6 Wire-Level & UI Privacy Audit Checklist (Mandatory Before Publishing)
 
-### Alert Rule 2: Inference Reasoning-Burn Token Waste
-
-Catches silent HTTP 200 empty-reply reasoning-budget burns inside `InferenceRouter` that waste tokens and stall technician responses through multi-attempt cascades.
-
-| Field | Exact Configuration |
-| :--- | :--- |
-| **Rule Name** | `MIRA — Inference Reasoning-Burn Token Waste` |
-| **Dataset / Type** | Spans (Metric Alert) |
-| **Environment** | `staging` (for Wave 3 test) → `production` (post-rollout) |
-| **Filter Query** | `sentry.op:gen_ai.chat mira.inference.reasoning_burn:true` |
-| **Metric / Aggregation** | `count()` *(optional dashboard tile: `sum(gen_ai.usage.total_tokens)` grouped by `gen_ai.request.model`)* |
-| **Time Window** | `5 minutes` (rolling evaluation window) |
-| **Thresholds** | **Critical:** `>= 2` spans in 5 min · **Warning:** `>= 1` span in 5 min *(triggers immediately on the Before trace in staging)* |
-| **Resolve Condition** | Resolves when `count() == 0` for `10 minutes` |
-| **Notification Action** | Send Slack notification to `#mira-ops-alerts` (or project owner email) surfacing `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.usage.total_tokens`, `mira.inference.cascade_attempt`, and `mira.inference.reasoning_retry_triggered` |
-
----
-
-## 3. 2–3 Minute Demo Recording Script
-
-**Target runtime:** `2:30` (fits squarely within the 2–3 minute challenge window).
-**Pre-flight before hitting Record:**
-- Close secrets/Doppler tabs and confirm no `SENTRY_DSN` or API key is visible in terminal history.
-- Pre-open 5 browser tabs in `environment:staging`: (1) **Dashboards → AI Agents**, (2) **Before Trace Waterfall**, (3) **After Trace Waterfall**, (4) **Conversations + Raw Span JSON**, (5) **Alerts**.
-
-| Timestamp | On-Screen Visual | Spoken Script / Key Callouts |
-| :--- | :--- | :--- |
-| **`0:00–0:25`**<br>*Industrial Context & Zero-Downtime Problem* | Quick view of MIRA's architecture flow (`Telegram / Pipeline → Supervisor → InferenceRouter → mira-mcp`) or repo PR summary (`#6630`, `#6632`, `#6634`, `#6667`, `#6668`). | "MIRA is an industrial maintenance AI assistant built for factory technicians troubleshooting 480-volt equipment and VFD faults where unplanned downtime can cost \$20,000 an hour. The hardest failures in industrial AI aren't HTTP 500s — they're **silent failures**: a reasoning model burning its entire token budget and returning an HTTP 200 empty string, or an MCP equipment tool silently degrading so the answer loses manual grounding. Traditional logs miss both. We instrumented MIRA end-to-end with **Sentry Agent Tracing**." |
-| **`0:25–1:10`**<br>*Live AI Agents Dashboard & Before Waterfall* | Switch to **Dashboards → AI Agents** (Overview / Models / Tools), then click into the **Before** trace in **Explore → Traces → AI Spans**. Highlight the 3 `gen_ai.chat` spans (`1,744` tokens) and the degraded `gen_ai.execute_tool` span. | "Here is Sentry's live **AI Agents Dashboard** showing MIRA's agent runs, models, and tools. Clicking into our **Before** trace waterfall immediately exposes two silent failures on a single turn. First, inside `InferenceRouter`, `gen_ai.chat` hits `mira.inference.reasoning_burn: true` with an empty reply, triggering retries and cascading across **3 LLM calls** for **1,744 total tokens**. Second, right next to it, our `gen_ai.execute_tool` span for `mira-mcp` is flagged `mira.tool.status: degraded` — visible in one waterfall instead of buried in container logs." |
-| **`1:10–1:55`**<br>*After Trace, Token Drop & Distributed MCP Span* | Switch to the **After** trace waterfall, highlight `1` `gen_ai.chat` span (`240` tokens) and the healthy distributed `mira-mcp` child span sharing the same `trace_id`. Briefly click **Conversations** to show multi-turn grouping. | "After applying our bounded routing fix and restoring the MCP path, here is the **After** trace on the exact same scenario. LLM calls drop from **3 down to 1**, and total tokens drop from **1,744 down to 240 — an 86.2% reduction**. Notice also the distributed trace continuity: `sentry-trace` and `baggage` propagate into our standalone `mira-mcp` server so the healthy `gen_ai.execute_tool` span lands under the exact same `trace_id`, while **Conversations** groups multi-turn sessions cleanly with per-request `isolation_scope()` preventing any trace-ID bleed." |
-| **`1:55–2:30`**<br>*Metadata-Only Privacy Proof & Live Alert Rules* | Open the **Raw Span JSON** drawer on a live span to show allowlisted attributes only (zero prompts/tool I/O/plant identifiers), then switch to **Alerts** showing both configured rules. | "Because industrial plants have strict OPSEC rules, we didn't stop at regex redaction — we enforced a default-on **metadata-only allowlist** (`MIRA_SENTRY_METADATA_ONLY=1`). Inspecting the raw span right here in Sentry proves zero prompts, zero tool inputs or outputs, zero work orders, and zero plant IPs, MACs, serials, or equipment IDs ever leave the VM — locked by `0` canary leaks in our wire-envelope test suite. Finally, two Sentry Alert Rules watch `mira.tool.status:degraded` / `status:error` and `mira.inference.reasoning_burn:true` so on-call engineers catch silent AI regressions in minutes. Thanks for watching." |
+- [ ] **Check 1 — Automated Serialized Wire Audit:** Run `pytest mira-bots/tests/test_sentry_*.py -q` (**95 passed**, including 51 adversarial & in-trace envelope tests in `mira-bots/tests/test_sentry_verification_and_trace.py`) and `pytest mira-mcp/tests/test_sentry_mcp_tracing.py mira-mcp/tests/test_sentry_mcp_privacy_and_scope.py -q` (**10 passed**; `test_sentry_mcp_native_integration.py` runs in the isolated `mcp>=2.0` CI job). Confirm `0` leaks of synthetic prompts, tool inputs/outputs, emails, IPs, serials, or credentials, `0` disallowed span keys across all 69 allowlisted keys, and fail-closed clamping of rogue `mira.verify.*` strings.
+- [ ] **Check 2 — Live Exported Span Audit:** Export live spans via `sentry explore --dataset spans --json` (Dec 26 export: `52,335` bytes audited) and confirm `0` occurrences of all 7 synthetic test canaries (`SYNTH-VFD-00`, `520-UM001O-EN-E`, `+15558675309`, `synth.operator@example.invalid`, `10.44.88.19`, `SN-SYNTH-99441`, and the synthetic Doppler token canary) and `0` forbidden payload keys (`gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.input`, `gen_ai.tool.output`, `mira.equipment_id`, `mira.tenant_id`, `server.address`, `process.command_args`, `error.message`).
+- [ ] **Check 3 — Visual Frame OPSEC Review:** Inspect every final screenshot and recorded video frame to verify zero DSNs, personal emails, avatars, private bookmarks, internal hostnames/IPs, or customer data are visible. *(The Sentry UI Attributes view is a partial view complementing — not replacing — the serialized wire-envelope and live-export audits above.)*
 
 ---
 
-## 4. Draft DEV `#sentrychallenge` Submission Post (Official Template)
+## 2. Sentry Span Metric Monitors & 5-Tab Capture Setup
 
-> **Publishing checklist:** Copy the markdown below into DEV.to, replace every `[INSERT ...]` placeholder with verified Wave 3 captures, and double-check that zero DSNs, internal hostnames, or secrets appear in any screenshot.
+### 2.1 Sentry Span Metric Monitors (`cranesync/mira-agent`)
+
+| Monitor ID | Rule Name | Status | Environment | Dataset / Window | Exact Query | Thresholds & Delivery Scope |
+| :---: | :--- | :---: | :--- | :--- | :--- | :--- |
+| **`11391538`** | `MIRA — Inference Reasoning-Burn Token Waste` | Live Active (`status: 0`, fired Critical `1 alert` in Screenshot 06) | `sentry-demo-local-ollama` | `spans` / `5 min` / `count()` | `span.op:gen_ai.chat (tags[mira.inference.reasoning_burn,boolean]:true OR tags[mira.inference.truncated,boolean]:true)` | Warning `> 0` · Critical `> 1` · Resolve `<= 0` · *External Slack/email delivery unconnected/optional* |
+| **`11391537`** | `MIRA — Degraded or Failing MCP / RAG Tool` | Live Active (`status: 0`) | `staging` | `spans` / `5 min` / `count()` | `span.op:gen_ai.execute_tool (mira.tool.status:degraded OR span.status:internal_error OR span.status:unknown_error)` | Warning `> 0` · Critical `> 2` · Resolve `<= 0` · *External Slack/email delivery unconnected/optional* |
+| **New (Post-Fix, Ready to Provision)** | `MIRA — Failed In-Trace Answer or Citation Verification` | Ready to configure on post-fix live capture | `sentry-demo-local-ollama` -> `production` | `spans` / `5 min` / `count()` | `span.op:gen_ai.execute_tool tags[gen_ai.tool.name,string]:answer_verification (tags[mira.verify.passed,boolean]:false OR tags[mira.tool.status,string]:degraded OR status:error)` | Warning `>= 1` · Critical `>= 2` *(use `>= 1` in demo/staging)* · Resolve `<= 0` for `5 min` · *Surfaces `mira.verify.page_check_status`, `mira.verify.failed_checks`, `mira.tool.degraded_reason`, and `error.type`* |
+
+> **Query syntax notes:**
+> - **Standard Discover / Spans query equivalent for Monitor 3:** `span.op:gen_ai.execute_tool gen_ai.tool.name:answer_verification (mira.verify.passed:false OR mira.tool.status:degraded OR status:error)`. On Sentry's streaming spans dataset (as verified live on Monitor `11391538`), prefer the typed tag form `tags[mira.verify.passed,boolean]:false` and `tags[gen_ai.tool.name,string]:answer_verification` in the table above.
+> - **Citation-only isolate variant (wrong/missing/fabricated OEM manual pages):** `span.op:gen_ai.execute_tool tags[gen_ai.tool.name,string]:answer_verification (tags[mira.verify.citation_ok,boolean]:false OR tags[mira.tool.degraded_reason,string]:citation_mismatch)`.
+> - **Honest delivery scope:** External Slack/email notification actions (`actions: []`) were intentionally left unconnected for this isolated demo; do not claim automated external paging unless wired and tested.
+
+### 2.2 Pre-Recording & Pre-Screenshot OPSEC Checklist (Mandatory)
+
+- [ ] Close all Doppler, `.env`, terminal secret-export, SSH, and internal admin tabs; clear terminal scrollback (`clear`) so zero `SENTRY_DSN`, API keys, or tokens are visible.
+- [ ] Turn Do Not Disturb ON and hide browser bookmarks containing any private client names, emails, or internal IP addresses.
+- [ ] Scope Sentry top bar to project **`mira-agent`** and environment **`sentry-demo-local-ollama`** (except Tab 5 Monitors, where showing `mira-agent` across environments displays all active monitors).
+- [ ] Visually inspect every screenshot and frame for zero DSNs, zero internal hostnames/IPs, zero pointer artifacts, and zero customer PII/secrets before uploading.
+
+### 2.3 5 Browser Tabs to Pre-Open (Left to Right)
+
+| Tab | View | Exact Direct URL |
+| :---: | :--- | :--- |
+| **Tab 1** | **AI Agents Dashboard** (`Overview` / `Models` / `Tools`) | `https://cranesync.sentry.io/insights/ai/agents/?project=4512663012179968&environment=sentry-demo-local-ollama` |
+| **Tab 2** | **Before Trace Waterfall** (`9d985225...` baseline, or fresh post-fix 8-span Before trace) | `https://cranesync.sentry.io/explore/traces/trace/9d985225706c450ba8fe84eb96110db1/?project=4512663012179968` |
+| **Tab 3** | **After Trace Waterfall** (`a3af7b55...` baseline, or fresh post-fix 8-span After trace) | `https://cranesync.sentry.io/explore/traces/trace/a3af7b55dae640498bfac120527ace30/?project=4512663012179968` |
+| **Tab 4** | **AI Conversations** (`conv:639a2b5b6da9d423` + list view) | `https://cranesync.sentry.io/explore/agents/conversations/conv%3A639a2b5b6da9d423/?project=4512663012179968` |
+| **Tab 5** | **Monitors** (`11391538` Reasoning-Burn, `11391537` Degraded MCP/RAG Tool, + Monitor 3 once provisioned) | `https://cranesync.sentry.io/alerts/rules/?project=4512663012179968` |
+
+### 2.4 Saved Dec 26 Baseline Screenshots (`~/Documents/Skydive/sentry-challenge-v2/screenshots/`)
+
+| # | Filename | Tab | Exactly What It Shows (Pre-Fix 7-Span `11d28d1fd74a` Live Baseline) |
+| :---: | :--- | :---: | :--- |
+| **1** | `01-ai-agents-dashboard.png` | Tab 1 | **AI Agents Overview Dashboard** (`mira-agent`, `sentry-demo-local-ollama`): `14` `qwen3:1.7b` LLM calls (`8,264` tokens) and `28` tool calls (`14` `rag_oem_retrieval`, `14` `mcp.lookup_oem_fault_guidance`) across two Dec 25–26 7-trace live batches. |
+| **2** | `02-before-trace-waterfall.png` | Tab 2 | **Before Trace (`9d985225706c450ba8fe84eb96110db1`)**: `3.73 s` root (`7` spans, release `11d28d1fd74a`), `rag_oem_retrieval` (`1.31 ms`), loopback HTTP `mira-mcp` (`0.78 ms`), `gen_ai.chat` (`3.71 s`, `428 in + 256 out = 684 total`, `No input for this span`). |
+| **3** | `03-after-trace-waterfall.png` | Tab 3 | **After Trace (`a3af7b55dae640498bfac120527ace30`)**: `1.35 s` root (`7` spans, release `11d28d1fd74a`), `rag_oem_retrieval` (`1.69 ms`), loopback HTTP `mira-mcp` (`0.86 ms`), `gen_ai.chat` (`1.33 s`, `434 in + 86 out = 520 total`, `No input for this span`). |
+| **4** | `04-conversations-view.png` | Tab 4 | **Sentry Conversations**: keyed HMAC `conv:...` IDs (`conv:639a2b5b6da9d423`, `conv:ce783a959ce9e25a`, `conv:0b3f92f3cb63eb89`), blank users (`—`), banner *"These conversations' inputs and outputs weren't captured"*, and `Estimated Cost: No data to plot` (local Ollama `$0.00` API spend). |
+| **5** | `05-tool-span-attributes.png` | Tab 3 | **Tool Span Attributes (partial UI view)** on `a3af7b55...` -> `execute_tool rag_oem_retrieval` (`1.69 ms`), showing allowlisted structural metadata with no `gen_ai.tool.input` or `gen_ai.tool.output`. |
+| **6** | `06-sentry-monitors.png` | Tab 5 | **Monitors** showing `MIRA — Inference Reasoning-Burn Token Waste` (`11391538`, `sentry-demo-local-ollama`, visibly fired `Critical · 1 alert`) and `MIRA — Degraded or Failing MCP / RAG Tool` (`11391537`, `staging`). |
+
+---
+
+## 3. 2:30 Demo Recording Script (Post-Fix v1 — Zero "Next Fix" Contradictions)
+
+**Target runtime:** `2:30` (150 seconds — fits cleanly in the 2–3 minute window).
+**Voice:** Plainspoken, zero-hype controls & maintenance technician tone.
+**Beat 1 Terminal Command (pre-staged in `~/MIRA`, press `Enter` at `0:00` — `$0.00`, zero Sentry egress, zero secrets):**
+```bash
+env -u SENTRY_DSN python -m tools.sentry_demo.run_demo \
+  --mode offline --local-ollama --model qwen3:1.7b --max-tokens 256 --smoke-one
+```
+*(Or use `--trials 1` to show Before `0/1` -> After `1/1` live on camera.)*
+
+| Timestamp | Tab / Visual | Spoken Script / Key Callouts |
+| :---: | :--- | :--- |
+| **`0:00–0:20`**<br>*Live Offline Run & Hook* | **Terminal (`~/MIRA`):** press `Enter` at `0:00` so the local offline run executes live on camera (`smoke_passed: true`, `18/18` checks, `verify_span_in_agent_trace: true`, `0` canary leaks). | "I'm a controls technician. If I ask about a drive fault, I want an answer I can verify in the OEM manual. In this controlled bench test on a simulated PowerFlex 525 Fault F004, MIRA already had the right manual page in its hands — and three times in a row it couldn't finish writing the answer." |
+| **`0:20–0:40`**<br>*Controlled Completion Disclosure -> Tab 1* | Let Terminal JSON finish (`18/18` checks, `page_check_status: "matched"`, `verify_span_in_agent_trace: true`), then switch to **Tab 1 (AI Agents Overview)**. | "To be upfront: the prompt already supplies F004 UnderVoltage, Rockwell 520-UM001 page 161, and the three expected checks. That offline run stays local at zero cost. Here are our separate December 26 live Sentry traces on local `qwen3:1.7b`." |
+| **`0:40–1:12`**<br>*Tab 2 Before Waterfall (`9d985225...`)* | **Tab 2 (Before Trace `9d985225...`, `3.73 s`):** trace `rag_oem_retrieval` (`1.31 ms`) -> loopback HTTP `mcp.lookup_oem_fault_guidance` running in a background thread (`0.78 ms`) -> `chat qwen3:1.7b` (`3.71 s`, `256/256` output tokens, `finish_reason: length`). | "In the saved Before trace, SQLite manual lookup took 1.31 milliseconds, and the loopback HTTP MCP server running in a background thread took 0.78 milliseconds — 2.09 milliseconds combined, plus about 18 milliseconds of harness overhead. The local model took 3.71 seconds of the 3.73-second turn. Sentry directly observed 256 of 256 output tokens, finish reason length, and an empty withheld reply — and MIRA flagged suspected reasoning-budget exhaustion without an exact hidden-token count from Ollama." |
+| **`1:12–1:42`**<br>*Tab 3 After Waterfall (`a3af7b55...`) & Medians* | **Tab 3 (After Trace `a3af7b55...`, `1.35 s`):** highlight `rag 1.69 ms` and `mcp 0.86 ms` (slightly slower!), then `chat qwen3:1.7b` (`86` output tokens, `finish_reason: stop`, `1.33 s`). | "Same task, same tools, same 256-token cap — only setting `reasoning_effort` to `none`. Both tools actually got slightly slower: 1.69 and 0.86 milliseconds. Yet the model finished cleanly in 86 output tokens and 1.33 seconds, dropping the pictured turn to 1.35 seconds. Across all three December 26 live trials, complete replies rose from 0/3 to 3/3, median duration dropped 57.5 percent to 1.60 seconds, output tokens fell 66.4 percent, total tokens fell 24.0 percent, and local model API fees stayed $0.00." |
+| **`1:42–2:04`**<br>*Tab 4 Conversations & Tab 5 Monitors* | **Tab 4 (Conversations):** *"inputs and outputs weren't captured"*, keyed HMAC `conv:...` IDs. **Tab 5 (Monitors):** Monitor `11391538` Critical `1 alert`. | "In Conversations, zero message text was captured — backed by 0 of 7 synthetic markers in our wire tests and 52,335 exported live bytes. In Monitors, rule 11391538 caught the Before runs and fired a Critical alert right inside Sentry." |
+| **`2:04–2:30`**<br>*Red-Team Catch & Verified Fix (Terminal / Test Proof)* | Switch back to **Terminal** showing `verify_span_in_agent_trace: true`, `page_check_status: "matched"`, and `95 passed` (including `test_sentry_verification_and_trace.py` rejecting `p.999` / `p.1610` in-trace). | "Then we red-teamed our own checker by feeding deliberately wrong manual pages — page 999 and page 1610. Both slipped past our old checker, and worse, the Sentry trace had already flushed before verification even ran. So we fixed both before submitting: `verify_maintenance_answer` now enforces 18 strict manual-and-page checks on the raw model reply, and it runs inside the active trace as an 8th span — `execute_tool answer_verification` — recording fail-closed `mira.verify.*` metadata and an error status on any bad citation so Sentry alerts catch it right in the waterfall. Did it run, did it finish, and can I check the answer? Now all three live in one trace. Thanks for watching." |
+
+---
+
+## 4. Copy-Paste-Ready DEV `#sentrychallenge` Submission Post (Official Template)
+
+> **Publishing checklist:** Copy the markdown below into DEV.to, upload your verified screenshots and video (Unlisted/Public, signed-out playback tested), verify zero `[INSERT ...]` placeholders remain, confirm zero DSNs/secrets/internal hostnames appear in any image or frame, and flip `published: false` -> `true` before **Sunday, Dec 27, 2026 11:59 PM PST**.
 
 ```markdown
 ---
-title: "Debugging Silent Industrial AI Failures in MIRA with Sentry Agent Tracing (-86.2% Token Waste, Zero Plant Data Leaks)"
+title: "The manual lookup took 1.31 ms. Why couldn't my maintenance AI finish?"
 published: false
-tags: sentrychallenge, ai, observability, python
+tags: devchallenge, sentrychallenge, ai, observability
 ---
 
-*This is a submission for the [DEV × Sentry Agent Tracing Challenge](https://dev.to/challenges/sentry-2026-12-02).*
+*This is a submission for the [Sentry Agent Tracing Challenge](https://dev.to/challenges/sentry-2026-12-02).*
 
 ## What I Built
 
-**MIRA** (FactoryLM's industrial maintenance AI assistant) helps plant technicians troubleshoot industrial equipment, fault codes, and safety/LOTO checks through Telegram, FastAPI (`mira-pipeline`), and a standalone FastMCP tool server (`mira-mcp`).
+I'm a controls and maintenance technician building **MIRA** (**Maintenance Intelligence Resource Agent**), an industrial maintenance assistant meant to help technicians look up drive faults, manual pages, and troubleshooting checks without digging through binders at a panel.
 
-On a factory floor, the most dangerous AI bugs rarely throw an HTTP 500:
-1. A reasoning model burns its output token budget and returns an **HTTP 200 empty reply**, triggering silent cascade retries and multi-call token waste.
-2. An equipment/OEM **MCP tool silently degrades**, leaving the technician with an ungrounded response while the outer HTTP request still looks "green."
+When I ask about a variable frequency drive (VFD) fault, I want a short answer I can verify in the OEM manual. In this bench test, MIRA already had the right manual lookup in its hands — and three times in a row it couldn't finish writing the answer.
 
-I instrumented MIRA's full agent loop using **Sentry Agent Tracing** (Python `sentry-sdk` v3, zero-egress by default when `SENTRY_DSN` is unset) across five incremental PRs (`#6630`, `#6632`, `#6634`, `#6667`, `#6668`), with **32/32 CI checks green** (`38/38` on the core tracing helper `#6630`) and strict **default-on metadata-only privacy** (`MIRA_SENTRY_METADATA_ONLY=1`) so zero plant prompts, tool I/O, work orders, or equipment identifiers ever leave the VM.
+To trace why without connecting to real machinery or plant data, I ran a controlled bench test on a simulated **Allen-Bradley PowerFlex 525** VFD tripping on **Fault F004 (UnderVoltage)** against Rockwell manual **Publication `520-UM001O-EN-E`, p. 161** ([open Rockwell PDF, p. 161](https://literature.rockwellautomation.com/idc/groups/literature/documents/um/520-um001_-en-e.pdf#page=161)).
+
+Let me be upfront about what this experiment actually measures:
+
+- **It is a controlled answer-completion test, not autonomous field diagnosis.** The benchmark's `system_prompt` already supplies `Fault F004 (UnderVoltage)`, manual citation `520-UM001 p.161`, and all three expected safe checks alongside the retrieved OEM and MCP blocks. It measures whether the local model can finish and accurately cite a grounded summary under a fixed `max_tokens=256` budget — not whether the model diagnoses PowerFlex 525 faults from memory.
+- **Simulated fault, real local execution.** The asset (`SYNTH-VFD-00`) and operator identifiers are synthetic, while the runtime components are real: local **Ollama (`qwen3:1.7b`)** inference, a real local **SQLite FTS5** manual index (`rag_oem_retrieval`), and **Starlette `mira-mcp`** (`lookup_oem_fault_guidance`) invoked over **real loopback HTTP (`127.0.0.1`)**. In staging/production, `mira-mcp` deploys as its own service; in this self-contained demo harness, `_LoopbackMCPServer` runs Starlette/`uvicorn` inside an **in-process background thread** so the demo exercises the same loopback HTTP boundary and `sentry-trace`/`baggage` header propagation without extra host setup.
+- **No machine connected and no certification claim.** No energized 480 V drive or live plant equipment was connected during this test. Nothing in this post is a production guarantee or electrical safety certification.
+
+Each turn runs through five layers inside one Sentry trace:
+1. **`mira-supervisor`** orchestrates retrieval, calls the local model, prepends a deterministic lockout/tagout (LOTO) warning banner (`hazard_banner()`) and verified OEM source footer on completed replies, and withholds incomplete or unverified replies.
+2. **`rag_oem_retrieval`** queries MIRA's committed Rockwell PowerFlex 525 fault table in local SQLite FTS5.
+3. **`mira-mcp` (`mcp.lookup_oem_fault_guidance`)** runs in an in-process background thread (`_LoopbackMCPServer`) serving `/api/oem/fault-guidance` over real loopback HTTP (`127.0.0.1`) with `sentry-trace` and `baggage` header propagation (`http.client` -> `http.server` -> `gen_ai.execute_tool mcp.lookup_oem_fault_guidance`), joining the server spans onto the parent `trace_id`.
+4. **`InferenceRouter`** sends the grounded prompt to local loopback Ollama (`http://127.0.0.1:11434/v1/chat/completions`) and tags truncated or suspected reasoning-budget-exhaustion responses.
+5. **`answer_verification`** (`execute_tool answer_verification`) runs **inside** the active agent span before the trace closes, enforcing **18 deterministic floor checks** (completeness, LOTO/3-minute DC bus discharge safety, and strict OEM manual publication + exact page matching on the raw model reply) and emitting fail-closed `mira.verify.*` metadata directly into the Sentry waterfall.
 
 ## Demo
 
-- **2–3 Minute Walkthrough Video:** [INSERT DEMO VIDEO URL]
-- **Live Sentry AI Agents Dashboard:**
+[INSERT UNLISTED/PUBLIC VIDEO EMBED]
 
-[INSERT LIVE SENTRY SCREENSHOT: Dashboards -> AI Agents (Overview / Models / Tools) showing MIRA staging traces]
+> **For judges (no login required):** You do not need access to our Sentry account to review this entry. You can watch the demo video above, inspect the saved Sentry screenshots inline below, or run the exact `$0.00` offline reproduction commands under `## Code`.
 
-## How I Set Up Sentry Agent Tracing
+## Code
 
-MIRA does not use wrapper frameworks (no LangChain/n8n), so I built thin, crash-safe tracing helpers directly on `sentry-sdk` emitting standard `gen_ai.*` spans:
+All tracing instrumentation, 69-key metadata-only privacy scrubbers, router truncation guards, the 18-check in-trace verifier, and the `$0.00` local-Ollama benchmark live publicly in **[`Mikecranesync/MIRA`](https://github.com/Mikecranesync/MIRA)**:
 
-- **Agent orchestration (`gen_ai.invoke_agent`)**: Wraps MIRA's `Supervisor` (`mira-supervisor`) and binds multi-turn sessions via `sentry_sdk.ai.set_conversation_id()` so every follow-up turn links in **Sentry Conversations** (`#6630`, `#6632`).
-- **Model calls (`gen_ai.chat`)**: Wraps every provider attempt inside `InferenceRouter` with `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.usage.*` token counters, and custom reliability tags (`mira.inference.cascade_attempt`, `mira.inference.empty_reply`, `mira.inference.reasoning_burn`, `mira.inference.reasoning_retry_triggered`).
-- **Tool calls & distributed MCP tracing (`gen_ai.execute_tool`)**: Instruments safety/RAG tools plus standalone `mira-mcp` tools (`#6634`), propagating `sentry-trace` and `baggage` headers across process boundaries so MCP tool executions appear under the parent agent trace.
-- **Privacy & scope hardening (`#6667`)**:
-  - `MIRA_SENTRY_METADATA_ONLY=1` (default-on) enforces an attribute allowlist inside `before_send_span` and `before_send`, stripping `gen_ai.input.messages`, `gen_ai.output.messages`, `gen_ai.tool.input`, `gen_ai.tool.output`, `error.message`, and plant identifiers (`mira.equipment_id`, `mira.manufacturer`, `mira.model_number`, `mira.fault_code`, `mira.tenant_id`, `server.address`, `process.command_args`), backed by canonical IPv4/MAC/serial/credential redaction.
-  - Per-request `sentry_sdk.isolation_scope()` wraps `continue_trace()` in `mira-pipeline` and `SentryTraceMiddleware` in `mira-mcp` so sequential requests never inherit a prior `trace_id`.
+- Local `$0.00` Ollama benchmark, SQLite lookup, in-process background-thread loopback MCP server, and 18-check in-trace verifier: `tools/sentry_demo/local_ollama_demo.py`
+- Router truncation and suspected reasoning-burn tagging: `mira-bots/shared/inference/router.py`
+- Core Sentry SDK 3.1 tracing, 69-key allowlist, fail-closed `mira.verify.*` clamping, and transport sanitizer: `mira-bots/shared/sentry_agent_tracing.py`
+- MCP tracing middleware and `@wrap_mcp_tool`: `mira-mcp/sentry_mcp_tracing.py`
+- Adversarial page-number, in-trace hierarchy, and serialized wire-envelope privacy tests: `mira-bots/tests/test_sentry_verification_and_trace.py`, `mira-bots/tests/test_sentry_hardening_and_router.py`, `mira-mcp/tests/test_sentry_mcp_privacy_and_scope.py`
 
-## Performance & Token Analysis (Before vs. After)
+**Commit & capture lineage (explicitly reconciled):** The live Sentry screenshots below were captured on **December 26 (`07:23:22–07:23:41Z` / `02:23 AM EST`)** on pre-merge PR `#6689` commit `11d28d1fd74a` (`9` checks, `7` spans per turn, visible in the waterfall release badge) — more than 3.6 hours before PR `#6689` squash-merged at `4fedd324a` and released as `v3.505.1` (`a3f412588`, `15` checks, `7` spans). Following our offline red-team audit, our v1 verification fix (`fix/sentry-v1-checker-trace`) upgraded the checker to **18 checks** and moved verification **inside** the active trace (**8 spans per turn**), verified by **95/95** `mira-bots` Sentry tests, **10/10** `mira-mcp` tests, and fresh `$0.00` offline local-Ollama runs.
 
-Using our reproducible Before/After harness (`#6668`), Sentry Agent Tracing surfaced the exact call-count and token delta on the same industrial troubleshooting scenario:
+### Reproducing Locally (`$0.00`, No Login Required)
 
-| Metric | Before (Reasoning-Burn Cascade + Degraded MCP) | After (Bounded Direct Route + Healthy MCP) | Verified Delta |
-| :--- | :---: | :---: | :---: |
-| **LLM Calls per Turn** (`gen_ai.chat`) | `3` | `1` | **`-66.7%` (`3 -> 1`)** |
-| **Total Tokens per Turn** (`gen_ai.usage.total_tokens`) | `1,744` | `240` | **`-86.2%` (`1,744 -> 240`)** |
-| **Degraded MCP Tool Visibility** | Silent degradation in logs | Explicit `gen_ai.execute_tool` span (`mira.tool.status:degraded` -> healthy distributed span) | **100% trace-level visibility** |
-| **Wire-Envelope Canary Leaks** | — | **`0` leaks** (`MIRA_SENTRY_METADATA_ONLY=1`) | **Zero prompts / tool I/O / plant data egress** |
-| **Automated CI Verification** | — | **`32/32` CI checks green** (`#6632`, `#6634`; `38/38` on `#6630`) | **Zero regressions** |
-
-## What Went Wrong — And How Sentry Traces Caught It
-
-### 1. Silent Reasoning-Burn Cascade (`1,744` Tokens Across 3 Calls)
-In the **Before** waterfall, a single turn fanned out into three `gen_ai.chat` spans. Sentry's span attributes immediately pinpointed the culprit: the initial reasoning attempt returned an empty reply after exhausting its token budget (`mira.inference.reasoning_burn: true`, `mira.inference.empty_reply: true`), triggering a retry and provider cascade that burned **1,744 tokens** before producing a usable response.
-
-[INSERT LIVE SENTRY SCREENSHOT: Explore -> Traces -> AI Spans — Before Trace Waterfall showing 3 gen_ai.chat spans (1,744 tokens), mira.inference.reasoning_burn:true, and degraded gen_ai.execute_tool MCP span]
-
-### 2. Silently Degraded MCP Tool Call & Scope Bleed Audit
-In the same trace, the `gen_ai.execute_tool` span surfaced `mira.tool.status: degraded` immediately next to the model calls. Separately, our offline wire-envelope audit before enabling live ingest caught two subtle production-readiness gaps:
-- Raw prompt/tool/equipment attributes would have shipped by default without a strict metadata allowlist.
-- Calling `continue_trace()` on the global scope risked sequential HTTP requests inheriting an earlier request's `trace_id`.
-
-We fixed both in `#6667` with default-on `MIRA_SENTRY_METADATA_ONLY=1` allowlisting and per-request `sentry_sdk.isolation_scope()`, verified with **0 canary leaks** and distinct `trace_id`s across back-to-back requests.
-
-### The Fix in Sentry (After Trace)
-After tightening the routing path and restoring the healthy distributed MCP tool path, the **After** waterfall collapses cleanly to **1 LLM call** and **240 total tokens (-86.2%)**, with the standalone `mira-mcp` tool span linked under the exact same `trace_id`:
-
-[INSERT LIVE SENTRY SCREENSHOT: Explore -> Traces -> AI Spans — After Trace Waterfall showing 1 gen_ai.chat span (240 tokens, -86.2%) and healthy distributed mira-mcp gen_ai.execute_tool span]
-
-## Bonus: Multi-Turn Conversations, Privacy Proof & Live Alerts
-
-- **Conversations:** Binding `gen_ai.conversation.id` links multi-turn troubleshooting sessions end-to-end without leaking prompt text.
-
-[INSERT LIVE SENTRY SCREENSHOT: Sentry Conversations view grouping multi-turn MIRA traces]
-
-- **Metadata-Only Privacy Proof:** Opening any live span's raw JSON in Sentry confirms zero prompts, tool I/O, work orders, or plant identifiers leave the host.
-
-[INSERT LIVE SENTRY SCREENSHOT: Raw Span JSON / Attributes drawer showing allowlisted metadata only and zero prompt or plant-data fields]
-
-- **Automated Triage Alerts:** Two Sentry Span Metric Alerts turn trace attributes into instant on-call notifications:
-  1. `sentry.op:gen_ai.execute_tool (mira.tool.status:degraded OR status:error)`
-  2. `sentry.op:gen_ai.chat mira.inference.reasoning_burn:true`
-
-[INSERT LIVE SENTRY SCREENSHOT: Sentry Alerts page showing both configured Span Metric Alert Rules]
-
-## Reproducible Verification (`$0` Offline Mode)
-
-Anyone can verify the Before/After token delta (`1,744 -> 240`, `-86.2%`), `3 -> 1` call reduction, and `0` canary leaks locally with zero network egress or API keys:
+With Python 3.12+, `sentry-sdk>=3.0,<4.0`, and local Ollama (`ollama pull qwen3:1.7b`), you can replay the post-fix 8-span verification check and 3-trial Before/After benchmark with zero external network egress:
 
 ```bash
+# 1. Single verified turn with in-trace answer_verification + wire-envelope audit
+env -u SENTRY_DSN python -m tools.sentry_demo.run_demo \
+  --mode offline --local-ollama --model qwen3:1.7b --max-tokens 256 --smoke-one
+
+# 2. 3-trial paired Before/After local-Ollama benchmark + wire-envelope audit
+env -u SENTRY_DSN python -m tools.sentry_demo.run_demo \
+  --mode offline --local-ollama --model qwen3:1.7b --max-tokens 256 --trials 3
+
+# 3. Deterministic mock-LLM offline smoke (requires no Ollama)
 python -m tools.sentry_demo.run_demo --mode offline
 ```
 
-To push the same synthetic allowlisted traces to your own staging Sentry.io project at `$0` LLM cost:
+## How I Traced My Agent with Sentry
 
-```bash
-SENTRY_DSN="<your-staging-dsn>" \
-SENTRY_ENVIRONMENT="staging" \
-SENTRY_TRACES_SAMPLE_RATE="1.0" \
-MIRA_SENTRY_METADATA_ONLY="1" \
-python -m tools.sentry_demo.run_demo --mode live --mock-llm --confirm-live
+MIRA does not use an external agent wrapper framework, so we instrumented the pipeline directly with Python **`sentry-sdk==3.1.0`** emitting OpenTelemetry `gen_ai.*` spans (falling back to a zero-egress no-op whenever `SENTRY_DSN` is unset):
+
+- **`gen_ai.invoke_agent`** (`invoke_agent mira-supervisor`) wraps the full turn with a keyed HMAC-SHA256 `gen_ai.conversation.id` (`conv:...`), safety tier, git release, and summary verification attributes (`mira.verify.passed`, `mira.verify.citation_ok`, `mira.verify.page_check_status`, `mira.verify.failed_count`).
+- **`gen_ai.execute_tool`** traces local SQLite retrieval (`execute_tool rag_oem_retrieval`), the loopback HTTP MCP tool (`execute_tool mcp.lookup_oem_fault_guidance`, joined onto the parent `trace_id` via `sentry-trace` and `baggage` headers), **and** in-trace answer verification (`execute_tool answer_verification`).
+- **`gen_ai.chat`** (`chat qwen3:1.7b`) records the local Ollama call, token counts (`input`, `output`, `total`), `gen_ai.response.finish_reasons`, `mira.inference.truncated`, and `mira.inference.reasoning_burn`.
+
+Each post-fix traced turn produces this **8-span tree** (5 AI spans + 3 HTTP/ASGI spans, sharing one `trace_id`):
+
+```text
+gen_ai.invoke_agent   invoke_agent mira-supervisor
+├── gen_ai.execute_tool   execute_tool rag_oem_retrieval
+├── http.client           POST http://[IP]:<port>/api/oem/fault-guidance
+│   └── http.server       /api/oem/fault-guidance  [mira-mcp, bg thread]
+│       └── gen_ai.execute_tool   execute_tool mcp.lookup_oem_fault_guidance
+├── gen_ai.chat           chat qwen3:1.7b
+│   └── http.client       POST http://[IP]:11434/v1/chat/completions
+└── gen_ai.execute_tool   execute_tool answer_verification   [in-trace 18-check verdict]
 ```
 
-## Key Takeaways
+*(The historic Dec 26 screenshots below show the 7-span `11d28d1fd74a` baseline captured before we added `execute_tool answer_verification` as the 8th span.)*
 
-1. **HTTP 200 hides the most expensive AI bugs.** Without per-attempt `gen_ai.chat` spans and `mira.inference.reasoning_burn` tags, a 3-call, 1,744-token cascade looks identical to a healthy 240-token turn in standard API metrics.
-2. **You don't have to choose between Agent Tracing and industrial OPSEC.** A default-on metadata allowlist (`MIRA_SENTRY_METADATA_ONLY=1`) still powers Sentry's AI Agents Dashboard, token/model breakdowns, broken-tool alerts, distributed MCP traces, and Conversations — with `0` prompts or plant data leaving the perimeter.
-3. **Audit wire envelopes offline before turning on a DSN.** Testing against an in-memory transport caught both the allowlist gap and `isolation_scope()` trace-bleed before a single span ever hit the network.
+### Four Sentry SDK 3.1 & Monitor Lessons
+
+1. **`before_send_span` fails open on exception:** In `sentry-sdk 3.x`, raising inside `before_send_span` reverts to the unfiltered span, so we wrap it fail-closed to return a fresh `{"name": "[REDACTED_SPAN]", "attributes": {}}` skeleton.
+2. **String `trace_propagation_targets` match substrings:** Plain strings like `"localhost"` match hostile subdomains or query params, so we compile anchored exact-origin regexes instead.
+3. **Envelope trace headers bypass span scrubbing:** `_ScrubbingHttpTransport` sanitizes `envelope.headers["trace"]["transaction"]` and pseudonymizes `user_id` right before wire egress.
+4. **Streaming-span Monitors require typed boolean tags (and `MCPIntegration` pins `mcp>=2.0`):** Switching to `span.op:gen_ai.chat (tags[mira.inference.reasoning_burn,boolean]:true OR tags[mira.inference.truncated,boolean]:true)` fired Monitor **`11391538`** immediately; because `fastmcp 3.3` pins `mcp<2.0`, runtime uses `SentryTraceMiddleware` + `@wrap_mcp_tool` while native `MCPIntegration` runs in an isolated `mcp>=2.0` CI job.
+
+[INSERT SCREENSHOT 1: 01-ai-agents-dashboard.png]
+*Sentry AI Agents Overview (`mira-agent`, `sentry-demo-local-ollama`): 14 local `qwen3:1.7b` model calls (`8,264` tokens) and 28 tool calls (`14` `rag_oem_retrieval` + `14` `mcp.lookup_oem_fault_guidance`) across two Dec 25–26 7-trace live batches on commit `11d28d1fd74a`.*
+
+## What the Traces Showed
+
+### Was the manual lookup slowing us down?
+
+No. In the pictured Dec 26 Trial 3 Before trace (`9d985225...`), local SQLite retrieval (`rag_oem_retrieval`) finished in **`1.31 ms`**, and loopback HTTP MCP (`mcp.lookup_oem_fault_guidance`, in `_LoopbackMCPServer`'s background thread) finished in **`0.78 ms`** — **`2.09 ms` combined**, plus **`17.62 ms`** of local Python/HTTP harness overhead. The local model call (`gen_ai.chat`) took **`3,714.6 ms` (`3.71 s`) out of `3,734.3 ms` (`3.73 s`)** — over 99% of the turn.
+
+### Why didn't the answer finish?
+
+Separating what Sentry **observed directly** from what MIRA **inferred**:
+
+- **Directly observed in Sentry:** `gen_ai.chat` recorded **`428` input + `256` output = `684` total tokens**, hit the exact `max_tokens=256` ceiling with **`gen_ai.response.finish_reasons: ["length"]`**, and produced an **empty visible reply** (withheld so no fragment reaches a technician).
+- **Inferred by MIRA's router:** Seeing `finish_reason="length"` alongside reasoning fields/markers, `InferenceRouter` tagged `mira.inference.truncated=true` and `mira.inference.reasoning_burn=true` for **suspected reasoning-budget exhaustion**. Ollama does not report an exact hidden-reasoning token count inside that 256-token budget, so we treat reasoning burn as an inferred diagnosis backed by the controlled intervention below.
+
+### What changed?
+
+Keeping the exact same F004 task, controlled prompt, tools, `max_tokens=256` cap, and `reasoning_retry=False`, we changed only **`reasoning_effort="none"`** (after empirically finding that Ollama's `/v1/chat/completions` ignored both `/no_think` and `"think": false`).
+
+In the pictured Trial 3 pair (`9d985225...` -> `a3af7b55...`), **both tools actually got slightly slower** (`1.31 -> 1.69 ms` SQLite, `0.78 -> 0.86 ms` MCP), while `gen_ai.chat` dropped from **`3.71 s -> 1.33 s`** (`-2.38 s`), output tokens fell **`256 -> 86` (`-66.4%`)**, total tokens fell **`684 -> 520` (`-24.0%`, input `428 -> 434`)**, and root duration fell **`3.73 s -> 1.35 s` (`-63.8%`)**.
+
+## Traces and Screenshots
+
+[INSERT SCREENSHOT 2: 02-before-trace-waterfall.png]
+*Before trace waterfall (`9d985225706c450ba8fe84eb96110db1`, Dec 26 `07:23:38Z`, pre-merge `11d28d1fd74a`, `7` spans): root `3.73 s`, `rag_oem_retrieval` `1.31 ms`, loopback HTTP `mira-mcp` `0.78 ms`, `gen_ai.chat` `3.71 s` (`428 in + 256 out = 684 total`, `finish_reason: length`, `No input for this span`).*
+
+[INSERT SCREENSHOT 3: 03-after-trace-waterfall.png]
+*After trace waterfall (`a3af7b55dae640498bfac120527ace30`, Dec 26 `07:23:41Z`, pre-merge `11d28d1fd74a`, `7` spans): root `1.35 s`, `rag_oem_retrieval` `1.69 ms`, loopback HTTP `mira-mcp` `0.86 ms`, `gen_ai.chat` `1.33 s` (`434 in + 86 out = 520 total`, `finish_reason: stop`, `No input for this span`).*
+
+### Separate Verified Runs (Never Blended)
+
+| Dataset | Before (`thinking` ON, `max_tokens=256`) | After (`reasoning_effort="none"`, `max_tokens=256`) | Measured Delta |
+|---|---|---|---|
+| **Dec 26 Live Sentry 3-Trial Medians** (`11d28d1fd74a`, 7 spans, 9 checks) | Root `3,765.1 ms` · Out `256` · Total `684` · **`0/3`** complete | Root `1,601.5 ms` · Out `86` · Total `520` · **`3/3`** complete | Root **`-57.5%`** · Out **`-66.4%`** · Total **`-24.0%`** · **`0/3 -> 3/3`** |
+| **Dec 26 Trial 3 Pictured Pair** (`9d985225...` -> `a3af7b55...`) | Root `3,734.3 ms` (`3.71 s` chat) · Tools `2.09 ms` + `17.62 ms` harness | Root `1,350.6 ms` (`1.33 s` chat) · Tools `2.55 ms` + `18.31 ms` harness | Root **`-63.8%`** (`-2.38 s`) |
+| **Post-Fix Offline 3-Trial Local-Ollama** (`fix/sentry-v1-checker-trace`, **8 spans**, **18 checks**, `$0.00`) | Wall `3,954.9 ms` · Out `256` · Total `673` · **`0/3`** complete | Wall `1,418.3 ms` · Out `91` · Total `514` · **`3/3`** complete (`18/18` checks in-trace) | Wall **`-64.1%`** · Out **`-64.5%`** · Total **`-23.6%`** · **`0/3 -> 3/3`** · `0` leaks |
+
+### Scope and Limitations
+
+This benchmark covers **one controlled synthetic completion task** (`SYNTH-VFD-00`, PowerFlex 525 `F004`) run in fixed Before-then-After order on one local Mac with `qwen3:1.7b` (`$0.00` API fees; local hardware/electricity still apply). It proves how Sentry surfaced a tight-cap completion failure, how `reasoning_effort="none"` resolved it, and how in-trace verification catches bad citations — it does not claim general field reliability or safety certification.
+
+## Bonus
+
+### 1. Metadata-Only Privacy, Conversations & Active Monitors
+
+> **On a plant floor, an empty prompt panel in cloud telemetry isn't missing setup — it's the requirement.** MIRA disables all 12 `sentry-sdk 3.1.0` `data_collection` buckets and enforces a strict **69-key allowlist** (`MIRA_SENTRY_METADATA_ONLY=1`) so raw prompts, tool payloads, PLC IPs, work orders, and phone numbers stay local while traces, token counts, and verification verdicts flow to Sentry.
+
+[INSERT SCREENSHOT 4: 04-conversations-view.png]
+*Sentry Conversations: turns group under keyed HMAC-SHA256 pseudonyms (`conv:...`) with blank user IDs (`—`), confirming "These conversations' inputs and outputs weren't captured" and `No data to plot` for cloud cost (`$0.00` local Ollama).*
+
+[INSERT SCREENSHOT 5: 05-tool-span-attributes.png]
+*Partial UI Attributes view on `execute_tool rag_oem_retrieval` (`1.69 ms`), showing allowlisted structural metadata with zero `gen_ai.tool.input` or `gen_ai.tool.output`. Byte-level privacy proof comes from serialized `envelope.serialize()` wire tests plus a `52,335`-byte live Sentry span export audit (`0` of `7` synthetic markers, `0` disallowed keys).*
+
+[INSERT SCREENSHOT 6: 06-sentry-monitors.png]
+*Sentry Monitors: `MIRA — Inference Reasoning-Burn Token Waste` (`11391538`, `sentry-demo-local-ollama`) evaluated the live Before traces and fired an in-app `Critical` alert (`1 alert`), while `MIRA — Degraded or Failing MCP / RAG Tool` (`11391537`) watches `staging`. (External Slack/email routing was intentionally left unconnected.)*
+
+### 2. Red-Teaming Our Own Checker Caught Two Real Bugs — So We Fixed Both Inside Sentry
+
+After the Dec 26 traces looked clean, we ran an adversarial offline fixture experiment feeding deliberately wrong manual page numbers (`p.999`, missing page, `p.1610` even with `"PowerFlex 525"` removed, mixed/range pages `pp. 161-162`, and conflicting manual IDs) to `verify_maintenance_answer()`. None of the 6 recorded Sentry runs contained wrong pages — but our red-team immediately exposed **two real bugs**:
+
+1. **Loose citation & page-number checking:** The original 2-line check (`"520-um001" in model_lower and ("161" in model_lower or "powerflex 525" in model_lower)`) let `"PowerFlex 525"` bypass `p.999` or a deleted page, and let bare `"161"` match `"1610"` as a substring even with the drive name removed.
+2. **Post-flush verification blindness:** The root `gen_ai.invoke_agent` span closed and `sat.flush_sentry()` ran **before** `verify_maintenance_answer()` executed — so Sentry saw that the turn ran and stopped cleanly, but never received the verification verdict or caught citation failures in the waterfall.
+
+Instead of shipping with two known holes, **we fixed both before submitting** (backed by 51 new adversarial & wire-envelope tests in `mira-bots/tests/test_sentry_verification_and_trace.py`, bringing the `mira-bots` Sentry suite to **95/95 passing** plus **10/10** in `mira-mcp`):
+
+| Adversarial Citation Fixture (Valid Source Footer Still Intact) | Pre-Fix (`11d28d1fd74a` / `v3.505.1`) | Post-Fix (`18` Checks + In-Trace Span) | In-Trace Sentry Verdict (`execute_tool answer_verification`) |
+|---|---|---|---|
+| **Control — Exact `520-UM001 p.161`** | `PASS` | **`PASS` (`18/18`)** | `mira.verify.passed: true`, `mira.verify.page_check_status: "matched"`, `mira.tool.status: "ok"` |
+| **Changed `p.161` -> `p.999`** | FALSE PASS | **`REJECTED`** | `status: "error"`, `mira.verify.passed: false`, `mira.verify.citation_ok: false`, `mira.verify.page_check_status: "wrong_page"`, `mira.tool.degraded_reason: "citation_mismatch"`, `error.type: "CitationVerificationError"` |
+| **Deleted `p.161` completely** | FALSE PASS | **`REJECTED`** | `status: "error"`, `mira.verify.page_check_status: "missing_page"`, `mira.tool.degraded_reason: "citation_mismatch"` |
+| **Changed `p.161` -> `p.1610` (no `"PowerFlex 525"`)** | FALSE PASS | **`REJECTED`** | `status: "error"`, `mira.verify.page_check_status: "wrong_page"`, `mira.tool.degraded_reason: "citation_mismatch"` |
+| **Mixed / range pages (`p.161 and p.999`, `pp. 161-162`)** | FALSE PASS | **`REJECTED`** | `status: "error"`, `mira.verify.page_check_status: "extra_ungrounded_page"`, `mira.tool.degraded_reason: "citation_mismatch"` |
+| **Conflicting manual ID (`520-UM999` / `22B-UM001`)** | Partial | **`REJECTED`** | `status: "error"`, `mira.verify.page_check_status: "wrong_manual_doc"`, `mira.tool.degraded_reason: "citation_mismatch"` |
+| **Truncated / empty Before reply (`length`)** | Rejected post-flush | **`REJECTED` in-trace** | `status: "error"`, `mira.verify.passed: false`, `mira.verify.page_check_status: "empty_reply"`, `mira.tool.degraded_reason: "verification_failed"`, `error.type: "AnswerVerificationError"` |
+
+What changed in code:
+- **Strict 18-check verifier:** `verify_maintenance_answer()` now accepts `expected_manual_doc` and `expected_page` dynamically from the retrieved OEM SQLite record, adds granular checks (`has_oem_manual_doc`, `has_exact_oem_page`, `no_wrong_oem_page` combined into `has_oem_citation`), checks `raw_model_reply` directly (plus the final reply for footer tampering) so deterministic footers never mask bogus model citations, removes a stray `(520-UM001 p.160)` from MCP `corrective_actions`, fixes footnote-annotated fault indexing (`F059(3)` -> `162`, `F091(3)` -> `163`), and rejects decimal non-3-minute discharge waits (`2.5 min`, `3.5 min`).
+- **In-trace child span + fail-closed metadata allowlist:** Verification now runs inside `invoke_agent mira-supervisor` as `execute_tool answer_verification` (`trace_id == root.trace_id`, `parent_span_id == root.span_id`, finishing strictly before `root_span` closes and `flush_sentry()` runs). All **9** `mira.verify.*` keys are synced across all 3 allowlists (`69` keys total) with fail-closed enum/type clamping under `MIRA_SENTRY_METADATA_ONLY=1` — leaking **0** raw replies, page excerpts, or privacy canaries while withholding rejected answers (`[VERIFICATION_FAILED_REJECTED]`).
+- **New Sentry Alert Rule for failed in-trace verification:**
+  ```text
+  span.op:gen_ai.execute_tool tags[gen_ai.tool.name,string]:answer_verification (tags[mira.verify.passed,boolean]:false OR tags[mira.tool.status,string]:degraded OR status:error)
+  ```
+  *(Or isolate wrong/missing OEM pages specifically with `tags[mira.verify.citation_ok,boolean]:false OR tags[mira.tool.degraded_reason,string]:citation_mismatch`.)*
+
+That gives me a separate, machine-verified answer to all three questions inside a single Sentry trace:
+
+**Did it run? Did it finish? Can I check the answer? Now all three show up in the waterfall — with zero plant data leaving the box.**
+
+*AI disclosure: I used AI tools to help analyze the code, run isolated tests, and draft this article.*
 ```
+
+---
+
+## 5. External Local V2 Staging Sync Guide (`~/Documents/Skydive/sentry-challenge-v2/`)
+
+> The external local staging kit in `~/Documents/Skydive/sentry-challenge-v2/` lives outside git. Before publishing from that folder, apply these exact drop-in replacements so every external file reflects the verified post-fix state (removing all pre-fix "next improvement" / deferred-fix language):
+
+1. **`DEV-SUBMISSION-DRAFT-V2.md` (replace `L194–L235`):** Replace the pre-fix *"What Our Own Offline Red-Team Found"* and deferred-conclusion sections with **Section 4 → `### 2. Red-Teaming Our Own Checker Caught Two Real Bugs — So We Fixed Both Inside Sentry`** above. Also update the commit reconciliation paragraph (`L62`) and `## How I Traced My Agent with Sentry` (`L88–L104`) to reference the post-fix **18 checks** and **8-span** trace tree (`execute_tool answer_verification`) while keeping the Dec 26 screenshots explicitly attributed to `11d28d1fd74a` (`7` spans).
+2. **`TELEPROMPTER-SCRIPT-V2.md` (replace Beat 8 `L140–L148` & Honesty Guardrail `L161`):**
+   - Replace Beat 8 spoken lines (`2:11–2:30`) with:
+     > **We red-teamed our own checker by feeding deliberately wrong manual pages—page 999 and page 1610. Both slipped past the old check, and Sentry had already flushed before verification ran.**
+     >
+     > **So we fixed both before submitting: 18 strict manual-and-page checks now run inside the active trace as an 8th span, logging fail-closed `mira.verify.*` metadata and an error status on any bad citation. Did it run, did it finish, and can I check the answer? Now all three live in one trace. Thanks for watching.**
+   - Update Beat 8 visual cue to show the passing `pytest mira-bots/tests/test_sentry_verification_and_trace.py` / `--smoke-one` (`verify_span_in_agent_trace: true`, `18/18` checks) output (or an updated post-fix graphic replacing `08-page-999-checker-gap.png`).
+3. **`MIRA-Sentry-Demo-V2-Template.srt` (replace Cues 15–16):**
+   ```srt
+   15
+   00:02:11,200 --> 00:02:20,400
+   We red-teamed our own checker with page 999 and page 1610.
+   Both slipped past the old check, and Sentry flushed before verification ran.
+
+   16
+   00:02:20,400 --> 00:02:29,800
+   We fixed both: 18 strict checks now run inside the active trace as an 8th span
+   with fail-closed mira.verify metadata. Did it run, finish, and verify? All three live in one trace.
+   ```
+4. **`V2-MANIFEST-AND-CHECKLIST.md` (`L86–L92` & `L150–L152`):** Update Finding #7 and Finding #8 from their pre-fix deferred status to **"fixed in `fix/sentry-v1-checker-trace` (18 checks, in-trace `execute_tool answer_verification`, 69 allowlisted keys, 95/95 `mira-bots` + 10/10 `mira-mcp` tests passing)"**, and note whether you refreshed screenshots `02`, `03`, and `06` from a fresh post-fix live capture.
