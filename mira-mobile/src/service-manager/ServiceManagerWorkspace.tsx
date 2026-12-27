@@ -16,6 +16,7 @@ import {
   type VisionRequestEvent,
 } from "./livekit-transport";
 import { OemManualViewer } from "./OemManualViewer";
+import { OfflineCitedOemPage } from "./OfflineCitedOemPage";
 import ServiceManagerVoice, {
   ServiceManagerBridgeError,
   type AccountScope,
@@ -236,6 +237,23 @@ export function ServiceManagerWorkspace({
 
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  const activeClientRef = useRef(activeClient);
+  activeClientRef.current = activeClient;
+
+  const terminationTrackerRef = useRef<{
+    attemptId: string | null;
+    sessionId: string | null;
+    nativeEnded: boolean;
+    serverSettlement: "pending" | "settled" | "uncertain";
+    requiresServerSettlement: boolean;
+  }>({
+    attemptId: null,
+    sessionId: null,
+    nativeEnded: false,
+    serverSettlement: "pending",
+    requiresServerSettlement: false,
+  });
 
   const dispatch = useCallback((action: ServiceManagerAction) => {
     rawDispatch(action);
@@ -469,15 +487,22 @@ export function ServiceManagerWorkspace({
     stopInAppCamera();
   }, [stopInAppCamera]);
 
-  const disconnectLiveKit = useCallback(async () => {
+  const disconnectLiveKit = useCallback(async (): Promise<{ ok: boolean; error?: unknown }> => {
     closeLiveKitPlaybackGate();
     releaseAllCameraResources();
     setVisionRequest(null);
-    setLiveKitActive(false);
     const current = liveKitRef.current;
-    liveKitRef.current = null;
-    if (current) {
-      await current.disconnect().catch(() => {});
+    if (!current) {
+      setLiveKitActive(false);
+      return { ok: true };
+    }
+    try {
+      await current.disconnect();
+      liveKitRef.current = null;
+      setLiveKitActive(false);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err };
     }
   }, [closeLiveKitPlaybackGate, releaseAllCameraResources]);
 
@@ -615,11 +640,31 @@ export function ServiceManagerWorkspace({
             closeLiveKitPlaybackGate();
             dispatch({ type: "AUDIO_STATUS", status: "reconnecting" });
             break;
-          case "call_ended":
+          case "call_ended": {
+            const cur = stateRef.current;
+            if (evt.attemptId && cur.attemptId && evt.attemptId !== cur.attemptId) {
+              break;
+            }
             closeLiveKitPlaybackGate();
             releaseAllCameraResources();
-            dispatch({ type: "END_CALL", terminationStatus: "settled" });
+            const tracker = terminationTrackerRef.current;
+            tracker.nativeEnded = true;
+            const localAudioDisconnected = liveKitRef.current === null;
+            const requiresServer =
+              tracker.requiresServerSettlement ||
+              Boolean(activeClientRef.current && cur.sessionId);
+            const serverSettled = tracker.serverSettlement === "settled";
+            const serverUncertain =
+              tracker.serverSettlement === "uncertain" || cur.terminationStatus === "uncertain";
+            dispatch({
+              type: "NATIVE_CALL_ENDED",
+              requiresServerSettlement: requiresServer,
+              serverSettled,
+              serverUncertain,
+              localAudioDisconnected,
+            });
             break;
+          }
           case "headset_lost_media_suspended":
             closeLiveKitPlaybackGate();
             dispatch({ type: "HEADSET_LOST" });
@@ -785,11 +830,30 @@ export function ServiceManagerWorkspace({
         });
       };
 
+      const isActiveSocketForSession = (
+        frameJobId?: string | null,
+        frameSessionId?: string | null,
+      ): boolean => {
+        if (wsRef.current !== handle) return false;
+        const cur = stateRef.current;
+        if (cur.sessionId !== sessionInfo.sessionId) return false;
+        if (cur.jobId !== sessionInfo.jobId) return false;
+        if (frameJobId && frameJobId !== sessionInfo.jobId) return false;
+        if (frameSessionId && frameSessionId !== sessionInfo.sessionId) return false;
+        return true;
+      };
+
       const handle = client.openFieldSocket(wsTicket, {
         onOpen: () => {
+          if (wsRef.current !== handle) return;
           reconnectAttemptRef.current = 0;
         },
         onSnapshot: (frame) => {
+          if (!isActiveSocketForSession(frame.job, frame.session)) return;
+          if (frame.playback_stopped === true) {
+            clearGateTtlTimer();
+            liveKitRef.current?.stopPlayback();
+          }
           dispatch({ type: "APPLY_FIELD_FRAME", frame });
           if (
             frame.effective_hold === "NONE" &&
@@ -806,6 +870,8 @@ export function ServiceManagerWorkspace({
                 if (
                   wsRef.current !== handle ||
                   !cleanFrame ||
+                  cur.sessionId !== sessionInfo.sessionId ||
+                  cur.jobId !== sessionInfo.jobId ||
                   cur.effectiveHold !== "NONE" ||
                   cur.leaseState !== "none" ||
                   cur.unresolvedCorrectionFence ||
@@ -838,9 +904,9 @@ export function ServiceManagerWorkspace({
           }
         },
         onSheetAckGranted: (ack) => {
+          if (!isActiveSocketForSession()) return;
           const cur = stateRef.current;
           if (
-            wsRef.current !== handle ||
             ack.grantedAudioTtlMs <= 0 ||
             cur.effectiveHold !== "NONE" ||
             cur.leaseState !== "none" ||
@@ -849,6 +915,14 @@ export function ServiceManagerWorkspace({
             cur.reconciliationRequired
           ) {
             closeLiveKitPlaybackGate();
+            return;
+          }
+          if (cur.playbackStopped || liveKitRef.current?.isPlaybackStopped) {
+            clearGateTtlTimer();
+            liveKitRef.current?.stopPlayback();
+            if (cur.proceduralVeilRaised) {
+              dispatch({ type: "FRAME_CONFIRMED_LIFT_VEIL" });
+            }
             return;
           }
           const nowMono = Date.now();
@@ -904,6 +978,8 @@ export function ServiceManagerWorkspace({
               if (
                 gateRes.playbackGate !== "open" ||
                 wsRef.current !== handle ||
+                latest.sessionId !== sessionInfo.sessionId ||
+                latest.jobId !== sessionInfo.jobId ||
                 ack.readinessGeneration !== readinessGenRef.current ||
                 (latest.sheetStatus !== "live" && latest.sheetStatus !== "stale") ||
                 latest.effectiveHold !== "NONE" ||
@@ -916,14 +992,18 @@ export function ServiceManagerWorkspace({
                 return;
               }
 
-              // Open LiveKit remote audio playback gate ONLY after native gate opened, WS is live,
-              // and snapshot is clean; arm client-side grantedAudioTtlMs watchdog timer.
-              liveKitRef.current?.setPlaybackGate("open");
-              clearGateTtlTimer();
-              gateTtlTimerRef.current = setTimeout(() => {
-                gateTtlTimerRef.current = null;
-                liveKitRef.current?.setPlaybackGate("closed");
-              }, ack.grantedAudioTtlMs);
+              // Open LiveKit remote audio playback gate ONLY when user has NOT tapped Stop.
+              if (latest.playbackStopped || liveKitRef.current?.isPlaybackStopped) {
+                clearGateTtlTimer();
+                liveKitRef.current?.stopPlayback();
+              } else {
+                liveKitRef.current?.setPlaybackGate("open");
+                clearGateTtlTimer();
+                gateTtlTimerRef.current = setTimeout(() => {
+                  gateTtlTimerRef.current = null;
+                  liveKitRef.current?.setPlaybackGate("closed");
+                }, ack.grantedAudioTtlMs);
+              }
 
               // L3: Call native confirmRenderedFrame() whenever the native or React veil is still raised
               // so Android executes showNativeVeilOverlay(false) and reveals the live Active Call UI.
@@ -960,6 +1040,7 @@ export function ServiceManagerWorkspace({
               liftVeilAndRestoreLive();
             })
             .catch((err) => {
+              if (!isActiveSocketForSession()) return;
               closeLiveKitPlaybackGate();
               // If native bumped readinessGeneration while a sheet_ack was in flight, sync
               // readinessGenRef from native currentCall() and immediately retry sheet_ack
@@ -993,6 +1074,7 @@ export function ServiceManagerWorkspace({
             });
         },
         onSheetAckRejected: (code) => {
+          if (!isActiveSocketForSession()) return;
           closeLiveKitPlaybackGate();
           dispatch({
             type: "SET_BANNER",
@@ -1000,6 +1082,7 @@ export function ServiceManagerWorkspace({
           });
         },
         onExternalScopeHold: (externalLatchVersion) => {
+          if (!isActiveSocketForSession()) return;
           clearAckHeartbeat();
           closeLiveKitPlaybackGate();
           releaseAllCameraResources();
@@ -1017,6 +1100,7 @@ export function ServiceManagerWorkspace({
           dispatch({ type: "EXTERNAL_SCOPE_HOLD", externalLatchVersion });
         },
         onSpokenCorrectionDetected: (candidateId, correctionFenceVersion) => {
+          if (!isActiveSocketForSession()) return;
           clearAckHeartbeat();
           closeLiveKitPlaybackGate();
           releaseAllCameraResources();
@@ -1038,25 +1122,91 @@ export function ServiceManagerWorkspace({
           });
         },
         onGreetingReady: (evt) => {
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (evt.jobId && cur.jobId && evt.jobId !== cur.jobId) ||
+            (evt.sessionId && cur.sessionId && evt.sessionId !== cur.sessionId) ||
+            (typeof evt.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              evt.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
           if (typeof pluginRef.current.stopRingback === "function") {
             void pluginRef.current.stopRingback().catch(() => {});
           }
           dispatch({
             type: "RECEIVE_GREETING_READY",
             text: evt.text,
-            sessionId: evt.sessionId,
-            jobId: evt.jobId,
+            sessionId: evt.sessionId || sessionInfo.sessionId,
+            jobId: evt.jobId || sessionInfo.jobId,
+            assetEpoch: evt.assetEpoch,
             ts: evt.ts,
           });
         },
         onTranscript: (turn) => {
-          dispatch({ type: "APPEND_TRANSCRIPT_TURN", turn });
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (turn.jobId && cur.jobId && turn.jobId !== cur.jobId) ||
+            (turn.sessionId && cur.sessionId && turn.sessionId !== cur.sessionId) ||
+            (typeof turn.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              turn.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
+          dispatch({
+            type: "APPEND_TRANSCRIPT_TURN",
+            turn: {
+              ...turn,
+              jobId: turn.jobId || sessionInfo.jobId,
+              sessionId: turn.sessionId || sessionInfo.sessionId,
+            },
+          });
         },
         onPhotoAnalysis: (analysis) => {
-          dispatch({ type: "RECEIVE_PHOTO_ANALYSIS", analysis });
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (analysis.jobId && cur.jobId && analysis.jobId !== cur.jobId) ||
+            (analysis.sessionId && cur.sessionId && analysis.sessionId !== cur.sessionId) ||
+            (typeof analysis.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              analysis.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
+          dispatch({
+            type: "RECEIVE_PHOTO_ANALYSIS",
+            analysis: {
+              ...analysis,
+              jobId: analysis.jobId || sessionInfo.jobId,
+              sessionId: analysis.sessionId || sessionInfo.sessionId,
+            },
+          });
         },
         onVoiceCommand: (notice) => {
-          dispatch({ type: "RECEIVE_VOICE_COMMAND", notice });
+          if (!isActiveSocketForSession()) return;
+          const cur = stateRef.current;
+          if (
+            (notice.jobId && cur.jobId && notice.jobId !== cur.jobId) ||
+            (notice.sessionId && cur.sessionId && notice.sessionId !== cur.sessionId) ||
+            (typeof notice.assetEpoch === "number" &&
+              cur.assetEpoch > 0 &&
+              notice.assetEpoch !== cur.assetEpoch)
+          ) {
+            return;
+          }
+          dispatch({
+            type: "RECEIVE_VOICE_COMMAND",
+            notice: {
+              ...notice,
+              jobId: notice.jobId || sessionInfo.jobId,
+              sessionId: notice.sessionId || sessionInfo.sessionId,
+            },
+          });
           if (notice.command === "end_call") {
             void handleEndCallRef.current();
           } else if (notice.command === "set_audio_route" && notice.route) {
@@ -1066,12 +1216,14 @@ export function ServiceManagerWorkspace({
           }
         },
         onClose: () => {
+          if (wsRef.current !== handle) return;
           clearAckHeartbeat();
           closeLiveKitPlaybackGate();
           wsRef.current = null;
           const cur = stateRef.current;
           if (
             cur.sessionId === sessionInfo.sessionId &&
+            cur.jobId === sessionInfo.jobId &&
             (cur.callPhase === "connected" || cur.sheetStatus === "live") &&
             cur.terminationStatus !== "settled"
           ) {
@@ -1307,6 +1459,13 @@ export function ServiceManagerWorkspace({
           jobId: sess.jobId,
           siteId: sess.siteId,
           assetId: sess.assetId,
+        };
+        terminationTrackerRef.current = {
+          attemptId: sessionInfo.attemptId,
+          sessionId: sessionInfo.sessionId,
+          nativeEnded: false,
+          serverSettlement: "pending",
+          requiresServerSettlement: Boolean(activeClient && sessionInfo.sessionId),
         };
         dispatch({ type: "RESERVATION_BOUND", ...sessionInfo });
 
@@ -1599,32 +1758,146 @@ export function ServiceManagerWorkspace({
 
   const handleEndCall = useCallback(async () => {
     let status: ServiceManagerState["terminationStatus"] = "settled";
+    let localAudioDisconnected = true;
+    const tracker = terminationTrackerRef.current;
+    tracker.requiresServerSettlement = Boolean(activeClient && state.sessionId);
     closeFieldSocket();
-    await disconnectLiveKit();
+    const lkRes = await disconnectLiveKit();
+    if (!lkRes.ok) {
+      status = "uncertain";
+      localAudioDisconnected = false;
+    }
     if (state.attemptId && state.callPhase !== "idle") {
       try {
         await pluginRef.current.end({
           expectedAccountScope: accountScope,
           expectedAttemptId: state.attemptId,
         });
-      } catch {
+        tracker.nativeEnded = true;
+      } catch (err) {
         // In local-fixture sheet-only mode no native media leg was bound
         if (state.audioStatus === "connected" || state.audioStatus === "reconnecting") {
           status = "uncertain";
+          if (
+            !matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") &&
+            !matchesBridgeErrorCode(err, "STALE_ATTEMPT_ID")
+          ) {
+            localAudioDisconnected = false;
+          }
         }
       }
     }
     if (activeClient && state.sessionId) {
       try {
         const res = await activeClient.endSession(state.sessionId);
-        if (res.status === "uncertain") status = "uncertain";
+        if (res.status === "uncertain") {
+          status = "uncertain";
+          tracker.serverSettlement = "uncertain";
+        } else {
+          tracker.serverSettlement = "settled";
+        }
       } catch {
         status = "uncertain";
+        tracker.serverSettlement = "uncertain";
       }
     }
-    dispatch({ type: "END_CALL", terminationStatus: status });
+    dispatch({
+      type: "END_CALL",
+      terminationStatus: status,
+      audioDisconnected: localAudioDisconnected,
+    });
+    if (!localAudioDisconnected) {
+      dispatch({
+        type: "SET_BANNER",
+        message: "Local microphone shutdown could not be confirmed — retry ending the call.",
+      });
+    }
   }, [activeClient, accountScope, closeFieldSocket, disconnectLiveKit, dispatch, state.attemptId, state.audioStatus, state.callPhase, state.sessionId]);
   handleEndCallRef.current = handleEndCall;
+
+  const handleStopPlayback = useCallback(async () => {
+    const targetJobId = stateRef.current.jobId;
+    clearGateTtlTimer();
+    liveKitRef.current?.stopPlayback();
+    dispatch({
+      type: "STOP_PLAYBACK",
+      reason: "user_stop_button",
+      jobId: targetJobId ?? undefined,
+    });
+    if (stateRef.current.attemptId) {
+      try {
+        const sup = await pluginRef.current.suppressReadiness({
+          expectedAccountScope: accountScope,
+          expectedAttemptId: stateRef.current.attemptId,
+          reason: "user_stop_playback",
+        });
+        readinessGenRef.current = sup.readinessGeneration;
+      } catch {
+        // Local latched Stop still holds
+      }
+    }
+    if (activeClient?.stopPlayback && targetJobId && online) {
+      try {
+        const res = await activeClient.stopPlayback(targetJobId, "user_stop_button");
+        if (stateRef.current.jobId !== targetJobId) {
+          return;
+        }
+        if (res.snapshot) {
+          dispatch({ type: "APPLY_FIELD_FRAME", frame: res.snapshot });
+        }
+      } catch {
+        // Local latched Stop still holds across reconnect
+      }
+    }
+  }, [accountScope, activeClient, clearGateTtlTimer, dispatch, online]);
+
+  const handleConfirmPassdownDraft = useCallback(async () => {
+    const cur = stateRef.current;
+    const draft = cur.passdownDraft;
+    const targetJobId = cur.jobId;
+    if (!draft || draft.saved || draft.status === "saving") return;
+    if (!activeClient?.confirmPassdownDraft || !targetJobId) {
+      dispatch({
+        type: "PASSDOWN_DRAFT_SAVE_ERROR",
+        jobId: targetJobId ?? undefined,
+        message: "Cannot confirm passdown draft without an active server job connection.",
+      });
+      return;
+    }
+    dispatch({ type: "SET_PASSDOWN_DRAFT_SAVING", jobId: targetJobId });
+    try {
+      const res = await activeClient.confirmPassdownDraft(targetJobId, {
+        draftId: draft.draftId,
+        draftRevision: draft.draftRevision,
+        draftDigest: draft.draftDigest,
+        operationId: createOperationKey(),
+      });
+      if (stateRef.current.jobId !== targetJobId) {
+        return;
+      }
+      if (res.snapshot) {
+        dispatch({ type: "APPLY_FIELD_FRAME", frame: res.snapshot });
+      }
+      dispatch({
+        type: "PASSDOWN_DRAFT_SAVED",
+        jobId: targetJobId,
+        obsId: res.obsId,
+        draftRevision: draft.draftRevision,
+        draftDigest: draft.draftDigest,
+      });
+    } catch (err) {
+      if (stateRef.current.jobId !== targetJobId) {
+        return;
+      }
+      const status = (err as { status?: number })?.status;
+      const code = String((err as { code?: unknown })?.code ?? "");
+      const msg =
+        status === 409 || code === "STALE_DRAFT_APPROVAL"
+          ? "Draft changed or prior approval was invalidated — review the latest draft on screen before saving."
+          : `Could not save passdown draft: ${err instanceof Error ? err.message : "server error"}`;
+      dispatch({ type: "PASSDOWN_DRAFT_SAVE_ERROR", jobId: targetJobId, message: msg });
+    }
+  }, [activeClient, dispatch]);
 
   const handleReportSafetyHazard = useCallback(async () => {
     closeLiveKitPlaybackGate();
@@ -1840,11 +2113,111 @@ export function ServiceManagerWorkspace({
   const handleReopenHistoryJob = useCallback(
     async (jobId: string) => {
       if (reopeningJobId) return;
+      const prior = stateRef.current;
+      const hadActiveCallOrSession =
+        prior.callPhase !== "idle" ||
+        prior.audioStatus === "connected" ||
+        prior.audioStatus === "connecting" ||
+        prior.audioStatus === "reconnecting" ||
+        liveKitRef.current !== null ||
+        Boolean(prior.sessionId);
+
+      const teardownPriorActiveCall = async (): Promise<{
+        canSwitch: boolean;
+        terminationStatus: ServiceManagerState["terminationStatus"];
+      }> => {
+        const tracker = terminationTrackerRef.current;
+        tracker.requiresServerSettlement = Boolean(activeClient && prior.sessionId);
+
+        if (!hadActiveCallOrSession) {
+          closeFieldSocket();
+          return {
+            canSwitch: true,
+            terminationStatus: prior.terminationStatus === "uncertain" ? "uncertain" : "settled",
+          };
+        }
+
+        // 1. LiveKit microphone + room shutdown MUST be confirmed before switching jobs.
+        const lkRes = await disconnectLiveKit();
+        if (!lkRes.ok) {
+          dispatch({
+            type: "MARK_TERMINATION_UNCERTAIN",
+            audioDisconnected: false,
+            message: `Cannot reopen job ${jobId}: local microphone shutdown could not be confirmed (${lkRes.error instanceof Error ? lkRes.error.message : "teardown failed"}).`,
+          });
+          return { canSwitch: false, terminationStatus: "uncertain" };
+        }
+
+        // 2. Native voice plugin call teardown MUST be confirmed when an active leg exists.
+        if (prior.attemptId && prior.callPhase !== "idle") {
+          try {
+            await pluginRef.current.end({
+              expectedAccountScope: accountScope,
+              expectedAttemptId: prior.attemptId,
+            });
+            tracker.nativeEnded = true;
+          } catch (err) {
+            const isNoNativeLeg =
+              matchesBridgeErrorCode(err, "UNSUPPORTED_ON_PLATFORM") ||
+              matchesBridgeErrorCode(err, "STALE_ATTEMPT_ID");
+            if (
+              !isNoNativeLeg ||
+              prior.audioStatus === "connected" ||
+              prior.audioStatus === "reconnecting"
+            ) {
+              dispatch({
+                type: "MARK_TERMINATION_UNCERTAIN",
+                audioDisconnected: false,
+                message: `Cannot reopen job ${jobId}: native voice session teardown could not be confirmed (${err instanceof Error ? err.message : "plugin end failed"}).`,
+              });
+              return { canSwitch: false, terminationStatus: "uncertain" };
+            }
+          }
+        }
+
+        // Local audio/mic/plugin is confirmed stopped; detach prior Field Sheet socket.
+        closeFieldSocket();
+
+        // 3. Server session termination MUST be confirmed before reporting settled or opening Job B.
+        if (activeClient && prior.sessionId) {
+          try {
+            const endRes = await activeClient.endSession(prior.sessionId);
+            if (endRes.status === "uncertain") {
+              tracker.serverSettlement = "uncertain";
+              dispatch({
+                type: "MARK_TERMINATION_UNCERTAIN",
+                audioDisconnected: true,
+                message: `Cannot reopen job ${jobId}: server termination for session ${prior.sessionId} is uncertain.`,
+              });
+              return { canSwitch: false, terminationStatus: "uncertain" };
+            }
+            tracker.serverSettlement = "settled";
+          } catch (err) {
+            tracker.serverSettlement = "uncertain";
+            dispatch({
+              type: "MARK_TERMINATION_UNCERTAIN",
+              audioDisconnected: true,
+              message: `Cannot reopen job ${jobId}: server session termination failed (${err instanceof Error ? err.message : "network error"}).`,
+            });
+            return { canSwitch: false, terminationStatus: "uncertain" };
+          }
+        }
+
+        return { canSwitch: true, terminationStatus: "settled" };
+      };
+
       if (activeClient?.getJob && online) {
         setReopeningJobId(jobId);
         try {
           const snapshot = await activeClient.getJob(jobId);
-          dispatch({ type: "REOPEN_HISTORY_JOB", jobId, snapshot });
+          const teardown = await teardownPriorActiveCall();
+          if (!teardown.canSwitch) return;
+          dispatch({
+            type: "REOPEN_HISTORY_JOB",
+            jobId,
+            snapshot,
+            terminationStatus: teardown.terminationStatus,
+          });
         } catch (err) {
           dispatch({
             type: "SET_BANNER",
@@ -1855,9 +2228,24 @@ export function ServiceManagerWorkspace({
         }
         return;
       }
-      dispatch({ type: "REOPEN_HISTORY_JOB", jobId });
+
+      const teardown = await teardownPriorActiveCall();
+      if (!teardown.canSwitch) return;
+      dispatch({
+        type: "REOPEN_HISTORY_JOB",
+        jobId,
+        terminationStatus: teardown.terminationStatus,
+      });
     },
-    [activeClient, online, reopeningJobId, dispatch],
+    [
+      accountScope,
+      activeClient,
+      online,
+      reopeningJobId,
+      closeFieldSocket,
+      disconnectLiveKit,
+      dispatch,
+    ],
   );
 
   const handleSubmitIsolatedCorrection = useCallback(async () => {
@@ -2202,11 +2590,14 @@ export function ServiceManagerWorkspace({
     const staged = stateRef.current.stagedPhoto;
     if (!staged || !staged.uploadConsent) return;
 
-    const jobId = stateRef.current.jobId;
-    if (activeClient?.uploadAttachment && jobId && online && staged.dataBase64) {
+    const reqJobId = stateRef.current.jobId;
+    const reqSessionId = stateRef.current.sessionId;
+    const reqAssetEpoch = stateRef.current.assetEpoch;
+    const reqPhotoId = staged.photoId;
+    if (activeClient?.uploadAttachment && reqJobId && online && staged.dataBase64) {
       dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "uploading" });
       try {
-        const uploaded = await activeClient.uploadAttachment(jobId, {
+        const uploaded = await activeClient.uploadAttachment(reqJobId, {
           filename: staged.filename ?? `field_${staged.photoId}.jpg`,
           contentType: staged.contentType ?? "image/jpeg",
           dataBase64: staged.dataBase64,
@@ -2214,24 +2605,54 @@ export function ServiceManagerWorkspace({
           isPrivate: true,
           modelOptIn: staged.modelOptIn,
         });
-        dispatch({
-          type: "UPDATE_PHOTO_CONSENT",
-          status: "attached",
-          attachmentId: uploaded.attachmentId,
-          sha256: uploaded.sha256 || staged.sha256,
-          isPrivate: uploaded.isPrivate,
-        });
-        if (uploaded.extracted || (uploaded.citations && uploaded.citations.length > 0)) {
+        const cur = stateRef.current;
+        const jobMatches =
+          cur.jobId === reqJobId && (!uploaded.jobId || uploaded.jobId === cur.jobId);
+        const sessionMatches = reqSessionId === null || cur.sessionId === reqSessionId;
+        if (!jobMatches || !sessionMatches) {
+          // Delayed photo upload response from a prior job/session -> discard with zero side effects.
+          return;
+        }
+        if (cur.stagedPhoto?.photoId === reqPhotoId) {
+          dispatch({
+            type: "UPDATE_PHOTO_CONSENT",
+            status: "attached",
+            attachmentId: uploaded.attachmentId,
+            sha256: uploaded.sha256 || staged.sha256,
+            isPrivate: uploaded.isPrivate,
+          });
+        }
+        if (uploaded.equipmentConflict || uploaded.reconciliationRequired) {
+          dispatch({
+            type: "SET_BANNER",
+            message:
+              "Photo nameplate conflicts with active equipment. Confirm equipment correction before saving.",
+          });
+          return;
+        }
+        const epochMatches =
+          cur.assetEpoch === reqAssetEpoch &&
+          (typeof uploaded.assetEpoch !== "number" ||
+            cur.assetEpoch === 0 ||
+            uploaded.assetEpoch === cur.assetEpoch);
+        if (
+          epochMatches &&
+          (uploaded.extracted || (uploaded.citations && uploaded.citations.length > 0))
+        ) {
           dispatch({
             type: "RECEIVE_PHOTO_ANALYSIS",
             analysis: {
-              jobId: uploaded.jobId || jobId,
+              jobId: uploaded.jobId || reqJobId,
+              sessionId: cur.sessionId ?? undefined,
+              assetEpoch: uploaded.assetEpoch ?? cur.assetEpoch,
               attachmentId: uploaded.attachmentId,
               vendor: uploaded.extracted?.vendor,
               model: uploaded.extracted?.model,
               faultCode: uploaded.extracted?.faultCode,
               citations: uploaded.citations ?? [],
               spoken: false,
+              conflict: false,
+              reconciliationRequired: false,
               ts: new Date().toISOString(),
             },
           });
@@ -2241,7 +2662,16 @@ export function ServiceManagerWorkspace({
           message: `Attached sanitized photo (${(uploaded.sha256 || staged.sha256 || "").slice(0, 12)}…) — private by default.`,
         });
       } catch (err) {
-        dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "preview" });
+        const cur = stateRef.current;
+        if (
+          cur.jobId !== reqJobId ||
+          (reqSessionId !== null && cur.sessionId !== reqSessionId)
+        ) {
+          return;
+        }
+        if (cur.stagedPhoto?.photoId === reqPhotoId) {
+          dispatch({ type: "UPDATE_PHOTO_CONSENT", status: "preview" });
+        }
         dispatch({
           type: "SET_BANNER",
           message: `Photo upload failed: ${err instanceof Error ? err.message : "network error"}`,
@@ -3077,10 +3507,106 @@ export function ServiceManagerWorkspace({
 
             <p className="osm-mono">
               Audio route: {state.endpoint} | Muted: {state.muted ? "Yes" : "No"}
+              {state.playbackStopped ? " | Playback: Stopped" : ""}
               {liveKitActive
                 ? ` | Live Camera: ${liveVisionEnabled ? "On (1 FPS)" : "Off"}`
                 : ""}
             </p>
+            {state.lookupStatus === "searching" ? (
+              <div
+                className="osm-banner"
+                data-testid="osm-lookup-searching"
+                role="status"
+              >
+                Searching verified OEM manual pages… Voice remains responsive.
+              </div>
+            ) : null}
+            {state.citations.length > 0 ? (
+              <div className="osm-card" data-testid="osm-cited-oem-card">
+                <h3>Cited OEM Manual Page</h3>
+                {state.citations.map((cit) => (
+                  <OfflineCitedOemPage
+                    key={cit.id}
+                    citation={cit}
+                    onOpenFullViewer={() => dispatch({ type: "OPEN_MANUAL", citationId: cit.id })}
+                  />
+                ))}
+              </div>
+            ) : state.passdownDraft?.citationStatus === "unsupported_model" ? (
+              <div
+                className="osm-banner osm-banner--safety"
+                data-testid="osm-unsupported-model-notice"
+                role="status"
+              >
+                {state.passdownDraft.unsupportedNotice ??
+                  "No verified OEM manual page available for this model. Previous citation removed."}
+              </div>
+            ) : null}
+            {state.passdownDraft ? (
+              <div className="osm-card" data-testid="osm-passdown-draft-card">
+                <div className="osm-row">
+                  <h3>Passdown Draft</h3>
+                  <span
+                    className={`osm-pill ${state.passdownDraft.saved ? "osm-pill--ok" : "osm-pill--warn"}`}
+                    data-testid="osm-passdown-draft-status"
+                  >
+                    {state.passdownDraft.saved
+                      ? `Saved · Rev ${state.passdownDraft.draftRevision}`
+                      : `Unsaved Draft · Rev ${state.passdownDraft.draftRevision}`}
+                  </span>
+                </div>
+                {state.passdownDraft.priorApprovalInvalidated && !state.passdownDraft.saved ? (
+                  <div
+                    className="osm-banner osm-banner--safety"
+                    data-testid="osm-prior-approval-invalidated"
+                    role="status"
+                  >
+                    Prior approval invalidated after model update — confirm the updated draft on screen to save.
+                  </div>
+                ) : null}
+                <pre className="osm-mono" data-testid="osm-passdown-draft-text">
+                  {state.passdownDraft.summaryText}
+                </pre>
+                {state.draftSaveError ? (
+                  <div
+                    className="osm-banner osm-banner--fault"
+                    data-testid="osm-draft-save-error"
+                    role="alert"
+                  >
+                    {state.draftSaveError}
+                  </div>
+                ) : null}
+                <div className="osm-row">
+                  <button
+                    type="button"
+                    className="osm-btn osm-btn--primary"
+                    data-testid="osm-confirm-passdown-draft-btn"
+                    disabled={
+                      state.passdownDraft.saved || state.passdownDraft.status === "saving"
+                    }
+                    onClick={() => void handleConfirmPassdownDraft()}
+                  >
+                    {state.passdownDraft.saved
+                      ? "Saved"
+                      : state.passdownDraft.status === "saving"
+                        ? "Saving…"
+                        : "Confirm & Save Draft"}
+                  </button>
+                  <button
+                    type="button"
+                    className="osm-btn"
+                    onClick={() =>
+                      dispatch({
+                        type: "ENTER_ISOLATED_CORRECTION",
+                        leaseEpoch: state.leaseEpoch + 1,
+                      })
+                    }
+                  >
+                    Correct Model
+                  </button>
+                </div>
+              </div>
+            ) : null}
             {visionRequest ? (
               <div
                 className="osm-banner osm-banner--safety"
@@ -3186,6 +3712,15 @@ export function ServiceManagerWorkspace({
               </p>
             ) : null}
             {clipStageElement}
+            {state.lookupStatus === "searching" ? (
+              <div
+                className="osm-banner"
+                data-testid="osm-lookup-searching"
+                role="status"
+              >
+                Searching verified OEM manual pages… Voice remains responsive.
+              </div>
+            ) : null}
             <div className="osm-row">
               <label className="osm-field">
                 <span>Blank Observation Entry</span>
@@ -3242,6 +3777,72 @@ export function ServiceManagerWorkspace({
                       {cit.model} · {cit.edition} ({cit.pageLabel})
                     </button>
                   ))}
+                </div>
+                {state.citations.map((cit) => (
+                  <OfflineCitedOemPage key={`offline-${cit.id}`} citation={cit} />
+                ))}
+              </div>
+            ) : state.passdownDraft?.citationStatus === "unsupported_model" ? (
+              <div
+                className="osm-banner osm-banner--safety"
+                data-testid="osm-unsupported-model-notice"
+                role="status"
+              >
+                {state.passdownDraft.unsupportedNotice ??
+                  "No verified OEM manual page available for this model. Previous citation removed."}
+              </div>
+            ) : null}
+
+            {state.passdownDraft ? (
+              <div className="osm-card" data-testid="osm-passdown-draft-card">
+                <div className="osm-row">
+                  <h3>Passdown Draft</h3>
+                  <span
+                    className={`osm-pill ${state.passdownDraft.saved ? "osm-pill--ok" : "osm-pill--warn"}`}
+                    data-testid="osm-passdown-draft-status"
+                  >
+                    {state.passdownDraft.saved
+                      ? `Saved · Rev ${state.passdownDraft.draftRevision}`
+                      : `Unsaved Draft · Rev ${state.passdownDraft.draftRevision}`}
+                  </span>
+                </div>
+                {state.passdownDraft.priorApprovalInvalidated && !state.passdownDraft.saved ? (
+                  <div
+                    className="osm-banner osm-banner--safety"
+                    data-testid="osm-prior-approval-invalidated"
+                    role="status"
+                  >
+                    Prior approval invalidated after model update — confirm the updated draft on screen to save.
+                  </div>
+                ) : null}
+                <pre className="osm-mono" data-testid="osm-passdown-draft-text">
+                  {state.passdownDraft.summaryText}
+                </pre>
+                {state.draftSaveError ? (
+                  <div
+                    className="osm-banner osm-banner--fault"
+                    data-testid="osm-draft-save-error"
+                    role="alert"
+                  >
+                    {state.draftSaveError}
+                  </div>
+                ) : null}
+                <div className="osm-row">
+                  <button
+                    type="button"
+                    className="osm-btn osm-btn--primary"
+                    data-testid="osm-confirm-passdown-draft-btn"
+                    disabled={
+                      state.passdownDraft.saved || state.passdownDraft.status === "saving"
+                    }
+                    onClick={() => void handleConfirmPassdownDraft()}
+                  >
+                    {state.passdownDraft.saved
+                      ? "Saved"
+                      : state.passdownDraft.status === "saving"
+                        ? "Saving…"
+                        : "Confirm & Save Draft"}
+                  </button>
                 </div>
               </div>
             ) : null}
@@ -3679,6 +4280,15 @@ export function ServiceManagerWorkspace({
         <footer className="osm-controls-bar" data-testid="osm-incall-bar" aria-label="In-call controls">
           <button type="button" className="osm-btn" onClick={() => void handleToggleMute()}>
             {state.muted ? "Unmute" : "Mute"}
+          </button>
+          <button
+            type="button"
+            className={`osm-btn ${state.playbackStopped ? "osm-btn--danger" : "osm-btn--warn"}`}
+            data-testid="osm-stop-playback-btn"
+            aria-pressed={state.playbackStopped}
+            onClick={() => void handleStopPlayback()}
+          >
+            {state.playbackStopped ? "Stopped" : "Stop"}
           </button>
           <button
             type="button"

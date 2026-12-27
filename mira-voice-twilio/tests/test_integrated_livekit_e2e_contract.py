@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import pathlib
 import re
 import uuid
@@ -74,15 +75,47 @@ from mira_voice.oem_knowledge import OEMKnowledgeStore
 from mira_voice.safety_enforcer import TERMINAL_EMERGENCY_MESSAGE
 
 TEST_HMAC_SECRET = b"e2e-livekit-contract-hmac-secret-32b"
-HUB_VOICE_PROXY_PATH = pathlib.Path(
-    "/home/antigravity/worktrees/hub/mira-hub/src/lib/voice-proxy.ts"
-)
-MOBILE_LIVEKIT_TRANSPORT_PATH = pathlib.Path(
-    "/home/antigravity/worktrees/mobile/mira-mobile/src/service-manager/livekit-transport.ts"
-)
-MOBILE_INTEGRATED_CLIENT_PATH = pathlib.Path(
-    "/home/antigravity/worktrees/mobile/mira-mobile/src/service-manager/integrated-client.ts"
-)
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
+def _resolve_contract_file(
+    env_var: str,
+    rel_path: str,
+    sibling_dir_names: tuple[str, ...],
+) -> Optional[pathlib.Path]:
+    """Locate a cross-package contract file without relying on hardcoded machine paths.
+
+    Search order:
+    1. Explicit environment override (`env_var`), e.g. for multi-worktree integration checks.
+    2. Current repository root (`REPO_ROOT / rel_path`).
+    3. Named sibling worktrees next to `REPO_ROOT` (`REPO_ROOT.parent / name / rel_path`).
+    """
+    override = (os.environ.get(env_var) or "").strip()
+    if override:
+        p = pathlib.Path(override)
+        return p if p.exists() else None
+
+    in_repo = REPO_ROOT / rel_path
+    if in_repo.exists():
+        return in_repo
+
+    parent = REPO_ROOT.parent
+    for name in sibling_dir_names:
+        cand = parent / name / rel_path
+        if cand.exists():
+            return cand
+    return None
+
+
+def _require_or_skip_sibling(path: Optional[pathlib.Path], label: str) -> pathlib.Path:
+    if path is not None and path.exists():
+        return path
+    if os.environ.get("MIRA_REQUIRE_SIBLING_CONTRACTS", "").strip() in ("1", "true", "yes"):
+        raise AssertionError(
+            f"Required sibling contract file not found for {label}; "
+            "set the corresponding MIRA_*_PATH environment override."
+        )
+    pytest.skip(f"{label} sibling file not present in isolated environment")
 
 
 # ---------------------------------------------------------------------------
@@ -159,9 +192,7 @@ class FakeLiveKitRoomAdapter:
     def room_name(self) -> str:
         return self._room_name
 
-    async def publish_data(
-        self, topic: str, payload: bytes, *, reliable: bool = True
-    ) -> None:
+    async def publish_data(self, topic: str, payload: bytes, *, reliable: bool = True) -> None:
         self.published_data.append((topic, payload, reliable))
 
     async def disconnect(self, reason: str = "normal") -> None:
@@ -269,10 +300,16 @@ def _parse_hub_allowed_patterns(voice_proxy_ts: str) -> list[re.Pattern[str]]:
 
 
 def test_hub_proxy_allowed_path_patterns_cover_all_livekit_and_backend_voice_routes() -> None:
-    if not HUB_VOICE_PROXY_PATH.exists():
-        pytest.skip("Hub sibling worktree not present in isolated CI environment")
+    hub_proxy_path = _require_or_skip_sibling(
+        _resolve_contract_file(
+            "MIRA_HUB_VOICE_PROXY_PATH",
+            "mira-hub/src/lib/voice-proxy.ts",
+            ("pr6608-hub", "hub", "mira-hub"),
+        ),
+        "Hub voice-proxy.ts",
+    )
 
-    ts_src = HUB_VOICE_PROXY_PATH.read_text(encoding="utf-8")
+    ts_src = hub_proxy_path.read_text(encoding="utf-8")
     patterns = _parse_hub_allowed_patterns(ts_src)
 
     # Every /api/voice/* path exercised in the LiveKit + Service Manager lifecycle
@@ -288,6 +325,9 @@ def test_hub_proxy_allowed_path_patterns_cover_all_livekit_and_backend_voice_rou
         "jobs/ijob_lk_123",
         "jobs/ijob_lk_123/operations",
         "jobs/ijob_lk_123/attachments",
+        "jobs/ijob_lk_123/passdown-draft/confirm",
+        "jobs/ijob_lk_123/passdown-draft/correct-model",
+        "jobs/ijob_lk_123/stop-playback",
         "jobs/ijob_lk_123/escalate-hold",
         "jobs/ijob_lk_123/external-latch/clear",
         "jobs/ijob_lk_123/lease/reserve",
@@ -342,11 +382,25 @@ def test_hub_proxy_allowed_path_patterns_cover_all_livekit_and_backend_voice_rou
 
 
 def test_mobile_livekit_transport_and_normalize_grant_contract_parity() -> None:
-    if not MOBILE_LIVEKIT_TRANSPORT_PATH.exists() or not MOBILE_INTEGRATED_CLIENT_PATH.exists():
-        pytest.skip("Mobile sibling worktree not present in isolated CI environment")
+    transport_path = _require_or_skip_sibling(
+        _resolve_contract_file(
+            "MIRA_MOBILE_LIVEKIT_TRANSPORT_PATH",
+            "mira-mobile/src/service-manager/livekit-transport.ts",
+            ("pr6617-rebased", "pr6617-mobile", "mobile"),
+        ),
+        "Mobile livekit-transport.ts",
+    )
+    client_path = _require_or_skip_sibling(
+        _resolve_contract_file(
+            "MIRA_MOBILE_INTEGRATED_CLIENT_PATH",
+            "mira-mobile/src/service-manager/integrated-client.ts",
+            ("pr6617-rebased", "pr6617-mobile", "mobile"),
+        ),
+        "Mobile integrated-client.ts",
+    )
 
-    transport_src = MOBILE_LIVEKIT_TRANSPORT_PATH.read_text(encoding="utf-8")
-    client_src = MOBILE_INTEGRATED_CLIENT_PATH.read_text(encoding="utf-8")
+    transport_src = transport_path.read_text(encoding="utf-8")
+    client_src = client_path.read_text(encoding="utf-8")
 
     # Topic constants and 2 MiB hard cap match backend livekit_agent.py
     assert f'"{VISION_INSPECT_TOPIC}"' in transport_src
@@ -509,9 +563,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
 
             # Before sheet_ack, has_valid_sheet_ack is False and turn gate holds speech
             assert (
-                integrated.field_broker.has_valid_sheet_ack(
-                    session_id=session_id, snap=init_snap
-                )
+                integrated.field_broker.has_valid_sheet_ack(session_id=session_id, snap=init_snap)
                 is False
             )
             pre_ack = run_on_loop(
@@ -540,9 +592,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
                 tenant_id=tenant_id, job_id=job_id, session_id=session_id
             )
             assert (
-                integrated.field_broker.has_valid_sheet_ack(
-                    session_id=session_id, snap=fresh_snap
-                )
+                integrated.field_broker.has_valid_sheet_ack(session_id=session_id, snap=fresh_snap)
                 is True
             )
 
@@ -575,9 +625,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
 
             # Clean EXIF-free Tap-to-Inspect JPEG on mira.vision.inspect -> accepted
             clean_bytes = _clean_jpeg(b"pf525-f005-keypad")
-            d_clean = run_on_loop(
-                agent_session.on_data_packet, VISION_INSPECT_TOPIC, clean_bytes
-            )
+            d_clean = run_on_loop(agent_session.on_data_packet, VISION_INSPECT_TOPIC, clean_bytes)
             assert d_clean.accepted is True
             assert d_clean.rejected is False
             assert d_clean.source == "tap_to_inspect"
@@ -587,9 +635,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
             assert agent_session.video_gate.video_active_seconds == pytest.approx(1.0)
 
             # EXIF APP1 JPEG on mira.vision.inspect -> rejected fail-closed
-            d_exif = run_on_loop(
-                agent_session.on_data_packet, VISION_INSPECT_TOPIC, _exif_jpeg()
-            )
+            d_exif = run_on_loop(agent_session.on_data_packet, VISION_INSPECT_TOPIC, _exif_jpeg())
             assert d_exif.accepted is False
             assert d_exif.rejected is True
             assert d_exif.reason == "EXIF_METADATA_PROHIBITED"
@@ -732,9 +778,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
                     "PUBLIC_READING: keypad shows F005 overvoltage" in o["text"]
                     for o in rendered["observations"]
                 )
-                assert not any(
-                    o["obs_id"] == note_res["obs_id"] for o in rendered["observations"]
-                )
+                assert not any(o["obs_id"] == note_res["obs_id"] for o in rendered["observations"])
 
             # --------------------------------------------------------------
             # Step 6: Fail-Closed Deterministic Safety Hold
@@ -804,9 +848,7 @@ def test_livekit_gemini_full_e2e_offline_vertical_contract(
         # Step 7: Clean Disconnect Settlement & Active Slot Release
         # ------------------------------------------------------------------
         fake_clock.advance(60.0)
-        close_summary = run_on_loop(
-            lambda: agent_session.close(end_reason="room_disconnected")
-        )
+        close_summary = run_on_loop(lambda: agent_session.close(end_reason="room_disconnected"))
         assert close_summary["attempt_id"] == attempt_id
         assert close_summary["duration_seconds"] == pytest.approx(60.0)
         assert close_summary["video_seconds"] == pytest.approx(1.0)
@@ -961,7 +1003,7 @@ async def test_livekit_entrypoint_receives_mobile_sendbytes_byte_stream_and_enfo
             "RoomOptions": lambda **kw: kw,
             "VoiceActivityVideoSampler": lambda **kw: kw,
             "RealtimeModel": lambda **kw: kw,
-            "function_tool": lambda *a, **kw: (lambda fn: fn),
+            "function_tool": lambda *a, **kw: lambda fn: fn,
         }
 
     ep = build_livekit_entrypoint(
@@ -989,9 +1031,7 @@ async def test_livekit_entrypoint_receives_mobile_sendbytes_byte_stream_and_enfo
 
     # 2. EXIF APP1 JPEG over byte stream -> rejected fail-closed, not forwarded
     exif = _exif_jpeg()
-    byte_stream_handlers[VISION_INSPECT_TOPIC](
-        FakeByteStreamReader([exif]), "mira_sdk_mobile"
-    )
+    byte_stream_handlers[VISION_INSPECT_TOPIC](FakeByteStreamReader([exif]), "mira_sdk_mobile")
     await asyncio.sleep(0.02)
     assert forwarded_images == [clean]
     assert orchestrator.video_gate.rejected_frames == 1

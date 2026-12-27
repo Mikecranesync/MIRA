@@ -921,8 +921,7 @@ class IntegratedSessionService:
             cur_state = str(row["state"])
             if cur_state not in ("ending", "settled"):
                 was_unbound = (
-                    row["call_sid"] is None
-                    and str(row["binding_status"] or "unbound") == "unbound"
+                    row["call_sid"] is None and str(row["binding_status"] or "unbound") == "unbound"
                 )
                 next_state = "settled" if was_unbound else "ending"
                 next_settlement = "released" if was_unbound else "pending"

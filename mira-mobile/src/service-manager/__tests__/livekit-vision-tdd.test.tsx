@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, act } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, act, within } from "@testing-library/react";
 import { Camera } from "@capacitor/camera";
 import {
   HttpIntegratedServiceManagerClient,
@@ -764,7 +764,9 @@ describe("Phase 3 Vertical TDD — Mobile LiveKit WebRTC Room + Selective In-App
       });
 
       // Mute button propagates to LiveKit room mic
-      fireEvent.click(screen.getAllByRole("button", { name: /^Mute$/i })[0]);
+      fireEvent.click(
+        within(screen.getByTestId("osm-incall-bar")).getByRole("button", { name: /^Mute$/i }),
+      );
       await waitFor(() => {
         expect(fakeRoom.micCalls.some((c) => c.enabled === false)).toBe(true);
       });
