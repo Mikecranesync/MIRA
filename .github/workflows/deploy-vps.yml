@@ -1144,7 +1144,7 @@ jobs:
             ubuntu@40.160.141.61 'sudo bash -s' << 'ENDSSH'
           set -uo pipefail
           SE=/etc/nginx/sites-enabled
-          ALLOW="cmms.factorylm.com factorylm factorylm-landing factorylm-paths mira plane preview recovery-ovh remoteme staging-factorylm stg-factorylm updates.factorylm.com"
+          ALLOW="briefing.factorylm.com cmms.factorylm.com factorylm factorylm-landing factorylm-paths mira ops.factorylm.com plane preview recovery-ovh remoteme staging-factorylm stg-factorylm updates.factorylm.com voice.factorylm.com"
 
           unknown=""
           for f in "$SE"/*; do

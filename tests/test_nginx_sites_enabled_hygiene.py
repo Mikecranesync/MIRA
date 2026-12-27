@@ -43,10 +43,19 @@ _REAL_VHOST_SYMLINKS = (
     "updates.factorylm.com",
 )
 # The OVH prod host (40.160.141.61) since the #3800 migration. Read off the box
-# 2026-09-27 (hygiene run 36325006196): four symlinks and no backups at all.
+# 2026-09-27 (hygiene run 36325006196) and re-verified 2026-12-26 (deploy-vps
+# run 51941524564): symlinks into sites-available and no backups at all.
 # staging-factorylm is installed by deploy-nginx-stg.yml and serves
-# app-staging/staging.factorylm.com.
-_OVH_REAL_VHOST_SYMLINKS = ("recovery-ovh", "staging-factorylm", "updates.factorylm.com")
+# app-staging/staging.factorylm.com; briefing/ops/voice.factorylm.com were
+# added Dec 19–22, 2026.
+_OVH_REAL_VHOST_SYMLINKS = (
+    "briefing.factorylm.com",
+    "ops.factorylm.com",
+    "recovery-ovh",
+    "staging-factorylm",
+    "updates.factorylm.com",
+    "voice.factorylm.com",
+)
 
 _KNOWN_BAKS = (
     "factorylm-landing.bak.2026-05-13-csp",
