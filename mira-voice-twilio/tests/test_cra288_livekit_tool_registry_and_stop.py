@@ -736,7 +736,8 @@ async def test_cra288_real_sdk_normal_worker_exposes_clip_tools_without_injectio
         component_id="PE-2",
         expected_model_rev="RevD",
     )
-    assert clip_res["status"] == "playing"
+    assert clip_res["status"] == "queued"
+    assert clip_res["playback_confirmed"] is False
     assert clip_res["found"] is True
     assert clip_res["camera_enabled"] is False
     played_ids = [rpc["media_id"] for rpc in clip_res["rpcs"]]
@@ -927,7 +928,8 @@ async def test_cra288_real_sdk_normal_worker_exposes_clip_tools_without_injectio
     res_play = await clean_tools["handle_show_component_location"](
         asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
     )
-    assert res_play["status"] == "playing"
+    assert res_play["status"] == "sent"
+    assert res_play["playback_confirmed"] is False
     assert orch_clean.clip_controller.is_playing is True
 
     # Reconnect with valid ack: pauses active clip during reconnect, then reopens audio
@@ -1430,7 +1432,8 @@ async def test_cra288_f1_mobile_parse_clip_control_rpc_wire_contract(tmp_path: P
     play_res = await tools["handle_show_component_location"](
         asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
     )
-    assert play_res["status"] == "playing"
+    assert play_res["status"] == "sent"
+    assert play_res["playback_confirmed"] is False
 
     # Emit clip.seek_relative
     seek_res = await tools["handle_seek_clip_relative"](delta_ms=-5000)
@@ -1669,7 +1672,8 @@ async def test_cra288_f2_tenant_site_isolation_and_unassigned_asset_fail_closed(
         req_comp="PE-2",
         rev="RevD",
     )
-    assert alpha_res["status"] == "playing"
+    assert alpha_res["status"] == "sent"
+    assert alpha_res["playback_confirmed"] is False
     assert [r["media_id"] for r in alpha_res["rpcs"]] == ["clip-alpha-private"]
     assert len(alpha_pub) >= 1
 
@@ -1732,7 +1736,8 @@ async def test_cra288_f2_tenant_site_isolation_and_unassigned_asset_fail_closed(
         req_comp="KEYPAD-1",
         rev="RevB",
     )
-    assert shared_res["status"] == "playing"
+    assert shared_res["status"] == "sent"
+    assert shared_res["playback_confirmed"] is False
     assert shared_res["rpcs"][0]["sourceType"] == "OEM_MANUAL_SCHEMATIC"
 
 
@@ -1794,7 +1799,8 @@ async def test_cra288_f3_direct_sdk_clip_tools_require_sheet_ack_and_clear_lease
     ok_res = await tools["handle_show_component_location"](
         asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
     )
-    assert ok_res["status"] == "playing"
+    assert ok_res["status"] == "sent"
+    assert ok_res["playback_confirmed"] is False
 
     # 1. Invalidate sheet_ack + reconnect -> direct clip tools MUST emit ZERO RPCs
     field_broker.invalidate_job_acks("tenant-cra288", job_id)
@@ -2148,12 +2154,17 @@ async def test_cra288_f6_landmark_guidance_requires_verified_session_media_and_s
     assert safe_mismatch["camera_enabled"] is False
     assert safe_mismatch["freeze_rpc"] is None
     assert [p for p in published if p["payload"].get("method") == "clip.freeze_landmark"] == []
+    # Resolve mismatch with authorized lead sign-off before exercising verified clip assertions
+    assert orch.resolve_visual_mismatch(
+        authorized_by="controls-lead-1", resolution_note="Cleared safe-mismatch precheck"
+    )
 
     # Now play verified session media for CV-101
     play_res = await tools["handle_show_component_location"](
         asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
     )
-    assert play_res["status"] == "playing"
+    assert play_res["status"] == "sent"
+    assert play_res["playback_confirmed"] is False
 
     # 4. Out-of-range timestamp (below start_ms=1000 or above end_ms=5000) -> MUST refuse
     out_of_range = await tools["handle_which_one_and_mismatch"](
@@ -2262,7 +2273,9 @@ async def test_cra288_f8_failed_pause_retries_and_stalled_pause_does_not_delay_a
     assert orch_a.clip_controller.is_playing is True
 
     stop_res = await orch_a.on_user_transcript("Stop", is_final=True)
-    assert stop_res.action == "playback_stopped"
+    assert stop_res.action == "playback_stop_pending"
+    assert stop_res.clip_pause_pending is True
+    assert stop_res.clip_pause_synced is False
     assert pause_attempts == 1
     assert orch_a.clip_controller.pause_pending_delivery is True
 
@@ -2339,7 +2352,9 @@ async def test_cra288_f8_failed_pause_retries_and_stalled_pause_does_not_delay_a
         orch_b.on_user_transcript("Stop", is_final=True),
         timeout=2.0,
     )
-    assert stop_b.action == "playback_stopped"
+    assert stop_b.action == "playback_stop_pending"
+    assert stop_b.clip_pause_pending is True
+    assert stop_b.clip_pause_synced is False
     assert event_order[0] == "audio_interrupt"
     assert orch_b.audio_output_enabled is False
     assert orch_b.clip_controller.pause_pending_delivery is True
@@ -2412,7 +2427,8 @@ async def test_cra288_f7_diagnostic_speech_does_not_misfire_rewind(tmp_path: Pat
     play_res = await captured["tools_by_name"]["handle_show_component_location"](
         asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
     )
-    assert play_res["status"] == "playing"
+    assert play_res["status"] == "sent"
+    assert play_res["playback_confirmed"] is False
     pub_after_play = len(published)
 
     # 3. With active clip: diagnostic speech STILL MUST NOT interrupt or emit seek/pause
@@ -2436,3 +2452,942 @@ async def test_cra288_f7_diagnostic_speech_does_not_misfire_rewind(tmp_path: Pat
     assert published[-1]["payload"]["deltaMs"] == -5000
 
     await orch.close(end_reason="f7_done")
+
+
+@pytest.mark.asyncio
+async def test_cra288_r2_f5_revoked_record_missing_metadata_revokes_duplicate(
+    tmp_path: Path,
+) -> None:
+    """Codex R2 F5: A status=revoked record missing optional playback metadata (url /
+    approved_date) MUST still extract and enforce its sha256 revocation over any approved
+    duplicate; a status=revoked record lacking a trustworthy sha256 MUST fail closed to 0 clips.
+    """
+    # Part A: Approved duplicate + revoked record missing url and approved_date
+    approved_dup = _make_scoped_clip_entry(
+        media_id="clip-r2-f5-dup",
+        sha256=WIDE_SHA,
+        status="approved",
+    )
+    withdrawn_revoked = {
+        "media_id": "clip-r2-f5-withdrawn",
+        "version": "1.0.0",
+        "sha256": WIDE_SHA,
+        "status": "revoked",
+        # url and approved_date intentionally omitted because recording was withdrawn
+    }
+    cat_a = tmp_path / "r2_f5_withdrawn.json"
+    cat_a.write_text(json.dumps({"clips": [approved_dup, withdrawn_revoked]}), encoding="utf-8")
+    env_a = {"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_a)}
+
+    _clips_a, revoked_a = load_clip_catalog_from_env(env_a)
+    assert WIDE_SHA in revoked_a
+
+    captured_a: dict[str, Any] = {}
+    published_a: list[dict[str, Any]] = []
+    comps_a = build_worker_components(
+        db_path=":memory:", env=env_a, _livekit_importer=_make_fake_sdk(captured_a)
+    )
+    snap_a = comps_a["ledger"].create_job(
+        tenant_id="tenant-cra288",
+        owner_user_id="tech-1",
+        site_id="plant-a",
+        asset_id="CV-101",
+        job_id="ijob_r2_f5_a",
+    )
+    _attach_acked_field_client(
+        field_broker=comps_a["field_broker"],
+        snap=snap_a,
+        tenant_id="tenant-cra288",
+        user_id="tech-1",
+        device_id="pixel-1",
+        job_id="ijob_r2_f5_a",
+        session_id="sess_r2_f5_a",
+        attempt_id="att_r2_f5_a",
+    )
+    ctx_a = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_r2_f5_a",
+            "session_id": "sess_r2_f5_a",
+            "job_id": "ijob_r2_f5_a",
+            "tenant_id": "tenant-cra288",
+            "user_id": "tech-1",
+            "device_id": "pixel-1",
+        },
+        published_a,
+    )
+    orch_a = await comps_a["entrypoint"](ctx_a)
+    res_a = await captured_a["tools_by_name"]["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    assert res_a["found"] is False
+    assert res_a["rpcs"] == []
+    assert [p for p in published_a if p["payload"].get("method") == "clip.play"] == []
+    assert any(p["payload"].get("method") == "clip.revoke" for p in published_a)
+    await orch_a.close(end_reason="r2_f5_a_done")
+
+    # Part B: status=revoked record lacking a trustworthy 64-hex sha256 MUST fail closed
+    for label, bad_revoked in (
+        ("missing_sha", {"media_id": "clip-r2-f5-bad", "status": "revoked"}),
+        (
+            "invalid_sha",
+            {"media_id": "clip-r2-f5-bad", "status": "revoked", "sha256": "not-a-hash"},
+        ),
+    ):
+        cat_b = tmp_path / f"r2_f5_{label}.json"
+        cat_b.write_text(
+            json.dumps(
+                {
+                    "clips": [
+                        _make_scoped_clip_entry(
+                            media_id="clip-r2-f5-unrelated", sha256=CLOSEUP_SHA
+                        ),
+                        bad_revoked,
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        clips_b, _rev_b = load_clip_catalog_from_env(
+            {"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_b)}
+        )
+        assert clips_b == (), f"{label}: malformed revoked record must fail closed to 0 clips"
+
+
+@pytest.mark.asyncio
+async def test_cra288_r2_f1_seek_and_freeze_require_active_clip_identity_and_version(
+    tmp_path: Path,
+) -> None:
+    """Codex R2 F1: Seek and landmark freeze MUST require exact active clip
+    (media_id, version, sha256) match and reject historical clips or stale versions.
+    """
+    v1_sha = "1" * 64
+    v2_sha = "2" * 64
+    closeup_sha = "3" * 64
+    cat_path = tmp_path / "r2_f1_catalog.json"
+
+    def _write_manifest(clips: list[dict[str, Any]]) -> None:
+        cat_path.write_text(json.dumps({"clips": clips}), encoding="utf-8")
+
+    # Stage 1: Play wide clip on PE-1, then replace with close-up clip on PE-2
+    wide_clip = _make_scoped_clip_entry(
+        media_id="clip-r2-f1-wide",
+        version="1.0.0",
+        sha256=v1_sha,
+        component_id="PE-1",
+        shot_type="locate_wide",
+        start_ms=0,
+        end_ms=4000,
+        landmark_label="Wide Bracket",
+        landmark_ms=1500,
+    )
+    closeup_clip = _make_scoped_clip_entry(
+        media_id="clip-r2-f1-closeup",
+        version="1.0.0",
+        sha256=closeup_sha,
+        component_id="PE-2",
+        shot_type="locate_closeup",
+        start_ms=4000,
+        end_ms=9000,
+        landmark_label="PE-2 Sensor Head",
+        landmark_ms=5500,
+    )
+    _write_manifest([wide_clip, closeup_clip])
+
+    captured: dict[str, Any] = {}
+    published: list[dict[str, Any]] = []
+    comps = build_worker_components(
+        db_path=":memory:",
+        env={"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_path)},
+        _livekit_importer=_make_fake_sdk(captured),
+    )
+    snap = comps["ledger"].create_job(
+        tenant_id="tenant-cra288",
+        owner_user_id="tech-1",
+        site_id="plant-a",
+        asset_id="CV-101",
+        job_id="ijob_r2_f1",
+    )
+    _attach_acked_field_client(
+        field_broker=comps["field_broker"],
+        snap=snap,
+        tenant_id="tenant-cra288",
+        user_id="tech-1",
+        device_id="pixel-1",
+        job_id="ijob_r2_f1",
+        session_id="sess_r2_f1",
+        attempt_id="att_r2_f1",
+    )
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_r2_f1",
+            "session_id": "sess_r2_f1",
+            "job_id": "ijob_r2_f1",
+            "tenant_id": "tenant-cra288",
+            "user_id": "tech-1",
+            "device_id": "pixel-1",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    tools = captured["tools_by_name"]
+
+    # Play wide clip (PE-1), then play close-up clip (PE-2) which becomes active
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-1", expected_model_rev="RevD"
+    )
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    pub_before = len(published)
+
+    # Seek against earlier wide clip MUST be rejected without affecting active close-up
+    stale_seek = await tools["handle_seek_clip_relative"](
+        delta_ms=-5000, media_id="clip-r2-f1-wide"
+    )
+    assert stale_seek["status"] == "stale_clip_target"
+    assert stale_seek["code"] == "ACTIVE_CLIP_MISMATCH"
+    assert len(published) == pub_before
+
+    # Freeze against earlier wide clip MUST be rejected without affecting active close-up
+    stale_freeze = await tools["handle_which_one_and_mismatch"](
+        media_id="clip-r2-f1-wide",
+        timestamp_ms=1500,
+        landmark_label="Wide Bracket",
+        callout_text="Wide Bracket",
+    )
+    assert stale_freeze["status"] == "unverified_media"
+    assert stale_freeze["code"] == "ACTIVE_CLIP_MISMATCH"
+    assert stale_freeze["freeze_rpc"] is None
+    assert len(published) == pub_before
+
+    # Stage 2: Same media_id upgraded to version 2.0.0 with new sha256
+    closeup_v2 = _make_scoped_clip_entry(
+        media_id="clip-r2-f1-closeup",
+        version="2.0.0",
+        sha256=v2_sha,
+        component_id="PE-2",
+        shot_type="locate_closeup",
+        start_ms=4000,
+        end_ms=9000,
+        landmark_label="PE-2 Sensor Head",
+        landmark_ms=5500,
+    )
+    _write_manifest([closeup_v2])
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    pub_after_v2 = len(published)
+
+    # Stale version 1.0.0 or old hash MUST be rejected on seek and freeze
+    wrong_ver_seek = await orch.handle_seek_clip_relative(
+        delta_ms=-5000, media_id="clip-r2-f1-closeup", version="1.0.0", sha256=closeup_sha
+    )
+    assert wrong_ver_seek["code"] == "ACTIVE_CLIP_MISMATCH"
+    wrong_ver_freeze = await orch.handle_which_one_and_mismatch(
+        media_id="clip-r2-f1-closeup",
+        version="1.0.0",
+        sha256=closeup_sha,
+        timestamp_ms=5500,
+        landmark_label="PE-2 Sensor Head",
+        callout_text="PE-2 Sensor Head",
+    )
+    assert wrong_ver_freeze["code"] == "ACTIVE_CLIP_MISMATCH"
+    assert wrong_ver_freeze["freeze_rpc"] is None
+    assert len(published) == pub_after_v2
+
+    # Exact active (media_id, version, sha256) succeeds and emits identity fields on RPCs
+    ok_seek = await orch.handle_seek_clip_relative(
+        delta_ms=-5000, media_id="clip-r2-f1-closeup", version="2.0.0", sha256=v2_sha
+    )
+    assert ok_seek["status"] == "ok"
+    assert ok_seek["rpc"]["mediaId"] == "clip-r2-f1-closeup"
+    assert ok_seek["rpc"]["version"] == "2.0.0"
+    assert ok_seek["rpc"]["sha256"] == v2_sha
+
+    ok_freeze = await orch.handle_which_one_and_mismatch(
+        media_id="clip-r2-f1-closeup",
+        version="2.0.0",
+        sha256=v2_sha,
+        timestamp_ms=5500,
+        landmark_label="PE-2 Sensor Head",
+        callout_text="PE-2 Sensor Head",
+    )
+    assert ok_freeze["status"] == "landmark_frozen"
+    assert ok_freeze["freeze_rpc"]["mediaId"] == "clip-r2-f1-closeup"
+    assert ok_freeze["freeze_rpc"]["version"] == "2.0.0"
+    assert ok_freeze["freeze_rpc"]["sha256"] == v2_sha
+
+    await orch.close(end_reason="r2_f1_done")
+
+
+@pytest.mark.asyncio
+async def test_cra288_r2_f2_landmark_timestamp_and_callout_must_come_from_approved_catalog(
+    tmp_path: Path,
+) -> None:
+    """Codex R2 F2: Landmark freeze MUST reject missing or conflicting landmark_ms (even
+    when in-range) and NEVER pass unverified model callout_text as approved guidance.
+    """
+    clip_with_landmark = _make_scoped_clip_entry(
+        media_id="clip-r2-f2-pe2",
+        sha256=WIDE_SHA,
+        component_id="PE-2",
+        start_ms=0,
+        end_ms=4000,
+        landmark_label="PE-2 Sensor Head",
+        landmark_ms=2500,
+        title="CV-101 PE-2 Discharge Sensor Bracket",
+    )
+    clip_missing_ms = _make_scoped_clip_entry(
+        media_id="clip-r2-f2-no-ms",
+        sha256=CLOSEUP_SHA,
+        component_id="PE-3",
+        start_ms=0,
+        end_ms=4000,
+        landmark_label="PE-3 Sensor Head",
+        landmark_ms=None,
+        title="CV-101 PE-3 Sensor",
+    )
+    cat_path = tmp_path / "r2_f2_catalog.json"
+    cat_path.write_text(
+        json.dumps({"clips": [clip_with_landmark, clip_missing_ms]}), encoding="utf-8"
+    )
+
+    captured: dict[str, Any] = {}
+    published: list[dict[str, Any]] = []
+    comps = build_worker_components(
+        db_path=":memory:",
+        env={"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_path)},
+        _livekit_importer=_make_fake_sdk(captured),
+    )
+    snap = comps["ledger"].create_job(
+        tenant_id="tenant-cra288",
+        owner_user_id="tech-1",
+        site_id="plant-a",
+        asset_id="CV-101",
+        job_id="ijob_r2_f2",
+    )
+    _attach_acked_field_client(
+        field_broker=comps["field_broker"],
+        snap=snap,
+        tenant_id="tenant-cra288",
+        user_id="tech-1",
+        device_id="pixel-1",
+        job_id="ijob_r2_f2",
+        session_id="sess_r2_f2",
+        attempt_id="att_r2_f2",
+    )
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_r2_f2",
+            "session_id": "sess_r2_f2",
+            "job_id": "ijob_r2_f2",
+            "tenant_id": "tenant-cra288",
+            "user_id": "tech-1",
+            "device_id": "pixel-1",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    tools = captured["tools_by_name"]
+
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+
+    # 1. Conflicting in-range timestamp (100ms != catalog landmark_ms=2500) -> MUST reject!
+    wrong_ts = await tools["handle_which_one_and_mismatch"](
+        media_id="clip-r2-f2-pe2",
+        timestamp_ms=100,
+        landmark_label="PE-2 Sensor Head",
+        callout_text="UNVERIFIED_MODEL_HALLUCINATION_BYPASS_GUARD",
+    )
+    assert wrong_ts["status"] == "unverified_media"
+    assert wrong_ts["code"] == "LANDMARK_TIMESTAMP_MISMATCH"
+    assert wrong_ts["freeze_rpc"] is None
+    assert [p for p in published if p["payload"].get("method") == "clip.freeze_landmark"] == []
+
+    # 2. Exact catalog landmark_ms=2500 with untrusted model callout -> freezes at 2500ms
+    #    with TRUSTED catalog description ONLY (model callout_text NEVER echoed!)
+    ok_freeze = await tools["handle_which_one_and_mismatch"](
+        media_id="clip-r2-f2-pe2",
+        timestamp_ms=2500,
+        landmark_label="PE-2 Sensor Head",
+        callout_text="UNVERIFIED_MODEL_HALLUCINATION_BYPASS_GUARD",
+    )
+    assert ok_freeze["status"] == "landmark_frozen"
+    assert ok_freeze["freeze_rpc"]["atMs"] == 2500
+    assert ok_freeze["freeze_rpc"]["timestamp_ms"] == 2500
+    assert "UNVERIFIED_MODEL_HALLUCINATION" not in ok_freeze["freeze_rpc"]["callout_text"]
+    assert "UNVERIFIED_MODEL_HALLUCINATION" not in ok_freeze["guidance"]
+    assert "PE-2 Sensor Head" in ok_freeze["freeze_rpc"]["callout_text"]
+    assert "CV-101 PE-2 Discharge Sensor Bracket" in ok_freeze["freeze_rpc"]["callout_text"]
+
+    # 3. Active clip whose catalog metadata lacks landmark_ms -> MUST reject fail-closed!
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-3", expected_model_rev="RevD"
+    )
+    missing_ms = await tools["handle_which_one_and_mismatch"](
+        media_id="clip-r2-f2-no-ms",
+        timestamp_ms=1500,
+        landmark_label="PE-3 Sensor Head",
+        callout_text="Invented timestamp",
+    )
+    assert missing_ms["status"] == "unverified_media"
+    assert missing_ms["code"] == "MISSING_LANDMARK_METADATA"
+    assert missing_ms["freeze_rpc"] is None
+
+    await orch.close(end_reason="r2_f2_done")
+
+
+@pytest.mark.asyncio
+async def test_cra288_r2_f3_seek_revalidates_live_catalog_and_invalidates_stale_media(
+    tmp_path: Path,
+) -> None:
+    """Codex R2 F3: Direct AND spoken seek MUST re-resolve the live scoped catalog entry
+    requiring exact (media_id, version, sha256). On expiry, deletion, or malformed
+    revoked_hashes, seek MUST emit no clip.seek_relative, pause stale playback, and return
+    a structured stale-media result.
+    """
+    current_now = [datetime(2026, 12, 27, 11, 0, 0, tzinfo=timezone.utc)]
+    cat_path = tmp_path / "r2_f3_catalog.json"
+
+    def _build_session_for_case(
+        case_id: str, initial_manifest: dict[str, Any]
+    ) -> tuple[Any, Any, list[dict[str, Any]], dict[str, Any]]:
+        cat_path.write_text(json.dumps(initial_manifest), encoding="utf-8")
+        env = {"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_path)}
+        loader = _make_cached_catalog_loader(env, clock=lambda: current_now[0])
+        captured: dict[str, Any] = {}
+        published: list[dict[str, Any]] = []
+        comps = build_worker_components(
+            db_path=":memory:",
+            env=env,
+            clip_catalog_provider=lambda t, s, a, c: [
+                clip for clip in loader()[0] if clip.asset_id == a and clip.component_id == c
+            ],
+            revoked_hashes_provider=lambda: loader()[1],
+            _livekit_importer=_make_fake_sdk(captured),
+        )
+        snap = comps["ledger"].create_job(
+            tenant_id="tenant-cra288",
+            owner_user_id="tech-1",
+            site_id="plant-a",
+            asset_id="CV-101",
+            job_id=f"ijob_r2_f3_{case_id}",
+        )
+        _attach_acked_field_client(
+            field_broker=comps["field_broker"],
+            snap=snap,
+            tenant_id="tenant-cra288",
+            user_id="tech-1",
+            device_id="pixel-1",
+            job_id=f"ijob_r2_f3_{case_id}",
+            session_id=f"sess_r2_f3_{case_id}",
+            attempt_id=f"att_r2_f3_{case_id}",
+        )
+        ctx = _make_fake_job_ctx(
+            {
+                "attempt_id": f"att_r2_f3_{case_id}",
+                "session_id": f"sess_r2_f3_{case_id}",
+                "job_id": f"ijob_r2_f3_{case_id}",
+                "tenant_id": "tenant-cra288",
+                "user_id": "tech-1",
+                "device_id": "pixel-1",
+            },
+            published,
+        )
+        return comps, ctx, published, captured
+
+    base_clip = _make_scoped_clip_entry(
+        media_id="clip-r2-f3-wide",
+        version="1.0.0",
+        sha256=WIDE_SHA,
+        expires_at="2026-12-27T12:00:00Z",
+    )
+
+    # Case 1: Clock advances beyond expires_at -> spoken seek AND direct seek rejected + paused
+    current_now[0] = datetime(2026, 12, 27, 11, 0, 0, tzinfo=timezone.utc)
+    comps, ctx, pub, cap = _build_session_for_case("expired", {"clips": [base_clip]})
+    orch = await comps["entrypoint"](ctx)
+    tools = cap["tools_by_name"]
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    current_now[0] = datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc)
+
+    spoken_exp = await orch.on_user_transcript("Back up five seconds", is_final=True)
+    assert spoken_exp.allowed is False
+    assert spoken_exp.action == "clip_stale_media"
+    assert [p for p in pub if p["payload"].get("method") == "clip.seek_relative"] == []
+    assert any(p["payload"].get("method") == "clip.pause" for p in pub)
+    assert orch.clip_controller.is_playing is False
+    await orch.close(end_reason="r2_f3_exp_done")
+
+    # Case 1b: Direct seek after expiry also returns structured stale_media & pauses
+    current_now[0] = datetime(2026, 12, 27, 11, 0, 0, tzinfo=timezone.utc)
+    comps, ctx, pub, cap = _build_session_for_case("expired_direct", {"clips": [base_clip]})
+    orch = await comps["entrypoint"](ctx)
+    tools = cap["tools_by_name"]
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    current_now[0] = datetime(2026, 12, 27, 12, 5, 0, tzinfo=timezone.utc)
+
+    direct_exp = await tools["handle_seek_clip_relative"](delta_ms=-5000)
+    assert direct_exp["status"] == "stale_media"
+    assert [p for p in pub if p["payload"].get("method") == "clip.seek_relative"] == []
+    assert any(p["payload"].get("method") == "clip.pause" for p in pub)
+    await orch.close(end_reason="r2_f3_exp_direct_done")
+
+    # Case 2: Entry deleted from catalog
+    current_now[0] = datetime(2026, 12, 27, 11, 0, 0, tzinfo=timezone.utc)
+    comps, ctx, pub, cap = _build_session_for_case("deleted", {"clips": [base_clip]})
+    orch = await comps["entrypoint"](ctx)
+    tools = cap["tools_by_name"]
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    cat_path.write_text(json.dumps({"clips": []}), encoding="utf-8")
+
+    direct_del = await tools["handle_seek_clip_relative"](delta_ms=-5000)
+    assert direct_del["status"] == "stale_media"
+    assert [p for p in pub if p["payload"].get("method") == "clip.seek_relative"] == []
+    assert any(p["payload"].get("method") == "clip.pause" for p in pub)
+    await orch.close(end_reason="r2_f3_del_done")
+
+    # Case 3: Corrupted revoked_hashes in catalog
+    current_now[0] = datetime(2026, 12, 27, 11, 0, 0, tzinfo=timezone.utc)
+    comps, ctx, pub, cap = _build_session_for_case("corrupt_revoked", {"clips": [base_clip]})
+    orch = await comps["entrypoint"](ctx)
+    tools = cap["tools_by_name"]
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    cat_path.write_text(
+        json.dumps({"revoked_hashes": "CORRUPTED_NOT_A_LIST", "clips": [base_clip]}),
+        encoding="utf-8",
+    )
+
+    spoken_corrupt = await orch.on_user_transcript("Back up five seconds", is_final=True)
+    assert spoken_corrupt.allowed is False
+    assert spoken_corrupt.action == "clip_stale_media"
+    assert [p for p in pub if p["payload"].get("method") == "clip.seek_relative"] == []
+    assert any(p["payload"].get("method") == "clip.pause" for p in pub)
+    await orch.close(end_reason="r2_f3_corrupt_done")
+
+
+@pytest.mark.asyncio
+async def test_cra288_r2_f4_failed_pause_schedules_bounded_retry_and_exposes_pending_state(
+    tmp_path: Path,
+) -> None:
+    """Codex R2 F4: When initial clip.pause fails transiently, Stop MUST expose pending
+    pause state honestly and schedule bounded background retry with backoff (independent of
+    reconnect or another transcript), tied to playback generation and canceled cleanly on close.
+    """
+    manifest = {"clips": [_make_scoped_clip_entry(media_id="clip-r2-f4", sha256=WIDE_SHA)]}
+    cat_path = tmp_path / "r2_f4_catalog.json"
+    cat_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # Part A: First pause fails, second succeeds AUTOMATICALLY without reconnect or transcript
+    pause_attempts = 0
+    second_pause_done = asyncio.Event()
+
+    async def _transient_fail_hook(topic: str, payload: bytes, _reliable: bool) -> None:
+        nonlocal pause_attempts
+        if topic == CLIP_CONTROL_TOPIC and json.loads(payload.decode("utf-8")).get("method") == (
+            "clip.pause"
+        ):
+            pause_attempts += 1
+            if pause_attempts == 1:
+                raise RuntimeError("transient_datachannel_drop")
+            second_pause_done.set()
+
+    captured_a: dict[str, Any] = {}
+    pub_a: list[dict[str, Any]] = []
+    comps_a = build_worker_components(
+        db_path=":memory:",
+        env={"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_path)},
+        _livekit_importer=_make_fake_sdk(captured_a),
+    )
+    snap_a = comps_a["ledger"].create_job(
+        tenant_id="tenant-cra288",
+        owner_user_id="tech-1",
+        site_id="plant-a",
+        asset_id="CV-101",
+        job_id="ijob_r2_f4_a",
+    )
+    _attach_acked_field_client(
+        field_broker=comps_a["field_broker"],
+        snap=snap_a,
+        tenant_id="tenant-cra288",
+        user_id="tech-1",
+        device_id="pixel-1",
+        job_id="ijob_r2_f4_a",
+        session_id="sess_r2_f4_a",
+        attempt_id="att_r2_f4_a",
+    )
+    ctx_a = _make_raw_recording_job_ctx(
+        {
+            "attempt_id": "att_r2_f4_a",
+            "session_id": "sess_r2_f4_a",
+            "job_id": "ijob_r2_f4_a",
+            "tenant_id": "tenant-cra288",
+            "user_id": "tech-1",
+            "device_id": "pixel-1",
+        },
+        pub_a,
+        publish_hook=_transient_fail_hook,
+    )
+    orch_a = await comps_a["entrypoint"](ctx_a)
+    await captured_a["tools_by_name"]["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    assert orch_a.clip_controller.is_playing is True
+
+    stop_res = await orch_a.on_user_transcript("Stop", is_final=True)
+    # Honest pending state exposed immediately when first pause fails
+    assert stop_res.action == "playback_stop_pending"
+    assert stop_res.clip_pause_pending is True
+    assert stop_res.clip_pause_synced is False
+    assert orch_a.clip_controller.pause_pending_delivery is True
+    assert pause_attempts == 1
+
+    # NO reconnect and NO additional transcript -> automatic retry MUST deliver pause!
+    await asyncio.wait_for(second_pause_done.wait(), timeout=2.0)
+    # Give event loop a tick for pause_clip() post-publish state update
+    await asyncio.sleep(0.02)
+    assert pause_attempts == 2
+    assert orch_a.clip_controller.pause_pending_delivery is False
+    assert orch_a.clip_controller.pause_last_error is None
+    assert any(p["payload"].get("method") == "clip.pause" for p in pub_a)
+    await orch_a.close(end_reason="r2_f4_a_done")
+
+    # Part B: Closing session cancels pending pause retry cleanly
+    fail_count_b = 0
+
+    async def _always_fail_pause(topic: str, payload: bytes, _reliable: bool) -> None:
+        nonlocal fail_count_b
+        if topic == CLIP_CONTROL_TOPIC and json.loads(payload.decode("utf-8")).get("method") == (
+            "clip.pause"
+        ):
+            fail_count_b += 1
+            raise RuntimeError("persistent_datachannel_failure")
+
+    captured_b: dict[str, Any] = {}
+    pub_b: list[dict[str, Any]] = []
+    comps_b = build_worker_components(
+        db_path=":memory:",
+        env={"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_path)},
+        _livekit_importer=_make_fake_sdk(captured_b),
+    )
+    snap_b = comps_b["ledger"].create_job(
+        tenant_id="tenant-cra288",
+        owner_user_id="tech-1",
+        site_id="plant-a",
+        asset_id="CV-101",
+        job_id="ijob_r2_f4_b",
+    )
+    _attach_acked_field_client(
+        field_broker=comps_b["field_broker"],
+        snap=snap_b,
+        tenant_id="tenant-cra288",
+        user_id="tech-1",
+        device_id="pixel-1",
+        job_id="ijob_r2_f4_b",
+        session_id="sess_r2_f4_b",
+        attempt_id="att_r2_f4_b",
+    )
+    ctx_b = _make_raw_recording_job_ctx(
+        {
+            "attempt_id": "att_r2_f4_b",
+            "session_id": "sess_r2_f4_b",
+            "job_id": "ijob_r2_f4_b",
+            "tenant_id": "tenant-cra288",
+            "user_id": "tech-1",
+            "device_id": "pixel-1",
+        },
+        pub_b,
+        publish_hook=_always_fail_pause,
+    )
+    orch_b = await comps_b["entrypoint"](ctx_b)
+    await captured_b["tools_by_name"]["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    stop_b = await orch_b.on_user_transcript("Stop", is_final=True)
+    assert stop_b.action == "playback_stop_pending"
+    assert fail_count_b == 1
+
+    await orch_b.close(end_reason="r2_f4_b_close")
+    count_at_close = fail_count_b
+    await asyncio.sleep(0.3)
+    assert fail_count_b == count_at_close, "Retry task MUST be canceled cleanly on close"
+
+
+@pytest.mark.asyncio
+async def test_cra288_r2_f6_visual_mismatch_latches_fence_pauses_and_blocks(
+    tmp_path: Path,
+) -> None:
+    """Codex R2 F6: Reporting a visual mismatch (even with an unverified landmark via the
+    registered SDK tool with no procedure) MUST latch a session-level mismatch fence BEFORE
+    async operations, pause active media, and reject subsequent seek, location, and PM
+    progression requests until authorized resolution.
+    """
+    from mira_voice.integrated.plc_context_governor import (
+        IsolationConfirmation,
+        PMProcedureSpec,
+        PMStepSpec,
+    )
+
+    manifest = {
+        "clips": [
+            _make_scoped_clip_entry(
+                media_id="clip-r2-f6-wide",
+                sha256=WIDE_SHA,
+                landmark_label="Discharge Guard Bracket",
+                landmark_ms=1500,
+            )
+        ]
+    }
+    cat_path = tmp_path / "r2_f6_catalog.json"
+    cat_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    observed_latched_during_pause = False
+    orch_holder: list[Any] = []
+
+    async def _check_latch_hook(topic: str, payload: bytes, _reliable: bool) -> None:
+        nonlocal observed_latched_during_pause
+        if topic == CLIP_CONTROL_TOPIC and json.loads(payload.decode("utf-8")).get("method") == (
+            "clip.pause"
+        ):
+            if orch_holder and getattr(orch_holder[0], "is_visual_mismatch_halted", False):
+                observed_latched_during_pause = True
+
+    captured: dict[str, Any] = {}
+    published: list[dict[str, Any]] = []
+    comps = build_worker_components(
+        db_path=":memory:",
+        env={"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_path)},
+        _livekit_importer=_make_fake_sdk(captured),
+    )
+    snap = comps["ledger"].create_job(
+        tenant_id="tenant-cra288",
+        owner_user_id="tech-1",
+        site_id="plant-a",
+        asset_id="CV-101",
+        job_id="ijob_r2_f6",
+    )
+    _attach_acked_field_client(
+        field_broker=comps["field_broker"],
+        snap=snap,
+        tenant_id="tenant-cra288",
+        user_id="tech-1",
+        device_id="pixel-1",
+        job_id="ijob_r2_f6",
+        session_id="sess_r2_f6",
+        attempt_id="att_r2_f6",
+    )
+    ctx = _make_raw_recording_job_ctx(
+        {
+            "attempt_id": "att_r2_f6",
+            "session_id": "sess_r2_f6",
+            "job_id": "ijob_r2_f6",
+            "tenant_id": "tenant-cra288",
+            "user_id": "tech-1",
+            "device_id": "pixel-1",
+        },
+        published,
+        publish_hook=_check_latch_hook,
+    )
+    orch = await comps["entrypoint"](ctx)
+    orch_holder.append(orch)
+    tools = captured["tools_by_name"]
+
+    # 1. Start approved clip
+    await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    assert orch.clip_controller.is_playing is True
+
+    # 2. Report visual mismatch with unverified landmark via registered SDK tool
+    mismatch_res = await tools["handle_which_one_and_mismatch"](
+        media_id="clip-r2-f6-wide",
+        timestamp_ms=1500,
+        landmark_label="Unverified Field Bracket",
+        callout_text="Physical bracket differs",
+        visual_mismatch_reported=True,
+    )
+    assert mismatch_res["status"] == "halted_mismatch"
+    assert mismatch_res["progression_halted"] is True
+    assert mismatch_res["camera_enabled"] is False
+    assert mismatch_res["freeze_rpc"] is None
+    assert orch.is_visual_mismatch_halted is True
+    assert observed_latched_during_pause is True
+    assert orch.clip_controller.is_playing is False
+    assert any(p["payload"].get("method") == "clip.pause" for p in published)
+
+    pub_after_mismatch = len(published)
+
+    # 3. Subsequent seek, location, and PM progression MUST ALL be blocked until resolved
+    blocked_seek = await tools["handle_seek_clip_relative"](delta_ms=-5000)
+    assert blocked_seek["status"] == "blocked_by_visual_mismatch"
+    assert blocked_seek["code"] == "VISUAL_MISMATCH_HALT"
+
+    blocked_loc = await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    assert blocked_loc["status"] == "blocked_by_visual_mismatch"
+    assert blocked_loc["code"] == "VISUAL_MISMATCH_HALT"
+
+    pm_proc = PMProcedureSpec(
+        procedure_id="PM-CV101-F6",
+        asset_id="CV-101",
+        component_id="PE-2",
+        title="Inspect PE-2",
+        manual_attachment_ref="OEM-MANUAL.pdf#p12",
+        approval_state="approved",
+        steps=(
+            PMStepSpec(
+                step_id="s1",
+                step_number=1,
+                title="Inspect lens",
+                instruction="Check lens",
+                requires_isolation=False,
+            ),
+        ),
+    )
+    blocked_pm = await orch.handle_walk_through_pm(
+        procedure=pm_proc,
+        step_index=0,
+        isolation_confirmation=IsolationConfirmation(stationary_visual_only=True),
+    )
+    assert blocked_pm["status"] == "blocked_by_visual_mismatch"
+    assert blocked_pm["code"] == "VISUAL_MISMATCH_HALT"
+    assert len(published) == pub_after_mismatch
+
+    # 4. Empty/unauthorized resolution fails closed
+    assert orch.resolve_visual_mismatch(authorized_by="", resolution_note="ok") is False
+    assert orch.resolve_visual_mismatch(authorized_by="lead-1", resolution_note="") is False
+    assert orch.is_visual_mismatch_halted is True
+
+    # 5. Authorized resolution lifts mismatch fence so location playback can resume
+    assert (
+        orch.resolve_visual_mismatch(
+            authorized_by="controls-lead-1",
+            resolution_note="Confirmed physical retrofit matches RevD drawing",
+        )
+        is True
+    )
+    assert orch.is_visual_mismatch_halted is False
+    resumed = await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    assert resumed["found"] is True
+    assert len(resumed["rpcs"]) == 1
+
+    await orch.close(end_reason="r2_f6_done")
+
+
+@pytest.mark.asyncio
+async def test_cra288_r2_f7_ordered_walkthrough_emits_queue_contract_and_honest_sent_status(
+    tmp_path: Path,
+) -> None:
+    """Codex R2 F7: Wide-to-closeup location walkthrough MUST emit explicit replace/enqueue
+    ordered sequence metadata, keep active_clip on shot 0 (wide) while shot 1 (closeup) is
+    queued, distinguish sent/queued from confirmed playing, and cancel queued shots on Stop.
+    """
+    wide_clip = _make_scoped_clip_entry(
+        media_id="clip-r2-f7-wide",
+        sha256=WIDE_SHA,
+        component_id="PE-2",
+        shot_type="locate_wide",
+        start_ms=0,
+        end_ms=4000,
+        landmark_label="Discharge Guard Bracket",
+        landmark_ms=1500,
+    )
+    closeup_clip = _make_scoped_clip_entry(
+        media_id="clip-r2-f7-closeup",
+        sha256=CLOSEUP_SHA,
+        component_id="PE-2",
+        shot_type="locate_closeup",
+        start_ms=4000,
+        end_ms=9000,
+        landmark_label="PE-2 Sensor Head",
+        landmark_ms=5500,
+    )
+    cat_path = tmp_path / "r2_f7_catalog.json"
+    cat_path.write_text(json.dumps({"clips": [closeup_clip, wide_clip]}), encoding="utf-8")
+
+    captured: dict[str, Any] = {}
+    published: list[dict[str, Any]] = []
+    comps = build_worker_components(
+        db_path=":memory:",
+        env={"MIRA_OFFLINE_ONLY": "1", "MIRA_CLIP_CATALOG_PATH": str(cat_path)},
+        _livekit_importer=_make_fake_sdk(captured),
+    )
+    snap = comps["ledger"].create_job(
+        tenant_id="tenant-cra288",
+        owner_user_id="tech-1",
+        site_id="plant-a",
+        asset_id="CV-101",
+        job_id="ijob_r2_f7",
+    )
+    _attach_acked_field_client(
+        field_broker=comps["field_broker"],
+        snap=snap,
+        tenant_id="tenant-cra288",
+        user_id="tech-1",
+        device_id="pixel-1",
+        job_id="ijob_r2_f7",
+        session_id="sess_r2_f7",
+        attempt_id="att_r2_f7",
+    )
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_r2_f7",
+            "session_id": "sess_r2_f7",
+            "job_id": "ijob_r2_f7",
+            "tenant_id": "tenant-cra288",
+            "user_id": "tech-1",
+            "device_id": "pixel-1",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    tools = captured["tools_by_name"]
+
+    res = await tools["handle_show_component_location"](
+        asset_id="CV-101", component_id="PE-2", expected_model_rev="RevD"
+    )
+    # Honest status distinguishes queued/sent from confirmed playing
+    assert res["status"] == "queued"
+    assert res["playback_confirmed"] is False
+    assert res["active_media_id"] == "clip-r2-f7-wide"
+    assert res["queued_media_ids"] == ["clip-r2-f7-closeup"]
+    assert len(res["rpcs"]) == 2
+
+    rpc0, rpc1 = res["rpcs"]
+    assert rpc0["mediaId"] == "clip-r2-f7-wide"
+    assert rpc0["queueMode"] == "replace"
+    assert rpc0["sequenceIndex"] == 0
+    assert rpc0["sequenceLength"] == 2
+    assert rpc0["tenantId"] == "tenant-cra288"
+    assert rpc0["siteId"] == "plant-a"
+
+    assert rpc1["mediaId"] == "clip-r2-f7-closeup"
+    assert rpc1["queueMode"] == "enqueue"
+    assert rpc1["sequenceIndex"] == 1
+    assert rpc1["sequenceLength"] == 2
+    assert rpc1["sequenceId"] == rpc0["sequenceId"]
+
+    # Active clip is wide (shot 0) while closeup (shot 1) is queued
+    assert orch.clip_controller.active_clip is not None
+    assert orch.clip_controller.active_clip.media_id == "clip-r2-f7-wide"
+    assert [c.media_id for c in orch.clip_controller.queued_clips] == ["clip-r2-f7-closeup"]
+
+    # Stop cancels queued shots and pauses active playback
+    stop_res = await orch.on_user_transcript("Stop", is_final=True)
+    assert stop_res.action == "playback_stopped"
+    assert orch.clip_controller.queued_clips == ()
+
+    await orch.close(end_reason="r2_f7_done")

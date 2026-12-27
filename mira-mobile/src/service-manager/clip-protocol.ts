@@ -34,6 +34,8 @@ export type ProcedureStepStatus =
   | "mismatch_halted"
   | "completed";
 
+export type ClipQueueMode = "replace" | "enqueue";
+
 export interface ClipPlayRpc {
   readonly type: "clip.play";
   readonly mediaId: string;
@@ -47,11 +49,22 @@ export interface ClipPlayRpc {
   readonly approvedDate: string;
   readonly captions: readonly ClipCaptionCue[];
   readonly url: string;
+  readonly queueMode?: ClipQueueMode;
+  readonly sequenceId?: string;
+  readonly sequenceIndex?: number;
+  readonly sequenceLength?: number;
+  readonly shotType?: string;
+  readonly tenantId?: string;
+  readonly siteId?: string;
+  readonly sharedOem?: boolean;
 }
 
 export interface ClipSeekRelativeRpc {
   readonly type: "clip.seek_relative";
   readonly deltaMs: number;
+  readonly mediaId: string;
+  readonly version: string;
+  readonly sha256: string;
 }
 
 export interface ClipPauseRpc {
@@ -60,6 +73,9 @@ export interface ClipPauseRpc {
 
 export interface ClipFreezeLandmarkRpc {
   readonly type: "clip.freeze_landmark";
+  readonly mediaId: string;
+  readonly version: string;
+  readonly sha256: string;
   readonly atMs: number;
   readonly landmarkLabel: string;
   readonly assetHandle: string;
@@ -256,11 +272,56 @@ export function parseClipControlRpc(raw: unknown): ClipControlRpc | null {
       const captions = parseCaptions(obj.captions);
       if (captions === null) return null;
 
+      let queueMode: ClipQueueMode | undefined;
+      if (obj.queueMode !== undefined && obj.queueMode !== null) {
+        if (obj.queueMode !== "replace" && obj.queueMode !== "enqueue") return null;
+        queueMode = obj.queueMode;
+      }
+      let sequenceId: string | undefined;
+      if (obj.sequenceId !== undefined && obj.sequenceId !== null) {
+        if (!isNonEmptyString(obj.sequenceId)) return null;
+        sequenceId = obj.sequenceId.trim();
+      }
+      let sequenceIndex: number | undefined;
+      if (obj.sequenceIndex !== undefined && obj.sequenceIndex !== null) {
+        if (!isFiniteNumber(obj.sequenceIndex) || !Number.isInteger(obj.sequenceIndex) || obj.sequenceIndex < 0) {
+          return null;
+        }
+        sequenceIndex = obj.sequenceIndex;
+      }
+      let sequenceLength: number | undefined;
+      if (obj.sequenceLength !== undefined && obj.sequenceLength !== null) {
+        if (!isFiniteNumber(obj.sequenceLength) || !Number.isInteger(obj.sequenceLength) || obj.sequenceLength < 1) {
+          return null;
+        }
+        sequenceLength = obj.sequenceLength;
+      }
+      let shotType: string | undefined;
+      if (obj.shotType !== undefined && obj.shotType !== null) {
+        if (!isNonEmptyString(obj.shotType)) return null;
+        shotType = obj.shotType.trim();
+      }
+      let tenantId: string | undefined;
+      if (obj.tenantId !== undefined && obj.tenantId !== null) {
+        if (!isNonEmptyString(obj.tenantId)) return null;
+        tenantId = obj.tenantId.trim();
+      }
+      let siteId: string | undefined;
+      if (obj.siteId !== undefined && obj.siteId !== null) {
+        if (!isNonEmptyString(obj.siteId)) return null;
+        siteId = obj.siteId.trim();
+      }
+      let sharedOem: boolean | undefined;
+      if (obj.sharedOem !== undefined && obj.sharedOem !== null) {
+        if (typeof obj.sharedOem !== "boolean") return null;
+        sharedOem = obj.sharedOem;
+      }
+
       return {
         type: "clip.play",
         mediaId: obj.mediaId.trim(),
         version: obj.version.trim(),
-        sha256: obj.sha256.trim(),
+        sha256: obj.sha256.trim().toLowerCase(),
         assetId: obj.assetId.trim(),
         componentId: obj.componentId.trim(),
         startMs: obj.startMs,
@@ -269,16 +330,33 @@ export function parseClipControlRpc(raw: unknown): ClipControlRpc | null {
         approvedDate: obj.approvedDate.trim(),
         captions,
         url: obj.url.trim(),
+        ...(queueMode !== undefined ? { queueMode } : {}),
+        ...(sequenceId !== undefined ? { sequenceId } : {}),
+        ...(sequenceIndex !== undefined ? { sequenceIndex } : {}),
+        ...(sequenceLength !== undefined ? { sequenceLength } : {}),
+        ...(shotType !== undefined ? { shotType } : {}),
+        ...(tenantId !== undefined ? { tenantId } : {}),
+        ...(siteId !== undefined ? { siteId } : {}),
+        ...(sharedOem !== undefined ? { sharedOem } : {}),
       };
     }
 
     case "clip.seek_relative": {
-      if (!isFiniteNumber(obj.deltaMs) || obj.deltaMs === 0) {
+      if (
+        !isFiniteNumber(obj.deltaMs) ||
+        obj.deltaMs === 0 ||
+        !isNonEmptyString(obj.mediaId) ||
+        !isNonEmptyString(obj.version) ||
+        !isNonEmptyString(obj.sha256)
+      ) {
         return null;
       }
       return {
         type: "clip.seek_relative",
         deltaMs: obj.deltaMs,
+        mediaId: obj.mediaId.trim(),
+        version: obj.version.trim(),
+        sha256: obj.sha256.trim().toLowerCase(),
       };
     }
 
@@ -288,6 +366,9 @@ export function parseClipControlRpc(raw: unknown): ClipControlRpc | null {
 
     case "clip.freeze_landmark": {
       if (
+        !isNonEmptyString(obj.mediaId) ||
+        !isNonEmptyString(obj.version) ||
+        !isNonEmptyString(obj.sha256) ||
         !isFiniteNumber(obj.atMs) ||
         obj.atMs < 0 ||
         !isNonEmptyString(obj.landmarkLabel) ||
@@ -298,6 +379,9 @@ export function parseClipControlRpc(raw: unknown): ClipControlRpc | null {
       }
       return {
         type: "clip.freeze_landmark",
+        mediaId: obj.mediaId.trim(),
+        version: obj.version.trim(),
+        sha256: obj.sha256.trim().toLowerCase(),
         atMs: obj.atMs,
         landmarkLabel: obj.landmarkLabel.trim(),
         assetHandle: obj.assetHandle.trim(),

@@ -290,7 +290,14 @@ export function ServiceManagerWorkspace({
   );
   const clipRequestSeqRef = useRef(0);
   const clipSeekSeqRef = useRef(0);
+  const playResolutionChainRef = useRef<Promise<void>>(Promise.resolve());
+  const queuedClipsRef = useRef<Array<{ readonly clip: ClipPlayRpc; readonly resolvedUrl: string }>>([]);
+  const [queuedClips, setQueuedClips] = useState<
+    readonly { readonly clip: ClipPlayRpc; readonly resolvedUrl: string }[]
+  >([]);
   const [activeClip, setActiveClip] = useState<ClipPlayRpc | null>(initialClip);
+  const activeClipRef = useRef<ClipPlayRpc | null>(initialClip);
+  activeClipRef.current = activeClip;
   const [resolvedClipUrl, setResolvedClipUrl] = useState<string | null>(
     initialClip?.url ?? null,
   );
@@ -301,8 +308,22 @@ export function ServiceManagerWorkspace({
   const [clipSeekCommand, setClipSeekCommand] = useState<{
     readonly seq: number;
     readonly deltaMs: number;
+    readonly mediaId: string;
+    readonly version: string;
+    readonly sha256: string;
   } | null>(null);
   const [clipPauseCommandSeq, setClipPauseCommandSeq] = useState(0);
+
+  const advanceQueuedClip = useCallback(() => {
+    const next = queuedClipsRef.current.shift();
+    setQueuedClips([...queuedClipsRef.current]);
+    if (!next) return;
+    activeClipRef.current = next.clip;
+    setClipRevokedReason(null);
+    setLandmarkFreeze(null);
+    setResolvedClipUrl(next.resolvedUrl);
+    setActiveClip(next.clip);
+  }, []);
 
   const handleClipControlRpc = useCallback(
     (rpc: ClipControlRpc) => {
@@ -321,16 +342,53 @@ export function ServiceManagerWorkspace({
             return;
           }
 
-          const reqSeq = ++clipRequestSeqRef.current;
-          void (async () => {
+          const authoritativeTenantId = accountScope.tenantId.trim();
+          const authoritativeSiteId = (stateRef.current.siteId ?? "").trim();
+          const allowSharedOem = Boolean(
+            rpc.sharedOem && rpc.sourceType === "OEM_MANUAL_SCHEMATIC",
+          );
+          if (!allowSharedOem) {
+            if (rpc.tenantId && rpc.tenantId !== authoritativeTenantId) {
+              dispatch({
+                type: "SET_BANNER",
+                message: `Rejected clip ${rpc.mediaId}: tenant scope mismatch.`,
+              });
+              return;
+            }
+            if (rpc.siteId && authoritativeSiteId && rpc.siteId !== authoritativeSiteId) {
+              dispatch({
+                type: "SET_BANNER",
+                message: `Rejected clip ${rpc.mediaId}: site scope mismatch.`,
+              });
+              return;
+            }
+          }
+
+          const isEnqueue = rpc.queueMode === "enqueue";
+          const reqGen = isEnqueue
+            ? clipRequestSeqRef.current
+            : ++clipRequestSeqRef.current;
+
+          if (!isEnqueue) {
+            queuedClipsRef.current = [];
+            setQueuedClips([]);
+          }
+
+          const resolveStep = async () => {
+            if (reqGen !== clipRequestSeqRef.current) return;
             const cache = clipCacheRef.current;
             const revocation = await cache.getRevocationRecord(rpc.mediaId, rpc.version);
-            if (reqSeq !== clipRequestSeqRef.current) return;
+            if (reqGen !== clipRequestSeqRef.current) return;
             if (revocation) {
-              setActiveClip(null);
-              setResolvedClipUrl(null);
-              setLandmarkFreeze(null);
-              setClipRevokedReason(revocation.reason);
+              if (!isEnqueue) {
+                activeClipRef.current = null;
+                queuedClipsRef.current = [];
+                setQueuedClips([]);
+                setActiveClip(null);
+                setResolvedClipUrl(null);
+                setLandmarkFreeze(null);
+                setClipRevokedReason(revocation.reason);
+              }
               dispatch({
                 type: "SET_BANNER",
                 message: `Clip ${rpc.mediaId} blocked (${revocation.status}): ${revocation.reason}`,
@@ -342,60 +400,127 @@ export function ServiceManagerWorkspace({
               rpc.mediaId,
               rpc.assetId,
               rpc.componentId,
+              Date.now(),
+              {
+                expectedVersion: rpc.version,
+                expectedSha256: rpc.sha256,
+                expectedTenantId: authoritativeTenantId,
+                expectedSiteId: authoritativeSiteId,
+                allowSharedOem,
+              },
             );
-            if (reqSeq !== clipRequestSeqRef.current) return;
+            if (reqGen !== clipRequestSeqRef.current) return;
 
+            let chosenUrl: string | null = null;
             if (cached) {
-              setClipRevokedReason(null);
-              setLandmarkFreeze(null);
-              setResolvedClipUrl(cached.localUri);
-              setActiveClip(rpc);
-              return;
-            }
-
-            if (!online) {
-              setActiveClip(null);
-              setResolvedClipUrl(null);
-              setClipRevokedReason(
-                `Offline clip ${rpc.mediaId} is unavailable, expired, or does not match ${rpc.assetId}/${rpc.componentId}.`,
-              );
+              chosenUrl = cached.localUri;
+            } else if (!online) {
+              if (!isEnqueue) {
+                activeClipRef.current = null;
+                queuedClipsRef.current = [];
+                setQueuedClips([]);
+                setActiveClip(null);
+                setResolvedClipUrl(null);
+                setClipRevokedReason(
+                  `Offline clip ${rpc.mediaId} is unavailable, expired, or does not match ${rpc.assetId}/${rpc.componentId}.`,
+                );
+              }
               dispatch({
                 type: "SET_BANNER",
                 message: `Offline clip ${rpc.mediaId} is not available in local verified cache.`,
               });
               return;
+            } else {
+              chosenUrl = rpc.url;
             }
 
+            if (isEnqueue && activeClipRef.current !== null) {
+              queuedClipsRef.current = [
+                ...queuedClipsRef.current,
+                { clip: rpc, resolvedUrl: chosenUrl },
+              ];
+              setQueuedClips([...queuedClipsRef.current]);
+              return;
+            }
+
+            activeClipRef.current = rpc;
             setClipRevokedReason(null);
             setLandmarkFreeze(null);
-            setResolvedClipUrl(rpc.url);
+            setResolvedClipUrl(chosenUrl);
             setActiveClip(rpc);
-          })();
+          };
+
+          if (isEnqueue) {
+            playResolutionChainRef.current = playResolutionChainRef.current
+              .catch(() => {})
+              .then(resolveStep);
+          } else {
+            playResolutionChainRef.current = resolveStep();
+          }
           break;
         }
 
         case "clip.seek_relative": {
+          const current = activeClipRef.current;
+          if (
+            !current ||
+            current.mediaId !== rpc.mediaId ||
+            current.version !== rpc.version ||
+            current.sha256.toLowerCase() !== rpc.sha256.toLowerCase()
+          ) {
+            break;
+          }
           const seq = ++clipSeekSeqRef.current;
-          setClipSeekCommand({ seq, deltaMs: rpc.deltaMs });
+          setClipSeekCommand({
+            seq,
+            deltaMs: rpc.deltaMs,
+            mediaId: rpc.mediaId,
+            version: rpc.version,
+            sha256: rpc.sha256,
+          });
           break;
         }
 
         case "clip.pause": {
+          // Stop/pause cancels any pending queued shots and pauses the active video
+          clipRequestSeqRef.current += 1;
+          queuedClipsRef.current = [];
+          setQueuedClips([]);
           setClipPauseCommandSeq((n) => n + 1);
           break;
         }
 
         case "clip.freeze_landmark": {
+          const current = activeClipRef.current;
+          if (
+            !current ||
+            current.mediaId !== rpc.mediaId ||
+            current.version !== rpc.version ||
+            current.sha256.toLowerCase() !== rpc.sha256.toLowerCase()
+          ) {
+            break;
+          }
+          queuedClipsRef.current = [];
+          setQueuedClips([]);
           setLandmarkFreeze(rpc);
           break;
         }
 
         case "clip.revoke": {
           clipRequestSeqRef.current += 1;
+          queuedClipsRef.current = queuedClipsRef.current.filter(
+            (item) => item.clip.mediaId !== rpc.mediaId,
+          );
+          setQueuedClips([...queuedClipsRef.current]);
           void clipCacheRef.current.revokeClip(rpc.mediaId, rpc.version, rpc.reason);
-          setActiveClip((prev) => (prev && prev.mediaId === rpc.mediaId ? null : prev));
-          setResolvedClipUrl(null);
-          setLandmarkFreeze(null);
+          if (activeClipRef.current && activeClipRef.current.mediaId === rpc.mediaId) {
+            activeClipRef.current = null;
+            queuedClipsRef.current = [];
+            setQueuedClips([]);
+            setActiveClip(null);
+            setResolvedClipUrl(null);
+            setLandmarkFreeze(null);
+          }
           setClipRevokedReason(rpc.reason);
           dispatch({
             type: "SET_BANNER",
@@ -410,7 +535,7 @@ export function ServiceManagerWorkspace({
         }
       }
     },
-    [dispatch, online],
+    [accountScope.tenantId, dispatch, online],
   );
 
   const fallbackCapturePhotoDataUrl = useCallback(async (): Promise<string | null> => {
@@ -2466,6 +2591,10 @@ export function ServiceManagerWorkspace({
       activeStep={activeProcedureStep}
       seekCommand={clipSeekCommand}
       pauseCommandSeq={clipPauseCommandSeq}
+      queuedClipsCount={queuedClips.length}
+      nextQueuedClipLabel={queuedClips[0]?.clip.shotType ?? queuedClips[0]?.clip.mediaId ?? null}
+      onClipEnded={advanceQueuedClip}
+      onAdvanceQueuedClip={advanceQueuedClip}
       agentSpeaking={agentSpeaking}
       onRequestPauseAgent={onRequestPauseAgent}
       onLogDiscrepancy={(report) => {

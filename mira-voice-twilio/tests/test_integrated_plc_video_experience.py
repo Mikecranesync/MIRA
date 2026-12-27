@@ -546,7 +546,8 @@ async def test_mike_five_utterances_cv101_e2e_camera_off_throughout() -> None:
         clip_catalog=fx["clips"],
         expected_model_rev="CV-101-REV3",
     )
-    assert loc_res["status"] == "playing"
+    assert loc_res["status"] == "queued"
+    assert loc_res["playback_confirmed"] is False
     assert loc_res["found"] is True
     assert loc_res["fallback_used"] is False
     assert loc_res["camera_enabled"] is False
@@ -637,9 +638,9 @@ async def test_mike_five_utterances_cv101_e2e_camera_off_throughout() -> None:
     assert turn5.allowed is True
 
     mismatch_res = await session.handle_which_one_and_mismatch(
-        media_id="clip_cv101_pe101_closeup_v1",
-        timestamp_ms=12500,
-        landmark_label="PE-101 Sensor Head & Wire #105A",
+        media_id="clip_cv101_pe101_pm_v1",
+        timestamp_ms=8500,
+        landmark_label="PE-101 Reflector Alignment Bracket",
         callout_text="Lower-right discharge bracket eye labeled PE-101 on CV-101.",
         component_id="PE-101",
         procedure=fx["pm_procedure"],
@@ -656,8 +657,8 @@ async def test_mike_five_utterances_cv101_e2e_camera_off_throughout() -> None:
     # Emits clip.freeze_landmark AND procedure.step_update(mismatch_halted)
     freeze_rpcs = [r for r in room.parsed_clip_rpcs() if r["method"] == "clip.freeze_landmark"]
     assert len(freeze_rpcs) == 1
-    assert freeze_rpcs[0]["landmark_label"] == "PE-101 Sensor Head & Wire #105A"
-    assert freeze_rpcs[0]["timestamp_ms"] == 12500
+    assert freeze_rpcs[0]["landmark_label"] == "PE-101 Reflector Alignment Bracket"
+    assert freeze_rpcs[0]["timestamp_ms"] == 8500
     assert mismatch_res["step_rpc"]["status"] == "mismatch_halted"
 
     # Camera remained STRICTLY OFF throughout ALL 5 utterances and zero auto vision requests!

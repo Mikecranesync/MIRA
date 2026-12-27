@@ -141,6 +141,13 @@ class ClipPlayRPC:
     approved_date: Optional[str] = None
     url: Optional[str] = None
     captions: tuple[dict[str, Any], ...] = ()
+    queue_mode: str = "replace"
+    sequence_id: Optional[str] = None
+    sequence_index: Optional[int] = None
+    sequence_length: Optional[int] = None
+    tenant_id: Optional[str] = None
+    site_id: Optional[str] = None
+    shared_oem: bool = False
     request_id: str = field(default_factory=lambda: _new_request_id("rpc_play"))
     method: str = "clip.play"
 
@@ -160,6 +167,10 @@ class ClipPlayRPC:
             raise ValueError(f"UNSAFE_MEDIA_URL: rejected url={self.url!r}")
         if self.approved_date is not None and not str(self.approved_date).strip():
             raise ValueError("approved_date must be non-empty when provided")
+        norm_queue_mode = str(self.queue_mode or "replace").strip().lower()
+        if norm_queue_mode not in ("replace", "enqueue"):
+            raise ValueError(f"INVALID_QUEUE_MODE: got {self.queue_mode!r}")
+        object.__setattr__(self, "queue_mode", norm_queue_mode)
         object.__setattr__(self, "captions", normalize_captions(self.captions))
 
     def to_dict(self) -> dict[str, Any]:
@@ -180,6 +191,8 @@ class ClipPlayRPC:
             "source_badge": self.source_badge.value,
             "audio_mode": self.audio_mode,
             "captions": list(self.captions),
+            "queueMode": self.queue_mode,
+            "queue_mode": self.queue_mode,
         }
         if self.asset_id is not None:
             payload["assetId"] = self.asset_id
@@ -188,11 +201,30 @@ class ClipPlayRPC:
             payload["componentId"] = self.component_id
             payload["component_id"] = self.component_id
         if self.shot_type is not None:
+            payload["shotType"] = self.shot_type
             payload["shot_type"] = self.shot_type
         if self.approved_date is not None:
             payload["approvedDate"] = self.approved_date.strip()
         if self.url is not None:
             payload["url"] = self.url.strip()
+        if self.sequence_id is not None:
+            payload["sequenceId"] = self.sequence_id
+            payload["sequence_id"] = self.sequence_id
+        if self.sequence_index is not None:
+            payload["sequenceIndex"] = int(self.sequence_index)
+            payload["sequence_index"] = int(self.sequence_index)
+        if self.sequence_length is not None:
+            payload["sequenceLength"] = int(self.sequence_length)
+            payload["sequence_length"] = int(self.sequence_length)
+        if self.tenant_id is not None and str(self.tenant_id).strip():
+            payload["tenantId"] = self.tenant_id.strip()
+            payload["tenant_id"] = self.tenant_id.strip()
+        if self.site_id is not None and str(self.site_id).strip():
+            payload["siteId"] = self.site_id.strip()
+            payload["site_id"] = self.site_id.strip()
+        if self.shared_oem:
+            payload["sharedOem"] = True
+            payload["shared_oem"] = True
         return payload
 
     def to_bytes(self) -> bytes:
@@ -205,6 +237,8 @@ class ClipSeekRelativeRPC:
 
     delta_ms: int
     media_id: Optional[str] = None
+    version: Optional[str] = None
+    sha256: Optional[str] = None
     fast_path: bool = True
     interrupt_narration: bool = True
     request_id: str = field(default_factory=lambda: _new_request_id("rpc_seek"))
@@ -215,7 +249,7 @@ class ClipSeekRelativeRPC:
             raise ValueError("delta_ms must be non-zero")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "topic": CLIP_CONTROL_TOPIC,
             "type": self.method,
             "method": self.method,
@@ -226,6 +260,13 @@ class ClipSeekRelativeRPC:
             "fast_path": bool(self.fast_path),
             "interrupt_narration": bool(self.interrupt_narration),
         }
+        if self.media_id is not None:
+            payload["mediaId"] = self.media_id
+        if self.version is not None:
+            payload["version"] = self.version
+        if self.sha256 is not None:
+            payload["sha256"] = self.sha256
+        return payload
 
     def to_bytes(self) -> bytes:
         return json.dumps(self.to_dict(), separators=(",", ":")).encode("utf-8")
@@ -263,6 +304,8 @@ class ClipFreezeLandmarkRPC:
     landmark_label: str
     callout_text: str
     source_badge: ClipSourceBadge = ClipSourceBadge.RECORDED_WALKTHROUGH
+    version: Optional[str] = None
+    sha256: Optional[str] = None
     component_id: Optional[str] = None
     asset_handle: Optional[str] = None
     model_revision: Optional[str] = None
@@ -294,6 +337,10 @@ class ClipFreezeLandmarkRPC:
             "sourceType": self.source_badge.value,
             "source_badge": self.source_badge.value,
         }
+        if self.version is not None:
+            payload["version"] = self.version
+        if self.sha256 is not None:
+            payload["sha256"] = self.sha256
         if self.component_id is not None:
             payload["component_id"] = self.component_id
         if self.asset_handle is not None:
@@ -494,8 +541,12 @@ class ClipRPCController:
         self._room = room
         self._anam_avatar = anam_avatar
         self._active_clip: Optional[ClipPlayRPC] = None
+        self._queued_clips: list[ClipPlayRPC] = []
         self._is_playing: bool = False
+        self._playback_confirmed: bool = False
         self._pause_pending_delivery: bool = False
+        self._pause_last_error: Optional[str] = None
+        self._pause_retry_exhausted: bool = False
         self._frozen_landmark: Optional[ClipFreezeLandmarkRPC] = None
         self._revoked_hashes: set[str] = set()
         self._emitted_rpcs: list[dict[str, Any]] = []
@@ -513,22 +564,47 @@ class ClipRPCController:
         return self._active_clip
 
     @property
+    def queued_clips(self) -> tuple[ClipPlayRPC, ...]:
+        return tuple(self._queued_clips)
+
+    @property
     def is_playing(self) -> bool:
         return self._is_playing
+
+    @property
+    def playback_confirmed(self) -> bool:
+        return self._playback_confirmed
 
     @property
     def pause_pending_delivery(self) -> bool:
         return self._pause_pending_delivery
 
     @property
+    def pause_last_error(self) -> Optional[str]:
+        return self._pause_last_error
+
+    @property
+    def pause_retry_exhausted(self) -> bool:
+        return self._pause_retry_exhausted
+
+    @property
     def needs_pause_sync(self) -> bool:
         return self._is_playing or self._pause_pending_delivery
+
+    def record_pause_failure(self, error: str) -> None:
+        self._pause_pending_delivery = True
+        self._pause_last_error = str(error or "pause_delivery_failed")
+
+    def mark_pause_retry_exhausted(self) -> None:
+        if self._pause_pending_delivery:
+            self._pause_retry_exhausted = True
 
     def mark_pause_pending(self, *, force: bool = False) -> None:
         """Synchronously record local paused desire so retries fire if publish fails/stalls."""
         if self._is_playing or force:
             self._is_playing = False
             self._pause_pending_delivery = True
+            self._pause_retry_exhausted = False
             if self._anam_avatar is not None and self._frozen_landmark is None:
                 self._anam_avatar.on_equipment_clip_stopped()
 
@@ -570,6 +646,13 @@ class ClipRPCController:
         approved_date: Optional[str] = None,
         url: Optional[str] = None,
         captions: Sequence[Mapping[str, Any]] = (),
+        queue_mode: str = "replace",
+        sequence_id: Optional[str] = None,
+        sequence_index: Optional[int] = None,
+        sequence_length: Optional[int] = None,
+        tenant_id: Optional[str] = None,
+        site_id: Optional[str] = None,
+        shared_oem: bool = False,
     ) -> dict[str, Any]:
         """Emit `clip.play` and automatically yield any enabled Anam avatar."""
         clean_hash = str(sha256 or "").strip().lower()
@@ -590,17 +673,36 @@ class ClipRPCController:
             approved_date=approved_date,
             url=url,
             captions=normalize_captions(captions),
+            queue_mode=queue_mode,
+            sequence_id=sequence_id,
+            sequence_index=sequence_index,
+            sequence_length=sequence_length,
+            tenant_id=tenant_id,
+            site_id=site_id,
+            shared_oem=shared_oem,
         )
-        self._active_clip = rpc
-        self._is_playing = True
-        self._pause_pending_delivery = False
-        self._frozen_landmark = None
-        if self._anam_avatar is not None:
-            self._anam_avatar.on_equipment_clip_started(media_id)
+        is_enqueue = rpc.queue_mode == "enqueue" and self._active_clip is not None
+        if is_enqueue:
+            self._queued_clips.append(rpc)
+        else:
+            self._active_clip = rpc
+            self._queued_clips.clear()
+            self._is_playing = True
+            self._playback_confirmed = False
+            self._pause_pending_delivery = False
+            self._pause_last_error = None
+            self._pause_retry_exhausted = False
+            self._frozen_landmark = None
+            if self._anam_avatar is not None:
+                self._anam_avatar.on_equipment_clip_started(media_id)
         try:
             return await self._emit(rpc)
         except Exception:
-            self._is_playing = False
+            if is_enqueue:
+                if self._queued_clips and self._queued_clips[-1] is rpc:
+                    self._queued_clips.pop()
+            else:
+                self._is_playing = False
             raise
 
     async def seek_relative(
@@ -608,6 +710,8 @@ class ClipRPCController:
         delta_ms: int = -5000,
         *,
         media_id: Optional[str] = None,
+        version: Optional[str] = None,
+        sha256: Optional[str] = None,
         fast_path: bool = True,
         interrupt_narration: bool = True,
     ) -> dict[str, Any]:
@@ -615,9 +719,21 @@ class ClipRPCController:
         effective_media = media_id or (
             self._active_clip.media_id if self._active_clip is not None else None
         )
+        effective_version = version or (
+            self._active_clip.version
+            if self._active_clip is not None and self._active_clip.media_id == effective_media
+            else None
+        )
+        effective_sha256 = sha256 or (
+            self._active_clip.sha256
+            if self._active_clip is not None and self._active_clip.media_id == effective_media
+            else None
+        )
         rpc = ClipSeekRelativeRPC(
             delta_ms=int(delta_ms),
             media_id=effective_media,
+            version=effective_version,
+            sha256=effective_sha256,
             fast_path=fast_path,
             interrupt_narration=interrupt_narration,
         )
@@ -635,11 +751,15 @@ class ClipRPCController:
         )
         rpc = ClipPauseRPC(media_id=effective_media, reason=reason)
         self._is_playing = False
+        self._playback_confirmed = False
+        self._queued_clips.clear()
         self._pause_pending_delivery = True
         if self._anam_avatar is not None and self._frozen_landmark is None:
             self._anam_avatar.on_equipment_clip_stopped()
         result = await self._emit(rpc)
         self._pause_pending_delivery = False
+        self._pause_last_error = None
+        self._pause_retry_exhausted = False
         return result
 
     async def freeze_landmark(
@@ -650,23 +770,41 @@ class ClipRPCController:
         landmark_label: str,
         callout_text: str,
         source_badge: ClipSourceBadge | str = ClipSourceBadge.RECORDED_WALKTHROUGH,
+        version: Optional[str] = None,
+        sha256: Optional[str] = None,
         component_id: Optional[str] = None,
         asset_handle: Optional[str] = None,
         model_revision: Optional[str] = None,
     ) -> dict[str, Any]:
         """Emit `clip.freeze_landmark` keeping equipment footage owning the viewport."""
+        effective_version = version or (
+            self._active_clip.version
+            if self._active_clip is not None and self._active_clip.media_id == media_id
+            else None
+        )
+        effective_sha256 = sha256 or (
+            self._active_clip.sha256
+            if self._active_clip is not None and self._active_clip.media_id == media_id
+            else None
+        )
         rpc = ClipFreezeLandmarkRPC(
             media_id=media_id,
             timestamp_ms=timestamp_ms,
             landmark_label=landmark_label,
             callout_text=callout_text,
             source_badge=source_badge,
+            version=effective_version,
+            sha256=effective_sha256,
             component_id=component_id,
             asset_handle=asset_handle,
             model_revision=model_revision,
         )
         self._is_playing = False
+        self._playback_confirmed = False
+        self._queued_clips.clear()
         self._pause_pending_delivery = False
+        self._pause_last_error = None
+        self._pause_retry_exhausted = False
         self._frozen_landmark = rpc
         if self._anam_avatar is not None:
             self._anam_avatar.on_equipment_clip_started(media_id)
@@ -684,13 +822,22 @@ class ClipRPCController:
         clean_hash = str(sha256 or "").strip().lower()
         if clean_hash:
             self._revoked_hashes.add(clean_hash)
+        self._queued_clips = [
+            q
+            for q in self._queued_clips
+            if q.media_id != media_id and q.sha256.strip().lower() != clean_hash
+        ]
         if self._active_clip is not None and (
             self._active_clip.media_id == media_id
             or self._active_clip.sha256.strip().lower() == clean_hash
         ):
             self._active_clip = None
+            self._queued_clips.clear()
             self._is_playing = False
+            self._playback_confirmed = False
             self._pause_pending_delivery = False
+            self._pause_last_error = None
+            self._pause_retry_exhausted = False
             self._frozen_landmark = None
             if self._anam_avatar is not None:
                 self._anam_avatar.on_equipment_clip_stopped()

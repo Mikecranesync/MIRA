@@ -147,6 +147,24 @@ def _load_clip_catalog_with_expiry(
     else:
         return (), frozenset(revoked), None
 
+    # First pass: extract all status="revoked" hashes BEFORE validating optional playback
+    # metadata (url, approved_date, etc.) so withdrawn records never silently lose their
+    # revocation. Fail closed (0 playable clips) if a revoked record lacks a valid sha256.
+    for entry in raw_clips:
+        if not isinstance(entry, dict):
+            continue
+        raw_status_val = entry.get("status")
+        if isinstance(raw_status_val, str) and raw_status_val.strip().lower() == "revoked":
+            raw_rev_sha = entry.get("sha256")
+            if not isinstance(raw_rev_sha, str) or not _SHA256_HEX_RE.match(raw_rev_sha.strip()):
+                logger.error(
+                    "Manifest %s contains status=revoked record lacking a valid 64-hex sha256; "
+                    "failing closed to 0 clips",
+                    catalog_path,
+                )
+                return (), frozenset(revoked), None
+            revoked.add(raw_rev_sha.strip().lower())
+
     clips: list[MediaClipRecord] = []
     now_utc = now if now is not None else datetime.now(timezone.utc)
     earliest_expiry: Optional[datetime] = None

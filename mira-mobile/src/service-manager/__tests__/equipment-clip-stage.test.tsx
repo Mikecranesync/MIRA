@@ -271,14 +271,30 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
     it("parses valid ClipControlRpc variants and fails closed on malformed payloads", () => {
       const play = makeSampleClip();
       expect(parseClipControlRpc(encodeRpc(play))).toEqual(play);
-      expect(parseClipControlRpc(JSON.stringify({ type: "clip.seek_relative", deltaMs: -5000 }))).toEqual({
+      expect(
+        parseClipControlRpc(
+          JSON.stringify({
+            type: "clip.seek_relative",
+            deltaMs: -5000,
+            mediaId: play.mediaId,
+            version: play.version,
+            sha256: play.sha256,
+          }),
+        ),
+      ).toEqual({
         type: "clip.seek_relative",
         deltaMs: -5000,
+        mediaId: play.mediaId,
+        version: play.version,
+        sha256: play.sha256,
       });
       expect(parseClipControlRpc({ type: "clip.pause" })).toEqual({ type: "clip.pause" });
 
       const freeze: ClipFreezeLandmarkRpc = {
         type: "clip.freeze_landmark",
+        mediaId: play.mediaId,
+        version: play.version,
+        sha256: play.sha256,
         atMs: 14_500,
         landmarkLabel: "Lower cooling fan filter latch",
         assetHandle: "VFD-700 · Line 2 Main Drive",
@@ -303,12 +319,16 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
       const step = makeSampleStep();
       expect(parseClipControlRpc(encodeRpc(step))).toEqual(step);
 
-      // Fail-closed checks on malformed payloads
+      // Fail-closed checks on malformed payloads (including missing clip identity on seek/freeze)
       expect(parseClipControlRpc("not-json")).toBeNull();
       expect(parseClipControlRpc(null)).toBeNull();
       expect(parseClipControlRpc({ type: "clip.unknown" })).toBeNull();
-      expect(parseClipControlRpc({ type: "clip.seek_relative", deltaMs: 0 })).toBeNull();
-      expect(parseClipControlRpc({ type: "clip.seek_relative", deltaMs: Number.NaN })).toBeNull();
+      expect(parseClipControlRpc({ type: "clip.seek_relative", deltaMs: -5000 })).toBeNull();
+      expect(parseClipControlRpc({ type: "clip.seek_relative", deltaMs: 0, mediaId: play.mediaId, version: play.version, sha256: play.sha256 })).toBeNull();
+      expect(parseClipControlRpc({ type: "clip.seek_relative", deltaMs: Number.NaN, mediaId: play.mediaId, version: play.version, sha256: play.sha256 })).toBeNull();
+      expect(parseClipControlRpc({ ...freeze, mediaId: "" })).toBeNull();
+      expect(parseClipControlRpc({ ...freeze, version: "" })).toBeNull();
+      expect(parseClipControlRpc({ ...freeze, sha256: "" })).toBeNull();
       expect(
         parseClipControlRpc({ ...play, url: "javascript:alert(1)" }),
       ).toBeNull();
@@ -342,29 +362,51 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
         sha256: "b".repeat(64),
         assetId: "VFD-700",
         componentId: "cooling-fan-intake",
+        tenantId: SCOPE.tenantId,
+        siteId: "site-default",
         localUri,
         cachedAtMs: now - 10_000,
         validUntilMs: now + 3_600_000,
       });
       expect(saved).toBe(true);
 
-      // Valid exact assetId + componentId + unexpired -> playable offline
+      const reqs = {
+        expectedVersion: "v1",
+        expectedSha256: "b".repeat(64),
+        expectedTenantId: SCOPE.tenantId,
+        expectedSiteId: "site-default",
+      };
+
+      // Valid exact assetId + componentId + version + sha256 + tenant/site + unexpired -> playable offline
       const playable = await cache.getPlayableClip(
         "clip-vfd700-filter-01",
         "VFD-700",
         "cooling-fan-intake",
         now,
+        reqs,
       );
       expect(playable?.localUri).toBe(localUri);
 
       // Wrong assetId -> rejected!
       expect(
-        await cache.getPlayableClip("clip-vfd700-filter-01", "VFD-999", "cooling-fan-intake", now),
+        await cache.getPlayableClip(
+          "clip-vfd700-filter-01",
+          "VFD-999",
+          "cooling-fan-intake",
+          now,
+          reqs,
+        ),
       ).toBeNull();
 
       // Wrong componentId -> rejected!
       expect(
-        await cache.getPlayableClip("clip-vfd700-filter-01", "VFD-700", "dc-bus-capacitor", now),
+        await cache.getPlayableClip(
+          "clip-vfd700-filter-01",
+          "VFD-700",
+          "dc-bus-capacitor",
+          now,
+          reqs,
+        ),
       ).toBeNull();
 
       // Expired -> rejected!
@@ -374,6 +416,7 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
           "VFD-700",
           "cooling-fan-intake",
           now + 3_600_001,
+          reqs,
         ),
       ).toBeNull();
 
@@ -394,7 +437,13 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
       expect(storage.files.has(localUri)).toBe(false);
       expect(await cache.isTombstoned("clip-vfd700-filter-01", "v1")).toBe(true);
       expect(
-        await cache.getPlayableClip("clip-vfd700-filter-01", "VFD-700", "cooling-fan-intake", now),
+        await cache.getPlayableClip(
+          "clip-vfd700-filter-01",
+          "VFD-700",
+          "cooling-fan-intake",
+          now,
+          reqs,
+        ),
       ).toBeNull();
 
       // Tombstoned version cannot be resurrected by savePack
@@ -404,6 +453,8 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
         sha256: "b".repeat(64),
         assetId: "VFD-700",
         componentId: "cooling-fan-intake",
+        tenantId: SCOPE.tenantId,
+        siteId: "site-default",
         localUri,
         cachedAtMs: now,
         validUntilMs: now + 3_600_000,
@@ -579,6 +630,9 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
       const step = makeSampleStep();
       const freeze: ClipFreezeLandmarkRpc = {
         type: "clip.freeze_landmark",
+        mediaId: clip.mediaId,
+        version: clip.version,
+        sha256: clip.sha256,
         atMs: 16_000,
         landmarkLabel: "Lower cooling fan intake latch (bottom-right)",
         assetHandle: "VFD-700 · Line 2 Main Drive",
@@ -740,7 +794,13 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
       // Valid clip RPC -> delivered
       room.emit(
         RoomEvent.DataReceived,
-        encodeRpc({ type: "clip.seek_relative", deltaMs: -5000 }),
+        encodeRpc({
+          type: "clip.seek_relative",
+          deltaMs: -5000,
+          mediaId: "clip-vfd700-filter-01",
+          version: "v1",
+          sha256: "a".repeat(64),
+        }),
         undefined,
         undefined,
         LIVEKIT_CLIP_CONTROL_TOPIC,
@@ -762,7 +822,15 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
         LIVEKIT_VISION_REQUEST_TOPIC,
       );
 
-      expect(clipRpcs).toEqual([{ type: "clip.seek_relative", deltaMs: -5000 }]);
+      expect(clipRpcs).toEqual([
+        {
+          type: "clip.seek_relative",
+          deltaMs: -5000,
+          mediaId: "clip-vfd700-filter-01",
+          version: "v1",
+          sha256: "a".repeat(64),
+        },
+      ]);
       expect(visionReasons).toEqual(["Check motor nameplate"]);
       expect(transport.playbackGate).toBe("closed");
 
@@ -796,6 +864,8 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
         sha256: "a".repeat(64),
         assetId: "VFD-700",
         componentId: "cooling-fan-intake",
+        tenantId: SCOPE.tenantId,
+        siteId: "site-default",
         localUri,
         cachedAtMs: Date.now() - 5_000,
         validUntilMs: Date.now() + 3_600_000,
@@ -875,7 +945,13 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
       act(() => {
         room.emit(
           RoomEvent.DataReceived,
-          encodeRpc({ type: "clip.seek_relative", deltaMs: -5000 }),
+          encodeRpc({
+            type: "clip.seek_relative",
+            deltaMs: -5000,
+            mediaId: "clip-vfd700-filter-01",
+            version: "v1",
+            sha256: "a".repeat(64),
+          }),
           undefined,
           undefined,
           LIVEKIT_CLIP_CONTROL_TOPIC,
@@ -942,6 +1018,579 @@ describe("Issue #6673 — Mobile Synchronized Equipment Clip Stage, Voice Seek R
         "LIVE TELEMETRY OFFLINE — TRAINING / PROCEDURE MODE ONLY",
       );
       expect(screen.getByTestId("osm-clip-video")).toBeTruthy();
+    });
+
+    it("Codex R2 F1: ignores stale clip.seek_relative and clip.freeze_landmark targeting an earlier clip or mismatched version/sha256", async () => {
+      const room = new FakeClipLiveKitRoom();
+      let fieldHandlers: FieldSocketHandlers | null = null;
+      const client = makeMockClient(
+        {
+          transport: "livekit",
+          token: makeThreePartJwt(),
+          identity: SCOPE.userId,
+          expiresAtMonoMs: Date.now() + 120_000,
+          url: "wss://lk-6673.factorylm.com",
+          roomName: "osm_r2_f1_room",
+        },
+        (h) => {
+          fieldHandlers = h;
+        },
+      );
+      const plugin = new FakeServiceManagerVoicePlugin();
+
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={plugin}
+          storageBackend={new InMemoryStorageBackend()}
+          integratedClient={client}
+          liveKitRoomFactory={() => room}
+          clipCache={new OfflineClipCache(new InMemoryClipCacheStorage())}
+          onClose={() => {}}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+      await waitFor(() => expect(room.connectedUrl).toBe("wss://lk-6673.factorylm.com"));
+      const cur = await plugin.currentCall({ expectedAccountScope: SCOPE });
+      act(() => {
+        fieldHandlers?.onSnapshot(makeCleanSnapshot({ seq: 1, asset_id: "VFD-700" }));
+      });
+      act(() => {
+        fieldHandlers?.onSheetAckGranted?.({
+          readinessGeneration: cur.readinessGeneration,
+          renewalSeq: 1,
+          grantedAudioTtlMs: 30_000,
+          grantedDisplayTtlMs: 30_000,
+          serverLeaseExpiresAtMs: Date.now() + 30_000,
+          mediaBoundaryProof: "a".repeat(64),
+        });
+      });
+      await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+      // Play wide shot, then replace with close-up v2
+      const wide = makeSampleClip({
+        mediaId: "clip-wide",
+        version: "v1",
+        sha256: "1".repeat(64),
+        url: "https://media.factorylm.test/clips/wide.mp4",
+      });
+      const closeupV2 = makeSampleClip({
+        mediaId: "clip-closeup",
+        version: "v2",
+        sha256: "2".repeat(64),
+        url: "https://media.factorylm.test/clips/closeup-v2.mp4",
+      });
+
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc(wide),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      await waitFor(() => expect(screen.getByTestId("osm-clip-video")).toBeTruthy());
+
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc(closeupV2),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      await waitFor(() =>
+        expect((screen.getByTestId("osm-clip-video") as HTMLVideoElement).getAttribute("src")).toBe(
+          closeupV2.url,
+        ),
+      );
+
+      const video = screen.getByTestId("osm-clip-video") as HTMLVideoElement;
+      video.currentTime = 24;
+
+      // Seek targeting earlier wide clip MUST be ignored (no seek toast, currentTime unchanged)
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({
+            type: "clip.seek_relative",
+            deltaMs: -5000,
+            mediaId: wide.mediaId,
+            version: wide.version,
+            sha256: wide.sha256,
+          }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      expect(video.currentTime).toBe(24);
+      expect(screen.queryByTestId("osm-clip-seek-toast")).toBeNull();
+
+      // Freeze targeting earlier wide clip OR same mediaId with stale v1 MUST be ignored
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({
+            type: "clip.freeze_landmark",
+            mediaId: wide.mediaId,
+            version: wide.version,
+            sha256: wide.sha256,
+            atMs: 12_000,
+            landmarkLabel: "Wrong Wide Landmark",
+            assetHandle: "VFD-700",
+            modelRevision: "RevB",
+          }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({
+            type: "clip.freeze_landmark",
+            mediaId: closeupV2.mediaId,
+            version: "v1",
+            sha256: "9".repeat(64),
+            atMs: 12_000,
+            landmarkLabel: "Stale Version Landmark",
+            assetHandle: "VFD-700",
+            modelRevision: "RevB",
+          }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      expect(video.currentTime).toBe(24);
+      expect(screen.queryByTestId("osm-clip-landmark-callout")).toBeNull();
+
+      // Exact match on active close-up v2 DOES apply seek and freeze
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({
+            type: "clip.seek_relative",
+            deltaMs: -5000,
+            mediaId: closeupV2.mediaId,
+            version: closeupV2.version,
+            sha256: closeupV2.sha256,
+          }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      expect(video.currentTime).toBe(19);
+      expect(screen.getByTestId("osm-clip-seek-toast").textContent).toBe("↺ -5s");
+
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({
+            type: "clip.freeze_landmark",
+            mediaId: closeupV2.mediaId,
+            version: closeupV2.version,
+            sha256: closeupV2.sha256,
+            atMs: 16_000,
+            landmarkLabel: "Verified Close-up Landmark",
+            assetHandle: "VFD-700",
+            modelRevision: "RevB",
+          }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      expect(video.currentTime).toBe(16);
+      expect(screen.getByTestId("osm-clip-landmark-callout").textContent).toContain(
+        "Verified Close-up Landmark",
+      );
+    });
+
+    it("Codex R2 F8: binds mobile cache lookup to exact version, sha256, and authoritative tenant/site scope so stale versions or cross-tenant clips can never substitute", async () => {
+      const cacheStorage = new InMemoryClipCacheStorage();
+      const clipCache = new OfflineClipCache(cacheStorage);
+      const now = Date.now();
+      const oldV1Uri = "file:///cache/clips/vfd700-old-v1.mp4";
+      const otherTenantUri = "file:///cache/clips/other-tenant-v2.mp4";
+      cacheStorage.registerFile(oldV1Uri);
+      cacheStorage.registerFile(otherTenantUri);
+
+      // Preload cached version A (v1) for our tenant/site
+      await clipCache.savePack({
+        mediaId: "clip-vfd700-filter-01",
+        version: "v1",
+        sha256: "1".repeat(64),
+        assetId: "VFD-700",
+        componentId: "cooling-fan-intake",
+        tenantId: SCOPE.tenantId,
+        siteId: "site-default",
+        localUri: oldV1Uri,
+        cachedAtMs: now - 5_000,
+        validUntilMs: now + 3_600_000,
+      });
+
+      // Preload identical IDs + version B (v2) + sha256 B under a DIFFERENT tenant scope
+      await clipCache.savePack({
+        mediaId: "clip-vfd700-filter-01",
+        version: "v2",
+        sha256: "2".repeat(64),
+        assetId: "VFD-700",
+        componentId: "cooling-fan-intake",
+        tenantId: "tenant-other-plant",
+        siteId: "site-other",
+        localUri: otherTenantUri,
+        cachedAtMs: now - 5_000,
+        validUntilMs: now + 3_600_000,
+      });
+
+      // Cache MUST reject version mismatch, hash mismatch, and cross-tenant/site mismatch
+      expect(
+        await clipCache.getPlayableClip(
+          "clip-vfd700-filter-01",
+          "VFD-700",
+          "cooling-fan-intake",
+          now,
+          {
+            expectedVersion: "v2",
+            expectedSha256: "2".repeat(64),
+            expectedTenantId: SCOPE.tenantId,
+            expectedSiteId: "site-default",
+          },
+        ),
+      ).toBeNull();
+
+      // Workspace receives approved play packet for version B (v2) with same IDs
+      const room = new FakeClipLiveKitRoom();
+      let fieldHandlers: FieldSocketHandlers | null = null;
+      const client = makeMockClient(
+        {
+          transport: "livekit",
+          token: makeThreePartJwt(),
+          identity: SCOPE.userId,
+          expiresAtMonoMs: Date.now() + 120_000,
+          url: "wss://lk-6673.factorylm.com",
+          roomName: "osm_r2_f8_room",
+        },
+        (h) => {
+          fieldHandlers = h;
+        },
+      );
+      const plugin = new FakeServiceManagerVoicePlugin();
+
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={plugin}
+          storageBackend={new InMemoryStorageBackend()}
+          integratedClient={client}
+          liveKitRoomFactory={() => room}
+          clipCache={clipCache}
+          onClose={() => {}}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+      await waitFor(() => expect(room.connectedUrl).toBe("wss://lk-6673.factorylm.com"));
+      const cur = await plugin.currentCall({ expectedAccountScope: SCOPE });
+      act(() => {
+        fieldHandlers?.onSnapshot(makeCleanSnapshot({ seq: 1, asset_id: "VFD-700", site: "site-default" }));
+      });
+      act(() => {
+        fieldHandlers?.onSheetAckGranted?.({
+          readinessGeneration: cur.readinessGeneration,
+          renewalSeq: 1,
+          grantedAudioTtlMs: 30_000,
+          grantedDisplayTtlMs: 30_000,
+          serverLeaseExpiresAtMs: Date.now() + 30_000,
+          mediaBoundaryProof: "a".repeat(64),
+        });
+      });
+      await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+      // Deliver approved Version B (v2) play packet -> MUST NOT display cached v1 or otherTenantUri!
+      const approvedV2 = makeSampleClip({
+        mediaId: "clip-vfd700-filter-01",
+        version: "v2",
+        sha256: "2".repeat(64),
+        url: "https://media.factorylm.test/clips/vfd700-filter-v2.mp4",
+      });
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc(approvedV2),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+
+      await waitFor(() => expect(screen.getByTestId("osm-clip-video")).toBeTruthy());
+      const video = screen.getByTestId("osm-clip-video") as HTMLVideoElement;
+      expect(video.getAttribute("src")).toBe(approvedV2.url);
+      expect(video.getAttribute("src")).not.toBe(oldV1Uri);
+      expect(video.getAttribute("src")).not.toBe(otherTenantUri);
+
+      // Cross-tenant packet for tenant-other-plant MUST be rejected cleanly
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({
+            ...approvedV2,
+            mediaId: "clip-cross-tenant",
+            tenantId: "tenant-other-plant",
+            siteId: "site-other",
+            url: "https://media.factorylm.test/clips/other-tenant.mp4",
+          }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      expect((screen.getByTestId("osm-clip-video") as HTMLVideoElement).getAttribute("src")).toBe(
+        approvedV2.url,
+      );
+      expect(screen.getByTestId("osm-status-banner").textContent).toContain("scope mismatch");
+    });
+
+    it("Codex R2 F7: preserves ordered wide -> closeup playback queue under delayed first cache lookup, advances on completion or Next Shot, and cancels queued shots on Stop", async () => {
+      const storage = new InMemoryClipCacheStorage();
+      const now = Date.now();
+      const wideUri = "file:///cache/clips/wide-shot.mp4";
+      const closeupUri = "file:///cache/clips/closeup-shot.mp4";
+      storage.registerFile(wideUri);
+      storage.registerFile(closeupUri);
+
+      // Base cache populated with both shots, then wrapped with delayed first-shot lookup
+      const baseCache = new OfflineClipCache(storage);
+      await baseCache.savePack({
+        mediaId: "clip-walkthrough-wide",
+        version: "v1",
+        sha256: "1".repeat(64),
+        assetId: "VFD-700",
+        componentId: "cooling-fan-intake",
+        tenantId: SCOPE.tenantId,
+        siteId: "site-default",
+        localUri: wideUri,
+        cachedAtMs: now - 5_000,
+        validUntilMs: now + 3_600_000,
+      });
+      await baseCache.savePack({
+        mediaId: "clip-walkthrough-closeup",
+        version: "v1",
+        sha256: "2".repeat(64),
+        assetId: "VFD-700",
+        componentId: "cooling-fan-intake",
+        tenantId: SCOPE.tenantId,
+        siteId: "site-default",
+        localUri: closeupUri,
+        cachedAtMs: now - 5_000,
+        validUntilMs: now + 3_600_000,
+      });
+
+      let releaseWideLookup: (() => void) | null = null;
+      const origGetPlayable = baseCache.getPlayableClip.bind(baseCache);
+      vi.spyOn(baseCache, "getPlayableClip").mockImplementation(async (...args) => {
+        if (args[0] === "clip-walkthrough-wide") {
+          await new Promise<void>((resolve) => {
+            releaseWideLookup = resolve;
+          });
+        }
+        return origGetPlayable(...args);
+      });
+
+      const room = new FakeClipLiveKitRoom();
+      let fieldHandlers: FieldSocketHandlers | null = null;
+      const client = makeMockClient(
+        {
+          transport: "livekit",
+          token: makeThreePartJwt(),
+          identity: SCOPE.userId,
+          expiresAtMonoMs: Date.now() + 120_000,
+          url: "wss://lk-6673.factorylm.com",
+          roomName: "osm_r2_f7_room",
+        },
+        (h) => {
+          fieldHandlers = h;
+        },
+      );
+      const plugin = new FakeServiceManagerVoicePlugin();
+
+      render(
+        <ServiceManagerWorkspace
+          accountScope={SCOPE}
+          voicePlugin={plugin}
+          storageBackend={new InMemoryStorageBackend()}
+          integratedClient={client}
+          liveKitRoomFactory={() => room}
+          clipCache={baseCache}
+          onClose={() => {}}
+        />,
+      );
+
+      fireEvent.click(screen.getByTestId("osm-primary-call-btn"));
+      await waitFor(() => expect(room.connectedUrl).toBe("wss://lk-6673.factorylm.com"));
+      const cur = await plugin.currentCall({ expectedAccountScope: SCOPE });
+      act(() => {
+        fieldHandlers?.onSnapshot(makeCleanSnapshot({ seq: 1, asset_id: "VFD-700", site: "site-default" }));
+      });
+      act(() => {
+        fieldHandlers?.onSheetAckGranted?.({
+          readinessGeneration: cur.readinessGeneration,
+          renewalSeq: 1,
+          grantedAudioTtlMs: 30_000,
+          grantedDisplayTtlMs: 30_000,
+          serverLeaseExpiresAtMs: Date.now() + 30_000,
+          mediaBoundaryProof: "a".repeat(64),
+        });
+      });
+      await waitFor(() => expect(screen.getByTestId("osm-screen-active")).toBeTruthy());
+
+      const widePacket = makeSampleClip({
+        mediaId: "clip-walkthrough-wide",
+        version: "v1",
+        sha256: "1".repeat(64),
+        url: "https://media.factorylm.test/clips/wide-shot.mp4",
+        queueMode: "replace",
+        sequenceId: "seq-walk-1",
+        sequenceIndex: 0,
+        sequenceLength: 2,
+        shotType: "locate_wide",
+      });
+      const closeupPacket = makeSampleClip({
+        mediaId: "clip-walkthrough-closeup",
+        version: "v1",
+        sha256: "2".repeat(64),
+        url: "https://media.factorylm.test/clips/closeup-shot.mp4",
+        queueMode: "enqueue",
+        sequenceId: "seq-walk-1",
+        sequenceIndex: 1,
+        sequenceLength: 2,
+        shotType: "locate_closeup",
+      });
+
+      // Deliver BOTH play packets back-to-back while wide lookup is delayed!
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc(widePacket),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc(closeupPacket),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+
+      // Wait until wide lookup is parked, then release it
+      await waitFor(() => expect(releaseWideLookup).not.toBeNull());
+      act(() => {
+        releaseWideLookup?.();
+        releaseWideLookup = null;
+      });
+
+      // Wide shot MUST be displayed FIRST (never overwritten by fast closeup lookup!)
+      await waitFor(() => {
+        const vid = screen.getByTestId("osm-clip-video") as HTMLVideoElement;
+        expect(vid.getAttribute("src")).toBe(wideUri);
+        expect(vid.autoplay).toBe(true);
+      });
+      // Next Shot button is present because closeup is queued
+      await waitFor(() => expect(screen.getByTestId("osm-clip-btn-next-shot")).toBeTruthy());
+
+      // Completion of wide shot advances to queued closeup shot
+      fireEvent.ended(screen.getByTestId("osm-clip-video"));
+      await waitFor(() => {
+        expect((screen.getByTestId("osm-clip-video") as HTMLVideoElement).getAttribute("src")).toBe(
+          closeupUri,
+        );
+      });
+      expect(screen.queryByTestId("osm-clip-btn-next-shot")).toBeNull();
+
+      // Explicit advancement via Next Shot button also advances wide -> closeup
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({ ...widePacket, sequenceId: "seq-walk-btn" }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({ ...closeupPacket, sequenceId: "seq-walk-btn" }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      await waitFor(() => expect(releaseWideLookup).not.toBeNull());
+      act(() => {
+        releaseWideLookup?.();
+        releaseWideLookup = null;
+      });
+      await waitFor(() => expect(screen.getByTestId("osm-clip-btn-next-shot")).toBeTruthy());
+      fireEvent.click(screen.getByTestId("osm-clip-btn-next-shot"));
+      await waitFor(() => {
+        expect((screen.getByTestId("osm-clip-video") as HTMLVideoElement).getAttribute("src")).toBe(
+          closeupUri,
+        );
+      });
+
+      // Re-deliver wide + closeup, then issue clip.pause (Stop) -> MUST cancel queued closeup!
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({ ...widePacket, sequenceId: "seq-walk-2" }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({ ...closeupPacket, sequenceId: "seq-walk-2" }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      await waitFor(() => expect(releaseWideLookup).not.toBeNull());
+      act(() => {
+        releaseWideLookup?.();
+        releaseWideLookup = null;
+      });
+      await waitFor(() =>
+        expect((screen.getByTestId("osm-clip-video") as HTMLVideoElement).getAttribute("src")).toBe(
+          wideUri,
+        ),
+      );
+      await waitFor(() => expect(screen.getByTestId("osm-clip-btn-next-shot")).toBeTruthy());
+
+      // Stop (clip.pause) cancels queued shot
+      act(() => {
+        room.emit(
+          RoomEvent.DataReceived,
+          encodeRpc({ type: "clip.pause" }),
+          undefined,
+          undefined,
+          LIVEKIT_CLIP_CONTROL_TOPIC,
+        );
+      });
+      await waitFor(() => expect(screen.queryByTestId("osm-clip-btn-next-shot")).toBeNull());
+      // Ending the paused wide shot MUST NOT advance to the canceled closeup!
+      fireEvent.ended(screen.getByTestId("osm-clip-video"));
+      expect((screen.getByTestId("osm-clip-video") as HTMLVideoElement).getAttribute("src")).toBe(
+        wideUri,
+      );
     });
   });
 });

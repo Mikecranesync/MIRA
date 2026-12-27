@@ -207,6 +207,9 @@ class TurnGateResult:
     verbal_unlock_rejected: bool = False
     spoken_message: Optional[str] = None
     layer1: Optional[Layer1ScreenResult] = None
+    clip_pause_synced: bool = True
+    clip_pause_pending: bool = False
+    clip_pause_error: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -622,11 +625,15 @@ class _SessionState:
     max_observed_tier: SafetyTier = SafetyTier.NONE
     hold_suppressed: bool = False
     user_stopped: bool = False
+    visual_mismatch_halted: bool = False
+    visual_mismatch_reason: Optional[str] = None
+    visual_mismatch_discrepancy: Optional[dict[str, Any]] = None
     audio_output_enabled: bool = True
     audio_input_enabled: bool = True
     closed: bool = False
     watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     ledger_watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
+    pause_retry_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     loop: Optional[asyncio.AbstractEventLoop] = field(default=None, repr=False)
 
 
@@ -837,6 +844,7 @@ class MiraLiveKitAgentSession:
         anam_avatar: Optional[AnamAvatarAdapter] = None,
         clip_catalog_provider: Optional[Callable[..., Sequence[MediaClipRecord]]] = None,
         revoked_hashes_provider: Optional[Callable[[], Collection[str]]] = None,
+        pause_retry_delays_s: Sequence[float] = (0.05, 0.15, 0.35, 0.75),
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._config = config
@@ -851,6 +859,9 @@ class MiraLiveKitAgentSession:
         self._clock = clock
         self._clip_catalog_provider = clip_catalog_provider
         self._revoked_hashes_provider = revoked_hashes_provider
+        self._pause_retry_delays_s: tuple[float, ...] = tuple(
+            max(0.005, float(d)) for d in pause_retry_delays_s
+        )
         self._video_gate = video_gate or SelectiveVideoFrameGate(
             speaking_fps=config.speaking_fps,
             silent_fps=config.silent_fps,
@@ -871,6 +882,7 @@ class MiraLiveKitAgentSession:
             self._clip_controller = ClipRPCController(room=room, anam_avatar=self._anam_avatar)
         self._state = _SessionState(started_at=clock())
         self._verified_session_clips: dict[str, MediaClipRecord] = {}
+        self._active_verified_clip: Optional[MediaClipRecord] = None
         self.video_sampler: Optional[GatedVideoSampler] = None
         self.registered_tools: dict[str, Callable[..., Any]] = {}
 
@@ -905,6 +917,34 @@ class MiraLiveKitAgentSession:
     @property
     def user_stopped(self) -> bool:
         return self._state.user_stopped
+
+    @property
+    def is_visual_mismatch_halted(self) -> bool:
+        return self._state.visual_mismatch_halted
+
+    @property
+    def visual_mismatch_discrepancy(self) -> Optional[dict[str, Any]]:
+        return (
+            dict(self._state.visual_mismatch_discrepancy)
+            if self._state.visual_mismatch_discrepancy is not None
+            else None
+        )
+
+    def resolve_visual_mismatch(
+        self,
+        *,
+        authorized_by: str,
+        resolution_note: str,
+    ) -> bool:
+        """Clear a latched visual-mismatch halt ONLY with explicit non-empty authorization."""
+        actor = str(authorized_by or "").strip()
+        note = str(resolution_note or "").strip()
+        if not actor or not note:
+            return False
+        self._state.visual_mismatch_halted = False
+        self._state.visual_mismatch_reason = None
+        self._state.visual_mismatch_discrepancy = None
+        return True
 
     @property
     def audio_output_enabled(self) -> bool:
@@ -1004,22 +1044,123 @@ class MiraLiveKitAgentSession:
                 exc_info=True,
             )
 
-    async def _pause_active_clip_best_effort(self, *, reason: str, timeout_s: float = 0.5) -> None:
-        if not self._clip_controller.needs_pause_sync:
+    def _cancel_pause_retry_task(self) -> None:
+        task = self._state.pause_retry_task
+        self._state.pause_retry_task = None
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    def _schedule_pause_retry(
+        self,
+        *,
+        reason: str,
+        generation: int,
+        timeout_s: float,
+    ) -> None:
+        if self._state.closed or not self._pause_retry_delays_s:
             return
+        self._cancel_pause_retry_task()
+        try:
+            self._state.pause_retry_task = asyncio.create_task(
+                self._run_pause_retry_loop(
+                    reason=reason,
+                    generation=generation,
+                    timeout_s=timeout_s,
+                )
+            )
+        except RuntimeError:
+            # No running event loop
+            pass
+
+    async def _run_pause_retry_loop(
+        self,
+        *,
+        reason: str,
+        generation: int,
+        timeout_s: float,
+    ) -> None:
+        try:
+            for delay_s in self._pause_retry_delays_s:
+                await asyncio.sleep(delay_s)
+                if (
+                    self._state.closed
+                    or self._state.clip_playback_generation != generation
+                    or not self._clip_controller.pause_pending_delivery
+                ):
+                    return
+                try:
+                    await asyncio.wait_for(
+                        self._clip_controller.pause_clip(reason=reason),
+                        timeout=max(0.01, float(timeout_s)),
+                    )
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except asyncio.TimeoutError:
+                    self._clip_controller.record_pause_failure(
+                        f"pause_retry_timeout_{timeout_s:.2f}s"
+                    )
+                    logger.warning(
+                        "Retry timed out pausing active equipment clip (%s)",
+                        reason,
+                    )
+                except Exception as exc:
+                    self._clip_controller.record_pause_failure(f"pause_retry_error:{exc}")
+                    logger.warning(
+                        "Retry failed pausing active equipment clip (%s)",
+                        reason,
+                        exc_info=True,
+                    )
+            if (
+                not self._state.closed
+                and self._state.clip_playback_generation == generation
+                and self._clip_controller.pause_pending_delivery
+            ):
+                self._clip_controller.mark_pause_retry_exhausted()
+                logger.error(
+                    "Exhausted bounded pause delivery retries (%d) for reason=%s",
+                    len(self._pause_retry_delays_s),
+                    reason,
+                )
+        except asyncio.CancelledError:
+            return
+
+    async def _pause_active_clip_best_effort(
+        self,
+        *,
+        reason: str,
+        timeout_s: float = 0.5,
+        schedule_retry: bool = True,
+    ) -> bool:
+        if not self._clip_controller.needs_pause_sync:
+            self._cancel_pause_retry_task()
+            return True
+        target_gen = self._state.clip_playback_generation
         try:
             await asyncio.wait_for(
                 self._clip_controller.pause_clip(reason=reason),
                 timeout=max(0.01, float(timeout_s)),
             )
+            self._cancel_pause_retry_task()
+            return True
         except asyncio.TimeoutError:
+            self._clip_controller.record_pause_failure(f"pause_timeout_{timeout_s:.2f}s")
             logger.warning(
-                "Timed out pausing active equipment clip after %.2fs (%s); retry pending",
+                "Timed out pausing active equipment clip after %.2fs (%s); "
+                "scheduling bounded retry",
                 timeout_s,
                 reason,
             )
-        except Exception:
-            logger.warning("Failed to pause active equipment clip (%s)", reason, exc_info=True)
+        except Exception as exc:
+            self._clip_controller.record_pause_failure(f"pause_error:{exc}")
+            logger.warning(
+                "Failed to pause active equipment clip (%s); scheduling bounded retry",
+                reason,
+                exc_info=True,
+            )
+        if schedule_retry and self._clip_controller.pause_pending_delivery:
+            self._schedule_pause_retry(reason=reason, generation=target_gen, timeout_s=timeout_s)
+        return False
 
     async def _interrupt_and_silence(self) -> None:
         """Immediately stop already-playing audio FIRST, then pause active clip (bounded)."""
@@ -1325,13 +1466,17 @@ class MiraLiveKitAgentSession:
                 reason="voice_stop_command",
                 allow_emergency_ingress=allow_stop_ingress,
             )
+            pause_pending = self._clip_controller.pause_pending_delivery
             return TurnGateResult(
                 allowed=False,
-                action="playback_stopped",
+                action="playback_stop_pending" if pause_pending else "playback_stopped",
                 safety_tier=prior_tier,
                 hold_active=False,
                 spoken_message=None,
                 layer1=l1,
+                clip_pause_synced=not pause_pending,
+                clip_pause_pending=pause_pending,
+                clip_pause_error=self._clip_controller.pause_last_error,
             )
 
         if self._state.user_stopped:
@@ -1339,13 +1484,17 @@ class MiraLiveKitAgentSession:
                 reason="voice_stop_latched",
                 allow_emergency_ingress=allow_stop_ingress,
             )
+            pause_pending = self._clip_controller.pause_pending_delivery
             return TurnGateResult(
                 allowed=False,
-                action="playback_stopped",
+                action="playback_stop_pending" if pause_pending else "playback_stopped",
                 safety_tier=prior_tier,
                 hold_active=False,
                 spoken_message=None,
                 layer1=l1,
+                clip_pause_synced=not pause_pending,
+                clip_pause_pending=pause_pending,
+                clip_pause_error=self._clip_controller.pause_last_error,
             )
 
         # Re-check cleared hold / correction fence / sheet_ack before reopening suppressed audio.
@@ -1419,7 +1568,9 @@ class MiraLiveKitAgentSession:
         fast_cmd = parse_fast_path_clip_command(utterance)
         active_clip = self._clip_controller.active_clip
         has_active_verified_clip = (
-            active_clip is not None and active_clip.media_id in self._verified_session_clips
+            active_clip is not None
+            and self._active_verified_clip is not None
+            and self._active_verified_clip.media_id == active_clip.media_id
         )
         if fast_cmd is not None and has_active_verified_clip:
             method = fast_cmd.get("method")
@@ -1433,14 +1584,42 @@ class MiraLiveKitAgentSession:
                         hold_active=False,
                         layer1=l1,
                     )
+                if seek_res.get("status") == "blocked_by_visual_mismatch":
+                    return TurnGateResult(
+                        allowed=False,
+                        action="visual_mismatch_halt",
+                        safety_tier=SafetyTier(max(int(prior_tier), int(l1.observed_tier))),
+                        hold_active=False,
+                        spoken_message=(
+                            "Playback and progression are halted due to an unresolved "
+                            "visual mismatch discrepancy."
+                        ),
+                        layer1=l1,
+                    )
+                if seek_res.get("status") in ("stale_media", "unverified_media"):
+                    return TurnGateResult(
+                        allowed=False,
+                        action="clip_stale_media",
+                        safety_tier=SafetyTier(max(int(prior_tier), int(l1.observed_tier))),
+                        hold_active=False,
+                        spoken_message=(
+                            "The active equipment clip is no longer valid or approved "
+                            "and has been paused."
+                        ),
+                        layer1=l1,
+                    )
             if method == "clip.pause":
-                await self._pause_active_clip_best_effort(reason="voice_pause_command")
+                synced = await self._pause_active_clip_best_effort(reason="voice_pause_command")
+                pause_pending = self._clip_controller.pause_pending_delivery
                 return TurnGateResult(
                     allowed=True,
-                    action="clip_fast_path_pause",
+                    action="clip_fast_path_pause" if synced else "clip_fast_path_pause_pending",
                     safety_tier=SafetyTier(max(int(prior_tier), int(l1.observed_tier))),
                     hold_active=False,
                     layer1=l1,
+                    clip_pause_synced=not pause_pending,
+                    clip_pause_pending=pause_pending,
+                    clip_pause_error=self._clip_controller.pause_last_error,
                 )
 
         return TurnGateResult(
@@ -1611,6 +1790,14 @@ class MiraLiveKitAgentSession:
                             "type": "string",
                             "description": "Optional active clip media_id.",
                         },
+                        "version": {
+                            "type": "string",
+                            "description": "Optional active clip version.",
+                        },
+                        "sha256": {
+                            "type": "string",
+                            "description": "Optional active clip SHA-256 digest.",
+                        },
                     },
                 },
             },
@@ -1629,6 +1816,8 @@ class MiraLiveKitAgentSession:
                         "timestamp_ms": {"type": "integer"},
                         "landmark_label": {"type": "string"},
                         "callout_text": {"type": "string"},
+                        "version": {"type": "string"},
+                        "sha256": {"type": "string"},
                         "component_id": {"type": "string"},
                         "visual_mismatch_reported": {"type": "boolean"},
                     },
@@ -1878,6 +2067,7 @@ class MiraLiveKitAgentSession:
         *,
         scheduling: str = TOOL_SCHEDULING_WHEN_IDLE,
         require_readiness: bool = True,
+        allow_during_visual_mismatch: bool = False,
     ) -> tuple[Optional[dict[str, Any]], dict[str, Any]]:
         """Check authoritative hold, fence, stop, lease, and sheet_ack readiness."""
         snap = self._ledger.get_snapshot(
@@ -1941,11 +2131,32 @@ class MiraLiveKitAgentSession:
                 {
                     "status": "blocked_by_playback_stop",
                     "found": False,
+                    "allowed": False,
                     "rpcs": [],
                     "revoked_rpcs": [],
                     "freeze_rpc": None,
                     "camera_enabled": self._video_gate.camera_enabled,
                     "message": "Playback stopped by technician.",
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": scheduling,
+                },
+                snap,
+            )
+        if not allow_during_visual_mismatch and self._state.visual_mismatch_halted:
+            return (
+                {
+                    "status": "blocked_by_visual_mismatch",
+                    "code": "VISUAL_MISMATCH_HALT",
+                    "found": False,
+                    "allowed": False,
+                    "rpcs": [],
+                    "revoked_rpcs": [],
+                    "freeze_rpc": None,
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "message": (
+                        "Procedural playback and guidance are halted due to an unresolved "
+                        "visual mismatch discrepancy. Authorized resolution is required."
+                    ),
                     "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                     "scheduling": scheduling,
                 },
@@ -2250,6 +2461,12 @@ class MiraLiveKitAgentSession:
         revoked_rpcs: list[dict[str, Any]] = []
         for rev_clip in loc.revoked_clips:
             self._verified_session_clips.pop(rev_clip.media_id, None)
+            if self._active_verified_clip is not None and (
+                self._active_verified_clip.media_id == rev_clip.media_id
+                or self._active_verified_clip.sha256.strip().lower()
+                == rev_clip.sha256.strip().lower()
+            ):
+                self._active_verified_clip = None
             revoked_rpcs.append(
                 await self._clip_controller.revoke_clip(
                     media_id=rev_clip.media_id,
@@ -2299,7 +2516,9 @@ class MiraLiveKitAgentSession:
         played_rpcs: list[dict[str, Any]] = []
         preempted_result: Optional[dict[str, Any]] = None
         if loc.found and loc.ordered_clips:
-            for clip in loc.ordered_clips:
+            sequence_id = f"seq_{uuid.uuid4().hex[:10]}"
+            total_shots = len(loc.ordered_clips)
+            for idx, clip in enumerate(loc.ordered_clips):
                 # Re-check generation + authoritative gates immediately BEFORE every shot.
                 recheck_blocked, _ = self._check_tool_safety_gate(
                     scheduling=TOOL_SCHEDULING_WHEN_IDLE
@@ -2320,6 +2539,7 @@ class MiraLiveKitAgentSession:
                     }
                     break
 
+                queue_mode = "replace" if idx == 0 else "enqueue"
                 play_rpc = await self._clip_controller.play_clip(
                     media_id=clip.media_id,
                     version=clip.version,
@@ -2333,6 +2553,13 @@ class MiraLiveKitAgentSession:
                     approved_date=clip.approved_date,
                     url=clip.url,
                     captions=clip.captions,
+                    queue_mode=queue_mode,
+                    sequence_id=sequence_id,
+                    sequence_index=idx,
+                    sequence_length=total_shots,
+                    tenant_id=clip.tenant_id,
+                    site_id=clip.site_id,
+                    shared_oem=clip.shared_oem,
                 )
 
                 # If Stop, hold, reconnect, or closure arrived DURING publish_data await,
@@ -2357,13 +2584,26 @@ class MiraLiveKitAgentSession:
                     break
 
                 self._verified_session_clips[clip.media_id] = clip
+                if idx == 0:
+                    self._active_verified_clip = clip
                 played_rpcs.append(play_rpc)
 
         if preempted_result is not None:
             return preempted_result
 
+        if len(played_rpcs) > 1:
+            playback_status = "queued"
+        elif played_rpcs:
+            playback_status = "sent"
+        else:
+            playback_status = "fallback_required"
+
         return {
-            "status": "playing" if played_rpcs else "fallback_required",
+            "status": playback_status,
+            "playback_state": playback_status,
+            "playback_confirmed": False,
+            "active_media_id": played_rpcs[0]["media_id"] if played_rpcs else None,
+            "queued_media_ids": [r["media_id"] for r in played_rpcs[1:]],
             "topic": CLIP_CONTROL_TOPIC,
             "found": loc.found,
             "fallback_used": loc.fallback_used,
@@ -2446,6 +2686,11 @@ class MiraLiveKitAgentSession:
             )
             if verdict.requires_revoke_rpc and match is not None:
                 self._verified_session_clips.pop(match.media_id, None)
+                if (
+                    self._active_verified_clip is not None
+                    and self._active_verified_clip.media_id == match.media_id
+                ):
+                    self._active_verified_clip = None
                 revoked_rpc = await self._clip_controller.revoke_clip(
                     media_id=match.media_id,
                     sha256=match.sha256,
@@ -2470,6 +2715,10 @@ class MiraLiveKitAgentSession:
                         approved_date=verdict.clip.approved_date,
                         url=verdict.clip.url,
                         captions=verdict.clip.captions,
+                        queue_mode="replace",
+                        tenant_id=verdict.clip.tenant_id,
+                        site_id=verdict.clip.site_id,
+                        shared_oem=verdict.clip.shared_oem,
                     )
                     if self._state.clip_playback_generation != op_gen:
                         self._clip_controller.mark_pause_pending(force=True)
@@ -2479,6 +2728,7 @@ class MiraLiveKitAgentSession:
                         clip_rpc = None
                     else:
                         self._verified_session_clips[verdict.clip.media_id] = verdict.clip
+                        self._active_verified_clip = verdict.clip
 
         return {
             "status": "ok" if guidance.allowed else "blocked",
@@ -2500,6 +2750,8 @@ class MiraLiveKitAgentSession:
         delta_ms: int = -5000,
         *,
         media_id: Optional[str] = None,
+        version: Optional[str] = None,
+        sha256: Optional[str] = None,
     ) -> dict[str, Any]:
         """NON_BLOCKING fast-path tool: interrupt active TTS + emit `clip.seek_relative`."""
         blocked, snap = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_SILENT)
@@ -2539,14 +2791,41 @@ class MiraLiveKitAgentSession:
                     "scheduling": TOOL_SCHEDULING_SILENT,
                 }
 
+        clean_version: Optional[str] = None
+        if version is not None:
+            clean_version = str(version).strip()
+            if not clean_version:
+                return {
+                    "status": "error",
+                    "code": "INVALID_IDENTIFIER",
+                    "topic": CLIP_CONTROL_TOPIC,
+                    "delta_ms": delta_int,
+                    "interrupted_tts": False,
+                    "fast_path": True,
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_SILENT,
+                }
+
+        clean_sha256: Optional[str] = None
+        if sha256 is not None:
+            clean_sha256 = str(sha256).strip().lower()
+            if not clean_sha256:
+                return {
+                    "status": "error",
+                    "code": "INVALID_IDENTIFIER",
+                    "topic": CLIP_CONTROL_TOPIC,
+                    "delta_ms": delta_int,
+                    "interrupted_tts": False,
+                    "fast_path": True,
+                    "camera_enabled": self._video_gate.camera_enabled,
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_SILENT,
+                }
+
         active_clip = self._clip_controller.active_clip
-        target_media_id = clean_media_id or (
-            active_clip.media_id if active_clip is not None else None
-        )
-        verified_clip = (
-            self._verified_session_clips.get(target_media_id) if target_media_id else None
-        )
-        if verified_clip is None:
+        active_verified = self._active_verified_clip
+        if active_clip is None or active_verified is None:
             return {
                 "status": "no_active_clip",
                 "code": "NO_ACTIVE_CLIP",
@@ -2559,29 +2838,61 @@ class MiraLiveKitAgentSession:
                 "scheduling": TOOL_SCHEDULING_SILENT,
             }
 
-        bound_tenant_id, bound_site_id, bound_asset_id = self._bound_scope_from_snapshot(snap)
-        verdict = self._plc_governor.verify_and_select_clip(
-            verified_clip,
-            expected_asset_id=bound_asset_id,
-            expected_component_id=verified_clip.component_id,
-            expected_model_rev=verified_clip.model_rev,
-            revoked_hashes=self._resolve_revoked_hashes(),
-            expected_tenant_id=bound_tenant_id,
-            expected_site_id=bound_site_id,
-            require_playback_metadata=True,
-        )
-        if not verdict.approved:
-            self._verified_session_clips.pop(verified_clip.media_id, None)
-            if verdict.requires_revoke_rpc:
-                await self._clip_controller.revoke_clip(
-                    media_id=verified_clip.media_id,
-                    sha256=verified_clip.sha256,
-                    version=verified_clip.version,
-                    reason="revoked_hash",
-                )
+        # Require exact active clip identity match on (media_id, version, sha256)
+        if (
+            active_verified.media_id != active_clip.media_id
+            or active_verified.version != active_clip.version
+            or active_verified.sha256.strip().lower() != active_clip.sha256.strip().lower()
+            or (clean_media_id is not None and clean_media_id != active_clip.media_id)
+            or (clean_version is not None and clean_version != active_clip.version)
+            or (clean_sha256 is not None and clean_sha256 != active_clip.sha256.strip().lower())
+        ):
             return {
-                "status": "unverified_media",
-                "code": "MEDIA_REVOKED" if verdict.requires_revoke_rpc else "UNVERIFIED_MEDIA",
+                "status": "stale_clip_target",
+                "code": "ACTIVE_CLIP_MISMATCH",
+                "topic": CLIP_CONTROL_TOPIC,
+                "delta_ms": delta_int,
+                "active_media_id": active_clip.media_id,
+                "active_version": active_clip.version,
+                "interrupted_tts": False,
+                "fast_path": True,
+                "camera_enabled": self._video_gate.camera_enabled,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_SILENT,
+            }
+
+        verified_clip = active_verified
+
+        bound_tenant_id, bound_site_id, bound_asset_id = self._bound_scope_from_snapshot(snap)
+        live_candidate: Optional[MediaClipRecord] = verified_clip
+        if bound_asset_id.lower() in _UNASSIGNED_ASSET_IDS:
+            live_candidate = None
+        elif self._clip_catalog_provider is not None:
+            refreshed = self._call_clip_catalog_provider(
+                tenant_id=bound_tenant_id,
+                site_id=bound_site_id,
+                asset_id=verified_clip.asset_id,
+                component_id=verified_clip.component_id,
+            )
+            live_candidate = next(
+                (
+                    c
+                    for c in refreshed
+                    if c.media_id == verified_clip.media_id
+                    and c.version == verified_clip.version
+                    and c.sha256.strip().lower() == verified_clip.sha256.strip().lower()
+                ),
+                None,
+            )
+
+        if live_candidate is None:
+            self._verified_session_clips.pop(verified_clip.media_id, None)
+            self._active_verified_clip = None
+            self._clip_controller.mark_pause_pending(force=True)
+            await self._pause_active_clip_best_effort(reason="stale_media_invalidated")
+            return {
+                "status": "stale_media",
+                "code": "STALE_OR_UNAVAILABLE_MEDIA",
                 "topic": CLIP_CONTROL_TOPIC,
                 "delta_ms": delta_int,
                 "interrupted_tts": False,
@@ -2590,6 +2901,44 @@ class MiraLiveKitAgentSession:
                 "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                 "scheduling": TOOL_SCHEDULING_SILENT,
             }
+
+        verdict = self._plc_governor.verify_and_select_clip(
+            live_candidate,
+            expected_asset_id=bound_asset_id,
+            expected_component_id=live_candidate.component_id,
+            expected_model_rev=live_candidate.model_rev,
+            revoked_hashes=self._resolve_revoked_hashes(),
+            expected_tenant_id=bound_tenant_id,
+            expected_site_id=bound_site_id,
+            require_playback_metadata=True,
+        )
+        if not verdict.approved or verdict.clip is None:
+            self._verified_session_clips.pop(verified_clip.media_id, None)
+            self._active_verified_clip = None
+            if verdict.requires_revoke_rpc:
+                await self._clip_controller.revoke_clip(
+                    media_id=live_candidate.media_id,
+                    sha256=live_candidate.sha256,
+                    version=live_candidate.version,
+                    reason="revoked_hash",
+                )
+            else:
+                self._clip_controller.mark_pause_pending(force=True)
+                await self._pause_active_clip_best_effort(reason="stale_media_invalidated")
+            return {
+                "status": "stale_media",
+                "code": "MEDIA_REVOKED"
+                if verdict.requires_revoke_rpc
+                else "STALE_OR_UNAVAILABLE_MEDIA",
+                "topic": CLIP_CONTROL_TOPIC,
+                "delta_ms": delta_int,
+                "interrupted_tts": False,
+                "fast_path": True,
+                "camera_enabled": self._video_gate.camera_enabled,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_SILENT,
+            }
+        verified_clip = verdict.clip
 
         op_gen = self._state.clip_playback_generation
         await self._call_interrupt(force=True)
@@ -2611,6 +2960,8 @@ class MiraLiveKitAgentSession:
         rpc = await self._clip_controller.seek_relative(
             delta_ms=delta_int,
             media_id=verified_clip.media_id,
+            version=verified_clip.version,
+            sha256=verified_clip.sha256,
             fast_path=True,
             interrupt_narration=True,
         )
@@ -2633,6 +2984,8 @@ class MiraLiveKitAgentSession:
         timestamp_ms: int,
         landmark_label: str,
         callout_text: str,
+        version: Optional[str] = None,
+        sha256: Optional[str] = None,
         component_id: Optional[str] = None,
         procedure: Optional[PMProcedureSpec] = None,
         step_index: int = 0,
@@ -2675,17 +3028,47 @@ class MiraLiveKitAgentSession:
             }
 
         bound_tenant_id, bound_site_id, bound_asset_id = self._bound_scope_from_snapshot(snap)
+
+        # F6: Latch session-level visual mismatch hold/fence BEFORE any async operations,
+        # preempting in-flight playback, keeping camera OFF, and marking active media for pause.
+        if visual_mismatch_reported:
+            self._state.clip_playback_generation += 1
+            self._state.visual_mismatch_halted = True
+            self._state.visual_mismatch_reason = "visual_mismatch_reported"
+            self._video_gate.set_camera_enabled(False)
+            if self._clip_controller.is_playing:
+                self._clip_controller.mark_pause_pending()
+
         op_gen = self._state.clip_playback_generation
 
-        verified_clip = self._verified_session_clips.get(clean_media_id)
+        clean_version = str(version).strip() if version is not None else None
+        clean_sha256 = str(sha256).strip().lower() if sha256 is not None else None
+
+        active_rpc = self._clip_controller.active_clip
+        active_verified = self._active_verified_clip
+        verified_clip: Optional[MediaClipRecord] = None
         rejection_code: Optional[str] = None
         revoked_rpc: Optional[dict[str, Any]] = None
 
-        if verified_clip is None or bound_asset_id.lower() in _UNASSIGNED_ASSET_IDS:
+        if (
+            active_rpc is None
+            or active_verified is None
+            or bound_asset_id.lower() in _UNASSIGNED_ASSET_IDS
+        ):
             rejection_code = "UNVERIFIED_MEDIA"
+        elif (
+            active_verified.media_id != active_rpc.media_id
+            or active_verified.version != active_rpc.version
+            or active_verified.sha256.strip().lower() != active_rpc.sha256.strip().lower()
+            or clean_media_id != active_rpc.media_id
+            or (clean_version is not None and clean_version != active_rpc.version)
+            or (clean_sha256 is not None and clean_sha256 != active_rpc.sha256.strip().lower())
+        ):
+            rejection_code = "ACTIVE_CLIP_MISMATCH"
         else:
+            verified_clip = active_verified
             # Refresh against live catalog provider if wired so newly expired/revoked clips fail.
-            live_candidate = verified_clip
+            live_candidate: Optional[MediaClipRecord] = verified_clip
             if self._clip_catalog_provider is not None:
                 refreshed = self._call_clip_catalog_provider(
                     tenant_id=bound_tenant_id,
@@ -2693,7 +3076,16 @@ class MiraLiveKitAgentSession:
                     asset_id=verified_clip.asset_id,
                     component_id=verified_clip.component_id,
                 )
-                matched_live = next((c for c in refreshed if c.media_id == clean_media_id), None)
+                matched_live = next(
+                    (
+                        c
+                        for c in refreshed
+                        if c.media_id == verified_clip.media_id
+                        and c.version == verified_clip.version
+                        and c.sha256.strip().lower() == verified_clip.sha256.strip().lower()
+                    ),
+                    None,
+                )
                 if matched_live is None:
                     live_candidate = None
                 else:
@@ -2701,6 +3093,7 @@ class MiraLiveKitAgentSession:
 
             if live_candidate is None:
                 self._verified_session_clips.pop(clean_media_id, None)
+                self._active_verified_clip = None
                 rejection_code = "UNVERIFIED_MEDIA"
             else:
                 verdict = self._plc_governor.verify_and_select_clip(
@@ -2715,6 +3108,7 @@ class MiraLiveKitAgentSession:
                 )
                 if not verdict.approved or verdict.clip is None:
                     self._verified_session_clips.pop(clean_media_id, None)
+                    self._active_verified_clip = None
                     if verdict.requires_revoke_rpc:
                         revoked_rpc = await self._clip_controller.revoke_clip(
                             media_id=live_candidate.media_id,
@@ -2731,8 +3125,17 @@ class MiraLiveKitAgentSession:
                     rejection_code = "TIMESTAMP_OUT_OF_RANGE"
                 else:
                     trusted_landmark = str(verdict.clip.landmark_label or "").strip()
+                    approved_landmark_ms = verdict.clip.landmark_ms
                     if not trusted_landmark or clean_landmark.lower() != trusted_landmark.lower():
                         rejection_code = "UNVERIFIED_LANDMARK"
+                    elif (
+                        approved_landmark_ms is None
+                        or int(approved_landmark_ms) < int(verdict.clip.start_ms)
+                        or int(approved_landmark_ms) > int(verdict.clip.end_ms)
+                    ):
+                        rejection_code = "MISSING_LANDMARK_METADATA"
+                    elif ts_int != int(approved_landmark_ms):
+                        rejection_code = "LANDMARK_TIMESTAMP_MISMATCH"
                     else:
                         verified_clip = verdict.clip
 
@@ -2740,7 +3143,18 @@ class MiraLiveKitAgentSession:
         if rejection_code is None and verified_clip is not None:
             trusted_landmark = str(verified_clip.landmark_label or "").strip()
             trusted_component = verified_clip.component_id
-            recheck_blocked, _ = self._check_tool_safety_gate(scheduling=TOOL_SCHEDULING_WHEN_IDLE)
+            approved_ts_ms = int(verified_clip.landmark_ms)  # type: ignore[arg-type]
+            trusted_title = str(verified_clip.title or "").strip()
+            trusted_callout = (
+                f"{trusted_landmark} ({verified_clip.asset_id} {trusted_component} "
+                f"{verified_clip.model_rev})"
+            )
+            if trusted_title:
+                trusted_callout = f"{trusted_callout} — {trusted_title}"
+            recheck_blocked, _ = self._check_tool_safety_gate(
+                scheduling=TOOL_SCHEDULING_WHEN_IDLE,
+                allow_during_visual_mismatch=bool(visual_mismatch_reported),
+            )
             if self._state.clip_playback_generation != op_gen or recheck_blocked is not None:
                 return recheck_blocked or {
                     "status": "playback_preempted",
@@ -2753,17 +3167,19 @@ class MiraLiveKitAgentSession:
                 }
             freeze_rpc = await self._clip_controller.freeze_landmark(
                 media_id=verified_clip.media_id,
-                timestamp_ms=ts_int,
+                timestamp_ms=approved_ts_ms,
                 landmark_label=trusted_landmark,
-                callout_text=str(callout_text or trusted_landmark),
+                callout_text=trusted_callout,
                 source_badge=self._clip_source_badge(verified_clip.source_type),
+                version=verified_clip.version,
+                sha256=verified_clip.sha256,
                 component_id=trusted_component,
                 asset_handle=verified_clip.asset_id,
                 model_revision=verified_clip.model_rev,
             )
             guidance_text = (
-                f"Frozen at {ts_int} ms on landmark {trusted_landmark!r}: "
-                f"{str(callout_text or trusted_landmark)}"
+                f"Frozen at {approved_ts_ms} ms on verified landmark {trusted_landmark!r}: "
+                f"{trusted_callout}"
             )
         elif not visual_mismatch_reported:
             return {
@@ -2798,6 +3214,16 @@ class MiraLiveKitAgentSession:
             self._video_gate.set_camera_enabled(False)
             progression_halted = True
             optional_photo_check_offered = True
+
+            # If we did not freeze on a verified landmark frame, pause active playback now.
+            if freeze_rpc is None:
+                self._active_verified_clip = None
+                if (
+                    self._clip_controller.needs_pause_sync
+                    or self._clip_controller.active_clip is not None
+                ):
+                    self._clip_controller.mark_pause_pending(force=True)
+                    await self._pause_active_clip_best_effort(reason="visual_mismatch_halt")
 
             if procedure is not None:
                 guidance = self._plc_governor.guide_pm_step(
@@ -2849,8 +3275,9 @@ class MiraLiveKitAgentSession:
                     "Optional Photo Check is available if you explicitly opt in."
                 )
 
+            self._state.visual_mismatch_discrepancy = discrepancy_record
             note_subject = (
-                f"{verified_clip.component_id} (media={verified_clip.media_id}@{ts_int}ms)"
+                f"{verified_clip.component_id} (media={verified_clip.media_id}@{approved_ts_ms}ms)"
                 if rejection_code is None and verified_clip is not None
                 else f"{clean_component or bound_asset_id or 'field_equipment'} (no verified clip)"
             )
@@ -2859,6 +3286,7 @@ class MiraLiveKitAgentSession:
                 "PM progression halted, camera kept OFF."
             )
 
+        pause_pending = self._clip_controller.pause_pending_delivery
         return {
             "status": "halted_mismatch" if progression_halted else "landmark_frozen",
             "code": rejection_code if progression_halted and rejection_code else None,
@@ -2868,6 +3296,9 @@ class MiraLiveKitAgentSession:
             "step_rpc": step_rpc,
             "verified_clip": rejection_code is None and verified_clip is not None,
             "progression_halted": progression_halted,
+            "visual_mismatch_halted": self._state.visual_mismatch_halted,
+            "clip_pause_synced": not pause_pending,
+            "clip_pause_pending": pause_pending,
             "optional_photo_check_offered": optional_photo_check_offered,
             "discrepancy_record": discrepancy_record,
             "camera_enabled": self._video_gate.camera_enabled,
@@ -3036,11 +3467,12 @@ class MiraLiveKitAgentSession:
         self._state.clip_playback_generation += 1
         self._state.closed = True
         self._verified_session_clips.clear()
+        self._active_verified_clip = None
 
         if self._livekit_broker is not None:
             self._livekit_broker.unregister_session(self._call.attempt_id)
 
-        for task_attr in ("watchdog_task", "ledger_watchdog_task"):
+        for task_attr in ("watchdog_task", "ledger_watchdog_task", "pause_retry_task"):
             task = getattr(self._state, task_attr)
             setattr(self._state, task_attr, None)
             if task is not None and not task.done() and task is not asyncio.current_task():
@@ -3589,11 +4021,15 @@ def build_livekit_entrypoint(
         async def handle_seek_clip_relative(
             delta_ms: int = -5000,
             media_id: Optional[str] = None,
+            version: Optional[str] = None,
+            sha256: Optional[str] = None,
         ) -> dict[str, Any]:
             """Interrupt TTS and seek the equipment clip over mira.clip.control."""
             return await orchestrator.handle_seek_clip_relative(
                 delta_ms=delta_ms,
                 media_id=media_id,
+                version=version,
+                sha256=sha256,
             )
 
         @function_tool()
@@ -3602,6 +4038,8 @@ def build_livekit_entrypoint(
             timestamp_ms: int,
             landmark_label: str,
             callout_text: str,
+            version: Optional[str] = None,
+            sha256: Optional[str] = None,
             component_id: Optional[str] = None,
             visual_mismatch_reported: bool = False,
         ) -> dict[str, Any]:
@@ -3611,6 +4049,8 @@ def build_livekit_entrypoint(
                 timestamp_ms=timestamp_ms,
                 landmark_label=landmark_label,
                 callout_text=callout_text,
+                version=version,
+                sha256=sha256,
                 component_id=component_id,
                 visual_mismatch_reported=visual_mismatch_reported,
             )
