@@ -358,7 +358,7 @@ export function renderHead(opts: {
 <meta name="theme-color" content="#0B1220">
 <link rel="stylesheet" href="/factorylm-next-assets/assets/mira-workspace-tokens.css">
 <link rel="stylesheet" href="/factorylm-next-assets/styles.css">
-<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=b8b2b056de52">
+<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=080af57516b4">
 <link rel="canonical" href="${urlEsc}">
 <meta property="og:type" content="${ogType}">
 <meta property="og:title" content="${titleEsc}">
@@ -393,6 +393,24 @@ export const GUIDE_EXTRA_CSS = `
 .pillar-links{display:flex;flex-wrap:wrap;gap:10px;margin-top:auto;padding-top:6px}
 .pillar-links a{font-size:14px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
 `;
+
+export const DRIVE_PAGES = new Map([
+  ["/parameters/powerflex-525", "powerflex-525"],
+  ["/parameters/siemens-sinamics-g120", "sinamics-g120"],
+  ["/powerflex-525-fault-codes", "powerflex-525"],
+  ["/durapulse-gs10-fault-codes", "gs10"],
+  ["/siemens-sinamics-g120-fault-codes", "sinamics-g120c"],
+]);
+
+export function driveActions(path: string): string {
+  const model = DRIVE_PAGES.get(path);
+  if (!model) return "";
+  const context = "utm_content=" + encodeURIComponent(path) + "&amp;utm_campaign=" + model;
+  return `<div class="cta-row" data-drive="${model}">
+    <a class="btn btn-primary" data-cta="start_free" href="https://app.factorylm.com/signup/?${context}">Ask MIRA about this drive</a>
+    <a class="btn btn-ghost" data-cta="request_demo" href="/demo?${context}">Get MIRA for your maintenance team</a>
+  </div>`;
+}
 
 export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly includePricing?: boolean } = {}): string {
   const isFaultGuide = guide.kind === "fault";
@@ -440,7 +458,7 @@ export function renderEquipmentGuideHtml(guide: EquipmentGuide, opts: { readonly
 <body>
 ${renderSharedHeader()}
 <main id="main">
-<section class="page-hero"><div class="wrap"><p class="eyebrow">${escapeHtml(guide.eyebrow)}</p><h1>${escapeHtml(guide.h1)}</h1><p class="lede">${escapeHtml(guide.lede)}</p></div></section>
+<section class="page-hero"><div class="wrap"><p class="eyebrow">${escapeHtml(guide.eyebrow)}</p><h1>${escapeHtml(guide.h1)}</h1>${driveActions(guide.path)}<p class="lede">${escapeHtml(guide.lede)}</p></div></section>
 <section class="doc"><div class="wrap doc-grid"><nav class="toc" aria-label="On this page"><a href="#source">OEM source</a><a href="#list">Fault code list</a><a href="#clear">${clearLabel}</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav><div>
 <div class="oem-source-card" id="source">
   <strong>Verified OEM source reference</strong>
@@ -481,7 +499,7 @@ ${faqItems}
 </div></div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=dd4eae3466ed" defer></script>
 </body>
 </html>`;
 }
@@ -606,7 +624,7 @@ ${faqHtml}
 </div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=dd4eae3466ed" defer></script>
 </body>
 </html>`;
 }

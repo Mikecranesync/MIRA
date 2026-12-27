@@ -39,38 +39,6 @@ export async function OPTIONS(req: Request) {
   return new NextResponse(null, { status: 204, headers: corsHeaders(origin) });
 }
 
-async function captureHubSpotLead(email: string, name: string | undefined): Promise<void> {
-  const apiKey = process.env.HUBSPOT_API_KEY;
-  if (!apiKey) return;
-  try {
-    const properties: Record<string, string> = {
-      email,
-      hs_lead_status: "NEW",
-      lifecyclestage: "lead",
-    };
-    if (name) {
-      const parts = name.trim().split(" ");
-      properties.firstname = parts[0];
-      if (parts.length > 1) properties.lastname = parts.slice(1).join(" ");
-    }
-    const res = await fetch("https://api.hubapi.com/crm/v3/objects/contacts", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({ properties }),
-    });
-    if (!res.ok) {
-      const body = await res.text();
-      // 409 = contact already exists — not an error
-      if (res.status !== 409) console.warn("[hubspot] lead capture failed:", res.status, body);
-    }
-  } catch (err) {
-    console.warn("[hubspot] lead capture error:", err);
-  }
-}
-
 export async function POST(req: Request) {
   const origin = req.headers.get("origin");
   const headers = corsHeaders(origin);
@@ -123,7 +91,7 @@ export async function POST(req: Request) {
     const passwordHash = await bcrypt.hash(password, 12);
     const nameStr = typeof name === "string" ? name.trim() || undefined : undefined;
     const result = await ensureUserAndTenant({ email: trimmed, passwordHash, name: nameStr });
-    captureHubSpotLead(trimmed, nameStr).catch(() => {});
+    // Registration is not permission for CRM contact. Team demos collect separate consent.
     // #4877 — pilot-application funnel. `existing` above is null, so this is
     // genuinely a NEW account (not the Google-OAuth/magic-link signup paths
     // in src/auth.ts, which don't go through this route — see PR #4877 body

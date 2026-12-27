@@ -1,3 +1,4 @@
+import { DRIVE_PAGES } from "../factorylm-ui/content-system.js";
 /**
  * Free 30-day pilot request intake — capture, store, notify (#4877, reworked #4881).
  *
@@ -38,7 +39,7 @@ export const CONSENT_TEXT_VERSION = "pilot-consent-v1";
 // ---------------------------------------------------------------------------
 
 /** Known lead sources (#4881). Anything else is rejected, not coerced. */
-const LEAD_SOURCES = new Set(["meta_lead_form", "google_lead_form", "direct", "other"]);
+const LEAD_SOURCES = new Set(["meta_lead_form", "google_lead_form", "direct", "other", "team_demo"]);
 const DEFAULT_LEAD_SOURCE = "direct";
 
 const ALLOWED_FIELDS = new Set([
@@ -188,6 +189,13 @@ export function validatePilotRequest(input: unknown): PilotRequestValidation {
     }
   }
 
+  if (leadSource === "team_demo") {
+    if (equipment.length > 100) errors.push("Equipment family is too long.");
+    if (!DRIVE_PAGES.has(utmOut.utm_content ?? "")) utmOut.utm_content = null;
+    if (!["google", "bing", "youtube", "linkedin", "chatgpt"].includes(utmOut.utm_source ?? "")) utmOut.utm_source = "direct";
+    utmOut.utm_medium = utmOut.utm_medium === "web" ? "web" : "excluded";
+    utmOut.utm_campaign = utmOut.utm_term = referrer = null;
+  }
   if (errors.length > 0) return { ok: false, errors };
 
   return {
@@ -216,6 +224,7 @@ export function validatePilotRequest(input: unknown): PilotRequestValidation {
 export interface StoredPilotRequest {
   id: string;
   createdAt: string;
+  replay?: boolean;
 }
 
 /**
@@ -252,6 +261,13 @@ export async function ensurePilotRequestSchema(): Promise<void> {
   await db`
     ALTER TABLE plg_pilot_requests
       ADD COLUMN IF NOT EXISTS lead_source TEXT NOT NULL DEFAULT 'direct'`;
+  if (process.env.FACTORYLM_TEAM_DEMO === "1") {
+    await db`ALTER TABLE plg_pilot_requests
+      ADD COLUMN IF NOT EXISTS demo_crm_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS demo_notified_at TIMESTAMPTZ`;
+    await db`CREATE UNIQUE INDEX IF NOT EXISTS plg_pending_demo_email
+      ON plg_pilot_requests (lower(work_email)) WHERE lead_source='team_demo' AND status='new'`;
+  }
   await db`
     CREATE INDEX IF NOT EXISTS idx_plg_pilot_requests_created_at
       ON plg_pilot_requests (created_at DESC)`;
@@ -263,6 +279,27 @@ export async function insertPilotRequest(
 ): Promise<StoredPilotRequest> {
   const db = sql();
   const id = crypto.randomUUID();
+  if (value.leadSource === "team_demo") {
+    if (process.env.FACTORYLM_TEAM_DEMO !== "1") throw new Error("Demo intake disabled");
+    // The partial index serializes simultaneous retries. Only acknowledge
+    // identical details. Never overwrite another person's saved request.
+    const [receipt] = await db`
+      INSERT INTO plg_pilot_requests AS saved (
+        id, name, work_email, company, equipment, consent, consent_text_version,
+        consent_at, utm_source, utm_content, lead_source
+      ) VALUES (
+        ${id}, ${value.name}, ${value.workEmail.toLowerCase()}, ${value.company},
+        ${value.equipment}, true, 'team-demo-v1', NOW(), ${value.utmSource},
+        ${value.utmContent}, 'team_demo'
+      )
+      ON CONFLICT (lower(work_email)) WHERE lead_source='team_demo' AND status='new'
+      DO UPDATE SET id=saved.id
+      WHERE saved.name=excluded.name AND saved.company=excluded.company
+        AND saved.equipment=excluded.equipment AND saved.consent
+      RETURNING id, created_at`;
+    if (!receipt?.id) throw new Error("Request details could not be confirmed");
+    return { id: receipt.id, createdAt: receipt.created_at, replay: receipt.id !== id };
+  }
   const rows = (await db`
     INSERT INTO plg_pilot_requests (
       id, name, work_email, company, equipment, consent, consent_text_version,
@@ -299,6 +336,7 @@ export function ownerNotifyVars(
   value: ValidPilotRequest,
 ): Record<string, string> {
   return {
+    REQUEST_TYPE: value.leadSource === "team_demo" ? "Supervised plant demo" : "Free pilot request",
     NAME: escapeHtml(value.name),
     WORK_EMAIL: escapeHtml(value.workEmail),
     COMPANY: escapeHtml(value.company),
@@ -317,7 +355,7 @@ async function defaultNotifyOwner(
 ): Promise<boolean> {
   return sendEmail({
     to: OWNER_EMAIL,
-    subject: `New free pilot request — ${value.company}`,
+    subject: value.leadSource === "team_demo" ? "Supervised plant demo requested" : `New free pilot request — ${value.company}`,
     templateName: "pilot-request-notify",
     vars: ownerNotifyVars(row, value),
   });
@@ -336,16 +374,16 @@ export function companyDomainFromEmail(email: string): string | null {
 }
 
 function defaultCapture(row: StoredPilotRequest, value: ValidPilotRequest): void {
+  const demo = value.leadSource === "team_demo";
+  if (value.utmMedium === "excluded") return;
   const properties: Record<string, unknown> = {};
-  if (value.utmSource) properties.utm_source = value.utmSource;
-  if (value.utmMedium) properties.utm_medium = value.utmMedium;
-  if (value.utmCampaign) properties.utm_campaign = value.utmCampaign;
-  if (value.utmContent) properties.utm_content = value.utmContent;
-  if (value.utmTerm) properties.utm_term = value.utmTerm;
-  const domain = companyDomainFromEmail(value.workEmail);
-  if (domain) properties.company_domain = domain;
-
-  captureServerEvent({ event: "pilot_request", distinctId: row.id, properties });
+  if (["google", "bing", "youtube", "linkedin", "chatgpt", "direct"].includes(value.utmSource ?? "")) properties.utm_source = value.utmSource;
+  if (value.utmCampaign === "pilot-launch") properties.utm_campaign = "pilot-launch";
+  if (demo && value.utmContent && DRIVE_PAGES.has(value.utmContent)) {
+    properties.guide_path = value.utmContent;
+    properties.equipment = DRIVE_PAGES.get(value.utmContent);
+  }
+  captureServerEvent({ event: demo ? "form_submit_success" : "pilot_request", distinctId: row.id, properties });
 }
 
 // ---------------------------------------------------------------------------
@@ -390,6 +428,35 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
+// Moved from legacy Hub registration (#4970). Only a committed, consented
+// demo may create a contact. Never overwrite an existing lifecycle stage.
+async function captureHubSpotLead(value: ValidPilotRequest): Promise<boolean> {
+  const key = process.env.HUBSPOT_API_KEY;
+  if (!key || process.env.FACTORYLM_TEAM_DEMO !== "1" || value.consent !== true ||
+      value.leadSource !== "team_demo") return false;
+  const [firstname, ...rest] = value.name.split(/\s+/);
+  const res = await fetch("https://api.hubapi.com/crm/v3/objects/contacts", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify({ properties: {
+      email: value.workEmail.toLowerCase(), firstname, lastname: rest.join(" "), company: value.company,
+    } }),
+    signal: AbortSignal.timeout(8000),
+  });
+  // A conflict still needs owner reconciliation. Never mark it delivered.
+  return res.ok;
+}
+
+async function recordDelivery(id: string, channel: "crm" | "owner", sent: boolean) {
+  if (!sent) return;
+  const db = sql();
+  if (channel === "crm") {
+    await db`UPDATE plg_pilot_requests SET demo_crm_at=NOW() WHERE id=${id} AND lead_source='team_demo'`;
+  } else {
+    await db`UPDATE plg_pilot_requests SET demo_notified_at=NOW() WHERE id=${id} AND lead_source='team_demo'`;
+  }
+}
+
 export async function submitPilotRequest(
   input: unknown,
   deps: SubmitPilotRequestDeps = {},
@@ -402,16 +469,22 @@ export async function submitPilotRequest(
   const capture = deps.capture ?? defaultCapture;
 
   const row = await insert(validated.value);
+  if (!row?.id) throw new Error("Missing storage receipt");
+  if (row.replay) return { ok: true, id: row.id };
 
   // Fire-and-forget, deadline-bounded: the response below must not wait on
   // this. A failure (including a timeout) is logged, never thrown back to
   // the caller — the stored row is the thing that matters, and it already
   // committed above.
-  withTimeout(notifyOwner(row, validated.value), NOTIFY_OWNER_TIMEOUT_MS, "owner notification").catch(
-    (err) => {
-      console.error("[pilot-request] owner notification failed:", err);
-    },
-  );
+  const demo = validated.value.leadSource === "team_demo";
+  if (demo) {
+    void captureHubSpotLead(validated.value)
+      .then(ok => recordDelivery(row.id, "crm", ok))
+      .catch(() => console.warn("[pilot-request] CRM delivery unconfirmed"));
+  }
+  void withTimeout(notifyOwner(row, validated.value), NOTIFY_OWNER_TIMEOUT_MS, "owner notification")
+    .then(ok => demo ? recordDelivery(row.id, "owner", ok) : undefined)
+    .catch(() => console.warn("[pilot-request] notification unconfirmed"));
 
   try {
     capture(row, validated.value);

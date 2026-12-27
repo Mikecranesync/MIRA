@@ -1,12 +1,8 @@
 import pool from "@/lib/db";
 import { isPilotApprovalRequired } from "./pilot-access";
 
-// Pilot-application funnel plumbing (#4877). Mike's decision: the Hub signup
-// at app.factorylm.com IS the free 30-day pilot application. This module is
-// Hub-side only — ad capture is native Meta/Google lead forms, not this repo.
-//
-// Three concerns, kept together because they're always triggered by the same
-// event (a NEW account created at /api/auth/register) and are all best-effort:
+// Verified technician signup is measured separately from pilot admission.
+// Pilot applications reuse the original #4877 persistence and owner notification.
 //   1. attributionFromRequest — parse utm_*/gclid/fbclid off the signup request
 //   2. recordPilotApplication — persist one row per tenant (108_pilot_applications.sql)
 //   3. captureFunnelEvent / notifyOwnerOfApplication — telemetry + owner email
@@ -54,11 +50,12 @@ function hasNonEmptyString(value: unknown): boolean {
 }
 
 function attributionFromParams(params: URLSearchParams): PilotAttribution {
+  const page = params.get("utm_content");
   return {
     utmSource: sanitizeField(params.get("utm_source")),
     utmMedium: sanitizeField(params.get("utm_medium")),
     utmCampaign: sanitizeField(params.get("utm_campaign")),
-    utmContent: sanitizeField(params.get("utm_content")),
+    utmContent: page && drivePages.has(page) ? page : sanitizeField(page),
     utmTerm: sanitizeField(params.get("utm_term")),
     hasGclid: hasNonEmptyString(params.get("gclid")),
     hasFbclid: hasNonEmptyString(params.get("fbclid")),
@@ -190,6 +187,7 @@ export async function recordPilotApplication(
  * See docs/runbooks/pilot-funnel-events.md for the full checklist.
  */
 export const PILOT_FUNNEL_EVENTS = [
+  "verified_signup",
   "pilot_application_submitted",
   "pilot_approved",
   "pilot_first_manual_uploaded",
@@ -197,6 +195,30 @@ export const PILOT_FUNNEL_EVENTS = [
   "pilot_answer_rated",
 ] as const;
 export type PilotFunnelEvent = (typeof PILOT_FUNNEL_EVENTS)[number];
+
+// Validate independently at the Hub trust boundary. No raw URLs or query values.
+const drivePages = new Map([
+  ["/parameters/powerflex-525", "powerflex-525"],
+  ["/parameters/siemens-sinamics-g120", "sinamics-g120"],
+  ["/powerflex-525-fault-codes", "powerflex-525"],
+  ["/durapulse-gs10-fault-codes", "gs10"],
+  ["/siemens-sinamics-g120-fault-codes", "sinamics-g120c"],
+]);
+
+function approvedSource(value?: string | null) {
+  return value && ["google", "bing", "youtube", "linkedin", "chatgpt", "direct"].includes(value) ? value : null;
+}
+
+export function captureVerifiedSignup(tenantId: string, a?: PilotAttribution) {
+  if (process.env.MIRA_VERIFIED_SIGNUP_MEASUREMENT !== "1" || a?.utmMedium === "excluded") return;
+  const path = a?.utmContent ?? "";
+  captureFunnelEvent("verified_signup", tenantId, {
+    $insert_id: "verified_signup-" + tenantId,
+    utm_source: approvedSource(a?.utmSource),
+    guide_path: drivePages.has(path) ? path : null,
+    equipment: drivePages.get(path) ?? null,
+  });
+}
 
 export type PilotFunnelEventProperties = Record<string, string | number | boolean | null>;
 
@@ -424,9 +446,9 @@ export async function handlePilotApplicationSubmitted(
   captureFunnelEvent("pilot_application_submitted", input.tenantId, {
     has_gclid: input.attribution.hasGclid,
     has_fbclid: input.attribution.hasFbclid,
-    utm_source: input.attribution.utmSource,
-    utm_medium: input.attribution.utmMedium,
-    utm_campaign: input.attribution.utmCampaign,
+    utm_source: approvedSource(input.attribution.utmSource),
+    utm_medium: ["organic", "cpc", "video"].includes(input.attribution.utmMedium ?? "") ? input.attribution.utmMedium : null,
+    utm_campaign: input.attribution.utmCampaign === "pilot-launch" ? "pilot-launch" : null,
   });
 
   if (isPilotApprovalRequired()) {

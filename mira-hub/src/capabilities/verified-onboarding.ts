@@ -3,7 +3,7 @@ import { ensureSchema, readSessionSnapshot } from "@/lib/users";
 import { publicSignupPolicy, type SignupIntent } from "./free-technician-signup";
 import { ONBOARDING_VERSION, ONBOARDING_SHA256 } from "./onboarding-policy";
 import { claimVerifiedEmail } from "./verified-identity";
-import { attributionFromRequest, handlePilotApplicationSubmitted, type PilotAttribution } from "./pilot-funnel";
+import { captureVerifiedSignup, attributionFromRequest, handlePilotApplicationSubmitted, type PilotAttribution } from "./pilot-funnel";
 export interface OnboardingReceipt {
     intent: SignupIntent;
     agreementVersion: string;
@@ -67,7 +67,8 @@ export async function redeemVerifiedOnboarding(token: string, agreementVersion: 
         if (!snapshot)
             throw new Error("Account vanished during setup.");
         await client.query("COMMIT");
-        if (!free)
+        if (free) captureVerifiedSignup(tenantId, receipt.attribution);
+        else
             void handlePilotApplicationSubmitted({ tenantId, userId: id, email: address, name: null, tenantName: address, attribution: receipt.attribution ?? attributionFromRequest(new Request("https://app.factorylm.com/signup/?intent=pilot")) }).catch(() => { });
         return { ...snapshot, created: true };
     }

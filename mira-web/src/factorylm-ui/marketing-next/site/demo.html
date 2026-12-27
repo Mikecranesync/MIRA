@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#0B1220">
 <link rel="stylesheet" href="/factorylm-next-assets/assets/mira-workspace-tokens.css">
 <link rel="stylesheet" href="/factorylm-next-assets/styles.css">
-<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=b8b2b056de52">
+<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=080af57516b4">
 <link rel="canonical" href="https://factorylm.com/demo">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Request a MIRA Demo · Maintenance AI · FactoryLM">
@@ -75,14 +75,28 @@
         <li><i>2</i><div><b>A question from your floor</b><span class="muted">Ask about a fault code, component reference or drawing note, then review the cited page together.</span></div></li>
         <li><i>3</i><div><b>Rolling out to your team</b><span class="muted">Free for technicians, how plants roll it out, and optional CMMS connections.</span></div></li>
       </ul>
+      <!-- email-options -->
       <div class="chip-group"><h4>Plant size (optional)</h4><div class="chips" data-chip-group="size" data-single role="group"><button type="button" class="chip" aria-pressed="false" data-value="1 plant">1 plant</button><button type="button" class="chip" aria-pressed="false" data-value="2–5 plants">2–5 plants</button><button type="button" class="chip" aria-pressed="false" data-value="6+ plants">6+ plants</button></div></div>
       <div class="chip-group"><h4>Main drive / PLC brands</h4><div class="chips" data-chip-group="brands" role="group"><button type="button" class="chip" aria-pressed="false" data-value="Rockwell / Allen-Bradley">Rockwell / Allen-Bradley</button><button type="button" class="chip" aria-pressed="false" data-value="Siemens">Siemens</button><button type="button" class="chip" aria-pressed="false" data-value="ABB">ABB</button><button type="button" class="chip" aria-pressed="false" data-value="Festo">Festo</button><button type="button" class="chip" aria-pressed="false" data-value="Other">Other</button></div></div>
       <div class="chip-group"><h4>What matters most</h4><div class="chips" data-chip-group="focus" role="group"><button type="button" class="chip" aria-pressed="false" data-value="Faster troubleshooting">Faster troubleshooting</button><button type="button" class="chip" aria-pressed="false" data-value="Electrical print lookup">Electrical print lookup</button><button type="button" class="chip" aria-pressed="false" data-value="Onboarding new techs">Onboarding new techs</button><button type="button" class="chip" aria-pressed="false" data-value="Retiring know-how">Retiring know-how</button><button type="button" class="chip" aria-pressed="false" data-value="Plant-wide rollout">Plant-wide rollout</button></div></div>
       <p class="summary" id="demo-summary" aria-live="polite"></p>
       <input type="hidden" id="demo-note" name="note" value="">
       <p class="fine">Your selections fill in the email draft. You can review it before sending.</p>
+      <!-- /email-options -->
     </div>
     <div class="demo-card" id="book">
+      <!-- request-form -->
+      <form id="team-demo" method="post" action="/api/pilot-request" hidden>
+        <h2>Request a supervised plant demo</h2>
+        <label>Work email<input name="work_email" type="email" autocomplete="email" maxlength="320" required></label>
+        <label>Name<input name="name" autocomplete="name" maxlength="200" required></label>
+        <label>Company<input name="company" autocomplete="organization" maxlength="200" required></label>
+        <label>Equipment family (optional)<input name="equipment" maxlength="100" placeholder="e.g. PowerFlex 525"></label>
+        <label><input name="consent" type="checkbox" required> I agree that FactoryLM may store my details in its CRM and contact me about this demo. <a href="/privacy">Privacy policy</a></label>
+        <button class="btn btn-primary btn-block" type="submit">Request my demo</button>
+        <p role="status" tabindex="-1"></p>
+      </form>
+      <!-- /request-form -->
       <span class="pill">30-minute demo</span>
       <h3>Let’s find a time.</h3>
       <ul class="meta"><li>30 minutes</li><li>Video call</li><li data-host>With Mike Harper</li></ul>
@@ -116,6 +130,6 @@
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span><span>Free for technicians.</span></div>
 </footer>
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=dd4eae3466ed" defer></script>
 </body>
 </html>

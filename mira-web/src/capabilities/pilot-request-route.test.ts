@@ -168,3 +168,36 @@ describe("POST /api/pilot-request — origin/content-type guard", () => {
     expect(res.status).not.toBe(429);
   });
 });
+
+test("demo intake is disabled on the server until owner activation", async () => {
+  const prior = process.env.FACTORYLM_TEAM_DEMO;
+  delete process.env.FACTORYLM_TEAM_DEMO;
+  try {
+    const res = await app.request("/api/pilot-request", {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: "https://factorylm.com", "X-Real-IP": "192.0.2.81" },
+      body: JSON.stringify({ ...JSON.parse(VALID_BODY), lead_source: "team_demo" }),
+    });
+    expect(res.status).toBe(404);
+  } finally {
+    if (prior !== undefined) process.env.FACTORYLM_TEAM_DEMO = prior;
+  }
+});
+
+test("demo intake throttles the sixth request per minute and exposes Retry-After", async () => {
+  const prior = process.env.FACTORYLM_TEAM_DEMO;
+  process.env.FACTORYLM_TEAM_DEMO = "1";
+  try {
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      const response = await app.request("/api/pilot-request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://factorylm.com", "X-Real-IP": "192.0.2.82" },
+        body: JSON.stringify({ ...JSON.parse(VALID_BODY), lead_source: "team_demo", consent: false }),
+      });
+      expect(response.status).toBe(attempt === 6 ? 429 : 400);
+      if (attempt === 6) expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
+    }
+  } finally {
+    if (prior === undefined) delete process.env.FACTORYLM_TEAM_DEMO;
+    else process.env.FACTORYLM_TEAM_DEMO = prior;
+  }
+});

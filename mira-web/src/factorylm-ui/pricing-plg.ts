@@ -54,7 +54,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
 <meta name="theme-color" content="#0B1220">
 <link rel="stylesheet" href="/factorylm-next-assets/assets/mira-workspace-tokens.css">
 <link rel="stylesheet" href="/factorylm-next-assets/styles.css">
-<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=b8b2b056de52">
+<link rel="stylesheet" href="/factorylm-next-assets/next.css?v=080af57516b4">
 <link rel="canonical" href="https://factorylm.com/pricing">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Pricing · Free, Solo Tech, Plant Team and Connected Pilot · FactoryLM">
@@ -238,7 +238,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span></div>
 </footer>
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=dd4eae3466ed" defer></script>
 </body>
 </html>
 `;

@@ -423,7 +423,7 @@ describe("submitPilotRequest", () => {
 // ---------------------------------------------------------------------------
 
 describe("submitPilotRequest with real capture (default deps.capture)", () => {
-  test("captureServerEvent is called with event=pilot_request and only utm_*/company_domain properties", async () => {
+  test("captureServerEvent is called with event=pilot_request and only approved attribution", async () => {
     // captureServerEvent itself no-ops without PLG_POSTHOG_KEY (read at module
     // load — see lib/posthog-server.ts), and that env var is unset in every
     // test env today. Mock the module directly so this test exercises the
@@ -464,7 +464,7 @@ describe("submitPilotRequest with real capture (default deps.capture)", () => {
     }
     expect(props.utm_source).toBe("google");
     expect(props.utm_campaign).toBe("pilot-launch");
-    expect(props.company_domain).toBe("acme-mfg.com");
+    expect(props.company_domain).toBeUndefined();
     // Never the free-text/email fields:
     expect(props.name).toBeUndefined();
     expect(props.work_email).toBeUndefined();
@@ -512,4 +512,26 @@ describe("owner notification email (#4901)", () => {
     expect(vars.LEAD_SOURCE).toBe("meta_lead_form&lt;b&gt;");
     expect(vars.REQUEST_ID).toBe("req-1");
   });
+});
+
+test("team demo requires consent and only keeps approved attribution", () => {
+  const input = { ...VALID_INPUT, lead_source: "team_demo", utm_content: "/parameters/powerflex-525?token=bad",
+    utm_source: "private@example.invalid", utm_campaign: "secret", utm_term: "manual text" };
+  expect(validatePilotRequest(input)).toMatchObject({ ok:true, value:{
+    utmContent:null, utmSource:"direct", utmCampaign:null, utmTerm:null, utmMedium:"excluded",
+  }});
+  for (const consent of [false, "true", null, undefined]) {
+    expect(validatePilotRequest({ ...input, consent }).ok).toBe(false);
+  }
+});
+
+test("a replay with a storage receipt has no second notification or event", async () => {
+  const calls: string[] = [];
+  const result = await submitPilotRequest({ ...VALID_INPUT, lead_source:"team_demo" }, {
+    insert: async () => ({ id:"stored", createdAt:"2026-12-27", replay:true }),
+    notifyOwner: async () => { calls.push("owner"); return true; },
+    capture: () => { calls.push("analytics"); },
+  });
+  expect(result).toEqual({ ok:true, id:"stored" });
+  expect(calls).toEqual([]);
 });

@@ -137,8 +137,23 @@
 
   function propagateUtms() {
     var utms = readUtms();
+    var source = utms.utm_source;
+    if (!source && document.referrer) {
+      try {
+        var host = new URL(document.referrer).hostname;
+        if (/^(www\.)?google\.com$/.test(host)) source = 'google';
+        if (host === 'chatgpt.com' || host === 'chat.openai.com') source = 'chatgpt';
+      } catch (_) {}
+    }
+    if (source === 'chatgpt.com') source = 'chatgpt';
+    if (!['google', 'chatgpt', 'bing', 'youtube', 'linkedin', 'direct'].includes(source)) source = 'direct';
+    window.factorylmSource = source;
+    if (source !== 'direct' && !utms.utm_source) {
+      utms.utm_source = source;
+      try { sessionStorage.setItem(UTM_STORAGE_KEY, JSON.stringify(utms)); } catch (_) {}
+    }
     var keys = Object.keys(utms);
-    if (!keys.length) return;
+
     document.querySelectorAll('a[href]').forEach(function (link) {
       var href = link.getAttribute('href');
       if (!href || href.indexOf('mailto:') === 0 || href.indexOf('tel:') === 0 || href.indexOf('#') === 0) return;
@@ -146,7 +161,11 @@
       try { resolved = new URL(href, window.location.origin); } catch (e) { return; }
       if (!isAttributionTarget(resolved)) return;
       var changed = false;
-      keys.forEach(function (key) {
+      if (link.getAttribute('data-cta') === 'start_free' || link.getAttribute('data-cta') === 'request_demo') {
+        resolved.searchParams.set('utm_source', source);
+        if (window.factorylmMeasurement !== true) resolved.searchParams.set('utm_medium', 'excluded');
+        changed = true;
+      } else keys.forEach(function (key) {
         if (!resolved.searchParams.has(key)) {
           resolved.searchParams.set(key, utms[key]);
           changed = true;
@@ -328,4 +347,39 @@
     } catch (e) {}
   }
 
+})();
+
+(function () {
+  var form = document.getElementById('team-demo');
+  if (!form) return;
+  var submit = form.querySelector('button');
+  var status = form.querySelector('[role=status]');
+  form.addEventListener('submit', async function (event) {
+    event.preventDefault();
+    if (submit.disabled || !form.reportValidity()) return;
+    submit.disabled = true;
+    status.textContent = 'Saving your request…';
+    var data = Object.fromEntries(new FormData(form));
+    data.consent = form.elements.consent.checked;
+    data.lead_source = 'team_demo';
+    var query = new URLSearchParams(location.search);
+    data.utm_content = query.get('utm_content');
+    data.utm_source = window.factorylmSource;
+    data.utm_medium = window.factorylmMeasurement === true && query.get('utm_medium') !== 'excluded' ? 'web' : 'excluded';
+    try {
+      var response = await fetch(form.action, {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify(data), signal: AbortSignal.timeout(15000)
+      });
+      var result = await response.json();
+      if (!response.ok || result.success !== true || !result.id) throw new Error();
+      status.textContent = 'Request saved. Our team will review it before contacting you. No meeting has been booked.';
+      form.reset();
+    } catch (_) {
+      status.textContent = 'We could not confirm your request. Check your details and try again in a minute, or use the calendar below.';
+      submit.disabled = false;
+    }
+    status.focus();
+  });
+  form.hidden = false;
 })();
