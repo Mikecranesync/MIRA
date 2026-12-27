@@ -15,7 +15,7 @@ The first-party form uses the existing POST /api/pilot-request endpoint. A
 consent covers storage and follow-up for that demo. Keep both flags unset
 until Mike approves the copy, privacy terms, retention, CRM handling and
 rollout. Review additive schema changes and the index with the DB owner first.
-No production wiring, grants, migrations or activation are part of this proposal.
+No production credential changes, grants, migrations or activation are part of this proposal.
 
 | Service | Default-off switch | Review before enabling |
 |---|---|---|
@@ -107,54 +107,46 @@ does not email Mike on every signup.
 
 | Key | Project/config | Notes |
 |---|---|---|
-| `PLG_POSTHOG_KEY` | `factorylm/stg` then `factorylm/prd` | **Same env var name as `mira-web/src/lib/posthog-server.ts`** — one Doppler key serves both services. Mike sets this; staging first, then prod once the staging test-event checklist below passes. |
+| `PLG_POSTHOG_KEY` | `factorylm/stg` then `factorylm/prd` | **Same env var name as `mira-web/src/lib/posthog-server.ts`** — one Doppler key serves both services. A key alone cannot enable capture. Keep credentials unchanged during QC. |
 | `PLG_POSTHOG_HOST` | `factorylm/stg`, `factorylm/prd` | Optional. Defaults to `https://us.i.posthog.com`. Set to the EU ingest host if the PostHog project is EU-hosted. |
 | `RESEND_API_KEY` | already set (used by `sendInviteEmail`) | No new key needed — this PR reuses it. |
 | `PILOT_OWNER_EMAIL` | `factorylm/stg`, `factorylm/prd` | Optional. Defaults to `mike@factorylm.com` in code if unset. |
 | `MIRA_PILOT_APPROVAL_REQUIRED` | `factorylm/stg`, `factorylm/prd` | Introduced by PR #4882; default off. Gates the owner email in this PR too. |
 
-### Compose wiring: staging is done in this PR, production is not
+### Environment and delivery rules
 
-`docker-compose.staging-vps.yml` forwards `PLG_POSTHOG_KEY`, `PLG_POSTHOG_HOST`,
-`PILOT_OWNER_EMAIL`, `MIRA_PILOT_APPROVAL_REQUIRED` and `RESEND_API_KEY` into
-the staging `mira-hub` service (all default empty = off / no-op; an empty
-`PLG_POSTHOG_HOST` falls back to `https://us.i.posthog.com` in code).
+Both Compose files pin FACTORYLM_FUNNEL_ENV for Web and Hub. Only production
+with matching production origins can emit funnel analytics. Missing, staging
+or mismatched settings disable capture even with a configured key.
+The Web demo handler stores excluded traffic with status and utm_medium
+`excluded`. Never deliver, retry, export or include those rows in commercial
+counts. Pending requests deduplicate separately from excluded receipts.
+Consented production traffic with analytics unavailable stays `new` with
+medium `unmeasured`, eligible for follow-up without an event.
 
-`docker-compose.saas.yml` (production) is **not** changed. Production wiring is
-a separate, owner-authorized PR; until it lands, setting the Doppler keys in
-`factorylm/prd` does nothing for the Hub.
+Hub records a positive decision at token issuance only for a production
+/signup/ referrer with one approved source and medium web, without pilot
+intent or test markers. This is attribution evidence, not proof of identity.
+Direct Hub entry, missing referrers, old tokens and unmarked links (including
+disabled JS) can still authenticate but do not count. Report this coverage
+limit alongside the verified conversion rate.
 
-## Test-event checklist (staging, before any ads run)
+### Isolated verification checklist
 
-Run this only after BOTH (a) this PR has merged and deployed to staging, and
-(b) `PLG_POSTHOG_KEY` is set in `factorylm/stg`.
-
-1. `curl -s https://app-staging.factorylm.com/api/version` — confirm the deployed
-   SHA includes this PR.
-2. Register a brand-new account at the staging signup URL with a UTM query
-   string, e.g. `https://app-staging.factorylm.com/signup?utm_source=test&utm_medium=checklist&utm_campaign=pilot-funnel-verify`.
-3. In the PostHog project, confirm one `pilot_application_submitted` event
-   landed with `distinct_id` equal to the new tenant id and
-   `properties.utm_source == "test"`.
-4. Query `pilot_applications` on staging (read-only `db-inspect.yml`, or
-   `psql` against `factorylm/stg` — never prod) and confirm one row for that
-   tenant with the same UTM values and `has_gclid=false`.
-5. With `MIRA_PILOT_APPROVAL_REQUIRED=1` in `factorylm/stg`, repeat step 2 and
-   confirm an email lands at `PILOT_OWNER_EMAIL` (or Mike's staging test inbox)
-   with the applicant's email, name, tenant name, UTM fields, and the
-   `POST /api/admin/pilots/<id>/approve` line as plain text (not a link).
-6. Register the SAME email again (expect `409 account already exists`) and
-   confirm NO second PostHog event, DB row, or email fired.
-7. Only after 1–6 pass on staging: set `PLG_POSTHOG_KEY` (and the other three
-   vars as needed) in `factorylm/prd`, confirm the prod compose deploy picked
-   them up, and repeat steps 2–3 once against a disposable prod test account
-   before turning on any ad spend.
-
-## Known gaps (not fixed by this PR — see PR #4877 body)
-
-- Google-OAuth and magic-link signups (`mira-hub/src/auth.ts`, which also
-  calls `ensureUserAndTenant`) do not go through `/api/auth/register` and so
-  get no attribution row, no event, and no owner email.
-- `isPilotApprovalRequired()` is duplicated here from
-  `mira-hub/src/capabilities/pilot-access.ts` (PR #4882, not yet on `main`).
-  Consolidate once #4882 merges.
+1. Use synthetic identities, a disposable database and mocked destinations.
+   Block external traffic. In staging mode configure dummy keys and exercise
+   guide, CTA, demo and verified signup. Expect no analytics script, events,
+   demo CRM calls or demo email. Check the excluded receipt and noindex.
+2. In a loopback production simulation, verify a new technician via the
+   guide CTA. Expect one verified_signup after commit and none on replay.
+   Repeat with synthetic, internal and automated visits through /demo.
+   Expect no conversion or follow-up. Retry a genuine consented request
+   with analytics disabled and confirm one mock contact and notification.
+3. With explicit pilot intent compare /signup/?intent=pilot&utm_source=google
+   and /signup/?intent=pilot&utm_source=test. Expect pilot_application_submitted
+   with utm_source google and null respectively in the mock analytics sink.
+   Neither is a free verified_signup. Run the Hub pilot-funnel and
+   verified-onboarding Vitest suites and Web pilot-request and
+   posthog-init-route Bun suites. Keep all flags off outside isolated tests.
+4. Hold activation and the 28-day clock for independent QC, owner approval
+   and separately authorized deployment. Never test by creating production leads.

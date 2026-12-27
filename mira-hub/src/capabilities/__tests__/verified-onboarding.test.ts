@@ -13,6 +13,8 @@ vi.mock("../verified-identity", () => ({ claimVerifiedEmail: vi.fn() }));
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 
 test("email link → new technician only after commit, never on replay, rollback or existing account", async () => {
+  vi.stubEnv("FACTORYLM_FUNNEL_ENV", "production");
+  vi.stubEnv("NEXTAUTH_URL", "https://app.factorylm.com/api/auth");
   vi.stubEnv("MIRA_FREE_TECHNICIANS", "true");
   vi.stubEnv("MIRA_VERIFIED_SIGNUP_MEASUREMENT", "1");
   vi.stubEnv("PLG_POSTHOG_KEY", "synthetic");
@@ -32,7 +34,7 @@ test("email link → new technician only after commit, never on replay, rollback
   }));
   save.mockResolvedValue("fake-token");
   const res = await requestAuthLink(new Request("https://app.factorylm.com/api/public/onboarding/", {
-    method: "POST", headers: { referer: "https://app.factorylm.com/signup/?utm_content=%2Fparameters%2Fpowerflex-525&utm_source=google&utm_term=private" },
+    method: "POST", headers: { referer: "https://app.factorylm.com/signup/?utm_content=%2Fparameters%2Fpowerflex-525&utm_source=google&utm_medium=web&utm_term=private" },
     body: JSON.stringify({ email, accepted: true, intent: "technician", agreementVersion: ONBOARDING_VERSION }),
   }), true);
   expect(res.ok).toBe(true);

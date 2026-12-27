@@ -238,7 +238,7 @@ export function renderOptionBPricingHtml(options: OptionBPricingOptions = {}): s
   </div>
   <div class="wrap foot-bottom"><span>© 2026 FactoryLM · Florida, USA</span></div>
 </footer>
-<script src="/factorylm-next-assets/site.js?v=dd4eae3466ed" defer></script>
+<script src="/factorylm-next-assets/site.js?v=0f193a07034a" defer></script>
 </body>
 </html>
 `;

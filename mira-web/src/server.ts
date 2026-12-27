@@ -35,7 +35,7 @@ import { Hono, type Context } from "hono";
 import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
 import { deployIdentity } from "./capabilities/deploy-identity.js";
-import { hubUrl } from "./capabilities/hub-origin.js";
+import { hubUrl, productionFunnel } from "./capabilities/hub-origin.js";
 import {
   isCheckoutEnabled,
   isMiraCheckoutPlan,
@@ -441,9 +441,9 @@ app.get("/posthog-init.js", (c) => {
   // Cache for 5 minutes — same as static assets — but vary by host so a
   // key rotation is picked up quickly without a hard reload.
   c.header("Cache-Control", "public, max-age=300");
-  if (!key) {
+  if (!productionFunnel() || !key) {
     return c.body(
-      "// PostHog: PLG_POSTHOG_KEY is unset; analytics disabled.\n" +
+      "// Analytics disabled.\n" +
       "window.posthog={capture:function(){},identify:function(){},init:function(){},reset:function(){}};\n",
     );
   }
@@ -460,8 +460,9 @@ app.get("/posthog-init.js", (c) => {
     "  if(/[?&]flm_internal=0(?:&|$)/.test(q)&&typeof localStorage!=='undefined'&&localStorage){localStorage.removeItem('flm_internal');}\n" +
     "  var isWebdriver=typeof navigator!=='undefined'&&navigator&&navigator.webdriver===true;\n" +
     "  var isSynthetic=/[?&]synthetic=(?:1|true)(?:&|$)/i.test(q);\n" +
+    "  if(typeof sessionStorage!=='undefined'){if(isSynthetic||/[?&]utm_medium=excluded(?:&|$)/.test(q))sessionStorage.setItem('flm_excluded','1');isSynthetic=sessionStorage.getItem('flm_excluded')==='1';}\n" +
     "  var isInternal=typeof localStorage!=='undefined'&&localStorage&&localStorage.getItem('flm_internal')==='1';\n" +
-    "  if(isWebdriver||isSynthetic||isInternal||/[?&]flm_internal=1(?:&|$)/.test(q)||/bot|crawler|spider|headless/i.test(window.navigator?.userAgent||'')){skip=true;}\n" +
+    "  if(isWebdriver||isSynthetic||isInternal||/[?&]utm_medium=excluded(?:&|$)/.test(q)||/[?&]flm_internal=1(?:&|$)/.test(q)||/bot|crawler|spider|headless/i.test(window.navigator?.userAgent||'')){skip=true;}\n" +
     "}catch(_e){skip=true;}\n" +
     "if(skip){window.posthog=noop;return;}\n" +
     "!function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(\".\");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement(\"script\")).type=\"text/javascript\",p.crossOrigin=\"anonymous\",p.async=!0,p.src=s.api_host.replace(\".i.posthog.com\",\"-assets.i.posthog.com\")+\"/static/array.js\",(r=t.getElementsByTagName(\"script\")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a=\"posthog\",u.people=u.people||[],u.toString=function(t){var e=\"posthog\";return\"posthog\"!==a&&(e+=\".\"+a),t||(e+=\" (stub)\"),e},u.people.toString=function(){return u.toString(1)+\".people (stub)\"},o=\"init capture register register_once register_for_session unregister unregister_for_session getFeatureFlag getFeatureFlagPayload isFeatureEnabled reloadFeatureFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey canRenderSurveyAsync identify setPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException loadToolbar get_property getSessionProperty createPersonProfile opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing clear_opt_in_out_capturing\".split(\" \"),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);\n" +
@@ -998,11 +999,18 @@ app.post("/api/pilot-request", async (c) => {
   try {
     if ((body as { lead_source?: unknown } | null)?.lead_source === "team_demo" &&
         process.env.FACTORYLM_TEAM_DEMO !== "1") return c.notFound();
+    if (body && typeof body === "object" && "lead_source" in body && body.lead_source === "team_demo") {
+      const referrer = c.req.header("referer") ?? "";
+      if (/bot|crawler|spider|headless/i.test(c.req.header("user-agent") ?? "") ||
+          /[?&](?:synthetic=(?:1|true)|flm_internal=1|utm_medium=excluded)(?:&|$)/i.test(referrer)) {
+        body = { ...body, utm_medium: "excluded" };
+      }
+    }
     const result = await submitPilotRequest(body);
     if (!result.ok) {
       return c.json({ errors: result.errors }, 400);
     }
-    return c.json({ success: true, id: result.id });
+    return c.json({ success: true, id: result.id, excluded: result.excluded });
   } catch (err) {
     console.error("[pilot-request] storage failed");
     return c.json({ error: "Could not submit your request. Please try again." }, 500);

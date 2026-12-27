@@ -532,6 +532,48 @@ test("a replay with a storage receipt has no second notification or event", asyn
     notifyOwner: async () => { calls.push("owner"); return true; },
     capture: () => { calls.push("analytics"); },
   });
-  expect(result).toEqual({ ok:true, id:"stored" });
+  expect(result).toEqual({ ok:true, id:"stored", excluded:true });
   expect(calls).toEqual([]);
+});
+
+test("demo quarantine persists and never delivers, while analytics outages preserve sales intake", async () => {
+  const old = { ...process.env };
+  const original = globalThis.fetch;
+  const crm: string[] = [];
+  globalThis.fetch = Object.assign(async () => {
+    crm.push("contact");
+    return Response.json({ id: "mock" });
+  }, { preconnect: original.preconnect });
+  try {
+    process.env.FACTORYLM_TEAM_DEMO = "1";
+    process.env.HUBSPOT_API_KEY = "mock";
+    delete process.env.PLG_POSTHOG_KEY;
+    for (const [environment, marker, stored, send] of [
+      ["production", "excluded", "excluded", false],
+      ["staging", "web", "excluded", false],
+      ["", "web", "excluded", false],
+      ["production", "unmeasured", "unmeasured", true],
+    ] as const) {
+      process.env.FACTORYLM_FUNNEL_ENV = environment;
+      const delivered: string[] = [];
+      const before = crm.length;
+      const result = await submitPilotRequest({ ...VALID_INPUT, work_email:"buyer@example.invalid",
+        lead_source:"team_demo", utm_medium:marker }, {
+        insert: async v => {
+          expect(v.utmMedium).toBe(stored);
+          return { id: "receipt", createdAt: "2026-12-27" };
+        },
+        notifyOwner: async () => { delivered.push("owner"); return false; },
+        capture: () => delivered.push("count"),
+      });
+      expect(result.ok).toBe(true);
+      expect(delivered).toEqual(send ? ["owner"] : []);
+      expect(crm.length - before).toBe(send ? 1 : 0);
+    }
+  } finally {
+    globalThis.fetch = original;
+    for (const key of ["FACTORYLM_TEAM_DEMO", "HUBSPOT_API_KEY", "PLG_POSTHOG_KEY", "FACTORYLM_FUNNEL_ENV"]) {
+      if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key];
+    }
+  }
 });

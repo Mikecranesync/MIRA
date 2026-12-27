@@ -12,6 +12,8 @@ import { isPilotApprovalRequired } from "./pilot-access";
 // ---------------------------------------------------------------------------
 
 export interface PilotAttribution {
+  /** Computed by the Hub at token issuance. Absent on old and unattributed receipts. */
+  eligibleSignup?: true;
   utmSource: string | null;
   utmMedium: string | null;
   utmCampaign: string | null;
@@ -88,33 +90,32 @@ function mergeAttribution(primary: PilotAttribution, fallback: PilotAttribution)
   };
 }
 
-/**
- * Attribution for a new pilot-application signup. The frozen `/signup` page
- * (`.claude/rules/factorylm-unified-ui-cutover.md` — pages are guarded, this
- * PR never edits one) carries `utm_*` on ITS OWN url's query string
- * (`/signup?utm_source=...`). Its `fetch` to `/api/auth/register/` is
- * same-origin in every deployed environment (`NEXT_PUBLIC_API_BASE=""` per
- * docker-compose.saas.yml build args, consumed as `API_BASE` in
- * `mira-hub/src/lib/config.ts`), and a same-origin request always carries the
- * FULL referring URL — including its query string — regardless of
- * `Referrer-Policy` (that header only restricts CROSS-origin leakage).
- * Verified no override exists anywhere in mira-hub (`next.config.ts`,
- * `middleware.ts`, `app/signup/page.tsx`, `app/layout.tsx`): no
- * `Referrer-Policy` header, no `<meta name="referrer">`, no `referrerPolicy`
- * on the fetch call. So Referer is a real signal for this specific flow, not
- * a hopeful one.
- *
- * The signup page's own POST body never carries utm/gclid/fbclid today (it
- * sends only `{email, password, name}`) — the body path exists for a FUTURE
- * ad landing page or non-browser client to supply them directly. Body fields
- * win when present; Referer fills in whatever the body didn't supply.
- */
+function productionFunnel(): boolean {
+  if (process.env.FACTORYLM_FUNNEL_ENV !== "production") return false;
+  try {
+    return new URL(process.env.NEXTAUTH_URL ?? "").origin === "https://app.factorylm.com"
+      && (process.env.MIRA_MARKETING_ORIGIN ?? "https://factorylm.com") === "https://factorylm.com";
+  } catch { return false; }
+}
+
+// A same-origin referer can be missing. Only a positively attributed handoff
+// is measured. This classification never controls authentication or access.
 export function attributionFromRequest(req: Request, body?: unknown): PilotAttribution {
   let fromReferer = EMPTY_ATTRIBUTION;
   const referer = req.headers.get("referer");
   if (referer) {
     try {
-      fromReferer = attributionFromParams(new URL(referer).searchParams);
+      const page = new URL(referer);
+      const params = page.searchParams;
+      fromReferer = attributionFromParams(params);
+      if (body === undefined && productionFunnel() && page.origin === "https://app.factorylm.com"
+          && /^\/signup\/?$/.test(page.pathname) && !params.has("intent")
+          && !params.has("synthetic") && !params.has("flm_internal")
+          && params.getAll("utm_medium").length === 1 && params.get("utm_medium") === "web"
+          && params.getAll("utm_source").length === 1 && approvedSource(params.get("utm_source"))
+          && !/bot|crawler|spider|headless/i.test(req.headers.get("user-agent") ?? "")) {
+        return { ...fromReferer, eligibleSignup: true };
+      }
     } catch {
       // Malformed/relative Referer header — not fatal, just no signal.
     }
@@ -210,7 +211,7 @@ function approvedSource(value?: string | null) {
 }
 
 export function captureVerifiedSignup(tenantId: string, a?: PilotAttribution) {
-  if (process.env.MIRA_VERIFIED_SIGNUP_MEASUREMENT !== "1" || a?.utmMedium === "excluded") return;
+  if (process.env.MIRA_VERIFIED_SIGNUP_MEASUREMENT !== "1" || !productionFunnel() || !a?.eligibleSignup || a.utmMedium !== "web") return;
   const path = a?.utmContent ?? "";
   captureFunnelEvent("verified_signup", tenantId, {
     $insert_id: "verified_signup-" + tenantId,
@@ -254,7 +255,7 @@ export function captureFunnelEvent(
 ): void {
   try {
     const apiKey = posthogKey();
-    if (!apiKey || !distinctId) return;
+    if (!productionFunnel() || !apiKey || !distinctId) return;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), CAPTURE_TIMEOUT_MS);

@@ -10,6 +10,7 @@ import pool from "@/lib/db";
 import {
   attributionFromRequest,
   captureFunnelEvent,
+  captureVerifiedSignup,
   handlePilotApplicationSubmitted,
   isPilotApprovalRequired,
   notifyOwnerOfApplication,
@@ -27,12 +28,15 @@ function clearEnv() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("FACTORYLM_FUNNEL_ENV", "production");
+  vi.stubEnv("NEXTAUTH_URL", "https://app.factorylm.com/api/auth");
   clearEnv();
   mockFetch = vi.fn().mockResolvedValue({ ok: true, text: async () => "" });
   global.fetch = mockFetch as unknown as typeof fetch;
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   clearEnv();
 });
 
@@ -430,4 +434,36 @@ describe("handlePilotApplicationSubmitted", () => {
     mockFetch.mockRejectedValue(new Error("network down"));
     await expect(handlePilotApplicationSubmitted(baseInput)).resolves.toBeUndefined();
   });
+});
+
+it("does not count a direct, missing, excluded or untrusted signup", () => {
+  vi.stubEnv("MIRA_VERIFIED_SIGNUP_MEASUREMENT", "1");
+  vi.stubEnv("PLG_POSTHOG_KEY", "mock");
+  captureVerifiedSignup("unattributed");
+  for (const referer of ["", "https://app.factorylm.com/signup/", "https://app.factorylm.com/signup/?utm_medium=excluded",
+    "https://other.invalid/signup/?utm_medium=web&utm_source=google"]) {
+    captureVerifiedSignup("direct", attributionFromRequest(new Request("https://app.factorylm.com/api/public/onboarding/", {headers:{referer}})));
+  }
+  expect(mockFetch).not.toHaveBeenCalled();
+});
+
+it.each(["production", "staging"])("explicit pilot checklist and signup isolation in %s", async environment => {
+  vi.stubEnv("FACTORYLM_FUNNEL_ENV", environment);
+  vi.stubEnv("PLG_POSTHOG_KEY", "mock");
+  vi.stubEnv("MIRA_VERIFIED_SIGNUP_MEASUREMENT", "1");
+  for (const source of ["google", "test"]) {
+    const attribution = attributionFromRequest(new Request("https://app.factorylm.com/api/public/onboarding/", {
+      headers:{referer:"https://app.factorylm.com/signup/?intent=pilot&utm_medium=organic&utm_source="+source},
+    }));
+    mockPoolQuery.mockResolvedValueOnce({rows:[{id:"application"}]});
+    await handlePilotApplicationSubmitted({tenantId:"tenant-"+source,userId:"user",name:null,tenantName:"plant",email:"qa@example.invalid",attribution});
+  }
+  if (environment === "staging") {
+    const saved = attributionFromRequest(new Request("https://app.factorylm.com/"));
+    captureVerifiedSignup("prior-production-token", { ...saved, eligibleSignup: true, utmMedium: "web", utmSource: "google" });
+  }
+  expect(mockFetch).toHaveBeenCalledTimes(environment === "production" ? 2 : 0);
+  if (environment === "production") {
+    expect(mockFetch.mock.calls.map(c=>JSON.parse(c[1].body).properties.utm_source)).toEqual(["google",null]);
+  }
 });

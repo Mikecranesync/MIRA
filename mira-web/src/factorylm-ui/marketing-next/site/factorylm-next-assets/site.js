@@ -135,7 +135,27 @@
     return false;
   }
 
+  // Keep delivery classification independent of an unavailable analytics script.
+  function trafficClass() {
+    var params = new URLSearchParams(window.location.search);
+    var excluded = params.getAll('synthetic').some(function (v) { return /^(1|true)$/i.test(v); })
+      || params.getAll('utm_medium').includes('excluded');
+    var internal = params.getAll('flm_internal').includes('1');
+    try {
+      if (excluded) sessionStorage.setItem('flm_excluded', '1');
+      if (sessionStorage.getItem('flm_excluded') === '1') excluded = true;
+      if (internal) localStorage.setItem('flm_internal', '1');
+      else if (params.get('flm_internal') === '0') localStorage.removeItem('flm_internal');
+      if (localStorage.getItem('flm_internal') === '1') internal = true;
+    } catch (_) {}
+    if (excluded || internal || window.navigator?.webdriver ||
+        /bot|crawler|spider|headless/i.test(window.navigator?.userAgent || '')) return 'excluded';
+    return window.factorylmMeasurement === true ? 'web' : 'unmeasured';
+  }
+  window.factorylmTrafficClass = trafficClass;
+
   function propagateUtms() {
+    var traffic = trafficClass();
     var utms = readUtms();
     var source = utms.utm_source;
     if (!source && document.referrer) {
@@ -163,7 +183,7 @@
       var changed = false;
       if (link.getAttribute('data-cta') === 'start_free' || link.getAttribute('data-cta') === 'request_demo') {
         resolved.searchParams.set('utm_source', source);
-        if (window.factorylmMeasurement !== true) resolved.searchParams.set('utm_medium', 'excluded');
+        resolved.searchParams.set('utm_medium', traffic);
         changed = true;
       } else keys.forEach(function (key) {
         if (!resolved.searchParams.has(key)) {
@@ -171,6 +191,10 @@
           changed = true;
         }
       });
+      if (traffic === 'excluded') {
+        resolved.searchParams.set('utm_medium', 'excluded');
+        changed = true;
+      }
       if (!changed) return;
       if (href.indexOf('/') === 0 && resolved.origin === window.location.origin) {
         link.setAttribute('href', resolved.pathname + resolved.search + resolved.hash);
@@ -365,7 +389,7 @@
     var query = new URLSearchParams(location.search);
     data.utm_content = query.get('utm_content');
     data.utm_source = window.factorylmSource;
-    data.utm_medium = window.factorylmMeasurement === true && query.get('utm_medium') !== 'excluded' ? 'web' : 'excluded';
+    data.utm_medium = window.factorylmTrafficClass();
     try {
       var response = await fetch(form.action, {
         method: 'POST', headers: {'Content-Type':'application/json'},
@@ -373,7 +397,7 @@
       });
       var result = await response.json();
       if (!response.ok || result.success !== true || !result.id) throw new Error();
-      status.textContent = 'Request saved. Our team will review it before contacting you. No meeting has been booked.';
+      status.textContent = result.excluded ? 'Test request saved. No follow-up will be sent.' : 'Request saved. Our team will review it before contacting you. No meeting has been booked.';
       form.reset();
     } catch (_) {
       status.textContent = 'We could not confirm your request. Check your details and try again in a minute, or use the calendar below.';

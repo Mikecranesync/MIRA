@@ -1,3 +1,4 @@
+import { productionFunnel } from "../capabilities/hub-origin.js";
 /**
  * Server-side PostHog capture for the PLG funnel.
  *
@@ -41,7 +42,7 @@ export interface CaptureInput {
 }
 
 export function captureServerEvent({ event, distinctId, properties }: CaptureInput): void {
-  if (!POSTHOG_KEY) return;
+  if (!productionFunnel() || !POSTHOG_KEY) return;
   if (!distinctId) return;
 
   const body = JSON.stringify({

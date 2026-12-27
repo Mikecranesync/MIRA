@@ -430,6 +430,18 @@ test("site.js propagates sanitized UTM params to Hub signup/login and /demo link
     runInNewContext(js, sandbox);
   };
 
+  const demo = makeLink("/demo");
+  demo.setAttribute("data-cta", "request_demo");
+  runPage("", [demo]);
+  expect(demo.hrefOf()).toContain("utm_medium=unmeasured");
+  runPage("?synthetic=1", [demo]);
+  expect(demo.hrefOf()).toContain("utm_medium=excluded");
+  const next = makeLink("https://app.factorylm.com/signup/");
+  next.setAttribute("data-cta", "start_free");
+  runPage("?utm_source=google", [next]);
+  expect(next.hrefOf()).toContain("utm_medium=excluded");
+  store.clear();
+
   // Landing on a guide page with UTMs + one invalid/PII param
   const firstPageLinks = [
     makeLink("https://app.factorylm.com/signup/"),

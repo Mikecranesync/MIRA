@@ -1,3 +1,4 @@
+import { productionFunnel } from "./hub-origin.js";
 import { DRIVE_PAGES } from "../factorylm-ui/content-system.js";
 /**
  * Free 30-day pilot request intake — capture, store, notify (#4877, reworked #4881).
@@ -193,7 +194,13 @@ export function validatePilotRequest(input: unknown): PilotRequestValidation {
     if (equipment.length > 100) errors.push("Equipment family is too long.");
     if (!DRIVE_PAGES.has(utmOut.utm_content ?? "")) utmOut.utm_content = null;
     if (!["google", "bing", "youtube", "linkedin", "chatgpt"].includes(utmOut.utm_source ?? "")) utmOut.utm_source = "direct";
-    utmOut.utm_medium = utmOut.utm_medium === "web" ? "web" : "excluded";
+    // No browser classification, test traffic and non-production requests
+    // are quarantined. A missing analytics key alone never blocks follow-up.
+    if (!productionFunnel() || !["web", "unmeasured"].includes(utmOut.utm_medium ?? "")) {
+      utmOut.utm_medium = "excluded";
+    } else if (!process.env.PLG_POSTHOG_KEY?.trim()) {
+      utmOut.utm_medium = "unmeasured";
+    }
     utmOut.utm_campaign = utmOut.utm_term = referrer = null;
   }
   if (errors.length > 0) return { ok: false, errors };
@@ -265,8 +272,9 @@ export async function ensurePilotRequestSchema(): Promise<void> {
     await db`ALTER TABLE plg_pilot_requests
       ADD COLUMN IF NOT EXISTS demo_crm_at TIMESTAMPTZ,
       ADD COLUMN IF NOT EXISTS demo_notified_at TIMESTAMPTZ`;
-    await db`CREATE UNIQUE INDEX IF NOT EXISTS plg_pending_demo_email
-      ON plg_pilot_requests (lower(work_email)) WHERE lead_source='team_demo' AND status='new'`;
+    await db`CREATE UNIQUE INDEX IF NOT EXISTS plg_demo_email_by_status
+      ON plg_pilot_requests (lower(work_email), status)
+      WHERE lead_source='team_demo' AND status IN ('new','excluded')`;
   }
   await db`
     CREATE INDEX IF NOT EXISTS idx_plg_pilot_requests_created_at
@@ -283,16 +291,18 @@ export async function insertPilotRequest(
     if (process.env.FACTORYLM_TEAM_DEMO !== "1") throw new Error("Demo intake disabled");
     // The partial index serializes simultaneous retries. Only acknowledge
     // identical details. Never overwrite another person's saved request.
+    const status = value.utmMedium === "excluded" ? "excluded" : "new";
     const [receipt] = await db`
       INSERT INTO plg_pilot_requests AS saved (
         id, name, work_email, company, equipment, consent, consent_text_version,
-        consent_at, utm_source, utm_content, lead_source
+        consent_at, utm_source, utm_content, lead_source, utm_medium, status
       ) VALUES (
         ${id}, ${value.name}, ${value.workEmail.toLowerCase()}, ${value.company},
         ${value.equipment}, true, 'team-demo-v1', NOW(), ${value.utmSource},
-        ${value.utmContent}, 'team_demo'
+        ${value.utmContent}, 'team_demo', ${value.utmMedium}, ${status}
       )
-      ON CONFLICT (lower(work_email)) WHERE lead_source='team_demo' AND status='new'
+      ON CONFLICT (lower(work_email), status)
+        WHERE lead_source='team_demo' AND status IN ('new','excluded')
       DO UPDATE SET id=saved.id
       WHERE saved.name=excluded.name AND saved.company=excluded.company
         AND saved.equipment=excluded.equipment AND saved.consent
@@ -397,7 +407,7 @@ export interface SubmitPilotRequestDeps {
 }
 
 export type SubmitPilotRequestResult =
-  | { ok: true; id: string }
+  | { ok: true; id: string; excluded?: true }
   | { ok: false; errors: string[] };
 
 /**
@@ -433,7 +443,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 async function captureHubSpotLead(value: ValidPilotRequest): Promise<boolean> {
   const key = process.env.HUBSPOT_API_KEY;
   if (!key || process.env.FACTORYLM_TEAM_DEMO !== "1" || value.consent !== true ||
-      value.leadSource !== "team_demo") return false;
+      value.leadSource !== "team_demo" || !productionFunnel() || value.utmMedium === "excluded") return false;
   const [firstname, ...rest] = value.name.split(/\s+/);
   const res = await fetch("https://api.hubapi.com/crm/v3/objects/contacts", {
     method: "POST",
@@ -470,6 +480,9 @@ export async function submitPilotRequest(
 
   const row = await insert(validated.value);
   if (!row?.id) throw new Error("Missing storage receipt");
+  if (validated.value.leadSource === "team_demo" && validated.value.utmMedium === "excluded") {
+    return { ok: true, id: row.id, excluded: true };
+  }
   if (row.replay) return { ok: true, id: row.id };
 
   // Fire-and-forget, deadline-bounded: the response below must not wait on
@@ -487,7 +500,7 @@ export async function submitPilotRequest(
     .catch(() => console.warn("[pilot-request] notification unconfirmed"));
 
   try {
-    capture(row, validated.value);
+    if (!demo || validated.value.utmMedium === "web") capture(row, validated.value);
   } catch (err) {
     console.error("[pilot-request] capture failed:", err);
   }
