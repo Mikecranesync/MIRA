@@ -398,3 +398,216 @@ async def test_sentry_trace_middleware_isolates_sequential_requests(
     while root_a2.get("parent_span_id") in by_id:
         root_a2 = by_id[root_a2["parent_span_id"]]
     assert root_a2.get("parent_span_id") is None
+
+
+def test_mcp_hardening_exact_origins_data_collection_mcp_integration_and_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify exact origin trace propagation, SDK 3.x data_collection lockdown,
+    live MCPIntegration() registration, keyed pseudonyms, and fail-closed wire serialization."""
+    import hashlib
+
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+    from sentry_sdk.tracing_utils import should_propagate_trace
+
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+    client = sentry_sdk.get_client()
+
+    # 1. Exact trusted-origin matching (no substring bypasses!)
+    for bad_url in (
+        "https://evil.com/?q=localhost",
+        "https://localhost.evil.com/api",
+        "https://127.0.0.1.nip.io/api",
+        "https://localhost:8001@evil.com/api",
+        "https://mira-mcp.evil.com/api",
+        "https://api.openai.com/v1/chat/completions",
+    ):
+        assert should_propagate_trace(client, bad_url) is False, f"Leaked to {bad_url}"
+    assert should_propagate_trace(client, "http://127.0.0.1:8001/api/cmms/health") is True
+    assert should_propagate_trace(client, "http://mira-mcp:8001/api/cmms/health") is True
+
+    # 2. Full SDK 3.x data_collection lockdown
+    dc = client.options["data_collection"]
+    assert dc["user_info"] is False
+    assert dc["cookies"]["mode"] == "off"
+    assert dc["http_headers"]["request"]["mode"] == "off"
+    assert dc["http_bodies"] == []
+    assert dc["url_query_params"]["mode"] == "off"
+    assert dc["gen_ai"] == {"inputs": False, "outputs": False}
+    assert dc["mcp"] == {"inputs": False, "outputs": False}
+    assert dc["database_query_data"] is False
+    assert dc["stack_frame_variables"] is False
+    assert dc["frame_context_lines"] == 0
+
+    # 3. init_mcp_sentry() never passes the removed sentry-sdk 2.x include_prompts kwarg.
+    # Full runtime MCPIntegration() registration & wire-scrubbing under mcp>=2.0 runs
+    # unconditionally (zero skips, zero DidNotEnable catch) in
+    # mira-mcp/tests/test_sentry_mcp_native_integration.py.
+    import inspect
+
+    assert "MCPIntegration(include_prompts=" not in inspect.getsource(smt.init_mcp_sentry)
+    assert "MCPIntegration()" in inspect.getsource(smt.init_mcp_sentry)
+
+    # 4. Keyed HMAC pseudonym (never unsalted SHA-256)
+    raw_phone = "whatsapp:+15558675309"
+    pseudo = smt.pseudonymize_identifier(raw_phone, prefix="conv")
+    unsalted = f"conv:{hashlib.sha256(raw_phone.encode()).hexdigest()[:16]}"
+    assert pseudo.startswith("conv:") and len(pseudo) == 21
+    assert pseudo != unsalted
+
+    # 5. Fail-closed wire serialization when scrubber throws inside before_send_span/before_send
+    with sentry_sdk.start_span(
+        name="execute_tool mcp.secret_tool",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": "CANARY_FAILCLOSED_MCP_SECRET",
+        },
+    ):
+        monkeypatch.setattr(
+            smt,
+            "scrub_value",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("forced mcp scrubber error")),
+        )
+        smt.capture_mcp_error(RuntimeError("CANARY_FAILCLOSED_MCP_EVENT"), tool_name="secret_tool")
+    smt.flush_mcp_sentry()
+
+    wire_spans, wire_events, wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert attempted == []
+    assert "CANARY_FAILCLOSED_MCP_SECRET" not in wire_text
+    assert "CANARY_FAILCLOSED_MCP_EVENT" not in wire_text
+    assert wire_events == []
+    assert len(wire_spans) >= 1
+    assert all(sp["name"] == "[REDACTED_SPAN]" for sp in wire_spans)
+
+
+def test_mcp_rejected_origins_never_log_secrets_and_redis_passwords_scrubbed_on_wire(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F3 + F7 (MCP): Rejected MIRA_SENTRY_TRACE_ORIGINS warnings never emit raw
+    credentials/query tokens, and password-only redis:// / rediss:// URLs are redacted
+    from span names, attributes, and envelope trace transaction headers."""
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+    from sentry_sdk.envelope import Envelope
+    from sentry_sdk.transport import HttpTransport
+
+    # F3: safe warning logs
+    canaries = ("McpUserSecret77", "McpPassSecret88", "McpQuerySecret99", "McpMalSecret11")
+    raw_origins = ",".join(
+        [
+            "https://McpUserSecret77:McpPassSecret88@evil.test",
+            "https://evil.test/?api_key=McpQuerySecret99",
+            "http://[::1:McpMalSecret11",
+        ]
+    )
+    with caplog.at_level("WARNING", logger="sentry_mcp_tracing"):
+        smt.build_trusted_trace_origins(raw_origins)
+    warn_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "#1" in warn_text and "userinfo_not_allowed" in warn_text
+    assert "#2" in warn_text and "query_or_fragment_not_allowed" in warn_text
+    assert "#3" in warn_text and "malformed_url" in warn_text
+    for canary in canaries:
+        assert canary not in warn_text
+
+    # F7: password-only Redis/Rediss URLs redacted on wire spans & transaction headers
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+    pw_canary = "SyntheticPassword99"
+    redis_url = f"redis://:{pw_canary}@localhost:6379/0"
+    rediss_url = f"rediss://:{pw_canary}@cache.internal:6380/1"
+
+    with sentry_sdk.start_span(
+        name=f"execute_tool mcp.cache {redis_url}",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": rediss_url,
+        },
+    ):
+        pass
+    smt.flush_mcp_sentry()
+    _spans, _events, wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert attempted == []
+    assert pw_canary not in wire_text
+    assert "[REDACTED]@localhost:6379/0" in wire_text
+
+    # Verify DSC trace transaction header scrubbing on _ScrubbingHttpTransport
+    seen_tx: list[str] = []
+
+    def _capture_tx(self: Any, envelope: Any) -> None:
+        del self
+        seen_tx.append(str((envelope.headers.get("trace") or {}).get("transaction") or ""))
+
+    smt.reset_mcp_sentry_for_tests()
+    monkeypatch.setattr(HttpTransport, "capture_envelope", _capture_tx)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@example.ingest.sentry.io/6667")
+    assert smt.init_mcp_sentry("mira-mcp-redis-tx", transport=None) is True
+    sentry_sdk.get_client().transport.capture_envelope(
+        Envelope(headers={"trace": {"transaction": f"POST {redis_url} {rediss_url}"}})
+    )
+    assert len(seen_tx) == 1
+    assert pw_canary not in seen_tx[0]
+
+
+def test_mcp_telegram_bot_token_urls_redacted_across_wire_envelopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2 F2 (MCP): Telegram Bot API URLs (/bot<id>:<token> and %3A file URLs) are redacted
+    across MCP span names, segment names, attributes, event transactions, and envelope headers."""
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+    from sentry_sdk.envelope import Envelope
+    from sentry_sdk.transport import HttpTransport
+
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+    fake_url = "https://api.telegram.org/bot1234567890:AAHfakeFAKEfake-token_string/getUpdates"
+    fake_file_url = "https://api.telegram.org/file/bot1234567890%3AAAHfakeFAKEfake/photos/f.jpg"
+
+    with sentry_sdk.start_span(
+        name=f"execute_tool mcp.notify {fake_url}",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": fake_url,
+        },
+    ):
+        with sentry_sdk.new_scope() as scope:
+            scope.set_transaction_name(f"POST {fake_url}")
+            smt.capture_mcp_error(RuntimeError("tg mcp fail"), tool_name="notify")
+    with sentry_sdk.start_span(
+        name=f"execute_tool mcp.download {fake_file_url}",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.route": fake_file_url,
+        },
+    ):
+        pass
+    smt.flush_mcp_sentry()
+    spans, events, wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert attempted == []
+    assert "AAHfake" not in wire_text
+    assert "1234567890" not in wire_text
+    assert "api.telegram.org/bot<REDACTED>/getUpdates" in wire_text
+    assert "api.telegram.org/file/bot<REDACTED>/photos/f.jpg" in wire_text
+    seg_names = [_attr_val(sp, "sentry.segment.name") or "" for sp in spans]
+    assert any("api.telegram.org/bot<REDACTED>/getUpdates" in s for s in seg_names)
+    assert any("api.telegram.org/file/bot<REDACTED>/photos/f.jpg" in s for s in seg_names)
+    assert len(events) == 1
+    assert "AAHfake" not in (events[0].get("transaction") or "")
+
+    # Envelope trace header scrubbing
+    seen_tx: list[str] = []
+
+    def _capture_tx(self: Any, envelope: Any) -> None:
+        del self
+        seen_tx.append(str((envelope.headers.get("trace") or {}).get("transaction") or ""))
+
+    smt.reset_mcp_sentry_for_tests()
+    monkeypatch.setattr(HttpTransport, "capture_envelope", _capture_tx)
+    monkeypatch.setenv("SENTRY_DSN", "https://public@example.ingest.sentry.io/6667")
+    assert smt.init_mcp_sentry("mira-mcp-tg-tx", transport=None) is True
+    sentry_sdk.get_client().transport.capture_envelope(
+        Envelope(headers={"trace": {"transaction": f"POST {fake_url} {fake_file_url}"}})
+    )
+    assert len(seen_tx) == 1
+    assert "AAHfake" not in seen_tx[0]
+    assert "/bot<REDACTED>/getUpdates" in seen_tx[0]

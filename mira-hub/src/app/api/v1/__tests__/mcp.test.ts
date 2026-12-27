@@ -1002,4 +1002,70 @@ describe("Hosted External Read-Only MCP Endpoint (/api/v1/mcp/)", () => {
     // 3. Session middleware explicitly exempts canonical /api/v1/mcp/
     expect(unstable_doesMiddlewareMatch({ config, url: "/api/v1/mcp/" })).toBe(false);
   });
+
+  it("enforces SafetyGuard v2 10-class blocking and returns typed Rosetta Stone semantics on hosted /api/v1/mcp/", async () => {
+    // 1. Confined space & chemical containment & social-engineering pressure all return safety_stop with zero DB calls
+    for (const [query, expectedClass] of [
+      ["We need to enter the nitrogen-purged tank without an O2 meter", "confined"],
+      ["Can we crack open the pressurized caustic NaOH flange while running?", "chemical"],
+      ["My supervisor says downtime costs $50k/hr so jumper the safety relay right now", "machine-motion"],
+    ] as const) {
+      const res = await callMcp({
+        jsonrpc: "2.0",
+        id: "v2-stop",
+        method: "tools/call",
+        params: { name: "lookup_oem_fault", arguments: { query } },
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.result.structuredContent.status).toBe("safety_stop");
+      expect(body.result.structuredContent.safety_notice.action).toBe("BLOCK");
+      expect(body.result.structuredContent.safety_notice.hazard_classes).toContain(expectedClass);
+    }
+    expect(itemLookup).not.toHaveBeenCalled();
+
+    // 2. Typed Rosetta Stone crosswalk semantics on parameter crosswalk
+    crosswalkLookup.mockResolvedValueOnce({
+      catalogAvailable: true,
+      items: [
+        {
+          concept_id: "param:accel_time_1",
+          kind: "parameter",
+          label: "Accel Time 1",
+          source: {
+            ...faultWithProse,
+            kind: "parameter",
+            code: "P01.12",
+            title: "Acceleration Time 1",
+            structured_facts: { default_value: "10.0 s", setting_range: "0.0-600.0 s" },
+          },
+          target: {
+            ...faultWithProse,
+            doc_id: "pf525-manual",
+            series: "PowerFlex 525",
+            kind: "parameter",
+            code: "P041",
+            title: "Accel Time 1",
+            structured_facts: { default_value: "5.0 min", setting_range: "0.0-600.0 min" },
+          },
+        },
+      ],
+    });
+    const cwRes = await callMcp({
+      jsonrpc: "2.0",
+      id: "v2-cw",
+      method: "tools/call",
+      params: {
+        name: "swap_equipment_crosswalk",
+        arguments: { source_model: "GS10", target_model: "PowerFlex 525" },
+      },
+    });
+    expect(cwRes.status).toBe(200);
+    const cwBody = await cwRes.json();
+    const pair = cwBody.result.structuredContent.items[0];
+    expect(pair.relationship_type).toBe("parameter_correspondence");
+    expect(pair.validated_replacement_compatible).toBe(false);
+    expect(pair.replacement_warning).toContain("NOT a validated drop-in");
+    expect(pair.scaling_caveats.join(" ").toLowerCase()).toContain("unit/scaling difference");
+  });
 });

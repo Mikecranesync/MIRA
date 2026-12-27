@@ -31,7 +31,7 @@ const acqMock = vi.hoisted(() => ({
   acquisitionEnabled: vi.fn(() => true),
   startManualAcquisition: vi.fn(async () => true),
   readAcquisition: vi.fn(async () => null as unknown),
-  confirmNotebookIdentity: vi.fn(async () => ({ ok: true }) as unknown),
+  confirmNotebookIdentity: vi.fn(async (..._args: unknown[]) => ({ ok: true }) as unknown),
 }));
 vi.mock("@/capabilities/notebook-manual-acquisition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/capabilities/notebook-manual-acquisition")>();

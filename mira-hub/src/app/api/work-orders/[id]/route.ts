@@ -7,6 +7,8 @@ import { normalizeWorkOrderStatus } from "@/capabilities/work-order-status";
 
 export const dynamic = "force-dynamic";
 
+const PRIORITY_VALUES = new Set(["low", "medium", "high", "critical"]);
+
 export function rowToWO(r: Record<string, unknown>) {
   const source = String(r.source ?? "");
   const isAutoPM = source === "auto_pm";
@@ -150,7 +152,7 @@ export async function PATCH(
     title?: string;
     fault_description?: string;
     resolution?: string;
-    priority?: string;
+    priority?: unknown;
   };
 
   // #4731: resolve the status before any query — a value outside the enum is a
@@ -162,6 +164,13 @@ export async function PATCH(
       return NextResponse.json({ error: resolved.error, allowed: resolved.allowed }, { status: 400 });
     }
     status = resolved.status;
+  }
+
+  if (priority !== undefined && (typeof priority !== "string" || !PRIORITY_VALUES.has(priority))) {
+    return NextResponse.json(
+      { error: "Invalid priority", allowed: [...PRIORITY_VALUES] },
+      { status: 400 },
+    );
   }
 
   // When closing, validate required fields against current + incoming values.

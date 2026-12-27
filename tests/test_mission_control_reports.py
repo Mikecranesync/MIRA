@@ -125,3 +125,24 @@ def test_a_marker_that_only_appears_inside_details_is_not_a_current_report():  #
     )
     assert reports.parse(body) is None
     assert reports.parse(PROSE_WITH_NESTED_HISTORY) is not None  # control: top-level marker
+
+
+@pytest.mark.parametrize(
+    "lane",
+    [
+        "CHARLIE-CODEX",
+        "CHARLIE-ANTIGRAVITY",
+        "BRAVO-CODEX",
+        "BRAVO-ANTIGRAVITY",
+        "CHARLIE-CLAUDE",
+        "BRAVO-CLAUDE",
+    ],
+)
+def test_active_antigravity_and_historical_claude_lane_markers_both_parse(lane):
+    body = GOOD.replace("[DELIVERY-UPDATE: BRAVO-CLAUDE]", f"[DELIVERY-UPDATE: {lane}]", 1)
+    r = reports.parse(body)
+    assert r is not None
+    assert r["lane"] == lane
+    assert r["state"] == "ACTIVE"
+    assert r["evidence"] == "NOT TESTED"
+    assert r["stage"] == "local"

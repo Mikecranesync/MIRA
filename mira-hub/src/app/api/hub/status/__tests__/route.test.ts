@@ -21,7 +21,7 @@ const session = {
 };
 
 function wireRows(rows: unknown[]) {
-  const query = vi.fn(async () => ({ rows }));
+  const query = vi.fn(async (..._args: unknown[]) => ({ rows }));
   vi.mocked(withTenantContext).mockImplementation(
     ((_tenantId: string, fn: (client: { query: typeof query }) => unknown) =>
       fn({ query })) as never,

@@ -141,8 +141,10 @@ describe("Quickstart exact OEM pack citations", () => {
     } as ManualChunk;
     mocks.retrieve.mockResolvedValue([normalChunk]);
     const body = await (await ask()).json();
+    // Preserves the full OEM manual title from the chunk while NEVER attaching
+    // approved_oem_pack provenance/edition metadata from normal retrieval.
     expect(body.citations).toEqual([{
-      index: 1, title: "AutomationDirect GS10", url: URL, page: 33, verified: true,
+      index: 1, title: TITLE, url: URL, page: 33, verified: true,
     }]);
     expect(mocks.query).not.toHaveBeenCalled();
   });

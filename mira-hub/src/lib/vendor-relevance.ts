@@ -79,6 +79,11 @@ const VENDOR_ALIASES: Record<string, string> = {
   p1000: "Yaskawa",
   e1000: "Yaskawa",
   yaskawa: "Yaskawa",
+  // Magnetek / Columbus McKinnon crane drives
+  magnetek: "Magnetek",
+  "columbus mckinnon": "Magnetek",
+  "impulse g+": "Magnetek",
+  "impulse vg+": "Magnetek",
   // Singletons
   abb: "ABB",
   omron: "Omron",

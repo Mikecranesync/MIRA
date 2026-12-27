@@ -113,7 +113,7 @@ describe("insertDrivePackSuggestion", () => {
       }),
     };
     vi.mocked(withTenantContext).mockImplementation(
-      async (_tid: string, fn: (c: unknown) => unknown) => fn(client),
+      (async (_tid: string, fn: (c: unknown) => unknown) => fn(client)) as typeof withTenantContext,
     );
     return { client, calls };
   }

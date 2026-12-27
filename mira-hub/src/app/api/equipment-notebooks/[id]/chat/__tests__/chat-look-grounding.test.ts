@@ -92,7 +92,7 @@ vi.mock("@/lib/inference/persist-usage", () => ({ persistTurnUsage: vi.fn(async 
 const seamMock = vi.hoisted(() => ({
   canonicalSeamEnabled: vi.fn(() => true),
   canonicalProviders: vi.fn(() => [{ name: "groq", url: "https://x/y", key: "k", model: "m" }]),
-  buildRequestBody: vi.fn(() => ({})),
+  buildRequestBody: vi.fn((..._args: unknown[]) => ({})),
   maxOutputTokens: vi.fn(() => 1000),
   routeReasonFor: vi.fn(() => "ok"),
   exhaustedUsage: vi.fn(() => ({ status: "error" })),

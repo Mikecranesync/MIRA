@@ -56,7 +56,7 @@ describe("pilot invite and trial window persistence (#4362)", () => {
   });
 
   it("creates the buyer trial for the full 30-day window", async () => {
-    const clientQuery = vi.fn(async (sql: string) => {
+    const clientQuery = vi.fn(async (sql: string, _params?: unknown[]) => {
       if (/INSERT INTO hub_tenants/.test(sql)) {
         return { rows: [{ id: "tenant-1" }] };
       }

@@ -710,8 +710,9 @@ describe("POST /api/assets/[id]/chat", () => {
 
     // The asset's manufacturer + model_number are sent as the `drive` fallback.
     expect(sentBody).not.toBeNull();
-    expect((sentBody as Record<string, unknown>).question).toBe("what does CE10 mean?");
-    expect((sentBody as Record<string, unknown>).drive).toBe("FactoryLM M100");
+    const sent = sentBody as unknown as Record<string, unknown>;
+    expect(sent.question).toBe("what does CE10 mean?");
+    expect(sent.drive).toBe("FactoryLM M100");
     // And the pack answer short-circuits the cascade.
     expect(res.headers.get("X-Drive-Pack")).toBe("durapulse_gs10");
     await drain(res);

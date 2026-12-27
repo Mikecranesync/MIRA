@@ -13,7 +13,10 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-LANES = ("CHARLIE-CODEX", "CHARLIE-CLAUDE", "BRAVO-CODEX", "BRAVO-CLAUDE")
+# Active default lanes per Owner Decision #6594 (effective 2026-12-15).
+# Historical lane markers (e.g. CHARLIE-CLAUDE, BRAVO-CLAUDE) remain dynamically
+# surfaced by lanes_from() only when present in stored reports.
+LANES = ("CHARLIE-CODEX", "CHARLIE-ANTIGRAVITY", "BRAVO-CODEX", "BRAVO-ANTIGRAVITY")
 
 
 def _load(name: str):

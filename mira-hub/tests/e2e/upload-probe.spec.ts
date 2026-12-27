@@ -309,6 +309,7 @@ test("upload flow — full probe", async ({ browser }) => {
     for (const e of networkFailures) console.log(" *", e);
   }
   console.log("\n── Cookies present ──");
+  const cookies = await ctx.cookies();
   console.log(
     ` * ${cookies.length} cookies (session-bearing names: ${cookies
       .map((c) => c.name)

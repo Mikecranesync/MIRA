@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { lookupPartnerCrosswalk, lookupPartnerItems } from "@/lib/partner-api/catalog";
+import {
+  classifyCrosswalkPairSemantics,
+  DEFAULT_CROSSWALK_REPLACEMENT_WARNING,
+  lookupPartnerCrosswalk,
+  lookupPartnerItems,
+} from "@/lib/partner-api/catalog";
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(),
@@ -464,5 +469,68 @@ describe("partner catalog lookups", () => {
     const failure = new Error("unavailable database");
     mocks.query.mockRejectedValue(failure);
     await expect(lookupPartnerItems(TENANT, { kind: "faults", q: "OC", limit: 8 })).rejects.toBe(failure);
+  });
+
+  it("attaches Typed Rosetta Stone crosswalk semantics (functional_similarity vs parameter_correspondence, validated_replacement_compatible=false default)", async () => {
+    const faultPairRow = {
+      concept_id: "fault:overcurrent",
+      kind: "fault",
+      label: "Overcurrent",
+      source: catalogRow({ doc_id: "GS10", series: "GS10", kind: "fault", code: "ocA" }),
+      target: catalogRow({ doc_id: "PF525", series: "PowerFlex 525", kind: "fault", code: "F012" }),
+    };
+    const paramPairRow = {
+      concept_id: "param:accel_time_1",
+      kind: "parameter",
+      label: "Accel Time 1",
+      source: catalogRow({
+        doc_id: "GS10",
+        series: "GS10",
+        kind: "parameter",
+        code: "P01.12",
+        title: "Acceleration Time 1",
+        structured_facts: { default_value: "10.0 s", setting_range: "0.0-600.0 s" },
+      }),
+      target: catalogRow({
+        doc_id: "PF525",
+        series: "PowerFlex 525",
+        kind: "parameter",
+        code: "P041",
+        title: "Accel Time 1",
+        structured_facts: { default_value: "5.0 min", setting_range: "0.0-600.0 min" },
+      }),
+    };
+    mocks.query.mockResolvedValueOnce({ rows: [faultPairRow, paramPairRow] });
+
+    const res = await lookupPartnerCrosswalk(TENANT, {
+      fromSeries: "GS10",
+      toSeries: "PowerFlex 525",
+      limit: 5,
+    });
+    expect(res.items).toHaveLength(2);
+
+    const [faultPair, paramPair] = res.items;
+    expect(faultPair.relationship_type).toBe("functional_similarity");
+    expect(faultPair.validated_replacement_compatible).toBe(false);
+    expect(faultPair.replacement_warning).toBe(DEFAULT_CROSSWALK_REPLACEMENT_WARNING);
+    expect(faultPair.scaling_caveats).toEqual([]);
+
+    expect(paramPair.relationship_type).toBe("parameter_correspondence");
+    expect(paramPair.validated_replacement_compatible).toBe(false);
+    expect(paramPair.replacement_warning).toBe(DEFAULT_CROSSWALK_REPLACEMENT_WARNING);
+    expect(paramPair.scaling_caveats.join(" ").toLowerCase()).toContain("unit/scaling difference");
+    expect(paramPair.scaling_caveats.join(" ").toLowerCase()).toContain("factory default differs");
+
+    // validated_replacement_compatible becomes true ONLY with complete verification metadata
+    const validated = classifyCrosswalkPairSemantics(faultPair, {
+      verification_record_id: "VR-2026-001",
+      verified_electrical: true,
+      verified_mechanical: true,
+      verified_frame: true,
+      verified_safety: true,
+    });
+    expect(validated.relationship_type).toBe("validated_replacement_compatible");
+    expect(validated.validated_replacement_compatible).toBe(true);
+    expect(validated.replacement_warning).toBe("");
   });
 });

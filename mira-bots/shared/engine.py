@@ -2103,7 +2103,7 @@ class Supervisor:
         headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             headers["Authorization"] = f"Bearer {self.mcp_api_key}"
-        headers.update(get_trace_headers())
+        headers.update(get_trace_headers(url))
         body = {
             "image_b64": photo_b64,
             "tenant_id": self.tenant_id or "",
@@ -5113,10 +5113,11 @@ class Supervisor:
         model = fields.get("model") or "Unknown"
 
         # 2. Create Atlas CMMS asset via mira-mcp REST
+        mcp_url = f"{self.mcp_base_url}/api/cmms/nameplate"
         mcp_headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             mcp_headers["Authorization"] = f"Bearer {self.mcp_api_key}"
-        mcp_headers.update(get_trace_headers())
+        mcp_headers.update(get_trace_headers(mcp_url))
 
         mcp_payload = {
             "tenant_id": resolved_tenant,
@@ -5131,7 +5132,7 @@ class Supervisor:
         try:
             async with httpx.AsyncClient(timeout=30) as client:
                 mcp_resp = await client.post(
-                    f"{self.mcp_base_url}/api/cmms/nameplate",
+                    mcp_url,
                     json=mcp_payload,
                     headers=mcp_headers,
                 )
@@ -7450,10 +7451,11 @@ class Supervisor:
         n_relationships = len(payload.get("relationships") or [])
         schematic_type = payload.get("schematic_type", "schematic")
 
+        persist_url = f"{self.mcp_base_url}/api/kg/schematic/persist"
         headers = {"Content-Type": "application/json"}
         if self.mcp_api_key:
             headers["Authorization"] = f"Bearer {self.mcp_api_key}"
-        headers.update(get_trace_headers())
+        headers.update(get_trace_headers(persist_url))
         body = {
             "tenant_id": self.tenant_id or "",
             "parent_equipment_id": target,
@@ -7465,7 +7467,7 @@ class Supervisor:
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:
                 resp = await client.post(
-                    f"{self.mcp_base_url}/api/kg/schematic/persist",
+                    persist_url,
                     json=body,
                     headers=headers,
                 )

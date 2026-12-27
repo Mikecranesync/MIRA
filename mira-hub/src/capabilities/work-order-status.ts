@@ -4,8 +4,8 @@
  * `workorderstatus` is declared by the Atlas CMMS backend plus `needs_completion`
  * from hub migration 005. The list below is the LIVE staging enum, read with
  * `SELECT enum_range(NULL::workorderstatus)` on 2026-10-25:
- * {open,in_progress,completed,cancelled,needs_completion}. `on_hold`, listed in
- * `.enum-drift-allowlist.txt`, is NOT in it, so accepting it would still 500.
+ * {open,in_progress,completed,cancelled,needs_completion}. `on_hold` is NOT in
+ * that enum, so accepting it would still 500.
  * A value outside the enum used to reach the `::workorderstatus` cast and make
  * Postgres throw, which the route reported as a 500. Resolving the value here,
  * before any query, turns a bad value into a 400.

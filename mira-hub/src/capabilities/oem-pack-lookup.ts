@@ -71,6 +71,12 @@ export interface OemPackLookupOptions {
   approvedOnly?: boolean;
   /** Require a reviewed public citation before any returned excerpt can be used. */
   requirePublicSource?: boolean;
+  /**
+   * Allow manufacturer + explicit alphanumeric fault-code lookup (e.g. Magnetek + BE1)
+   * when no equipment model is named in the query. Multi-model ambiguous queries and
+   * letter-only codes (e.g. bare "EF") remain strictly refused. Defaults to false.
+   */
+  allowManufacturerCodeLookup?: boolean;
   limit?: number;
 }
 
@@ -98,7 +104,10 @@ const MAX_LIMIT = 25;
 const DEFAULT_LIMIT = 8;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 const FAULT_OR_PARAM_CODE_RE =
-  /^(?:[FAEPORCD]\d{1,5}(?:\.\d+)?|AL\d+|OL\d+|OC\d+|OV\d+|UV\d+|ERR\d+)$/i;
+  /^(?:[FAEPORCD]\d{1,5}(?:\.\d+)?|AL\d+|OL\d+|OC\d+|OV\d+|UV\d+|ERR\d+|BE\d+(?:-\d+)?|OT\d+|OH\d+|GF\d+|EF\d+|ER-\d+|OFA\d+|PGO-(?:\d+|X)-[HS]|SC\d+|OS\d+|PF\d+)$/i;
+
+/** Alphanumeric fault/error code containing both letters and digits (e.g. BE1, BE0-2, F004, F30011). */
+const ALPHANUMERIC_FAULT_CODE_RE = /^(?=[a-z0-9.-]*[a-z])(?=[a-z0-9.-]*\d)[a-z]{1,4}\d{1,5}(?:[.-][a-z0-9]{1,3})*$/i;
 
 const CODE_ONLY_FILLER_WORDS = new Set([
   "a", "an", "and", "alarm", "code", "codes", "controller", "display", "displayed",
@@ -350,12 +359,21 @@ function modelPatterns(labels: readonly string[]): CompiledModelPattern[] {
 export function extractCodeTokens(query: string): string[] {
   const displayCodes = Array.from(query.matchAll(/\b(?:alarm|fault|error)[ \t]+\d{1,5}\b/gi),
     (match) => match[0].toLowerCase().replace(/[ \t]+/g, " "));
+  const hyphenatedCodes =
+    query.match(/\b(?:BE\d+-\d+|ER-\d+|PGO-(?:\d+|X)-[HS]|F\d{2}-\d{2}|C\d{2}-\d{2})\b/gi) ?? [];
   const numericCodes = query.match(/\b(?:[A-Za-z]{1,3}\d{1,5}(?:\.\d{1,3})?|\d{3,5}(?:\.\d{1,3})?)\b/g) ?? [];
   const namedCodes = Array.from(query.matchAll(/\b(?:fault|alarm|error|code)[ \t]+([a-z]{2,5})\b/gi),
     (match) => match[1]);
   const isolated = query.trim().match(/^([a-z]{2,5})$/i)?.[1];
   const uppercaseCodes = query.match(/\b[A-Z]{2,5}\b/g) ?? [];
-  const tokens = [...displayCodes, ...numericCodes, ...namedCodes, ...uppercaseCodes, ...(isolated ? [isolated] : [])];
+  const tokens = [
+    ...displayCodes,
+    ...hyphenatedCodes,
+    ...numericCodes,
+    ...namedCodes,
+    ...uppercaseCodes,
+    ...(isolated ? [isolated] : []),
+  ];
   return [...new Set(tokens.map((token) => token.toLowerCase()).filter((token) => !CODE_ONLY_FILLER_WORDS.has(token)))]
     .slice(0, 6);
 }
@@ -368,10 +386,16 @@ export function parsePublicSource(raw: unknown): OemPackPublicSource | null {
     const { title, publication, revision, url } = value as Partial<OemPackPublicSource>;
     if (typeof title !== "string" || !title.trim() || typeof publication !== "string" ||
         typeof revision !== "string" || !(publication.trim() || revision.trim()) ||
-        typeof url !== "string" || !isPublicHttpsUrl(url) || isBlockedHost(new URL(url).hostname)) {
+        typeof url !== "string") {
       return null;
     }
-    return { title: title.trim(), publication: publication.trim(), revision: revision.trim(), url: url.trim() };
+    const trimmedUrl = url.trim();
+    if (!isPublicHttpsUrl(trimmedUrl)) return null;
+    const parsedUrl = new URL(trimmedUrl);
+    if (!parsedUrl.hostname.includes(".") || isBlockedHost(parsedUrl.hostname)) {
+      return null;
+    }
+    return { title: title.trim(), publication: publication.trim(), revision: revision.trim(), url: trimmedUrl };
   } catch {
     return null;
   }
@@ -415,19 +439,39 @@ export async function lookupOemPackItems(
   const namedModels = options.modelIdentities ?? extractEquipmentModelHints(trimmed);
   const scopedLabels = options.series?.trim() ? [options.series] : namedModels;
   const patterns = modelPatterns(scopedLabels);
-  // A vendor selection or bare fault token does not establish equipment
-  // applicability. Use this guard for BOTH full-text and exact-code branches.
-  if (patterns.length !== 1) return [];
 
   const mfgRaw = options.manufacturer?.trim() ?? "";
   const mfgFilter = mfgRaw ? buildManufacturerSqlFilter(mfgRaw) : null;
   if (mfgFilter && !mfgFilter.valid) return [];
 
-  const [{ pattern, exactPattern, identity, hasRangeRecall }] = patterns;
-  const codeQuery = modelText(trimmed).replace(new RegExp(pattern, "gi"), " ");
-  const codeTokens = extractCodeTokens(codeQuery);
-  const baseParams: unknown[] = [trimmed, pattern];
-  const filters = ["lower(i.series) ~ $2"];
+  // Default: a vendor selection or bare fault token does not establish equipment
+  // applicability (refuse unless exactly one model pattern resolves).
+  // Opt-in manufacturer+exact-alphanumeric-code path (e.g. Magnetek + "BE1"):
+  // permitted ONLY when no model was named (never on multi-model ambiguity), a
+  // valid manufacturer filter is present, and the query names at least one
+  // explicit alphanumeric fault code (never letter-only codes like bare "EF").
+  const manufacturerCodeMode =
+    patterns.length === 0 &&
+    options.allowManufacturerCodeLookup === true &&
+    mfgFilter !== null;
+  if (patterns.length !== 1 && !manufacturerCodeMode) return [];
+
+  const compiled = patterns[0] ?? null;
+  const codeQuery = compiled
+    ? modelText(trimmed).replace(new RegExp(compiled.pattern, "gi"), " ")
+    : modelText(trimmed);
+  const rawCodeTokens = extractCodeTokens(codeQuery);
+  const codeTokens = manufacturerCodeMode
+    ? rawCodeTokens.filter((token) => ALPHANUMERIC_FAULT_CODE_RE.test(token))
+    : rawCodeTokens;
+  if (manufacturerCodeMode && codeTokens.length === 0) return [];
+
+  const baseParams: unknown[] = [trimmed];
+  const filters: string[] = [];
+  if (compiled) {
+    baseParams.push(compiled.pattern);
+    filters.push(`lower(i.series) ~ $${baseParams.length}`);
+  }
   if (options.requirePublicSource) {
     filters.push(`p.source_file LIKE '{"kind":"public_oem_source",%'`);
   }
@@ -474,13 +518,15 @@ export async function lookupOemPackItems(
     filters.push(`lower(i.kind) = $${baseParams.length}`);
   }
 
-  const whereExtra = `AND ${filters.join(" AND ")}`;
+  const whereExtra = filters.length > 0 ? `AND ${filters.join(" AND ")}` : "";
 
-  const matchClause = useCodeMatch
-    ? `(i.search_tsv @@ q.tsq OR lower(i.code) = ANY(${codeParam}))`
-    : `i.search_tsv @@ q.tsq`;
+  const matchClause = manufacturerCodeMode
+    ? `lower(trim(i.code)) = ANY(${codeParam})`
+    : useCodeMatch
+      ? `(i.search_tsv @@ q.tsq OR lower(i.code) = ANY(${codeParam}))`
+      : `i.search_tsv @@ q.tsq`;
   const rankExpr = useCodeMatch
-    ? `(COALESCE(ts_rank_cd(i.search_tsv, q.tsq), 0) + CASE WHEN lower(i.code) = ANY(${codeParam}) THEN 2.0 ELSE 0.0 END)`
+    ? `(COALESCE(ts_rank_cd(i.search_tsv, q.tsq), 0) + CASE WHEN lower(trim(i.code)) = ANY(${codeParam}) THEN 2.0 ELSE 0.0 END)`
     : `COALESCE(ts_rank_cd(i.search_tsv, q.tsq), 0)`;
 
   const limitParam = `$${baseParams.length + 1}`;
@@ -554,24 +600,27 @@ export async function lookupOemPackItems(
   });
 
   const sqlLimit =
-    mfgFilter || hasRangeRecall
+    mfgFilter || compiled?.hasRangeRecall
       ? Math.min(Math.max(limit * 4, limit), 200)
       : limit;
 
   try {
     const result = await db.query(sql, [...baseParams, sqlLimit]);
-    const applies = new RegExp(pattern, "i");
-    const exactApplies = new RegExp(exactPattern, "i");
+    const applies = compiled ? new RegExp(compiled.pattern, "i") : null;
+    const exactApplies = compiled ? new RegExp(compiled.exactPattern, "i") : null;
+    const codeSet = new Set(codeTokens.map((t) => t.toLowerCase()));
     return (result.rows as Record<string, unknown>[])
       .map((r) => ({
         item: mapRow(r),
         manifestManufacturer: String(r.manifest_manufacturer ?? ""),
       }))
       .filter(({ item, manifestManufacturer }) =>
-        applies.test(item.series) &&
-        (!hasRangeRecall ||
-          exactApplies.test(item.series) ||
-          (parseSeriesRange(item.series) !== null && matchesSeriesModel(item.series, identity))) &&
+        (compiled === null
+          ? codeSet.has(item.code.trim().toLowerCase())
+          : applies!.test(item.series) &&
+            (!compiled.hasRangeRecall ||
+              exactApplies!.test(item.series) ||
+              (parseSeriesRange(item.series) !== null && matchesSeriesModel(item.series, compiled.identity)))) &&
         (!mfgRaw || matchesEquipmentManufacturer(item.manufacturer, manifestManufacturer, item.series, mfgRaw)) &&
         (!approvedOnly || isApprovedOemPackItem(item)) &&
         (!options.requirePublicSource || approvedOemPackCitation(item) !== null),

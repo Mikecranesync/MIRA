@@ -15,7 +15,7 @@ the dispatch contract: PR #4736, `docs/proposals/project4-mission-control.md`.
 - **GO / NO-GO** badge for the pilot candidate set, with the first failing reason, plus four tiles (reviewed items, CI pass rate from the feed, decisions for Mike, blocked lanes).
 - **Environments:** staging and production `gitSha` / `builtAt` and how many merges on `main` are not deployed yet.
 - **Decisions for Mike:** the `Decision for Mike` and `Blocked by / needs` lines from current trusted lane reports.
-- **Agent lanes:** one card per lane (CHARLIE-CODEX, CHARLIE-CLAUDE, BRAVO-CODEX, BRAVO-CLAUDE and any other lane seen), from the newest trusted `[DELIVERY-UPDATE]` comment on the coordination issue (#5232).
+- **Agent lanes:** one card per active default lane (CHARLIE-CODEX, CHARLIE-ANTIGRAVITY, BRAVO-CODEX, BRAVO-ANTIGRAVITY — aligned with Owner Decision #6594, effective 2026-12-15 — plus any other lane seen, including historical CHARLIE-CLAUDE / BRAVO-CLAUDE reports while present), from the newest trusted `[DELIVERY-UPDATE]` comment on the coordination issue (#5232).
 - **Evidence lifecycle table:** per tracked PR, six cells IMPLEMENTED · TESTED · REVIEWED · DEPLOYED:staging · DEPLOYED:production · FIELD-VERIFIED, each lit only by independent evidence with a source link, and a last column showing what the agent *reported*.
 - The v1 sections (**In progress**, **Needs Mike**, **Blocked**, **Card and record disagree**) and an **Activity** feed of the last 50 GitHub events (webhook or poll).
 
