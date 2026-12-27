@@ -483,12 +483,15 @@ async def test_pinned_sdk_worker_starts_offline_without_live_connection(tmp_path
     assert ctx.connected is True
     assert isinstance(orchestrator, MiraLiveKitAgentSession)
     agent = captured["started"]["agent"]
-    assert len(agent.tools) == 4
+    assert len(agent.tools) == 7
     assert set(orchestrator.registered_tools.keys()) == {
         "lookup_oem_citation",
         "stage_passdown_draft",
         "record_private_note",
         "request_visual_inspection",
+        "handle_show_component_location",
+        "handle_seek_clip_relative",
+        "handle_which_one_and_mismatch",
     }
     await orchestrator.close(end_reason="offline_startup_verified")
 

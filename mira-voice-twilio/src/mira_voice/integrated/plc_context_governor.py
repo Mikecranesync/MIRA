@@ -44,6 +44,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Collection, Mapping, Optional, Sequence
 
+from mira_voice.integrated.clip_controller import is_safe_media_url
+
 DEFAULT_MAX_TELEMETRY_AGE_S = 60.0
 DEFAULT_POLL_INTERVAL_MS = 250
 
@@ -168,6 +170,34 @@ class MediaClipRecord:
     landmark_ms: Optional[int] = None
     title: str = ""
     drawing_ref: Optional[str] = None
+    tenant_id: Optional[str] = None
+    site_id: Optional[str] = None
+    shared_oem: bool = False
+    url: Optional[str] = None
+    approved_date: Optional[str] = None
+    captions: tuple[dict[str, Any], ...] = ()
+
+
+def clip_matches_scope(
+    clip: MediaClipRecord,
+    *,
+    expected_tenant_id: Optional[str] = None,
+    expected_site_id: Optional[str] = None,
+) -> bool:
+    """Enforce tenant+site isolation for private recordings; allow shared OEM schematics only."""
+    if expected_tenant_id is None and expected_site_id is None:
+        return True
+    source_type = str(clip.source_type or "").strip().lower()
+    if clip.shared_oem:
+        return source_type == "oem_manual_schematic"
+    exp_tenant = str(expected_tenant_id or "").strip()
+    exp_site = str(expected_site_id or "").strip()
+    if not exp_tenant or not exp_site:
+        return False
+    return (
+        str(clip.tenant_id or "").strip() == exp_tenant
+        and str(clip.site_id or "").strip() == exp_site
+    )
 
 
 @dataclass(frozen=True)
@@ -919,6 +949,10 @@ def verify_and_select_clip(
     expected_component_id: str,
     expected_model_rev: Optional[str],
     revoked_hashes: Optional[Collection[str]] = None,
+    *,
+    expected_tenant_id: Optional[str] = None,
+    expected_site_id: Optional[str] = None,
+    require_playback_metadata: bool = False,
 ) -> ClipVerificationResult:
     """Ability 6: Fail-closed verification of a media clip before playback."""
     if clip is None:
@@ -940,12 +974,24 @@ def verify_and_select_clip(
     elif source_type not in ALLOWED_CLIP_SOURCE_TYPES:
         reasons.append("UNKNOWN_CLIP_SOURCE_TYPE")
 
+    if clip.shared_oem and source_type != "oem_manual_schematic":
+        reasons.append("SHARED_OEM_PRIVATE_FOOTAGE_PROHIBITED")
+
+    in_scope = clip_matches_scope(
+        clip,
+        expected_tenant_id=expected_tenant_id,
+        expected_site_id=expected_site_id,
+    )
+    if not in_scope:
+        reasons.append("TENANT_SITE_SCOPE_MISMATCH")
+
     clip_hash = str(clip.sha256 or "").strip().lower()
     if not clip_hash:
         reasons.append("MISSING_CLIP_HASH")
     elif clip_hash in revoked_set:
         reasons.append("CLIP_REVOKED_HASH")
-        requires_revoke = True
+        if in_scope:
+            requires_revoke = True
 
     status = str(clip.status or "").strip().lower()
     if status != "approved":
@@ -965,6 +1011,14 @@ def verify_and_select_clip(
 
     if int(clip.start_ms) < 0 or int(clip.end_ms) <= int(clip.start_ms):
         reasons.append("INVALID_CLIP_RANGE")
+
+    if clip.url is not None and not is_safe_media_url(clip.url):
+        reasons.append("UNSAFE_MEDIA_URL")
+    elif require_playback_metadata and not (clip.url and is_safe_media_url(clip.url)):
+        reasons.append("MISSING_MEDIA_URL")
+
+    if require_playback_metadata and not str(clip.approved_date or "").strip():
+        reasons.append("MISSING_APPROVED_DATE")
 
     if reasons:
         return ClipVerificationResult(
@@ -1033,6 +1087,9 @@ def identify_physical_location(
     expected_model_rev: Optional[str] = None,
     revoked_hashes: Optional[Collection[str]] = None,
     drawing_ref: Optional[str] = None,
+    expected_tenant_id: Optional[str] = None,
+    expected_site_id: Optional[str] = None,
+    require_playback_metadata: bool = False,
 ) -> PhysicalLocationResult:
     """Ability 5: Resolve verified locating clips (wide-to-closeup) or safe capture fallback."""
     approved_clips: list[MediaClipRecord] = []
@@ -1040,6 +1097,13 @@ def identify_physical_location(
     discovered_drawing = (drawing_ref or "").strip() or None
 
     for candidate in clip_catalog:
+        if not clip_matches_scope(
+            candidate,
+            expected_tenant_id=expected_tenant_id,
+            expected_site_id=expected_site_id,
+        ):
+            continue
+
         if (
             candidate.asset_id == asset_id
             and candidate.component_id == component_id
@@ -1058,6 +1122,9 @@ def identify_physical_location(
             expected_component_id=component_id,
             expected_model_rev=expected_model_rev,
             revoked_hashes=revoked_hashes,
+            expected_tenant_id=expected_tenant_id,
+            expected_site_id=expected_site_id,
+            require_playback_metadata=require_playback_metadata,
         )
         if verdict.requires_revoke_rpc:
             revoked_clips.append(candidate)
@@ -1486,6 +1553,9 @@ class PLCContextGovernor:
         expected_model_rev: Optional[str] = None,
         revoked_hashes: Optional[Collection[str]] = None,
         drawing_ref: Optional[str] = None,
+        expected_tenant_id: Optional[str] = None,
+        expected_site_id: Optional[str] = None,
+        require_playback_metadata: bool = False,
     ) -> PhysicalLocationResult:
         merged_revoked = set(self.revoked_hashes)
         if revoked_hashes:
@@ -1497,6 +1567,9 @@ class PLCContextGovernor:
             expected_model_rev=expected_model_rev,
             revoked_hashes=merged_revoked,
             drawing_ref=drawing_ref,
+            expected_tenant_id=expected_tenant_id,
+            expected_site_id=expected_site_id,
+            require_playback_metadata=require_playback_metadata,
         )
 
     def verify_and_select_clip(
@@ -1506,6 +1579,10 @@ class PLCContextGovernor:
         expected_component_id: str,
         expected_model_rev: Optional[str],
         revoked_hashes: Optional[Collection[str]] = None,
+        *,
+        expected_tenant_id: Optional[str] = None,
+        expected_site_id: Optional[str] = None,
+        require_playback_metadata: bool = False,
     ) -> ClipVerificationResult:
         merged_revoked = set(self.revoked_hashes)
         if revoked_hashes:
@@ -1516,6 +1593,9 @@ class PLCContextGovernor:
             expected_component_id=expected_component_id,
             expected_model_rev=expected_model_rev,
             revoked_hashes=merged_revoked,
+            expected_tenant_id=expected_tenant_id,
+            expected_site_id=expected_site_id,
+            require_playback_metadata=require_playback_metadata,
         )
 
     def guide_pm_step(

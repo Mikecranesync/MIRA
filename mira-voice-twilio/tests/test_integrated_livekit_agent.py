@@ -571,6 +571,9 @@ async def test_non_blocking_tools_metadata_oem_citation_private_note_and_vision_
         "stage_passdown_draft",
         "record_private_note",
         "request_visual_inspection",
+        "handle_show_component_location",
+        "handle_seek_clip_relative",
+        "handle_which_one_and_mismatch",
     }
     for decl in decls:
         assert decl["behavior"] == TOOL_BEHAVIOR_NON_BLOCKING == "NON_BLOCKING"
@@ -578,6 +581,9 @@ async def test_non_blocking_tools_metadata_oem_citation_private_note_and_vision_
     assert by_name["stage_passdown_draft"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
     assert by_name["record_private_note"]["scheduling"] == TOOL_SCHEDULING_SILENT
     assert by_name["request_visual_inspection"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
+    assert by_name["handle_show_component_location"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
+    assert by_name["handle_seek_clip_relative"]["scheduling"] == TOOL_SCHEDULING_SILENT
+    assert by_name["handle_which_one_and_mismatch"]["scheduling"] == TOOL_SCHEDULING_WHEN_IDLE
 
     # 1. lookup_oem_citation: verified match + broadcast to /integrated/field
     cite_res = await session.lookup_oem_citation("PowerFlex 525 fault F005 overvoltage")
@@ -889,7 +895,16 @@ async def test_build_livekit_entrypoint_wires_agents_sdk_and_handles_missing_sdk
     assert captured["sampler"] == {"speaking_fps": 1.0, "silent_fps": 0.0}
     assert captured["room_options"]["video_input"] is True
     assert captured["agent"]["tools"] is not None
-    assert len(captured["agent"]["tools"]) == 4
+    assert len(captured["agent"]["tools"]) == 7
+    assert {fn.__name__ for fn in captured["agent"]["tools"]} == {
+        "lookup_oem_citation",
+        "stage_passdown_draft",
+        "record_private_note",
+        "request_visual_inspection",
+        "handle_show_component_location",
+        "handle_seek_clip_relative",
+        "handle_which_one_and_mismatch",
+    }
     assert captured["started"]["room"] is ctx.room
 
 
