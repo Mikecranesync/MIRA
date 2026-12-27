@@ -400,21 +400,25 @@ _MANUAL_PUB_TOKEN_RE = re.compile(
 )
 
 _PAGE_NUM_TOKEN = r"\d+(?:\.\d+)?[a-z]?"
-_PAGE_NON_PAGE_UNIT_LOOKAHEAD = (
-    r"(?!\s*(?:v\b|vac\b|vdc\b|volts?\b|a\b|amps?\b|hz\b|min(?:ute)?s?\b|"
-    r"sec(?:ond)?s?\b|safe\b|checks?\b|steps?\b|items?\b|phases?\b|wires?\b|fuses?\b))"
+_PAGE_CONT_REJECT_LOOKAHEAD = (
+    r"(?!"
+    r"\d+(?:\.\d+)?(?:\s*|-)(?:v|vac|vdc|volts?|amps?|hz|min(?:ute)?s?|sec(?:ond)?s?)\b"
+    r"|\d+(?:\.\d+)?(?:(?:\s+|-)a\b|(?-i:A)\b)"
+    r"|\d+(?:\.\d+)?\s*(?:safe|checks?|steps?|items?|phases?|wires?|fuses?)\b"
+    r"|[1-9](?:\.\s+|\)\s+)[a-z]"
+    r")"
 )
 _PAGE_CITATION_RE = re.compile(
     r"(?:"
     r"\b(?P<plural>pp\.?|pages|pgs\.?)\s*(?:[:#]\s*)?"
     r"|\b(?P<singular>page\.?|pg\.?|p\.)\s*(?:[:#]\s*)?"
-    r"|\b(?P<bare_p>p)\s+(?:[:#]\s*)?"
+    r"|\b(?P<bare_p>p)(?:\s*[:#]\s*|\s+)"
     r"|(?<!parameter\s)(?<!param\s)\b(?P<tight_p>(?-i:p))(?=\d)"
     r")"
     rf"(?P<first>{_PAGE_NUM_TOKEN})"
     rf"(?P<rest>(?:"
-    rf"(?:\s*[-–—/]\s*|\s+to\s+){_PAGE_NUM_TOKEN}"
-    rf"|(?:,\s*|\s+(?:and|&)\s+){_PAGE_NUM_TOKEN}{_PAGE_NON_PAGE_UNIT_LOOKAHEAD}"
+    rf"(?:\s*[-–—/]\s*|\s+to\s+){_PAGE_CONT_REJECT_LOOKAHEAD}{_PAGE_NUM_TOKEN}"
+    rf"|(?:,\s*|\s+(?:and|&)\s+){_PAGE_CONT_REJECT_LOOKAHEAD}{_PAGE_NUM_TOKEN}"
     rf")*)",
     re.IGNORECASE,
 )
