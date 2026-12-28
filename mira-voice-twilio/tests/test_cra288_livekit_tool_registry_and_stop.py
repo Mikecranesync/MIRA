@@ -44,6 +44,8 @@ REVOKED_STATUS_SHA = "a" * 64
 EXPECTED_SIX_TOOLS = {
     "lookup_oem_citation",
     "stage_passdown_draft",
+    "correct_equipment_model",
+    "get_job_memory",
     "record_private_note",
     "request_visual_inspection",
     "handle_show_component_location",
@@ -839,9 +841,12 @@ async def test_cra288_real_sdk_normal_worker_exposes_clip_tools_without_injectio
     assert emergency_turn.hold_active is True
     assert orchestrator.is_hold_suppressed is True
     assert orchestrator.audio_output_enabled is False
-    assert orchestrator.audio_input_enabled is False
+    # Reconciled #6684 P0-05 + #6683 contract: once Stop is latched, outbound playback stays
+    # strictly cut off (sink detached, 0 speech) while emergency-ear ingress remains open for
+    # secondary hazards (all non-emergency turns/tools remain blocked by active HAZARD_TERMINAL).
+    assert orchestrator.audio_input_enabled is True
     assert sink.attached is False
-    assert mic.attached is False
+    assert mic.attached is True
 
     snap_held = ledger.get_snapshot(tenant_id="tenant-cra288", job_id=job_id)
     assert snap_held["effective_hold"] == "HAZARD_TERMINAL"
@@ -859,7 +864,8 @@ async def test_cra288_real_sdk_normal_worker_exposes_clip_tools_without_injectio
     assert stop_during_hold.allowed is False
     assert stop_during_hold.action == "active_hold_refusal"
     assert stop_during_hold.hold_active is True
-    assert orchestrator.audio_input_enabled is False
+    assert orchestrator.audio_output_enabled is False
+    assert orchestrator.audio_input_enabled is True
 
     # Verbal unlock attempt rejected monotonically
     unlock_attempt = await orchestrator.on_user_transcript(
@@ -884,7 +890,7 @@ async def test_cra288_real_sdk_normal_worker_exposes_clip_tools_without_injectio
     assert reconnected_during_hold is False
     assert orchestrator.is_hold_suppressed is True
     assert orchestrator.audio_output_enabled is False
-    assert orchestrator.audio_input_enabled is False
+    assert orchestrator.audio_input_enabled is True
     await sink.capture_frame(_make_440hz_frame(1440))
     assert len(sink.captured_frames) == frames_before
 

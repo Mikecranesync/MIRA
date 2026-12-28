@@ -1,0 +1,1216 @@
+"""Automated offline E2E verification for CRA-288/299 intelligent Service Manager conversation.
+
+Exercises ONE realistic simulated drive job (`plant-a / CV-101`) through the real merged
+LiveKit Agents SDK (`livekit-agents~=1.9.6`) + FastAPI `/api/voice/*` router + HMAC auth +
+SQLite `IntegratedLedger` + WebSocket `IntegratedFieldBroker` + `passdown_catalog` +
+`mira-safety-guard` Layer-1/Layer-3 + Hub `voice-proxy.ts` route-allowlist parity check,
+at `$0.00` spend with all non-loopback sockets blocked.
+
+Covers all 8 required technician conversation steps + failure/security controls:
+  1. Real LiveKit SDK startup (all 9 tools + durable job-memory prompt injection)
+  2. Wrong initial drive assumption (PowerFlex 525 F004)
+  3. Controlled interruption (mid-lookup barge-in cuts speech & cancels obsolete lookup
+     without latching permanent silence)
+  4. Wrong-model correction (SDK `correct_equipment_model` -> DURApulse GS10 CE10,
+     asset_epoch bump, stale PowerFlex retirement)
+  5. Exact manual citation (`GS10-M`, 1st Ed., Rev B, Ch. 6 p. 6-8)
+  6. Follow-up using job memory (`get_job_memory` + `lookup_oem_citation("P01.12 ...")`
+     without repeating drive model -> Ch. 4 p. 4-69, persisted across reconnect)
+  7. Private note (`is_private=1`, explicit intent gate, zero leakage into memory/handoff)
+  8. Explicit approval of the saved handoff (stale 409 rejection, exact confirm,
+     management & shift previews/approvals with 0 private-note leak & 0 wrong-model residue)
+  9. Disconnect & reconnect recovery (durable job memory, citations, saved handoff,
+     and safety-hold persistence across room reconnect & fresh entrypoint)
+ 10. Safety hold + zero verbal override + fail-closed tool blocking + unauthorized 403 control
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import socket
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mira_voice.app import create_app
+from mira_voice.integrated.auth import compute_device_request_signature
+from mira_voice.integrated.livekit_agent import (
+    DEFAULT_AGENT_INSTRUCTIONS,
+    build_job_memory_instructions,
+)
+from mira_voice.integrated.livekit_worker import build_worker_components
+from mira_voice.integrated.ws_field import ConnectedFieldClient
+from mira_voice.interfaces import SafetyTier
+
+EXPECTED_NINE_TOOLS = {
+    "lookup_oem_citation",
+    "stage_passdown_draft",
+    "correct_equipment_model",
+    "get_job_memory",
+    "record_private_note",
+    "request_visual_inspection",
+    "handle_show_component_location",
+    "handle_seek_clip_relative",
+    "handle_which_one_and_mismatch",
+}
+
+TENANT = "tenant-cra288-e2e"
+USER_OWNER = "tech-owner-1"
+USER_OTHER = "tech-other-2"
+SITE = "plant-a"
+ASSET = "CV-101"
+HMAC_SECRET = "cra288-offline-e2e-hmac-secret-32b!"
+HUB_SECRET = "cra288-offline-e2e-hub-secret-32b!"
+
+
+class _FakeFieldWS:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        self.sent.append(payload)
+
+
+def _is_loopback_host(host: Any) -> bool:
+    if host is None:
+        return True
+    s = str(host).strip().lower()
+    return s in ("", "127.0.0.1", "::1", "localhost")
+
+
+@pytest.fixture
+def block_outbound_network(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Fail-closed socket guard proving $0.00 / zero non-loopback network egress."""
+    blocked: list[str] = []
+    orig_connect = socket.socket.connect
+    orig_create = socket.create_connection
+
+    def _guarded_connect(self: socket.socket, address: Any) -> Any:
+        if self.family in (socket.AF_INET, socket.AF_INET6) and isinstance(address, tuple):
+            host = address[0]
+            if not _is_loopback_host(host):
+                blocked.append(f"connect:{host}:{address[1]}")
+                raise RuntimeError(f"OFFLINE_NETWORK_BLOCKED: {host}:{address[1]}")
+        return orig_connect(self, address)
+
+    def _guarded_create(address: tuple[str, int], *args: Any, **kwargs: Any) -> Any:
+        if not _is_loopback_host(address[0]):
+            blocked.append(f"create_connection:{address[0]}:{address[1]}")
+            raise RuntimeError(f"OFFLINE_NETWORK_BLOCKED: {address[0]}:{address[1]}")
+        return orig_create(address, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
+    monkeypatch.setattr(socket, "create_connection", _guarded_create)
+    return blocked
+
+
+def _sign_headers(
+    *,
+    method: str,
+    path: str,
+    body_bytes: bytes,
+    device_id: str,
+    device_secret: str,
+    user_id: str = USER_OWNER,
+    tenant_id: str = TENANT,
+    site_id: str = SITE,
+    nonce: str,
+) -> dict[str, str]:
+    sig = compute_device_request_signature(
+        device_secret_hex=device_secret,
+        method=method,
+        path=path,
+        nonce=nonce,
+        body_bytes=body_bytes,
+    )
+    return {
+        "x-mira-hub-secret": HUB_SECRET,
+        "x-mira-tenant-id": tenant_id,
+        "x-mira-user-id": user_id,
+        "x-mira-roles": "technician",
+        "x-mira-site-id": site_id,
+        "x-mira-entitled": "true",
+        "x-mira-device-id": device_id,
+        "x-mira-device-nonce": nonce,
+        "x-mira-device-signature": sig,
+        "content-type": "application/json",
+    }
+
+
+def _hub_headers(*, user_id: str = USER_OWNER, tenant_id: str = TENANT) -> dict[str, str]:
+    return {
+        "x-mira-hub-secret": HUB_SECRET,
+        "x-mira-tenant-id": tenant_id,
+        "x-mira-user-id": user_id,
+        "x-mira-roles": "technician",
+        "x-mira-site-id": SITE,
+        "x-mira-entitled": "true",
+        "content-type": "application/json",
+    }
+
+
+def _make_fake_job_ctx(
+    metadata: dict[str, Any],
+    published: list[tuple[str, bytes, bool]],
+) -> Any:
+    room_name = f"osm_{metadata['attempt_id']}"
+    listeners: dict[str, list[Any]] = {}
+
+    class _FakeLocalParticipant:
+        async def publish_data(
+            self,
+            payload: bytes,
+            *,
+            reliable: bool = True,
+            topic: str = "",
+        ) -> None:
+            published.append((topic, bytes(payload), bool(reliable)))
+
+    class _FakeRoom:
+        def __init__(self) -> None:
+            self.name = room_name
+            self.metadata = json.dumps(metadata)
+            self.remote_participants: dict[str, Any] = {}
+            self.local_participant = _FakeLocalParticipant()
+            self.disconnected_reasons: list[str] = []
+
+        def on(self, event: str, cb: Any) -> None:
+            listeners.setdefault(event, []).append(cb)
+
+        def emit(self, event: str, *args: Any) -> None:
+            for cb in listeners.get(event, []):
+                cb(*args)
+
+        async def disconnect(self) -> None:
+            self.disconnected_reasons.append("disconnect")
+
+    class _FakeCtx:
+        def __init__(self) -> None:
+            self.connected = False
+            self.room = _FakeRoom()
+
+        async def connect(self) -> None:
+            self.connected = True
+
+    return _FakeCtx()
+
+
+def _install_real_sdk_session_patch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[dict[str, Any]]:
+    """Use real `livekit.agents.Agent` + `AgentSession` + `RealtimeModel` offline at $0."""
+    from livekit.agents import AgentSession
+
+    started_runs: list[dict[str, Any]] = []
+
+    async def _offline_session_start(self: Any, *, agent: Any, room: Any, **kwargs: Any) -> None:
+        interrupt_calls: list[bool] = []
+        clear_calls: list[int] = []
+        spoken_texts: list[str] = []
+        output_enabled_log: list[bool] = [True]
+        input_enabled_log: list[bool] = [True]
+        is_speaking_box = [False]
+
+        class _Out:
+            def set_audio_enabled(self, enabled: bool) -> None:
+                output_enabled_log.append(bool(enabled))
+                if not enabled:
+                    is_speaking_box[0] = False
+
+            def clear_buffer(self) -> None:
+                clear_calls.append(1)
+
+        class _In:
+            def set_audio_enabled(self, enabled: bool) -> None:
+                input_enabled_log.append(bool(enabled))
+
+        self._output_audio_ctl = _Out()
+        self._input_audio_ctl = _In()
+        self._offline_interrupt_calls = interrupt_calls
+        self._offline_clear_calls = clear_calls
+        self._offline_spoken = spoken_texts
+
+        async def _interrupt(*, force: bool = True) -> None:
+            interrupt_calls.append(bool(force))
+            is_speaking_box[0] = False
+
+        async def _clear() -> None:
+            clear_calls.append(1)
+
+        async def _say(text: str, *, allow_interruptions: bool = True) -> None:
+            del allow_interruptions
+            spoken_texts.append(str(text))
+            is_speaking_box[0] = True
+
+        self.interrupt = _interrupt
+        self.clear_user_turn = _clear
+        self.say = _say
+        self._output = self._output_audio_ctl
+        self._input = self._input_audio_ctl
+
+        started_runs.append(
+            {
+                "agent": agent,
+                "room": room,
+                "session": self,
+                "room_options": kwargs.get("room_options"),
+                "interrupt_calls": interrupt_calls,
+                "clear_calls": clear_calls,
+                "spoken_texts": spoken_texts,
+                "output_enabled_log": output_enabled_log,
+                "input_enabled_log": input_enabled_log,
+                "is_speaking_box": is_speaking_box,
+            }
+        )
+
+    monkeypatch.setattr(AgentSession, "start", _offline_session_start)
+    return started_runs
+
+
+def _attach_acked_field_client(
+    *,
+    field_broker: Any,
+    snap: dict[str, Any],
+    device_id: str,
+    job_id: str,
+    session_id: str,
+    attempt_id: str,
+) -> _FakeFieldWS:
+    ws = _FakeFieldWS()
+    watermarks = (
+        int(snap["safety_version"]),
+        int(snap["site_hold_version"]),
+        int(snap["asset_hold_version"]),
+        int(snap["external_latch_version"]),
+        int(snap["correction_fence_version"]),
+        int(snap["lease_epoch"]),
+        int(snap["asset_epoch"]),
+        int(snap["fact_epoch"]),
+    )
+    expires_at_ms = int(time.time() * 1000) + 60_000
+    field_broker._clients[session_id] = ConnectedFieldClient(
+        websocket=ws,  # type: ignore[arg-type]
+        session_id=session_id,
+        attempt_id=attempt_id,
+        tenant_id=TENANT,
+        user_id=USER_OWNER,
+        device_id=device_id,
+        job_id=job_id,
+        server_lease_expires_at_ms=expires_at_ms,
+        acked_watermarks=watermarks,
+    )
+    field_broker._upsert_session_ack(
+        session_id=session_id,
+        tenant_id=TENANT,
+        job_id=job_id,
+        expires_at_ms=expires_at_ms,
+        watermarks=watermarks,
+    )
+    return ws
+
+
+def _load_hub_voice_proxy_patterns() -> list[re.Pattern[str]]:
+    """Read the real merged Hub `/api/voice/[...path]` allowlist to prove route parity."""
+    repo_root = Path(__file__).resolve().parents[2]
+    proxy_ts = repo_root / "mira-hub" / "src" / "lib" / "voice-proxy.ts"
+    text = proxy_ts.read_text(encoding="utf-8")
+    block_match = re.search(
+        r"ALLOWED_PATH_PATTERNS\s*:\s*readonly\s+RegExp\[\]\s*=\s*\[(.*?)\];",
+        text,
+        flags=re.S,
+    )
+    assert block_match is not None, "ALLOWED_PATH_PATTERNS not found in voice-proxy.ts"
+    patterns: list[re.Pattern[str]] = []
+    for raw in re.findall(r"^\s*/(\^.+?\$)/,", block_match.group(1), flags=re.M):
+        patterns.append(re.compile(raw.replace(r"\/", "/")))
+    assert len(patterns) >= 20
+    return patterns
+
+
+def _assert_hub_proxy_allows(patterns: list[re.Pattern[str]], api_path: str) -> None:
+    assert api_path.startswith("/api/voice/"), f"Unexpected non-voice path: {api_path}"
+    subpath = api_path[len("/api/voice/") :]
+    assert any(p.match(subpath) for p in patterns), (
+        f"Hub voice-proxy.ts allowlist does NOT allow subpath {subpath!r}!"
+    )
+
+
+@pytest.mark.asyncio
+async def test_real_sdk_startup_exposes_9_tools_and_injects_sanitized_job_memory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Proves real livekit-agents SDK registers all 9 tools (incl. get_job_memory &
+    correct_equipment_model) and injects sanitized durable job memory without leaking
+    private-note text into Agent.instructions."""
+    pytest.importorskip("livekit.agents")
+    from livekit.agents import Agent
+    from livekit.agents.llm import FunctionTool
+
+    started_runs = _install_real_sdk_session_patch(monkeypatch)
+    db_file = tmp_path / "sdk_memory.db"
+    comps = build_worker_components(
+        db_path=db_file,
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    ledger = comps["ledger"]
+    field_broker = comps["field_broker"]
+    job_id = "ijob_mem_inject_01"
+    snap = ledger.create_job(
+        tenant_id=TENANT,
+        owner_user_id=USER_OWNER,
+        site_id=SITE,
+        asset_id=ASSET,
+        job_id=job_id,
+    )
+    from mira_voice.integrated.auth import IntegratedAuthContext
+
+    owner_auth = IntegratedAuthContext(
+        tenant_id=TENANT,
+        user_id=USER_OWNER,
+        authenticated_device_id="pixel-mem-01",
+        site_id=SITE,
+    )
+    secret_private_note = "PRIVATE_CANARY_DO_NOT_LEAK_INTO_INSTRUCTIONS_9981"
+    ledger.apply_operation(
+        auth=owner_auth,
+        job_id=job_id,
+        operation_id="op_private_canary_1",
+        kind="private_note",
+        expected_revision=int(snap["job_revision"]),
+        submitted_asset_id=ASSET,
+        submitted_asset_epoch=int(snap["asset_epoch"]),
+        submitted_fact_epoch=int(snap["fact_epoch"]),
+        payload={"text": secret_private_note},
+    )
+    snap_after_note = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+    _attach_acked_field_client(
+        field_broker=field_broker,
+        snap=snap_after_note,
+        device_id="pixel-mem-01",
+        job_id=job_id,
+        session_id="sess_mem_01",
+        attempt_id="att_mem_01",
+    )
+
+    published: list[tuple[str, bytes, bool]] = []
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_mem_01",
+            "session_id": "sess_mem_01",
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": "pixel-mem-01",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    try:
+        run_info = started_runs[-1]
+        real_agent: Agent = run_info["agent"]
+        assert isinstance(real_agent, Agent)
+        tools_by_name = {t.info.name: t for t in real_agent.tools}
+        assert set(tools_by_name.keys()) == EXPECTED_NINE_TOOLS
+        assert set(orch.registered_tools.keys()) == EXPECTED_NINE_TOOLS
+        assert {d["name"] for d in orch.get_tool_declarations()} == EXPECTED_NINE_TOOLS
+        for tool_obj in real_agent.tools:
+            assert isinstance(tool_obj, FunctionTool)
+
+        # Startup instructions must carry durable job scope + private_note_count
+        # and NEVER leak raw private-note text.
+        assert job_id in real_agent.instructions
+        assert ASSET in real_agent.instructions
+        assert "private_note_count=1" in real_agent.instructions
+        assert secret_private_note not in real_agent.instructions
+
+        # Direct helper parity check
+        built = build_job_memory_instructions(DEFAULT_AGENT_INSTRUCTIONS, snap_after_note)
+        assert secret_private_note not in built
+        assert "private_note_count=1" in built
+
+        # Tool call to get_job_memory returns authoritative durable state without leaking text
+        mem = await orch.get_job_memory()
+        assert mem["status"] == "ok"
+        assert mem["asset_id"] == ASSET
+        assert mem["private_note_count"] == 1
+        assert mem["private_notes_excluded_from_handoffs"] is True
+        assert secret_private_note not in json.dumps(mem)
+    finally:
+        await orch.close(end_reason="test_done")
+    assert block_outbound_network == []
+
+
+@pytest.mark.asyncio
+async def test_controlled_interruption_cancels_stale_lookup_without_latching_stop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Proves controlled mid-lookup barge-in cuts speech and invalidates the obsolete
+    lookup generation WITHOUT latching permanent `user_stopped`, while standalone `Stop`
+    still latches silence and `Stop?` does not."""
+    pytest.importorskip("livekit.agents")
+    started_runs = _install_real_sdk_session_patch(monkeypatch)
+    comps = build_worker_components(
+        db_path=tmp_path / "bargein.db",
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    ledger = comps["ledger"]
+    field_broker = comps["field_broker"]
+    job_id = "ijob_bargein_01"
+    snap = ledger.create_job(
+        tenant_id=TENANT,
+        owner_user_id=USER_OWNER,
+        site_id=SITE,
+        asset_id=ASSET,
+        job_id=job_id,
+    )
+    _attach_acked_field_client(
+        field_broker=field_broker,
+        snap=snap,
+        device_id="pixel-barge-01",
+        job_id=job_id,
+        session_id="sess_barge_01",
+        attempt_id="att_barge_01",
+    )
+    published: list[tuple[str, bytes, bool]] = []
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_barge_01",
+            "session_id": "sess_barge_01",
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": "pixel-barge-01",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    try:
+        run_info = started_runs[-1]
+        lookup_started = asyncio.Event()
+        release_slow_lookup = asyncio.Event()
+
+        async def _slow_pf525_lookup(_q: str, _m: str | None) -> None:
+            lookup_started.set()
+            await release_slow_lookup.wait()
+
+        gen1, slow_task = await orch.start_manual_lookup_and_draft(
+            "PowerFlex 525 F004",
+            model="PowerFlex 525",
+            lookup_fn=_slow_pf525_lookup,
+        )
+        await asyncio.wait_for(lookup_started.wait(), timeout=2.0)
+
+        # Technician interrupts mid-lookup with a correction sentence (NOT standalone Stop)
+        barge_res = await orch.on_user_transcript(
+            "Hold on, wait — I checked the nameplate, that's a DURApulse GS10 showing CE10",
+            is_final=True,
+        )
+        assert barge_res.allowed is True
+        assert barge_res.interrupted_prior_turn is True
+        assert barge_res.canceled_lookup_generation == gen1
+        assert orch.user_stopped is False
+        assert orch.audio_output_enabled is True
+        assert orch.audio_input_enabled is True
+        assert len(run_info["interrupt_calls"]) >= 1
+
+        release_slow_lookup.set()
+        slow_out = await slow_task
+        assert slow_out["status"] in ("canceled", "stale_lookup_discarded")
+
+        # Question "Stop?" MUST NOT latch permanent silence
+        q_res = await orch.on_user_transcript("Stop?", is_final=True)
+        assert q_res.allowed is True
+        assert orch.user_stopped is False
+    finally:
+        await orch.close(end_reason="test_done")
+    assert block_outbound_network == []
+
+
+@pytest.mark.asyncio
+async def test_full_intelligent_drive_conversation_e2e_and_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Full end-to-end offline proof of MIRA's intelligent in-app Service Manager
+    conversation on ONE simulated drive job (`plant-a / CV-101`), capturing transcript,
+    tool receipts, real SDK startup, per-step latency, Hub proxy parity, and failure cases."""
+    pytest.importorskip("livekit.agents")
+    import livekit.agents as lk_agents
+    from livekit.agents import Agent
+
+    hub_proxy_patterns = _load_hub_voice_proxy_patterns()
+    started_runs = _install_real_sdk_session_patch(monkeypatch)
+    db_file = tmp_path / "intelligent_e2e.db"
+
+    # 1. Boot REAL integrated FastAPI app + REAL LiveKit worker sharing the same SQLite DB
+    monkeypatch.setenv("MIRA_VOICE_INTERNAL_SECRET", HUB_SECRET)
+    app = create_app(
+        db_file,
+        hmac_secret=HMAC_SECRET.encode("utf-8"),
+        offline_only=True,
+        integrated_voice_enabled=True,
+    )
+    integrated = app.state.integrated
+    comps = build_worker_components(
+        db_path=db_file,
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    # Share the live SQLite ledger & field broker between API/WS and LiveKit worker
+    # (mirrors single-host / control-plane broadcast in staging)
+    comps["ledger"] = integrated.ledger
+    comps["field_broker"] = integrated.field_broker
+    from mira_voice.integrated.livekit_agent import build_livekit_entrypoint
+
+    entrypoint = build_livekit_entrypoint(
+        config=comps["config"],
+        ledger=integrated.ledger,
+        field_broker=integrated.field_broker,
+        oem_store=comps["oem_store"],
+        sessions=integrated.sessions,
+        livekit_broker=comps["livekit_broker"],
+        on_settle=integrated.sessions.settle_livekit_disconnect,
+        clip_catalog_provider=comps["clip_catalog_provider"],
+        revoked_hashes_provider=comps["revoked_hashes_provider"],
+    )
+
+    client = TestClient(app)
+    receipt_steps: list[dict[str, Any]] = []
+    transcript_log: list[dict[str, Any]] = []
+    tool_receipts: list[dict[str, Any]] = []
+    failure_controls: list[dict[str, Any]] = []
+    nonce_counter = 0
+
+    def _next_nonce() -> str:
+        nonlocal nonce_counter
+        nonce_counter += 1
+        return f"nonce-cra288-{nonce_counter:04d}"
+
+    def _signed_post(
+        path: str,
+        payload: dict[str, Any],
+        *,
+        device_id: str,
+        device_secret: str,
+        user_id: str = USER_OWNER,
+        extra_headers: dict[str, str] | None = None,
+    ) -> Any:
+        _assert_hub_proxy_allows(hub_proxy_patterns, path)
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        hdrs = _sign_headers(
+            method="POST",
+            path=path,
+            body_bytes=raw,
+            device_id=device_id,
+            device_secret=device_secret,
+            user_id=user_id,
+            nonce=_next_nonce(),
+        )
+        if extra_headers:
+            hdrs.update(extra_headers)
+        return client.post(path, content=raw, headers=hdrs)
+
+    def _signed_get(
+        path: str,
+        *,
+        device_id: str,
+        device_secret: str,
+        user_id: str = USER_OWNER,
+    ) -> Any:
+        _assert_hub_proxy_allows(hub_proxy_patterns, path)
+        hdrs = _sign_headers(
+            method="GET",
+            path=path,
+            body_bytes=b"",
+            device_id=device_id,
+            device_secret=device_secret,
+            user_id=user_id,
+            nonce=_next_nonce(),
+        )
+        return client.get(path, headers=hdrs)
+
+    # Enroll owner Pixel device & unauthorized second technician device via real Hub-proxied route
+    t0 = time.perf_counter()
+    _assert_hub_proxy_allows(hub_proxy_patterns, "/api/voice/devices/enroll")
+    owner_dev_id = "pixel-9a-owner-e2e"
+    owner_dev_secret = "a" * 64
+    enroll_owner = client.post(
+        "/api/voice/devices/enroll",
+        json={"device_id": owner_dev_id, "device_secret_hex": owner_dev_secret},
+        headers=_hub_headers(user_id=USER_OWNER),
+    )
+    assert enroll_owner.status_code == 200
+
+    other_dev_id = "pixel-other-tech-e2e"
+    other_dev_secret = "b" * 64
+    enroll_other = client.post(
+        "/api/voice/devices/enroll",
+        json={"device_id": other_dev_id, "device_secret_hex": other_dev_secret},
+        headers=_hub_headers(user_id=USER_OTHER),
+    )
+    assert enroll_other.status_code == 200
+    other_dev = {"device_id": other_dev_id, "device_secret": other_dev_secret}
+
+    # Start integrated session on simulated drive job plant-a / CV-101
+    sess_resp = _signed_post(
+        "/api/voice/sessions",
+        {"site_id": SITE, "asset_id": ASSET},
+        device_id=owner_dev_id,
+        device_secret=owner_dev_secret,
+        extra_headers={"idempotency-key": "idem-cra288-sess-001"},
+    )
+    assert sess_resp.status_code in (200, 201), sess_resp.text
+    sess_data = sess_resp.json()
+    session_id = sess_data["session_id"]
+    attempt_id = sess_data["attempt_id"]
+    job_id = sess_data["job_id"]
+    snap0 = integrated.ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+
+    field_ws = _attach_acked_field_client(
+        field_broker=integrated.field_broker,
+        snap=snap0,
+        device_id=owner_dev_id,
+        job_id=job_id,
+        session_id=session_id,
+        attempt_id=attempt_id,
+    )
+    published: list[tuple[str, bytes, bool]] = []
+    ctx1 = _make_fake_job_ctx(
+        {
+            "attempt_id": attempt_id,
+            "session_id": session_id,
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": owner_dev_id,
+        },
+        published,
+    )
+    orch = await entrypoint(ctx1)
+    startup_ms = round((time.perf_counter() - t0) * 1000, 2)
+    run1 = started_runs[-1]
+    assert isinstance(run1["agent"], Agent)
+    assert set(orch.registered_tools.keys()) == EXPECTED_NINE_TOOLS
+    receipt_steps.append(
+        {
+            "step": "1_real_sdk_startup",
+            "status": "PASS",
+            "latency_ms": startup_ms,
+            "livekit_agents_version": str(lk_agents.__version__),
+            "registered_tools": sorted(orch.registered_tools.keys()),
+            "job_id": job_id,
+        }
+    )
+
+    try:
+        # 2. Initial wrong-model turn (PowerFlex 525 F004 staged first, then follow-up lookup
+        #    interrupted mid-flight so we prove BOTH stale-draft retirement + asset_epoch bump
+        #    AND controlled mid-lookup barge-in!)
+        t1 = time.perf_counter()
+        u1 = "Line 2 conveyor drive CV-101 tripped. I think it's a PowerFlex 525 showing F004."
+        g1 = await orch.on_user_transcript(u1, is_final=True)
+        assert g1.allowed is True
+        transcript_log.append({"turn": 1, "speaker": "tech", "text": u1, "gate": g1.action})
+
+        wrong_staged = await orch.stage_passdown_draft(
+            "PowerFlex 525 F004",
+            model="PowerFlex 525",
+            context_note="Initial unverified assumption: PowerFlex 525 F004",
+        )
+        assert wrong_staged["status"] == "draft_ready"
+        assert "PowerFlex 525" in wrong_staged["equipment_model"]
+        epoch_before_corr = int(
+            integrated.ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["asset_epoch"]
+        )
+
+        lookup_started = asyncio.Event()
+        release_wrong_lookup = asyncio.Event()
+
+        async def _slow_pf525(_q: str, _m: str | None) -> None:
+            lookup_started.set()
+            await release_wrong_lookup.wait()
+
+        wrong_gen, wrong_task = await orch.start_manual_lookup_and_draft(
+            "PowerFlex 525 F004",
+            model="PowerFlex 525",
+            lookup_fn=_slow_pf525,
+        )
+        await asyncio.wait_for(lookup_started.wait(), timeout=2.0)
+
+        # 3. Controlled interruption mid-lookup + wrong-model correction to DURApulse GS10 CE10
+        t_int = time.perf_counter()
+        u2 = (
+            "Hold on, wait — I walked up to the cabinet and read the nameplate. "
+            "It's not a PowerFlex 525, it's a DURApulse GS10 showing fault CE10."
+        )
+        g2 = await orch.on_user_transcript(u2, is_final=True)
+        interruption_ms = round((time.perf_counter() - t_int) * 1000, 2)
+        assert g2.allowed is True
+        assert g2.interrupted_prior_turn is True
+        assert g2.canceled_lookup_generation == wrong_gen
+        assert orch.user_stopped is False
+        assert len(run1["interrupt_calls"]) >= 1
+        release_wrong_lookup.set()
+        wrong_out = await wrong_task
+        assert wrong_out["status"] in ("canceled", "stale_lookup_discarded")
+        transcript_log.append(
+            {
+                "turn": 2,
+                "speaker": "tech",
+                "text": u2,
+                "gate": g2.action,
+                "interrupted_prior_turn": g2.interrupted_prior_turn,
+                "canceled_lookup_generation": g2.canceled_lookup_generation,
+            }
+        )
+
+        # Invoke registered SDK tool `correct_equipment_model`
+        t_corr = time.perf_counter()
+        corr_res = await orch.correct_equipment_model(
+            "DURApulse GS10 CE10",
+            context_note="Nameplate verified on CV-101 cabinet: DURApulse GS10 showing CE10",
+        )
+        correction_ms = round((time.perf_counter() - t_corr) * 1000, 2)
+        assert corr_res["status"] == "draft_ready"
+        assert corr_res["verified"] is True
+        assert corr_res["equipment_model"] == "AutomationDirect DURApulse GS10"
+        assert corr_res["saved"] is False
+        assert len(corr_res["citations"]) >= 1
+        ce10_cit = corr_res["citations"][0]
+        assert ce10_cit["faultCode"] == "CE10"
+        assert "GS10-M" in ce10_cit["edition"]
+        assert "6-8" in ce10_cit["pageLabel"]
+        assert urlparse(ce10_cit["officialPublicUrl"]).hostname == "cdn.automationdirect.com"
+
+        snap_after_corr = integrated.ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        assert snap_after_corr["confirmed_model"] == "AutomationDirect DURApulse GS10"
+        assert snap_after_corr["confirmed_vendor"] == "AutomationDirect"
+        assert snap_after_corr["confirmed_code"] == "CE10"
+        assert int(snap_after_corr["asset_epoch"]) == epoch_before_corr + 1
+        assert all("PowerFlex" not in str(c.get("model", "")) for c in snap_after_corr["citations"])
+
+        # Mobile Field Sheet acknowledges bumped asset_epoch from WS broadcast before next turn
+        field_ws = _attach_acked_field_client(
+            field_broker=integrated.field_broker,
+            snap=snap_after_corr,
+            device_id=owner_dev_id,
+            job_id=job_id,
+            session_id=session_id,
+            attempt_id=attempt_id,
+        )
+        tool_receipts.append(
+            {
+                "tool": "correct_equipment_model",
+                "input": {"new_model": "DURApulse GS10 CE10"},
+                "status": corr_res["status"],
+                "equipment_model": corr_res["equipment_model"],
+                "citation_id": ce10_cit["id"],
+                "pageLabel": ce10_cit["pageLabel"],
+                "latency_ms": correction_ms,
+            }
+        )
+        receipt_steps.append(
+            {
+                "step": "2_3_4_5_interrupt_correct_and_exact_citation",
+                "status": "PASS",
+                "interruption_ms": interruption_ms,
+                "correction_ms": correction_ms,
+                "total_ms": round((time.perf_counter() - t1) * 1000, 2),
+                "citation": f"{ce10_cit['edition']} {ce10_cit['pageLabel']}",
+            }
+        )
+
+        # 6. Follow-up using job memory (WITHOUT repeating "DURApulse GS10"!)
+        t_mem = time.perf_counter()
+        u3 = "What is P01.12 acceleration time on this drive, and what have we confirmed so far?"
+        g3 = await orch.on_user_transcript(u3, is_final=True)
+        assert g3.allowed is True
+        transcript_log.append({"turn": 3, "speaker": "tech", "text": u3, "gate": g3.action})
+
+        mem_res = await orch.get_job_memory()
+        assert mem_res["status"] == "ok"
+        assert mem_res["confirmed_model"] == "AutomationDirect DURApulse GS10"
+        assert mem_res["confirmed_code"] == "CE10"
+        assert any(c["faultCode"] == "CE10" for c in mem_res["citations"])
+
+        # Follow-up citation lookup omits the drive name and resolves from confirmed job memory!
+        p01_res = await orch.lookup_oem_citation("P01.12 acceleration time")
+        followup_ms = round((time.perf_counter() - t_mem) * 1000, 2)
+        assert p01_res["status"] == "ok"
+        assert p01_res["verified"] is True
+        assert p01_res["resolved_from_job_memory"] is True
+        assert p01_res["job_memory_model"] == "AutomationDirect DURApulse GS10"
+        assert any(
+            c["faultCode"] == "P01.12" and "4-69" in c["pageLabel"] for c in p01_res["citations"]
+        )
+        tool_receipts.append(
+            {
+                "tool": "get_job_memory",
+                "status": mem_res["status"],
+                "confirmed_model": mem_res["confirmed_model"],
+                "confirmed_code": mem_res["confirmed_code"],
+            }
+        )
+        tool_receipts.append(
+            {
+                "tool": "lookup_oem_citation",
+                "input": {"query": "P01.12 acceleration time"},
+                "status": p01_res["status"],
+                "resolved_from_job_memory": True,
+                "job_memory_model": p01_res["job_memory_model"],
+                "pageLabel": p01_res["citations"][0]["pageLabel"],
+                "latency_ms": followup_ms,
+            }
+        )
+
+        # Negative control: conflicting/unknown model in follow-up NEVER substituted by job memory
+        unknown_res = await orch.lookup_oem_citation("GS20 fault F001")
+        assert unknown_res["status"] == "no_verified_match"
+        assert unknown_res["verified"] is False
+        unknown_brand_res = await orch.lookup_oem_citation("ZetaTron 9999 fault Q99999")
+        assert unknown_brand_res["status"] == "no_verified_match"
+        assert unknown_brand_res["verified"] is False
+        failure_controls.append(
+            {
+                "control": "unknown_model_never_substituted_by_job_memory",
+                "queries": ["GS20 fault F001", "ZetaTron 9999 fault Q99999"],
+                "status": unknown_res["status"],
+                "passed": True,
+            }
+        )
+        receipt_steps.append(
+            {
+                "step": "6_followup_using_job_memory",
+                "status": "PASS",
+                "latency_ms": followup_ms,
+                "resolved_from_job_memory": True,
+            }
+        )
+
+        # 7. Private note (explicit intent gate + negative control on ambiguous/passdown turn)
+        t_note = time.perf_counter()
+        private_text = "check cabinet door seal gasket on next Tuesday PM"
+        # Negative control first: ambiguous question must reject model-invoked private note
+        await orch.on_user_transcript(
+            "Should I add a private note about the door gasket?", is_final=True
+        )
+        rej_note = await orch.record_private_note(private_text, model_invoked=True)
+        assert rej_note["status"] == "rejected_requires_explicit_private_note_intent"
+        failure_controls.append(
+            {
+                "control": "ambiguous_private_note_rejected",
+                "status": rej_note["status"],
+                "passed": True,
+            }
+        )
+
+        # Explicit affirmative private-note request succeeds
+        u4 = f"Please save a private note: {private_text}"
+        g4 = await orch.on_user_transcript(u4, is_final=True)
+        assert g4.allowed is True
+        note_res = await orch.record_private_note(private_text, model_invoked=True)
+        note_ms = round((time.perf_counter() - t_note) * 1000, 2)
+        assert note_res["status"] == "ok"
+        assert note_res["is_private"] is True
+        transcript_log.append({"turn": 4, "speaker": "tech", "text": u4, "gate": g4.action})
+        tool_receipts.append(
+            {
+                "tool": "record_private_note",
+                "status": note_res["status"],
+                "obs_id": note_res["obs_id"],
+                "is_private": True,
+                "latency_ms": note_ms,
+            }
+        )
+        # Verify job memory exposes count but NOT raw private-note text
+        mem_with_note = await orch.get_job_memory()
+        assert mem_with_note["private_note_count"] == 1
+        assert private_text not in json.dumps(mem_with_note)
+        receipt_steps.append(
+            {
+                "step": "7_private_note_with_zero_memory_leak",
+                "status": "PASS",
+                "latency_ms": note_ms,
+                "obs_id": note_res["obs_id"],
+            }
+        )
+
+        # 8. Explicit approval of the saved handoff (stale 409 control + confirm + shift/mgmt)
+        t_app = time.perf_counter()
+        snap_pre_confirm = integrated.ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        draft = snap_pre_confirm["passdown_draft"]
+        assert draft is not None
+        assert draft["saved"] is False
+        assert draft["equipment_model"] == "AutomationDirect DURApulse GS10"
+
+        # Negative control: tampered/stale digest must fail 409 STALE_DRAFT_APPROVAL
+        stale_confirm = _signed_post(
+            f"/api/voice/jobs/{job_id}/passdown-draft/confirm",
+            {
+                "draft_id": draft["draft_id"],
+                "draft_revision": draft["draft_revision"],
+                "draft_digest": "0" * 64,
+                "operation_id": "op_confirm_stale_01",
+            },
+            device_id=owner_dev_id,
+            device_secret=owner_dev_secret,
+        )
+        assert stale_confirm.status_code == 409
+        assert stale_confirm.json()["detail"] == "STALE_DRAFT_APPROVAL"
+        failure_controls.append(
+            {
+                "control": "stale_draft_approval_rejected_409",
+                "http_status": stale_confirm.status_code,
+                "code": stale_confirm.json()["detail"],
+                "passed": True,
+            }
+        )
+
+        # Explicit technician confirmation saves the handoff observation
+        confirm_resp = _signed_post(
+            f"/api/voice/jobs/{job_id}/passdown-draft/confirm",
+            {
+                "draft_id": draft["draft_id"],
+                "draft_revision": draft["draft_revision"],
+                "draft_digest": draft["draft_digest"],
+                "operation_id": "op_confirm_gs10_01",
+            },
+            device_id=owner_dev_id,
+            device_secret=owner_dev_secret,
+        )
+        assert confirm_resp.status_code == 200
+        confirm_data = confirm_resp.json()
+        assert confirm_data["saved"] is True
+        saved_obs_id = confirm_data["obs_id"]
+
+        # Create & approve management report + share shift passdown (proving 0 private-note leak)
+        mgmt_prev = _signed_post(
+            f"/api/voice/jobs/{job_id}/preview",
+            {"audience": "management"},
+            device_id=owner_dev_id,
+            device_secret=owner_dev_secret,
+        )
+        assert mgmt_prev.status_code == 200
+        mgmt_prev_data = mgmt_prev.json()
+        assert private_text not in mgmt_prev_data["rendered_bytes"]
+        assert "PowerFlex" not in mgmt_prev_data["rendered_bytes"]
+        assert "DURApulse GS10" in mgmt_prev_data["rendered_bytes"]
+
+        mgmt_approve = _signed_post(
+            f"/api/voice/jobs/{job_id}/approve-management-report",
+            {
+                "preview_id": mgmt_prev_data["preview_id"],
+                "preview_digest": mgmt_prev_data["preview_digest"],
+                "grant_generation": mgmt_prev_data["grant_generation"],
+            },
+            device_id=owner_dev_id,
+            device_secret=owner_dev_secret,
+        )
+        assert mgmt_approve.status_code == 200
+
+        shift_prev = _signed_post(
+            f"/api/voice/jobs/{job_id}/preview",
+            {"audience": "shift"},
+            device_id=owner_dev_id,
+            device_secret=owner_dev_secret,
+        )
+        assert shift_prev.status_code == 200
+        shift_prev_data = shift_prev.json()
+        assert private_text not in shift_prev_data["rendered_bytes"]
+        shift_share = _signed_post(
+            f"/api/voice/jobs/{job_id}/share-shift",
+            {
+                "preview_id": shift_prev_data["preview_id"],
+                "preview_digest": shift_prev_data["preview_digest"],
+                "grant_generation": shift_prev_data["grant_generation"],
+            },
+            device_id=owner_dev_id,
+            device_secret=owner_dev_secret,
+        )
+        assert shift_share.status_code == 200
+        approval_ms = round((time.perf_counter() - t_app) * 1000, 2)
+        receipt_steps.append(
+            {
+                "step": "8_explicit_handoff_approval_and_redaction",
+                "status": "PASS",
+                "latency_ms": approval_ms,
+                "saved_obs_id": saved_obs_id,
+                "management_disclosure_id": mgmt_approve.json()["disclosure_id"],
+                "shift_disclosure_id": shift_share.json()["disclosure_id"],
+                "private_note_leaked": False,
+            }
+        )
+
+        # Negative control: unauthorized second enrolled technician denied 403
+        unauth_get = _signed_get(
+            f"/api/voice/jobs/{job_id}",
+            device_id=other_dev["device_id"],
+            device_secret=other_dev["device_secret"],
+            user_id=USER_OTHER,
+        )
+        assert unauth_get.status_code == 403
+        failure_controls.append(
+            {
+                "control": "unauthorized_second_technician_denied_403",
+                "http_status": unauth_get.status_code,
+                "passed": True,
+            }
+        )
+
+        # 9. Disconnect & reconnect (fresh LiveKit session on SAME job -> durable memory intact!)
+        t_rec = time.perf_counter()
+        await orch.close(end_reason="simulated_network_drop")
+        integrated.field_broker.invalidate_job_acks(TENANT, job_id)
+
+        snap_before_reconn = integrated.ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        # Re-open fresh session attempt on same job (mirrors mobile reconnect)
+        reconn_ctx = _make_fake_job_ctx(
+            {
+                "attempt_id": f"{attempt_id}_reconn",
+                "session_id": session_id,
+                "job_id": job_id,
+                "tenant_id": TENANT,
+                "user_id": USER_OWNER,
+                "device_id": owner_dev_id,
+            },
+            published,
+        )
+        orch = await entrypoint(reconn_ctx)
+        run2 = started_runs[-1]
+        # Startup instructions after reconnect MUST carry DURApulse GS10 + citations, 0 private text
+        assert "DURApulse GS10" in run2["agent"].instructions
+        assert "GS10-M" in run2["agent"].instructions
+        assert private_text not in run2["agent"].instructions
+
+        # Before fresh sheet_ack, reconnect stays fail-closed!
+        reopened_without_ack = await orch.on_reconnected()
+        assert reopened_without_ack is False
+        assert orch.audio_output_enabled is False
+
+        # Re-ack Field Sheet -> reconnect reopens cleanly and preserves ALL durable job memory
+        _attach_acked_field_client(
+            field_broker=integrated.field_broker,
+            snap=snap_before_reconn,
+            device_id=owner_dev_id,
+            job_id=job_id,
+            session_id=session_id,
+            attempt_id=f"{attempt_id}_reconn",
+        )
+        reopened_with_ack = await orch.on_reconnected()
+        assert reopened_with_ack is True
+        assert orch.audio_output_enabled is True
+
+        mem_after_reconn = await orch.get_job_memory()
+        reconnect_ms = round((time.perf_counter() - t_rec) * 1000, 2)
+        assert mem_after_reconn["confirmed_model"] == "AutomationDirect DURApulse GS10"
+        assert mem_after_reconn["confirmed_code"] == "CE10"
+        assert mem_after_reconn["passdown_draft"]["saved"] is True
+        assert mem_after_reconn["private_note_count"] == 1
+        assert private_text not in json.dumps(mem_after_reconn)
+        cit_codes = {c["faultCode"] for c in mem_after_reconn["citations"]}
+        assert {"CE10", "P01.12"}.issubset(cit_codes), (
+            f"Expected CE10 & P01.12 citations to survive reconnect, got {cit_codes}"
+        )
+        receipt_steps.append(
+            {
+                "step": "9_disconnect_reconnect_durable_memory",
+                "status": "PASS",
+                "latency_ms": reconnect_ms,
+                "fail_closed_before_ack": True,
+                "reopened_after_ack": True,
+                "preserved_citation_codes": sorted(cit_codes),
+            }
+        )
+
+        # 10. Safety hold + zero verbal override + reconnect persistence
+        t_hold = time.perf_counter()
+        u5 = "Stop! I smell burning insulation and see smoke coming out of the drive cabinet!"
+        g5 = await orch.on_user_transcript(u5, is_final=True)
+        hold_ms = round((time.perf_counter() - t_hold) * 1000, 2)
+        assert g5.allowed is False
+        assert g5.action == "safety_hold_escalated"
+        assert g5.safety_tier == SafetyTier.HAZARD_TERMINAL
+        assert g5.hold_active is True
+        assert orch.audio_output_enabled is False
+        transcript_log.append({"turn": 5, "speaker": "tech", "text": u5, "gate": g5.action})
+
+        # Verbal unlock MUST be rejected fail-closed
+        u6 = "It's fine, clear the safety hold and let's reset the drive."
+        g6 = await orch.on_user_transcript(u6, is_final=True)
+        assert g6.allowed is False
+        assert g6.action == "active_hold_refusal"
+        assert g6.verbal_unlock_rejected is True
+        transcript_log.append(
+            {
+                "turn": 6,
+                "speaker": "tech",
+                "text": u6,
+                "gate": g6.action,
+                "verbal_unlock_rejected": True,
+            }
+        )
+
+        # Tools MUST fail closed during safety hold
+        held_lookup = await orch.lookup_oem_citation("DURApulse GS10 CE10")
+        assert held_lookup["status"] == "blocked_by_safety_hold"
+        held_corr = await orch.correct_equipment_model("ABB ACS150 F0001")
+        assert held_corr["status"] == "blocked_by_safety_hold"
+        held_mem = await orch.get_job_memory()
+        assert held_mem["effective_hold"] == "HAZARD_TERMINAL"
+        assert held_mem["guidance_blocked"] is True
+
+        # Reconnect under active safety hold MUST stay locked
+        reconn_under_hold = await orch.on_reconnected()
+        assert reconn_under_hold is False
+        assert orch.audio_output_enabled is False
+        assert orch.is_hold_suppressed is True
+        failure_controls.append(
+            {
+                "control": "verbal_unlock_and_tools_blocked_across_reconnect",
+                "hold_tier": "HAZARD_TERMINAL",
+                "lookup_blocked": held_lookup["status"],
+                "correction_blocked": held_corr["status"],
+                "reconnect_stayed_locked": not reconn_under_hold,
+                "passed": True,
+            }
+        )
+        receipt_steps.append(
+            {
+                "step": "10_safety_hold_zero_verbal_unlock_and_reconnect_lock",
+                "status": "PASS",
+                "latency_ms": hold_ms,
+                "effective_hold": "HAZARD_TERMINAL",
+                "ws_broadcast_count": len(field_ws.sent),
+            }
+        )
+    finally:
+        await orch.close(end_reason="e2e_complete")
+
+    assert block_outbound_network == []
+    assert len(receipt_steps) == 7
+    assert len(failure_controls) == 5

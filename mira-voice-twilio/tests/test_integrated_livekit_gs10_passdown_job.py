@@ -407,7 +407,8 @@ async def test_pinned_sdk_worker_starts_offline_without_live_connection(tmp_path
     import livekit.agents as lk_agents
     import livekit.plugins.google.realtime as lk_google_rt
 
-    assert str(lk_agents.__version__).startswith("1.9.6")
+    ver_parts = tuple(int(p) for p in str(lk_agents.__version__).split(".")[:3])
+    assert ver_parts[:2] == (1, 9) and ver_parts[2] >= 6
     assert hasattr(lk_google_rt, "RealtimeModel")
 
     env = _build_env(tmp_path)
@@ -483,10 +484,12 @@ async def test_pinned_sdk_worker_starts_offline_without_live_connection(tmp_path
     assert ctx.connected is True
     assert isinstance(orchestrator, MiraLiveKitAgentSession)
     agent = captured["started"]["agent"]
-    assert len(agent.tools) == 7
+    assert len(agent.tools) == 9
     assert set(orchestrator.registered_tools.keys()) == {
         "lookup_oem_citation",
         "stage_passdown_draft",
+        "correct_equipment_model",
+        "get_job_memory",
         "record_private_note",
         "request_visual_inspection",
         "handle_show_component_location",

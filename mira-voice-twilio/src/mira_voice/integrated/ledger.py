@@ -445,6 +445,18 @@ class IntegratedLedger:
             pass
         if not has_passdown_row:
             active_citations = self._get_job_citations_locked(tenant_id, job_id)
+        elif str(draft_row["citation_status"] or "") != "unsupported_model":
+            current_asset_epoch = int(job["asset_epoch"])
+            seen_ids = {str(c.get("id") or "") for c in active_citations if c.get("id")}
+            for persisted in self._get_job_citations_locked(tenant_id, job_id):
+                pid = str(persisted.get("id") or "")
+                if pid and pid in seen_ids:
+                    continue
+                if int(persisted.get("assetEpoch", current_asset_epoch)) != current_asset_epoch:
+                    continue
+                active_citations.append(persisted)
+                if pid:
+                    seen_ids.add(pid)
 
         playback_stopped = False
         try:
@@ -2835,6 +2847,15 @@ class IntegratedLedger:
                 reason="model_corrected",
                 ts=ts,
             )
+        if (
+            model_changed
+            or invalidate_prior_approval
+            or str(citation_status) == "unsupported_model"
+        ):
+            self._conn.execute(
+                "DELETE FROM integrated_job_citations WHERE tenant_id = ? AND job_id = ?;",
+                (tenant_id, job_id),
+            )
 
         digest = compute_passdown_draft_digest(
             draft_id=draft_id,
@@ -3001,7 +3022,20 @@ class IntegratedLedger:
                     cached["deduplicated"] = True
                     return cached
 
-            prior_confirmed_key = _canonical_equipment_key(job["confirmed_model"])
+            existing_draft_row = self._conn.execute(
+                """
+                SELECT equipment_model
+                FROM integrated_passdown_drafts
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (auth.tenant_id, job_id),
+            ).fetchone()
+            prior_model_raw = job["confirmed_model"] or (
+                str(existing_draft_row["equipment_model"] or "").strip()
+                if existing_draft_row is not None
+                else None
+            )
+            prior_confirmed_key = _canonical_equipment_key(prior_model_raw)
             incoming_req_key = _canonical_equipment_key(str(model))
             bump_epoch = bool(
                 incoming_req_key and prior_confirmed_key and incoming_req_key != prior_confirmed_key
@@ -3014,6 +3048,20 @@ class IntegratedLedger:
                 int(job["fact_epoch"]),
             )
             resolved_model = str(resolved["equipment_model"])
+            resolved_vendor: Optional[str] = resolved.get("confirmed_vendor")
+            resolved_code: Optional[str] = resolved.get("confirmed_code")
+            if str(resolved.get("citation_status") or "") == "verified":
+                cits_res = resolved.get("citations") or ()
+                if cits_res and isinstance(cits_res[0], dict):
+                    first_cit = cits_res[0]
+                    offline_pg = first_cit.get("offlinePage")
+                    if resolved_vendor is None and isinstance(offline_pg, dict):
+                        resolved_vendor = str(offline_pg.get("manufacturer") or "").strip() or None
+                    if resolved_code is None:
+                        resolved_code = str(first_cit.get("faultCode") or "").strip() or None
+            else:
+                resolved_vendor = None
+                resolved_code = None
             self._conn.execute(
                 """
                 UPDATE integrated_correction_candidates
@@ -3031,14 +3079,24 @@ class IntegratedLedger:
             self._conn.execute(
                 """
                 UPDATE integrated_jobs
-                SET confirmed_model = ?,
+                SET confirmed_vendor = ?,
+                    confirmed_model = ?,
+                    confirmed_code = ?,
                     asset_epoch = ?,
                     job_revision = job_revision + 1,
                     seq = seq + 1,
                     updated_at = ?
                 WHERE tenant_id = ? AND job_id = ?;
                 """,
-                (resolved_model, next_asset_epoch, ts, auth.tenant_id, job_id),
+                (
+                    resolved_vendor,
+                    resolved_model,
+                    resolved_code,
+                    next_asset_epoch,
+                    ts,
+                    auth.tenant_id,
+                    job_id,
+                ),
             )
             res = self._upsert_passdown_draft_locked(
                 tenant_id=auth.tenant_id,
