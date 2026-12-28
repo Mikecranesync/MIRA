@@ -79,9 +79,7 @@ class IntegratedFieldBroker:
         self._on_sheet_ack_session_granted: Optional[Callable[[str], Awaitable[Any]]] = None
         self._clients: dict[str, ConnectedFieldClient] = {}
 
-    def set_on_sheet_ack_granted(
-        self, callback: Optional[Callable[[str], Awaitable[Any]]]
-    ) -> None:
+    def set_on_sheet_ack_granted(self, callback: Optional[Callable[[str], Awaitable[Any]]]) -> None:
         """Register async callback invoked with session_id after sheet_ack_granted is sent."""
         self._on_sheet_ack_session_granted = callback
 
@@ -241,6 +239,32 @@ class IntegratedFieldBroker:
                 peers.append(client.session_id)
         return sorted(peers)
 
+    @staticmethod
+    def _filter_message_for_recipient(
+        message: dict[str, Any], *, recipient_user_id: Optional[str]
+    ) -> dict[str, Any]:
+        """Strip private observations that do not belong to the recipient user."""
+        obs = message.get("observations")
+        if not isinstance(obs, list):
+            return message
+        filtered = [
+            o
+            for o in obs
+            if not (
+                isinstance(o, dict)
+                and bool(o.get("is_private"))
+                and (
+                    recipient_user_id is None
+                    or str(o.get("actor_user_id") or "") != str(recipient_user_id)
+                )
+            )
+        ]
+        if len(filtered) == len(obs):
+            return message
+        cloned = dict(message)
+        cloned["observations"] = filtered
+        return cloned
+
     async def broadcast_to_job(
         self,
         *,
@@ -253,7 +277,10 @@ class IntegratedFieldBroker:
         for sid, client in list(self._clients.items()):
             if client.tenant_id == tenant_id and client.job_id == job_id:
                 try:
-                    await client.websocket.send_json(message)
+                    scoped_msg = self._filter_message_for_recipient(
+                        message, recipient_user_id=client.user_id
+                    )
+                    await client.websocket.send_json(scoped_msg)
                     sent += 1
                 except Exception:
                     self._clients.pop(sid, None)

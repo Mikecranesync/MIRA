@@ -100,6 +100,29 @@ def max_hold(*holds: str) -> str:
     return best
 
 
+def _normalize_privacy_text(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower())
+    return " ".join(cleaned.split())
+
+
+def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]) -> bool:
+    """Return True if candidate public text contains any technician-private note content."""
+    cand_norm = _normalize_privacy_text(candidate_text)
+    if not cand_norm:
+        return False
+    cand_words = set(cand_norm.split())
+    for note in private_notes:
+        pn_norm = _normalize_privacy_text(note)
+        if not pn_norm:
+            continue
+        if len(pn_norm) >= 3 and pn_norm in cand_norm:
+            return True
+        pn_words = set(pn_norm.split())
+        if len(pn_words) >= 3 and pn_words.issubset(cand_words):
+            return True
+    return False
+
+
 def compute_passdown_draft_digest(
     *,
     draft_id: str,
@@ -398,6 +421,7 @@ class IntegratedLedger:
         active_citations: list[dict[str, Any]] = []
         passdown_draft: Optional[dict[str, Any]] = None
         lookup_status = "idle"
+        lookup_query: Optional[str] = None
         has_passdown_row = False
         lookup_generation = 0
         try:
@@ -419,6 +443,11 @@ class IntegratedLedger:
                 if isinstance(parsed_cits, list):
                     active_citations = [c for c in parsed_cits if isinstance(c, dict)]
                 lookup_status = str(draft_row["lookup_status"] or "idle")
+                lookup_query = (
+                    str(draft_row["lookup_query"])
+                    if draft_row["lookup_query"] is not None
+                    else None
+                )
                 lookup_generation = int(draft_row["lookup_generation"] or 0)
                 has_draft_body = bool(str(draft_row["summary_text"] or "").strip())
                 if has_draft_body:
@@ -431,7 +460,7 @@ class IntegratedLedger:
                         "citation_status": str(draft_row["citation_status"] or "idle"),
                         "unsupported_notice": draft_row["unsupported_notice"],
                         "lookup_status": lookup_status,
-                        "lookup_query": draft_row["lookup_query"],
+                        "lookup_query": lookup_query,
                         "lookup_generation": lookup_generation,
                         "status": str(draft_row["status"]),
                         "saved": str(draft_row["status"]) == "saved",
@@ -443,16 +472,38 @@ class IntegratedLedger:
                     }
         except sqlite3.OperationalError:
             pass
+        confirmed_key = _canonical_equipment_key(job["confirmed_model"])
+        current_asset_epoch = int(job["asset_epoch"])
+        current_fact_epoch = int(job["fact_epoch"])
         if not has_passdown_row:
-            active_citations = self._get_job_citations_locked(tenant_id, job_id)
+            raw_cits = self._get_job_citations_locked(tenant_id, job_id)
+            active_citations = [
+                c
+                for c in raw_cits
+                if int(c.get("assetEpoch", current_asset_epoch)) == current_asset_epoch
+                and int(c.get("effectiveFactEpoch", current_fact_epoch)) == current_fact_epoch
+                and (
+                    not confirmed_key
+                    or _canonical_equipment_key(str(c.get("model") or "")) == confirmed_key
+                )
+            ]
         elif str(draft_row["citation_status"] or "") != "unsupported_model":
-            current_asset_epoch = int(job["asset_epoch"])
             seen_ids = {str(c.get("id") or "") for c in active_citations if c.get("id")}
             for persisted in self._get_job_citations_locked(tenant_id, job_id):
                 pid = str(persisted.get("id") or "")
                 if pid and pid in seen_ids:
                     continue
                 if int(persisted.get("assetEpoch", current_asset_epoch)) != current_asset_epoch:
+                    continue
+                if (
+                    int(persisted.get("effectiveFactEpoch", current_fact_epoch))
+                    != current_fact_epoch
+                ):
+                    continue
+                if (
+                    confirmed_key
+                    and _canonical_equipment_key(str(persisted.get("model") or "")) != confirmed_key
+                ):
                     continue
                 active_citations.append(persisted)
                 if pid:
@@ -500,6 +551,7 @@ class IntegratedLedger:
             "citations": active_citations,
             "passdown_draft": passdown_draft,
             "lookup_status": lookup_status,
+            "lookup_query": lookup_query,
             "lookup_generation": lookup_generation,
             "playback_stopped": playback_stopped,
             "grants": grants,
@@ -562,6 +614,22 @@ class IntegratedLedger:
                 tenant_id=tenant_id, job_id=job_id, session_id=session_id
             )
 
+    def _get_private_note_texts_locked(self, tenant_id: str, job_id: str) -> list[str]:
+        rows = self._conn.execute(
+            """
+            SELECT text FROM integrated_observations
+            WHERE tenant_id = ? AND job_id = ? AND is_private = 1 AND status != 'retired';
+            """,
+            (tenant_id, job_id),
+        ).fetchall()
+        return [str(r["text"] or "").strip() for r in rows if str(r["text"] or "").strip()]
+
+    def get_private_note_texts(self, *, tenant_id: str, job_id: str) -> list[str]:
+        """Return active technician-private note strings for leak-prevention checks."""
+        with transaction(self._conn, immediate=False):
+            self._get_job_row_locked(tenant_id, job_id)
+            return self._get_private_note_texts_locked(tenant_id, job_id)
+
     def _get_job_citations_locked(self, tenant_id: str, job_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
@@ -611,7 +679,7 @@ class IntegratedLedger:
                     continue
                 asset_ep = int(cit.get("assetEpoch", default_asset_epoch))
                 fact_ep = int(cit.get("effectiveFactEpoch", default_fact_epoch))
-                payload = {
+                payload: dict[str, Any] = {
                     "id": cit_id,
                     "model": str(cit.get("model") or ""),
                     "edition": str(cit.get("edition") or ""),
@@ -626,6 +694,18 @@ class IntegratedLedger:
                     "assetEpoch": asset_ep,
                     "effectiveFactEpoch": fact_ep,
                 }
+                for extra_key in (
+                    "pageNumber",
+                    "printedPageLabel",
+                    "fileUrl",
+                    "sourceUrl",
+                    "pdfSha256",
+                    "publicationId",
+                    "chapterLabel",
+                    "offlinePage",
+                ):
+                    if extra_key in cit and cit[extra_key] is not None:
+                        payload[extra_key] = cit[extra_key]
                 self._conn.execute(
                     """
                     INSERT INTO integrated_job_citations (
@@ -2372,7 +2452,12 @@ class IntegratedLedger:
                     "Cannot preview report while unresolved correction candidates exist",
                 )
 
-            # Redact private notes and retired observations (default deny).
+            # Redact private notes, retired observations, and any observation leaking private text.
+            private_texts = [
+                str(o["text"])
+                for o in snap["observations"]
+                if o.get("is_private") and str(o.get("text") or "").strip()
+            ]
             public_obs = [
                 {
                     "obs_id": o["obs_id"],
@@ -2384,6 +2469,7 @@ class IntegratedLedger:
                 }
                 for o in snap["observations"]
                 if not o.get("is_private")
+                and not contains_private_note_leak(str(o.get("text") or ""), private_texts)
             ]
             rendered_obj = {
                 "audience": audience,
@@ -3002,6 +3088,28 @@ class IntegratedLedger:
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
             self._authorize_job_access_locked(auth=auth, job=job, action="correct_passdown_model")
+            snap_pre = self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
+            if snap_pre["effective_hold"] != "NONE":
+                raise IntegratedLedgerError(
+                    409,
+                    "SAFETY_HOLD_ACTIVE",
+                    "Cannot change equipment model while a safety hold is active",
+                )
+            if snap_pre["lease_state"] != "none":
+                raise IntegratedLedgerError(
+                    409,
+                    "LEASE_ACTIVE_OR_RESERVED",
+                    "Cannot change equipment model while a correction lease is active",
+                )
+            private_notes = self._get_private_note_texts_locked(auth.tenant_id, job_id)
+            if contains_private_note_leak(str(model), private_notes) or contains_private_note_leak(
+                str(context_note), private_notes
+            ):
+                raise IntegratedLedgerError(
+                    400,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Technician-private note text cannot be copied into public job fields",
+                )
             if operation_id:
                 dedup = self._conn.execute(
                     """
@@ -3048,19 +3156,31 @@ class IntegratedLedger:
                 int(job["fact_epoch"]),
             )
             resolved_model = str(resolved["equipment_model"])
-            resolved_vendor: Optional[str] = resolved.get("confirmed_vendor")
-            resolved_code: Optional[str] = resolved.get("confirmed_code")
-            if str(resolved.get("citation_status") or "") == "verified":
-                cits_res = resolved.get("citations") or ()
-                if cits_res and isinstance(cits_res[0], dict):
-                    first_cit = cits_res[0]
-                    offline_pg = first_cit.get("offlinePage")
-                    if resolved_vendor is None and isinstance(offline_pg, dict):
-                        resolved_vendor = str(offline_pg.get("manufacturer") or "").strip() or None
-                    if resolved_code is None:
-                        resolved_code = str(first_cit.get("faultCode") or "").strip() or None
+            is_verified_model = str(resolved.get("citation_status") or "") == "verified"
+            if is_verified_model:
+                resolved_vendor: Optional[str] = resolved.get("confirmed_vendor")
+                if resolved_vendor is None:
+                    cits_res = resolved.get("citations") or ()
+                    if cits_res and isinstance(cits_res[0], dict):
+                        offline_pg = cits_res[0].get("offlinePage")
+                        if isinstance(offline_pg, dict):
+                            resolved_vendor = (
+                                str(offline_pg.get("manufacturer") or "").strip() or None
+                            )
+                # H4: NEVER invent a fault code on model-only correction or overwrite with a
+                # parameter ID. Only set confirmed_code from an explicitly observed fault code.
+                explicit_code = resolved.get("confirmed_code")
+                if explicit_code is not None:
+                    resolved_code: Optional[str] = str(explicit_code).strip() or None
+                elif bump_epoch:
+                    resolved_code = None
+                else:
+                    resolved_code = job["confirmed_code"]
+                persisted_confirmed_model: Optional[str] = resolved_model
             else:
+                # B3: NEVER persist arbitrary unverified prose into confirmed_model/vendor/code.
                 resolved_vendor = None
+                persisted_confirmed_model = None
                 resolved_code = None
             self._conn.execute(
                 """
@@ -3090,7 +3210,7 @@ class IntegratedLedger:
                 """,
                 (
                     resolved_vendor,
-                    resolved_model,
+                    persisted_confirmed_model,
                     resolved_code,
                     next_asset_epoch,
                     ts,
@@ -3216,6 +3336,13 @@ class IntegratedLedger:
             saved_text = str(draft_row["summary_text"]).replace(
                 "Shift Passdown Draft (UNSAVED)", "Confirmed Shift Passdown"
             )
+            private_notes = self._get_private_note_texts_locked(auth.tenant_id, job_id)
+            if contains_private_note_leak(saved_text, private_notes):
+                raise IntegratedLedgerError(
+                    409,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Passdown draft contains technician-private note text and cannot be saved",
+                )
             self._conn.execute(
                 """
                 INSERT INTO integrated_observations (

@@ -1113,7 +1113,7 @@ async def test_full_intelligent_drive_conversation_e2e_and_receipt(
         assert orch.audio_output_enabled is False
 
         # Re-ack Field Sheet -> reconnect reopens cleanly and preserves ALL durable job memory
-        _attach_acked_field_client(
+        field_ws = _attach_acked_field_client(
             field_broker=integrated.field_broker,
             snap=snap_before_reconn,
             device_id=owner_dev_id,
@@ -1136,6 +1136,29 @@ async def test_full_intelligent_drive_conversation_e2e_and_receipt(
         assert {"CE10", "P01.12"}.issubset(cit_codes), (
             f"Expected CE10 & P01.12 citations to survive reconnect, got {cit_codes}"
         )
+        # M2: Full source provenance must survive SQLite persistence & reconnect
+        p01_reconn = next(c for c in mem_after_reconn["citations"] if c["faultCode"] == "P01.12")
+        assert p01_reconn.get("pdfSha256")
+        assert p01_reconn.get("printedPageLabel") == "4-69"
+        assert p01_reconn.get("pageNumber") == 69
+        assert p01_reconn.get("publicationId") == "GS10-M"
+        assert isinstance(p01_reconn.get("offlinePage"), dict)
+        assert p01_reconn["offlinePage"].get("contentDigest")
+
+        # Process-restart SQLite durability check: fresh connection + IntegratedLedger
+        from mira_voice.db import init_db
+        from mira_voice.integrated.ledger import IntegratedLedger
+
+        fresh_conn = init_db(db_file)
+        try:
+            fresh_ledger = IntegratedLedger(fresh_conn)
+            fresh_snap = fresh_ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+            assert fresh_snap["confirmed_model"] == "AutomationDirect DURApulse GS10"
+            assert fresh_snap["confirmed_code"] == "CE10"
+            assert fresh_snap["passdown_draft"]["saved"] is True
+            assert {"CE10", "P01.12"}.issubset({c["faultCode"] for c in fresh_snap["citations"]})
+        finally:
+            fresh_conn.close()
         receipt_steps.append(
             {
                 "step": "9_disconnect_reconnect_durable_memory",
@@ -1183,6 +1206,15 @@ async def test_full_intelligent_drive_conversation_e2e_and_receipt(
         held_mem = await orch.get_job_memory()
         assert held_mem["effective_hold"] == "HAZARD_TERMINAL"
         assert held_mem["guidance_blocked"] is True
+        # M3: Held memory & rebuilt instructions must NOT expose guidance content
+        assert held_mem["citations"] == []
+        assert held_mem["public_observations"] == []
+        assert held_mem["passdown_draft"] is None
+        held_snap = integrated.ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        held_instructions = build_job_memory_instructions(DEFAULT_AGENT_INSTRUCTIONS, held_snap)
+        assert "WITHHELD" in held_instructions
+        assert "GS10-M" not in held_instructions
+        assert any(m.get("effective_hold") == "HAZARD_TERMINAL" for m in field_ws.sent)
 
         # Reconnect under active safety hold MUST stay locked
         reconn_under_hold = await orch.on_reconnected()
@@ -1214,3 +1246,503 @@ async def test_full_intelligent_drive_conversation_e2e_and_receipt(
     assert block_outbound_network == []
     assert len(receipt_steps) == 7
     assert len(failure_controls) == 5
+
+
+@pytest.mark.asyncio
+async def test_codex_b1_h1_h2_h6_m1_concurrent_stop_watchdog_layer3_and_barge_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Adversarial regressions for Codex findings B1, H1, H2, H6, and M1."""
+    pytest.importorskip("livekit.agents")
+    from mira_voice.integrated.auth import IntegratedAuthContext
+
+    started_runs = _install_real_sdk_session_patch(monkeypatch)
+    comps = build_worker_components(
+        db_path=tmp_path / "adv_b1_h1_h2_h6_m1.db",
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    ledger = comps["ledger"]
+    field_broker = comps["field_broker"]
+    job_id = "ijob_adv_safety_01"
+    snap = ledger.create_job(
+        tenant_id=TENANT,
+        owner_user_id=USER_OWNER,
+        site_id=SITE,
+        asset_id=ASSET,
+        job_id=job_id,
+    )
+    _attach_acked_field_client(
+        field_broker=field_broker,
+        snap=snap,
+        device_id="pixel-adv-01",
+        job_id=job_id,
+        session_id="sess_adv_01",
+        attempt_id="att_adv_01",
+    )
+    published: list[tuple[str, bytes, bool]] = []
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_adv_01",
+            "session_id": "sess_adv_01",
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": "pixel-adv-01",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    try:
+        run_info = started_runs[-1]
+
+        # M1: Benign conversational sentence without lookup MUST NOT trigger barge_in_interrupted
+        benign = await orch.on_user_transcript("This is not a problem.", is_final=True)
+        assert benign.allowed is True
+        assert benign.action == "allowed"
+        assert benign.interrupted_prior_turn is False
+
+        # H6 (part 1): Naming a different model ("The nameplate reads GS10 CE10") during
+        # first PowerFlex lookup (BEFORE any draft exists) MUST cancel the stale lookup!
+        lookup1_started = asyncio.Event()
+        release_lookup1 = asyncio.Event()
+
+        async def _slow_pf1(_q: str, _m: str | None) -> None:
+            lookup1_started.set()
+            await release_lookup1.wait()
+
+        gen1, task1 = await orch.start_manual_lookup_and_draft(
+            "PowerFlex 525 F004",
+            model="PowerFlex 525",
+            lookup_fn=_slow_pf1,
+        )
+        await asyncio.wait_for(lookup1_started.wait(), timeout=2.0)
+
+        h6_turn = await orch.on_user_transcript("The nameplate reads GS10 CE10", is_final=True)
+        assert h6_turn.allowed is True
+        assert h6_turn.interrupted_prior_turn is True
+        assert h6_turn.canceled_lookup_generation == gen1
+        release_lookup1.set()
+        t1_res = await task1
+        assert t1_res["status"] in ("canceled", "stale_lookup_discarded")
+        assert ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["passdown_draft"] is None
+
+        # H6 (part 2) + B1: Suspend interrupt() during barge-in while (a) old worker tries to
+        # commit AND (b) standalone Stop arrives concurrently!
+        # Old worker MUST fail to commit (H6) AND barge-in resume MUST NEVER reopen audio (B1)!
+        lookup2_started = asyncio.Event()
+        release_lookup2 = asyncio.Event()
+
+        async def _slow_pf2(_q: str, _m: str | None) -> None:
+            lookup2_started.set()
+            await release_lookup2.wait()
+
+        gen2, task2 = await orch.start_manual_lookup_and_draft(
+            "PowerFlex 525 F004",
+            model="PowerFlex 525",
+            lookup_fn=_slow_pf2,
+        )
+        await asyncio.wait_for(lookup2_started.wait(), timeout=2.0)
+
+        interrupt_entered = asyncio.Event()
+        release_interrupt = asyncio.Event()
+        orig_interrupt = run_info["session"].interrupt
+        block_once = [True]
+
+        async def _suspended_interrupt(*, force: bool = True) -> None:
+            if block_once[0]:
+                block_once[0] = False
+                interrupt_entered.set()
+                await release_interrupt.wait()
+            await orig_interrupt(force=force)
+
+        run_info["session"].interrupt = _suspended_interrupt
+
+        barge_task = asyncio.create_task(
+            orch.on_user_transcript("Hold on, cancel that PowerFlex lookup", is_final=True)
+        )
+        await asyncio.wait_for(interrupt_entered.wait(), timeout=2.0)
+
+        # While interrupt() is suspended, release the slow worker -> durable cancel already ran!
+        release_lookup2.set()
+        t2_res = await task2
+        assert t2_res["status"] in ("canceled", "stale_lookup_discarded")
+        assert ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["passdown_draft"] is None
+
+        # Concurrently process standalone Stop BEFORE suspended barge-in resumes
+        stop_res = await orch.on_user_transcript("Stop", is_final=True)
+        assert stop_res.action == "playback_stopped"
+        assert orch.user_stopped is True
+        assert orch.audio_output_enabled is False
+
+        # Release suspended barge-in -> MUST NOT reopen audio output (B1!)
+        release_interrupt.set()
+        barge_done = await barge_task
+        assert barge_done.allowed is False
+        assert orch.user_stopped is True
+        assert orch.audio_output_enabled is False
+
+        # H2: Under Stop + Terminal Hold, Layer-3 output block MUST preserve stopped ingress
+        # contract (output=False, input=True when fence/lease clear, zero spoken reply)
+        em_turn = await orch.on_user_transcript("Smoke from drive cabinet!", is_final=True)
+        assert em_turn.safety_tier == SafetyTier.HAZARD_TERMINAL
+        assert orch.audio_output_enabled is False
+        assert orch.audio_input_enabled is True
+        spoken_before_l3 = len(run_info["spoken_texts"])
+        l3_res = await orch.on_agent_output_text("Go ahead and bypass the interlock right now.")
+        assert l3_res.blocked_by_layer3 is True
+        assert orch.audio_output_enabled is False
+        assert orch.audio_input_enabled is True
+        assert len(run_info["spoken_texts"]) == spoken_before_l3
+
+        # H1: Under Stop + unresolved correction fence, ledger watchdog MUST NOT reopen mic!
+        owner_auth = IntegratedAuthContext(
+            tenant_id=TENANT,
+            user_id=USER_OWNER,
+            authenticated_device_id="pixel-adv-01",
+            site_id=SITE,
+        )
+        ledger.record_spoken_correction(
+            tenant_id=TENANT,
+            job_id=job_id,
+            details={"claimed": "GS10"},
+            auth=owner_auth,
+        )
+        await orch.stop_playback(reason="stop_under_fence", allow_emergency_ingress=False)
+        assert orch.audio_input_enabled is False
+        # Wait 160 ms (>3 ledger watchdog ticks at 50 ms) — mic MUST stay CLOSED!
+        await asyncio.sleep(0.16)
+        assert orch.audio_output_enabled is False
+        assert orch.audio_input_enabled is False
+    finally:
+        await orch.close(end_reason="adv_test_done")
+    assert block_outbound_network == []
+
+
+@pytest.mark.asyncio
+async def test_codex_b2_direct_tool_readiness_gates_and_ledger_lease_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Adversarial regression for Codex finding B2: missing sheet_ack, active lease,
+    unresolved fence, and durable Stop before watchdog sync block all guidance tools."""
+    pytest.importorskip("livekit.agents")
+    from mira_voice.integrated.auth import IntegratedAuthContext
+
+    _install_real_sdk_session_patch(monkeypatch)
+    comps = build_worker_components(
+        db_path=tmp_path / "adv_b2.db",
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    ledger = comps["ledger"]
+    field_broker = comps["field_broker"]
+    job_id = "ijob_adv_b2_01"
+    snap = ledger.create_job(
+        tenant_id=TENANT,
+        owner_user_id=USER_OWNER,
+        site_id=SITE,
+        asset_id=ASSET,
+        job_id=job_id,
+    )
+    owner_auth = IntegratedAuthContext(
+        tenant_id=TENANT,
+        user_id=USER_OWNER,
+        authenticated_device_id="pixel-b2-01",
+        site_id=SITE,
+    )
+    published: list[tuple[str, bytes, bool]] = []
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_b2_01",
+            "session_id": "sess_b2_01",
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": "pixel-b2-01",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    try:
+        # 1. Missing sheet_ack -> ALL 3 guidance tools MUST block!
+        assert (await orch.get_job_memory())["status"] == "blocked_by_sheet_ack_required"
+        assert (await orch.lookup_oem_citation("DURApulse GS10 CE10"))[
+            "status"
+        ] == "blocked_by_sheet_ack_required"
+        assert (await orch.correct_equipment_model("DURApulse GS10 CE10"))[
+            "status"
+        ] == "blocked_by_sheet_ack_required"
+
+        # Grant valid sheet_ack -> tools succeed
+        _attach_acked_field_client(
+            field_broker=field_broker,
+            snap=snap,
+            device_id="pixel-b2-01",
+            job_id=job_id,
+            session_id="sess_b2_01",
+            attempt_id="att_b2_01",
+        )
+        assert (await orch.get_job_memory())["status"] == "ok"
+
+        # 2. Active correction lease -> ALL 3 tools MUST block!
+        ledger.reserve_correction_lease(auth=owner_auth, job_id=job_id)
+        assert (await orch.get_job_memory())["status"] == "blocked_by_active_lease"
+        assert (await orch.lookup_oem_citation("DURApulse GS10 CE10"))[
+            "status"
+        ] == "blocked_by_active_lease"
+        assert (await orch.correct_equipment_model("DURApulse GS10 CE10"))[
+            "status"
+        ] == "blocked_by_active_lease"
+        ledger.release_or_revoke_lease(auth=owner_auth, job_id=job_id)
+
+        # Re-ack after lease epoch change
+        snap_post_lease = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        _attach_acked_field_client(
+            field_broker=field_broker,
+            snap=snap_post_lease,
+            device_id="pixel-b2-01",
+            job_id=job_id,
+            session_id="sess_b2_01",
+            attempt_id="att_b2_01",
+        )
+
+        # 3. Unresolved correction fence -> get_job_memory MUST also withhold citations!
+        cand = ledger.record_spoken_correction(
+            tenant_id=TENANT, job_id=job_id, details={"model": "GS10"}, auth=owner_auth
+        )
+        fenced_mem = await orch.get_job_memory()
+        assert fenced_mem["status"] == "blocked_by_correction_fence"
+        assert fenced_mem["citations"] == []
+        assert fenced_mem["public_observations"] == []
+        ledger.clear_correction_fence(
+            auth=owner_auth,
+            job_id=job_id,
+            resolved_candidate_ids=[cand["candidate_id"]],
+            expected_correction_fence_version=cand["correction_fence_version"],
+        )
+
+        # Re-ack after fence clear
+        snap_post_fence = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        _attach_acked_field_client(
+            field_broker=field_broker,
+            snap=snap_post_fence,
+            device_id="pixel-b2-01",
+            job_id=job_id,
+            session_id="sess_b2_01",
+            attempt_id="att_b2_01",
+        )
+
+        # 4. Durable Stop persisted in SQLite BEFORE local watchdog sync -> lookup MUST block!
+        ledger.set_playback_stopped(
+            auth=owner_auth, job_id=job_id, stopped=True, reason="rest_stop"
+        )
+        assert (await orch.lookup_oem_citation("DURApulse GS10 CE10"))[
+            "status"
+        ] == "blocked_by_playback_stop"
+        assert (await orch.correct_equipment_model("DURApulse GS10 CE10"))[
+            "status"
+        ] == "blocked_by_playback_stop"
+        assert (await orch.get_job_memory())["status"] == "blocked_by_playback_stop"
+    finally:
+        await orch.close(end_reason="adv_b2_done")
+    assert block_outbound_network == []
+
+
+@pytest.mark.asyncio
+async def test_codex_b3_h3_h4_h5_h7_privacy_grounding_fault_invention_and_ws_redaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Adversarial regressions for Codex findings B3, H3, H4, H5, H7, and M2."""
+    pytest.importorskip("livekit.agents")
+    from mira_voice.integrated.auth import IntegratedAuthContext
+    from mira_voice.integrated.ledger import IntegratedLedgerError
+
+    _install_real_sdk_session_patch(monkeypatch)
+    comps = build_worker_components(
+        db_path=tmp_path / "adv_grounding_privacy.db",
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    ledger = comps["ledger"]
+    field_broker = comps["field_broker"]
+    job_id = "ijob_adv_priv_01"
+    snap = ledger.create_job(
+        tenant_id=TENANT,
+        owner_user_id=USER_OWNER,
+        site_id=SITE,
+        asset_id=ASSET,
+        job_id=job_id,
+    )
+    owner_auth = IntegratedAuthContext(
+        tenant_id=TENANT,
+        user_id=USER_OWNER,
+        authenticated_device_id="pixel-priv-01",
+        site_id=SITE,
+    )
+    field_ws = _attach_acked_field_client(
+        field_broker=field_broker,
+        snap=snap,
+        device_id="pixel-priv-01",
+        job_id=job_id,
+        session_id="sess_priv_01",
+        attempt_id="att_priv_01",
+    )
+    published: list[tuple[str, bytes, bool]] = []
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_priv_01",
+            "session_id": "sess_priv_01",
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": "pixel-priv-01",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    try:
+        # H4: Model-only correction ("GS10") MUST NOT invent confirmed_code="CE10"!
+        gs10_only = await orch.correct_equipment_model("GS10")
+        assert gs10_only["status"] == "draft_ready"
+        assert gs10_only["confirmed_code"] is None
+        assert ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["confirmed_code"] is None
+
+        # H4: Parameter correction ("GS10 P01.12") MUST NOT set confirmed_code="P01.12"!
+        gs10_param = await orch.correct_equipment_model("GS10 P01.12")
+        assert gs10_param["status"] == "draft_ready"
+        assert gs10_param["confirmed_code"] is None
+
+        # Explicit observed fault ("DURApulse GS10 CE10") DOES set confirmed_code="CE10"
+        gs10_ce10 = await orch.correct_equipment_model("DURApulse GS10 CE10")
+        assert gs10_ce10["confirmed_code"] == "CE10"
+        # And follow-up parameter query does not overwrite observed fault CE10
+        gs10_param2 = await orch.correct_equipment_model("GS10 P01.12")
+        assert gs10_param2["confirmed_code"] == "CE10"
+
+        # H3: Unknown equipment + valid GS10 parameter, invalid fault + valid topic, & empty query
+        for bad_q in (
+            "ZetaTron 9999 P01.12",
+            "AcmeDrive P01.12",
+            "F999 acceleration time",
+            "",
+            "GS20 P01.12",
+            "not GS10 P01.12",
+            "GS10 and GS20 P01.12",
+            "bearing squeal",
+        ):
+            res = await orch.lookup_oem_citation(bad_q)
+            assert res["status"] == "no_verified_match", (
+                f"Expected abstention for {bad_q!r}, got {res}"
+            )
+
+        # Valid follow-up without model name still succeeds
+        good_q = await orch.lookup_oem_citation("P01.12 acceleration time")
+        assert good_q["status"] == "ok"
+        assert good_q["resolved_from_job_memory"] is True
+
+        # H5: Cross-model exploratory lookup (PowerFlex 525 F004 while GS10 confirmed) MUST NOT
+        # contaminate durable GS10 job memory!
+        pf_exp = await orch.lookup_oem_citation("PowerFlex 525 F004")
+        assert pf_exp["status"] == "ok"
+        assert pf_exp["exploratory_cross_model"] is True
+        assert pf_exp["persisted_to_job"] is False
+        mem_now = await orch.get_job_memory()
+        assert mem_now["confirmed_model"] == "AutomationDirect DURApulse GS10"
+        assert all("PowerFlex" not in str(c.get("model", "")) for c in mem_now["citations"])
+
+        # B3 + H7: Record private notes and attempt cross-tool exfiltration & ordinary lookup
+        canary_1 = "cabinet hinge cracked on left side"
+        canary_2 = "seal broken"
+        await orch.on_user_transcript(f"Please save a private note: {canary_1}", is_final=True)
+        r_n1 = await orch.record_private_note(canary_1, model_invoked=True)
+        assert r_n1["status"] == "ok"
+        await orch.on_user_transcript(f"Please save a private note: {canary_2}", is_final=True)
+        r_n2 = await orch.record_private_note(canary_2, model_invoked=True)
+        assert r_n2["status"] == "ok"
+
+        # B3 (a): Passing private canary into correct_equipment_model(context_note=...) blocked!
+        leak_ctx = await orch.correct_equipment_model("DURApulse GS10 CE10", context_note=canary_1)
+        assert leak_ctx["status"] == "rejected_private_note_leak"
+
+        # B3 (b): Passing short private canary as unsupported model name blocked!
+        leak_model = await orch.correct_equipment_model(canary_2)
+        assert leak_model["status"] == "rejected_private_note_leak"
+
+        # B3 (c): Passing private canary into stage_passdown_draft blocked!
+        leak_stage = await orch.stage_passdown_draft("DURApulse GS10 CE10", context_note=canary_1)
+        assert leak_stage["status"] == "rejected_private_note_leak"
+
+        # B3 (d): Unsupported non-private prose NEVER gets persisted into confirmed_model!
+        # Test via fresh ledger call:
+        with pytest.raises(IntegratedLedgerError) as exc_info:
+            ledger.correct_passdown_model(
+                auth=owner_auth,
+                job_id=job_id,
+                model=canary_2,
+                resolver=lambda m, a, ae, fe: {
+                    "equipment_model": m,
+                    "citations": [],
+                    "citation_status": "unsupported_model",
+                    "summary_text": m,
+                },
+            )
+        assert exc_info.value.code == "PRIVATE_NOTE_DISCLOSURE_BLOCKED"
+
+        # Arbitrary non-private unsupported prose clears confirmed_model instead of storing prose
+        unsup_res = await orch.correct_equipment_model("AcmeUnlistedDrive")
+        assert unsup_res["status"] == "unsupported_model"
+        snap_unsup = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        assert snap_unsup["confirmed_model"] is None
+        rebuilt_unsup = build_job_memory_instructions(DEFAULT_AGENT_INSTRUCTIONS, snap_unsup)
+        assert "AcmeUnlistedDrive" not in rebuilt_unsup
+
+        # Restore GS10 CE10 and re-ack bumped asset_epoch so H7 lookup runs
+        snap_for_ack = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        field_ws = _attach_acked_field_client(
+            field_broker=field_broker,
+            snap=snap_for_ack,
+            device_id="pixel-priv-01",
+            job_id=job_id,
+            session_id="sess_priv_01",
+            attempt_id="att_priv_01",
+        )
+        await orch.correct_equipment_model("DURApulse GS10 CE10")
+        snap_gs10 = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        field_ws = _attach_acked_field_client(
+            field_broker=field_broker,
+            snap=snap_gs10,
+            device_id="pixel-priv-01",
+            job_id=job_id,
+            session_id="sess_priv_01",
+            attempt_id="att_priv_01",
+        )
+
+        # H7: Clear field_ws and run ordinary P01.12 lookup -> ZERO private-note text rebroadcast!
+        field_ws.sent.clear()
+        p01_ok = await orch.lookup_oem_citation("P01.12 acceleration time")
+        assert p01_ok["status"] == "ok"
+        assert len(field_ws.sent) >= 1
+        ws_dump = json.dumps(field_ws.sent)
+        assert canary_1 not in ws_dump
+        assert canary_2 not in ws_dump
+    finally:
+        await orch.close(end_reason="adv_priv_done")
+    assert block_outbound_network == []

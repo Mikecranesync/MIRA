@@ -573,8 +573,8 @@ def _citation_matches_requested_topics(
     summary_low = f"{cit.fault_code} {cit.original_cited_summary}".lower()
 
     if meta is not None:
-        if requested_codes and any(c.lower() in meta.topics for c in requested_codes):
-            return True
+        if requested_codes:
+            return any(c.lower() in meta.topics for c in requested_codes)
         if requested_topics and any(t in meta.topics for t in requested_topics):
             return True
         return False
@@ -602,6 +602,186 @@ def _citation_matches_requested_topics(
         if any(term in summary_low for term in terms):
             return True
     return False
+
+
+_FOLLOWUP_ALLOWED_WORDS: frozenset[str] = _GENERAL_REQUEST_WORDS | frozenset(
+    {
+        "accel",
+        "acceleration",
+        "active",
+        "alarm",
+        "alarms",
+        "are",
+        "bearing",
+        "board",
+        "brake",
+        "braking",
+        "breaker",
+        "bus",
+        "cabinet",
+        "cable",
+        "chapter",
+        "checks",
+        "circuit",
+        "clear",
+        "code",
+        "codes",
+        "comm",
+        "comms",
+        "communication",
+        "confirmed",
+        "contact",
+        "control",
+        "controller",
+        "conveyor",
+        "current",
+        "decel",
+        "deceleration",
+        "default",
+        "detail",
+        "details",
+        "did",
+        "display",
+        "do",
+        "does",
+        "earth",
+        "encoder",
+        "error",
+        "errors",
+        "explain",
+        "external",
+        "fan",
+        "far",
+        "fault",
+        "faults",
+        "frequency",
+        "fuse",
+        "give",
+        "ground",
+        "has",
+        "have",
+        "here",
+        "how",
+        "input",
+        "interlock",
+        "inverter",
+        "jam",
+        "keypad",
+        "label",
+        "latched",
+        "line",
+        "list",
+        "load",
+        "loss",
+        "loto",
+        "machine",
+        "mean",
+        "meaning",
+        "means",
+        "modbus",
+        "motor",
+        "number",
+        "our",
+        "output",
+        "overcurrent",
+        "overheating",
+        "overload",
+        "overvoltage",
+        "panel",
+        "parameter",
+        "parameters",
+        "phase",
+        "power",
+        "procedure",
+        "ramp",
+        "range",
+        "relay",
+        "reset",
+        "run",
+        "running",
+        "safety",
+        "same",
+        "screen",
+        "sensor",
+        "set",
+        "setting",
+        "settings",
+        "short",
+        "so",
+        "spec",
+        "specs",
+        "speed",
+        "start",
+        "status",
+        "step",
+        "steps",
+        "still",
+        "sto",
+        "stop",
+        "summary",
+        "switch",
+        "tell",
+        "terminal",
+        "terminals",
+        "there",
+        "thermal",
+        "time",
+        "timeout",
+        "torque",
+        "trip",
+        "tripped",
+        "tripping",
+        "undervoltage",
+        "value",
+        "values",
+        "vibration",
+        "voltage",
+        "warning",
+        "warnings",
+        "what",
+        "when",
+        "where",
+        "which",
+        "why",
+        "wire",
+        "wiring",
+    }
+)
+
+
+def is_safe_job_memory_followup(query: str) -> bool:
+    """Return True strictly when a query has positive fault/topic evidence and NO unknown
+    equipment identity tokens, allowing safe fallback to the job's confirmed model."""
+    clean = str(query or "").strip()
+    if not clean:
+        return False
+
+    pos_known, neg_labels, pos_unknown = _extract_model_mentions(clean)
+    if pos_known or neg_labels or pos_unknown:
+        return False
+
+    requested_topics, requested_codes = _extract_requested_topics_and_codes(clean)
+    verified_topics = {t for t in requested_topics if not t.startswith("unverified_symptom:")}
+    if not requested_codes and not verified_topics:
+        return False
+
+    # Strip matched explicit fault/parameter codes, then inspect every remaining token for
+    # unknown numeric model numbers, CamelCase brand names, or unrecognized words.
+    scrubbed = _EXPLICIT_FAULT_QUERY_RE.sub(" ", clean)
+    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]*", scrubbed):
+        cleaned_tok = tok.strip("._-")
+        if not cleaned_tok:
+            continue
+        if _FAULT_CODE_TOKEN_RE.match(cleaned_tok):
+            continue
+        if re.search(r"\d", cleaned_tok):
+            return False
+        if re.search(r"[a-z][A-Z]", cleaned_tok):
+            return False
+        low = cleaned_tok.lower()
+        if len(low) >= 2 and low not in _FOLLOWUP_ALLOWED_WORDS:
+            return False
+    return True
 
 
 def match_manual_citations(

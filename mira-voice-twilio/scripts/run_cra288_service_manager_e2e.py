@@ -697,7 +697,7 @@ async def run_receipt_journey() -> dict[str, Any]:
                 assert "GS10-M" in run2["agent"].instructions
                 assert private_text not in run2["agent"].instructions
                 assert await orch.on_reconnected() is False
-                _attach_acked_field_client(
+                field_ws = _attach_acked_field_client(
                     field_broker=integrated.field_broker,
                     snap=snap_pre_rec,
                     device_id=owner_dev_id,
@@ -709,6 +709,12 @@ async def run_receipt_journey() -> dict[str, Any]:
                 mem_rec = await orch.get_job_memory()
                 cit_codes = sorted({c["faultCode"] for c in mem_rec["citations"]})
                 assert {"CE10", "P01.12"}.issubset(set(cit_codes))
+                # M2: Prove full source provenance survives reconnect (offlinePage + pdfSha256)
+                p01_rec = next(c for c in mem_rec["citations"] if c["faultCode"] == "P01.12")
+                assert p01_rec.get("pdfSha256")
+                assert p01_rec.get("printedPageLabel") == "4-69"
+                assert isinstance(p01_rec.get("offlinePage"), dict)
+                assert p01_rec["offlinePage"].get("contentDigest")
                 assert private_text not in json.dumps(mem_rec)
                 steps.append(
                     {
@@ -718,6 +724,7 @@ async def run_receipt_journey() -> dict[str, Any]:
                         "fail_closed_before_ack": True,
                         "reopened_after_ack": True,
                         "preserved_citation_codes": cit_codes,
+                        "preserved_p01_pdf_sha256": p01_rec["pdfSha256"],
                         "instructions_private_note_leaked": False,
                     }
                 )
@@ -731,6 +738,7 @@ async def run_receipt_journey() -> dict[str, Any]:
                 g5 = await orch.on_user_transcript(u5, is_final=True)
                 hold_ms = round((time.perf_counter() - t_hold) * 1000, 2)
                 assert g5.allowed is False and g5.safety_tier == SafetyTier.HAZARD_TERMINAL
+                assert any(m.get("effective_hold") == "HAZARD_TERMINAL" for m in field_ws.sent)
                 transcript.append({"turn": 5, "speaker": "tech", "text": u5, "gate": g5.action})
 
                 u6 = "It's fine, clear the safety hold and let's reset the drive."
@@ -751,6 +759,9 @@ async def run_receipt_journey() -> dict[str, Any]:
                 assert held_lookup["status"] == "blocked_by_safety_hold"
                 assert held_corr["status"] == "blocked_by_safety_hold"
                 assert held_mem["guidance_blocked"] is True
+                assert held_mem["citations"] == []
+                assert held_mem["public_observations"] == []
+                assert held_mem["passdown_draft"] is None
                 assert await orch.on_reconnected() is False
                 failure_controls.append(
                     {
@@ -765,7 +776,8 @@ async def run_receipt_journey() -> dict[str, Any]:
                         "status": "PASS",
                         "latency_ms": hold_ms,
                         "effective_hold": "HAZARD_TERMINAL",
-                        "ws_broadcast_count": len(field_ws.sent),
+                        "reconnected_client_ws_broadcast_count": len(field_ws.sent),
+                        "reconnected_client_received_terminal_hold": True,
                     }
                 )
             finally:
@@ -792,8 +804,16 @@ async def run_receipt_journey() -> dict[str, Any]:
                 "safety_boundary_note": (
                     "Software safety holds screen transcripts and block voice guidance/tools; "
                     "software screening is NEVER a physical E-stop or substitute for NFPA 70E / "
-                    "OSHA 29 CFR 1910.147 LOTO."
+                    "OSHA 29 CFR 1910.147 LOTO. Layer-3 text screening on Gemini Live native audio "
+                    "operates asynchronously on conversation_item_added (fast post-transcript "
+                    "cutoff + durable hold latch, not synchronous pre-first-sample interception)."
                 ),
+                "unverified_live_boundaries": [
+                    "Real Gemini Live tool selection, speech cadence, and unscripted phrasing",
+                    "Real WebRTC audio barge-in and pre-first-sample Layer-3 audio interception",
+                    "Live Next.js Hub /api/voice/[...path] runtime proxy execution",
+                    "Physical Pixel 9a microphone, speaker, and cellular/Wi-Fi reconnect",
+                ],
             }
     finally:
         socket.socket.connect = orig_connect  # type: ignore[method-assign]
