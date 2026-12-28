@@ -11,7 +11,7 @@
 | Surface | Count |
 |---|---|
 | Pages | **72** (12 dynamic) |
-| API routes | **225** (94 dynamic) |
+| API routes | **227** (94 dynamic) |
 
 ## Pages (72)
 
@@ -90,7 +90,7 @@
 | `/workorders/[id]` | dynamic | `(hub)/workorders/[id]/page.tsx` |
 | `/workorders/new` | static | `(hub)/workorders/new/page.tsx` |
 
-## API routes (225)
+## API routes (227)
 
 | Route | Kind | Source |
 |---|---|---|
@@ -169,6 +169,8 @@
 | `/api/contextualization/batches/[batchId]/review` | dynamic | `api/contextualization/batches/[batchId]/review/route.ts` |
 | `/api/contextualization/import` | static | `api/contextualization/import/route.ts` |
 | `/api/conversations` | static | `api/conversations/route.ts` |
+| `/api/cv101-hmi/config` | static | `api/cv101-hmi/config/route.ts` |
+| `/api/cv101-hmi/holds` | static | `api/cv101-hmi/holds/route.ts` |
 | `/api/decision-trace/[id]` | dynamic | `api/decision-trace/[id]/route.ts` |
 | `/api/decision-trace/[id]/feedback` | dynamic | `api/decision-trace/[id]/feedback/route.ts` |
 | `/api/demo/customer` | static | `api/demo/customer/route.ts` |
