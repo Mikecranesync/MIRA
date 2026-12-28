@@ -11,6 +11,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,31 @@ from typing import Any, Callable, Optional, Sequence
 
 from mira_voice.db import transaction
 from mira_voice.integrated.auth import IntegratedAuthContext
+
+
+def _canonical_equipment_key(label: Optional[str]) -> Optional[str]:
+    """Normalize an equipment model string to a canonical family key for conflict checks."""
+    clean = str(label or "").strip()
+    if not clean:
+        return None
+    from mira_voice.integrated.passdown_catalog import extract_model_from_text
+
+    display, supported_key = extract_model_from_text(clean)
+    if supported_key:
+        return supported_key.strip().lower()
+    norm = re.sub(r"[^a-z0-9]+", "", (display or clean).lower())
+    if not norm or norm in {"unspecifiedequipment", "unknown", "none"}:
+        return None
+    return norm
+
+
+def _canonical_vendor_key(vendor: Optional[str]) -> Optional[str]:
+    clean = str(vendor or "").strip().lower()
+    if not clean:
+        return None
+    norm = re.sub(r"[^a-z0-9]+", "", clean)
+    return norm or None
+
 
 HOLD_RANK: dict[str, int] = {
     "NONE": 0,
@@ -74,6 +100,27 @@ def max_hold(*holds: str) -> str:
     return best
 
 
+def compute_passdown_draft_digest(
+    *,
+    draft_id: str,
+    draft_revision: int,
+    equipment_model: str,
+    summary_text: str,
+    citations: Sequence[dict[str, Any]],
+) -> str:
+    """Compute deterministic SHA-256 digest binding exact draft content & citations."""
+    payload = {
+        "draft_id": str(draft_id),
+        "draft_revision": int(draft_revision),
+        "equipment_model": str(equipment_model),
+        "summary_text": str(summary_text),
+        "citation_ids": [str(c.get("id") or "") for c in citations],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 class IntegratedLedger:
     """SQLite WAL ledger for integrated jobs, holds, leases, corrections, and disclosures."""
 
@@ -109,6 +156,98 @@ class IntegratedLedger:
         if row is None:
             raise IntegratedLedgerError(404, "JOB_NOT_FOUND", f"Job {job_id!r} not found")
         return row
+
+    def _authorize_job_access_locked(
+        self,
+        *,
+        auth: IntegratedAuthContext,
+        job: sqlite3.Row,
+        action: str,
+    ) -> None:
+        """Fail-closed job membership, device enrollment, and action permission guard."""
+        if not auth.entitled:
+            raise IntegratedLedgerError(
+                403, "NOT_ENTITLED", "Caller is not entitled for integrated voice actions"
+            )
+        if not str(auth.authenticated_device_id or "").strip():
+            raise IntegratedLedgerError(
+                403, "DEVICE_IDENTITY_MISSING", "Authenticated device identity is required"
+            )
+        if not (set(auth.roles) & {"technician", "supervisor", "admin"}):
+            raise IntegratedLedgerError(
+                403, "ACTION_FORBIDDEN", f"Caller lacks permission for {action}"
+            )
+        dev_row = self._conn.execute(
+            """
+            SELECT revoked_at FROM integrated_devices
+            WHERE tenant_id = ? AND user_id = ? AND device_id = ?;
+            """,
+            (auth.tenant_id, auth.user_id, auth.authenticated_device_id),
+        ).fetchone()
+        if dev_row is not None and dev_row["revoked_at"] is not None:
+            raise IntegratedLedgerError(
+                403, "DEVICE_REVOKED", "Authenticated device has been revoked"
+            )
+        if str(job["owner_user_id"]) == auth.user_id:
+            return
+        if auth.is_supervisor:
+            return
+        session_row = self._conn.execute(
+            """
+            SELECT 1 FROM integrated_sessions
+            WHERE tenant_id = ? AND job_id = ? AND user_id = ?
+              AND authenticated_device_id = ?
+              AND state IN ('reserved', 'connecting', 'bound')
+            LIMIT 1;
+            """,
+            (auth.tenant_id, str(job["job_id"]), auth.user_id, auth.authenticated_device_id),
+        ).fetchone()
+        if session_row is not None:
+            return
+        raise IntegratedLedgerError(
+            403,
+            "JOB_ACCESS_DENIED",
+            f"Caller {auth.user_id!r} is not authorized for {action} on job {job['job_id']!r}",
+        )
+
+    def _retire_obsolete_equipment_observations_locked(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        reason: str,
+        ts: str,
+    ) -> list[str]:
+        """Retire component & passdown observations on equipment change while preserving audit."""
+        rows = self._conn.execute(
+            """
+            SELECT obs_id FROM integrated_observations
+            WHERE tenant_id = ? AND job_id = ?
+              AND (scope = 'component' OR kind = 'passdown')
+              AND status != 'retired';
+            """,
+            (tenant_id, job_id),
+        ).fetchall()
+        retired_ids = [str(r["obs_id"]) for r in rows]
+        if retired_ids:
+            self._conn.execute(
+                """
+                UPDATE integrated_observations
+                SET status = 'retired'
+                WHERE tenant_id = ? AND job_id = ?
+                  AND (scope = 'component' OR kind = 'passdown')
+                  AND status != 'retired';
+                """,
+                (tenant_id, job_id),
+            )
+            self._append_event_locked(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                event_type="equipment_observations_retired",
+                payload={"retired_obs_ids": retired_ids, "reason": reason},
+                ts=ts,
+            )
+        return retired_ids
 
     def _get_scope_hold_locked(
         self, tenant_id: str, scope_type: str, scope_id: str
@@ -256,7 +395,70 @@ class IntegratedLedger:
         ).fetchall()
         grants = [dict(r) for r in disc_rows]
 
-        citations = self._get_job_citations_locked(tenant_id, job_id)
+        active_citations: list[dict[str, Any]] = []
+        passdown_draft: Optional[dict[str, Any]] = None
+        lookup_status = "idle"
+        has_passdown_row = False
+        lookup_generation = 0
+        try:
+            draft_row = self._conn.execute(
+                """
+                SELECT draft_id, draft_revision, draft_digest, equipment_model,
+                       summary_text, citations_json, citation_status, unsupported_notice,
+                       lookup_status, lookup_query, lookup_generation, status,
+                       prior_approval_invalidated, approval_version, saved_obs_id,
+                       saved_at, updated_at
+                FROM integrated_passdown_drafts
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (tenant_id, job_id),
+            ).fetchone()
+            if draft_row is not None:
+                has_passdown_row = True
+                parsed_cits = json.loads(str(draft_row["citations_json"] or "[]"))
+                if isinstance(parsed_cits, list):
+                    active_citations = [c for c in parsed_cits if isinstance(c, dict)]
+                lookup_status = str(draft_row["lookup_status"] or "idle")
+                lookup_generation = int(draft_row["lookup_generation"] or 0)
+                has_draft_body = bool(str(draft_row["summary_text"] or "").strip())
+                if has_draft_body:
+                    passdown_draft = {
+                        "draft_id": str(draft_row["draft_id"]),
+                        "draft_revision": int(draft_row["draft_revision"]),
+                        "draft_digest": str(draft_row["draft_digest"]),
+                        "equipment_model": str(draft_row["equipment_model"] or ""),
+                        "summary_text": str(draft_row["summary_text"]),
+                        "citation_status": str(draft_row["citation_status"] or "idle"),
+                        "unsupported_notice": draft_row["unsupported_notice"],
+                        "lookup_status": lookup_status,
+                        "lookup_query": draft_row["lookup_query"],
+                        "lookup_generation": lookup_generation,
+                        "status": str(draft_row["status"]),
+                        "saved": str(draft_row["status"]) == "saved",
+                        "prior_approval_invalidated": bool(draft_row["prior_approval_invalidated"]),
+                        "approval_version": int(draft_row["approval_version"]),
+                        "saved_obs_id": draft_row["saved_obs_id"],
+                        "saved_at": draft_row["saved_at"],
+                        "updated_at": str(draft_row["updated_at"]),
+                    }
+        except sqlite3.OperationalError:
+            pass
+        if not has_passdown_row:
+            active_citations = self._get_job_citations_locked(tenant_id, job_id)
+
+        playback_stopped = False
+        try:
+            stop_row = self._conn.execute(
+                """
+                SELECT stopped FROM integrated_playback_stops
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (tenant_id, job_id),
+            ).fetchone()
+            if stop_row is not None:
+                playback_stopped = int(stop_row["stopped"]) == 1
+        except sqlite3.OperationalError:
+            pass
 
         return {
             "v": 1,
@@ -283,7 +485,11 @@ class IntegratedLedger:
             "asset_epoch": int(job["asset_epoch"]),
             "fact_epoch": int(job["fact_epoch"]),
             "observations": observations,
-            "citations": citations,
+            "citations": active_citations,
+            "passdown_draft": passdown_draft,
+            "lookup_status": lookup_status,
+            "lookup_generation": lookup_generation,
+            "playback_stopped": playback_stopped,
             "grants": grants,
             "shift_grant_generation": int(job["shift_grant_generation"]),
             "management_grant_generation": int(job["management_grant_generation"]),
@@ -334,8 +540,12 @@ class IntegratedLedger:
         tenant_id: str,
         job_id: str,
         session_id: Optional[str] = None,
+        auth: Optional[IntegratedAuthContext] = None,
     ) -> dict[str, Any]:
         with transaction(self._conn, immediate=False):
+            if auth is not None:
+                job = self._get_job_row_locked(auth.tenant_id, job_id)
+                self._authorize_job_access_locked(auth=auth, job=job, action="get_job_snapshot")
             return self._build_snapshot_locked(
                 tenant_id=tenant_id, job_id=job_id, session_id=session_id
             )
@@ -449,19 +659,152 @@ class IntegratedLedger:
         fault_code: Optional[str] = None,
         now: Optional[datetime] = None,
     ) -> dict[str, Any]:
-        """Persist deterministic nameplate-extracted vendor/model/code onto a job."""
+        """Persist non-conflicting nameplate equipment, or open a correction fence on conflict.
+
+        INT-02: If the job already has confirmed equipment or an active passdown draft for a
+        different equipment family, NEVER silently overwrite `confirmed_model` or keep obsolete
+        citations/approvals alive. Instead, open a `photo_equipment_conflict` correction fence,
+        advance `asset_epoch` + `job_revision`, clear stale citations, and invalidate the prior
+        passdown draft so any stale approval is rejected with HTTP 409 and zero writes.
+        """
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(tenant_id, job_id)
-            next_vendor = (vendor.strip() if vendor and vendor.strip() else None) or job[
-                "confirmed_vendor"
+            incoming_vendor = vendor.strip() if vendor and vendor.strip() else None
+            incoming_model = model.strip() if model and model.strip() else None
+            incoming_code = fault_code.strip() if fault_code and fault_code.strip() else None
+
+            draft_row = None
+            try:
+                draft_row = self._conn.execute(
+                    """
+                    SELECT draft_id, draft_revision, draft_digest, equipment_model,
+                           summary_text, lookup_generation, approval_version, status
+                    FROM integrated_passdown_drafts
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (tenant_id, job_id),
+                ).fetchone()
+            except sqlite3.OperationalError:
+                draft_row = None
+
+            existing_confirmed_model = str(job["confirmed_model"] or "").strip() or None
+            existing_draft_model = (
+                str(draft_row["equipment_model"] or "").strip() or None
+                if draft_row is not None
+                else None
+            )
+            existing_confirmed_vendor = str(job["confirmed_vendor"] or "").strip() or None
+
+            incoming_model_key = _canonical_equipment_key(incoming_model)
+            existing_model_keys = [
+                k
+                for k in (
+                    _canonical_equipment_key(existing_confirmed_model),
+                    _canonical_equipment_key(existing_draft_model),
+                )
+                if k is not None
             ]
-            next_model = (model.strip() if model and model.strip() else None) or job[
-                "confirmed_model"
-            ]
-            next_code = (fault_code.strip() if fault_code and fault_code.strip() else None) or job[
-                "confirmed_code"
-            ]
+            model_conflict = bool(
+                incoming_model_key is not None
+                and any(k != incoming_model_key for k in existing_model_keys)
+            )
+            incoming_vendor_key = _canonical_vendor_key(incoming_vendor)
+            existing_vendor_key = _canonical_vendor_key(existing_confirmed_vendor)
+            vendor_conflict = bool(
+                not existing_model_keys
+                and incoming_vendor_key is not None
+                and existing_vendor_key is not None
+                and incoming_vendor_key != existing_vendor_key
+            )
+
+            if model_conflict or vendor_conflict:
+                cand = self._add_correction_candidate_locked(
+                    tenant_id=tenant_id,
+                    job_id=job_id,
+                    kind="unverified_spoken_correction",
+                    details={
+                        "source": "photo_equipment_conflict",
+                        "existing_confirmed_model": existing_confirmed_model,
+                        "existing_draft_model": existing_draft_model,
+                        "existing_confirmed_vendor": existing_confirmed_vendor,
+                        "extracted_vendor": incoming_vendor,
+                        "extracted_model": incoming_model,
+                        "extracted_fault_code": incoming_code,
+                    },
+                    ts=ts,
+                )
+                self._conn.execute(
+                    """
+                    UPDATE integrated_jobs
+                    SET asset_epoch = asset_epoch + 1,
+                        job_revision = job_revision + 1,
+                        seq = seq + 1,
+                        updated_at = ?
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (ts, tenant_id, job_id),
+                )
+                self._conn.execute(
+                    "DELETE FROM integrated_job_citations WHERE tenant_id = ? AND job_id = ?;",
+                    (tenant_id, job_id),
+                )
+                if draft_row is not None:
+                    next_draft_rev = int(draft_row["draft_revision"]) + 1
+                    next_approval_ver = int(draft_row["approval_version"]) + 1
+                    next_lookup_gen = int(draft_row["lookup_generation"]) + 1
+                    invalidated_digest = compute_passdown_draft_digest(
+                        draft_id=str(draft_row["draft_id"]),
+                        draft_revision=next_draft_rev,
+                        equipment_model="",
+                        summary_text="",
+                        citations=(),
+                    )
+                    notice = (
+                        f"Photo nameplate ({incoming_model or incoming_vendor}) conflicts with "
+                        f"active equipment ({existing_draft_model or existing_confirmed_model}). "
+                        "Explicitly confirm equipment correction before citing or saving."
+                    )
+                    self._conn.execute(
+                        """
+                        UPDATE integrated_passdown_drafts
+                        SET draft_revision = ?,
+                            draft_digest = ?,
+                            equipment_model = '',
+                            summary_text = '',
+                            citations_json = '[]',
+                            citation_status = 'canceled',
+                            unsupported_notice = ?,
+                            lookup_status = 'idle',
+                            lookup_generation = ?,
+                            status = 'unsaved',
+                            prior_approval_invalidated = 1,
+                            approval_version = ?,
+                            saved_obs_id = NULL,
+                            saved_at = NULL,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND job_id = ?;
+                        """,
+                        (
+                            next_draft_rev,
+                            invalidated_digest,
+                            notice,
+                            next_lookup_gen,
+                            next_approval_ver,
+                            ts,
+                            tenant_id,
+                            job_id,
+                        ),
+                    )
+                snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+                snap["equipment_conflict"] = True
+                snap["reconciliation_required"] = True
+                snap["correction_candidate"] = cand
+                return snap
+
+            next_vendor = incoming_vendor or job["confirmed_vendor"]
+            next_model = incoming_model or job["confirmed_model"]
+            next_code = incoming_code or job["confirmed_code"]
             self._conn.execute(
                 """
                 UPDATE integrated_jobs
@@ -474,7 +817,10 @@ class IntegratedLedger:
                 """,
                 (next_vendor, next_model, next_code, ts, tenant_id, job_id),
             )
-            return self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+            snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+            snap["equipment_conflict"] = False
+            snap["reconciliation_required"] = False
+            return snap
 
     def list_jobs(
         self,
@@ -854,6 +1200,7 @@ class IntegratedLedger:
         peers = sorted({str(p) for p in active_peer_session_ids if str(p)})
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="reserve_correction_lease")
             if str(job["lease_state"]) != "none":
                 raise IntegratedLedgerError(
                     409,
@@ -1032,6 +1379,7 @@ class IntegratedLedger:
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="release_or_revoke_lease")
             if str(job["lease_state"]) == "none":
                 return self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
 
@@ -1093,6 +1441,7 @@ class IntegratedLedger:
         payload: Optional[dict[str, Any]] = None,
         resolved_candidate_ids: Optional[Sequence[str]] = None,
         expected_correction_fence_version: Optional[int] = None,
+        passdown_draft_resolver: Optional[Callable[[str, str, int, int], dict[str, Any]]] = None,
         now: Optional[datetime] = None,
     ) -> dict[str, Any]:
         """Execute an idempotent job operation with atomic 3-tuple epoch + lease checks."""
@@ -1116,8 +1465,9 @@ class IntegratedLedger:
         ).hexdigest()
 
         with transaction(self._conn, immediate=True):
-            # 1. Verify job exists in caller's tenant first (authorization before dedup).
+            # 1. Verify job exists and caller is authorized (authorization before dedup).
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action=f"apply_operation:{kind}")
 
             # 2. Check idempotency dedup before revision conflicts.
             dedup = self._conn.execute(
@@ -1135,7 +1485,9 @@ class IntegratedLedger:
                         "IDEMPOTENCY_CONFLICT",
                         "operation_id was previously used with a different payload",
                     )
-                return dict(json.loads(str(dedup["response_json"])))
+                cached = dict(json.loads(str(dedup["response_json"])))
+                cached["deduplicated"] = True
+                return cached
 
             # 3. Ordinary private notes do not require a lease or advance fact_epoch.
             if kind == "private_note":
@@ -1324,14 +1676,11 @@ class IntegratedLedger:
                 next_asset_epoch = cur_asset_epoch + 1
                 if any(v is not None for v in (vendor_val, model_val, fault_code_val)):
                     next_fact_epoch = cur_fact_epoch + 1
-                self._conn.execute(
-                    """
-                    UPDATE integrated_observations
-                    SET status = 'retired'
-                    WHERE tenant_id = ? AND job_id = ? AND scope = 'component'
-                      AND status != 'retired';
-                    """,
-                    (auth.tenant_id, job_id),
+                self._retire_obsolete_equipment_observations_locked(
+                    tenant_id=auth.tenant_id,
+                    job_id=job_id,
+                    reason="correct_equipment",
+                    ts=ts,
                 )
                 self._conn.execute(
                     """
@@ -1371,6 +1720,101 @@ class IntegratedLedger:
                     """,
                     (auth.tenant_id, job_id, new_site_id, new_asset_id, next_asset_epoch, ts),
                 )
+                try:
+                    existing_draft = self._conn.execute(
+                        """
+                        SELECT draft_id, draft_revision, equipment_model, summary_text,
+                               lookup_generation, approval_version
+                        FROM integrated_passdown_drafts
+                        WHERE tenant_id = ? AND job_id = ?;
+                        """,
+                        (auth.tenant_id, job_id),
+                    ).fetchone()
+                    if existing_draft is not None:
+                        raw_corrected_model = str(
+                            model_val or existing_draft["equipment_model"] or new_asset_id
+                        )
+                        next_draft_rev = int(existing_draft["draft_revision"]) + 1
+                        next_lookup_gen = int(existing_draft["lookup_generation"]) + 1
+                        next_approval_ver = int(existing_draft["approval_version"]) + 1
+                        resolved_model = raw_corrected_model
+                        resolved_cits: list[dict[str, Any]] = []
+                        resolved_cit_status = "idle"
+                        resolved_lookup_status = "idle"
+                        resolved_notice: Optional[str] = None
+                        updated_summary = (
+                            f"Shift Passdown Draft (UNSAVED) — Job {job_id} | "
+                            f"Asset: {new_asset_id}\n"
+                            f"Equipment Model: {raw_corrected_model}\n"
+                            "Cited OEM Manual: Previous citation cleared after model correction; "
+                            "verify updated model citation.\n"
+                            "Status: Draft only — requires explicit technician confirmation "
+                            "on screen to save."
+                        )
+                        if passdown_draft_resolver is not None and str(model_val or "").strip():
+                            resolved = passdown_draft_resolver(
+                                str(model_val).strip(),
+                                new_asset_id,
+                                next_asset_epoch,
+                                next_fact_epoch,
+                            )
+                            resolved_model = str(resolved.get("equipment_model") or resolved_model)
+                            resolved_cits = [dict(c) for c in (resolved.get("citations") or [])]
+                            resolved_cit_status = str(
+                                resolved.get("citation_status") or "unsupported_model"
+                            )
+                            resolved_lookup_status = (
+                                "unsupported"
+                                if resolved_cit_status == "unsupported_model"
+                                else "ready"
+                            )
+                            resolved_notice = resolved.get("unsupported_notice")
+                            updated_summary = str(resolved.get("summary_text") or updated_summary)
+                        new_digest = compute_passdown_draft_digest(
+                            draft_id=str(existing_draft["draft_id"]),
+                            draft_revision=next_draft_rev,
+                            equipment_model=resolved_model,
+                            summary_text=updated_summary,
+                            citations=resolved_cits,
+                        )
+                        self._conn.execute(
+                            """
+                            UPDATE integrated_passdown_drafts
+                            SET draft_revision = ?,
+                                draft_digest = ?,
+                                equipment_model = ?,
+                                summary_text = ?,
+                                citations_json = ?,
+                                citation_status = ?,
+                                unsupported_notice = ?,
+                                lookup_status = ?,
+                                lookup_generation = ?,
+                                status = 'unsaved',
+                                prior_approval_invalidated = 1,
+                                approval_version = ?,
+                                saved_obs_id = NULL,
+                                saved_at = NULL,
+                                updated_at = ?
+                            WHERE tenant_id = ? AND job_id = ?;
+                            """,
+                            (
+                                next_draft_rev,
+                                new_digest,
+                                resolved_model,
+                                updated_summary,
+                                json.dumps(resolved_cits),
+                                resolved_cit_status,
+                                resolved_notice,
+                                resolved_lookup_status,
+                                next_lookup_gen,
+                                next_approval_ver,
+                                ts,
+                                auth.tenant_id,
+                                job_id,
+                            ),
+                        )
+                except sqlite3.OperationalError:
+                    pass
             else:
                 next_fact_epoch = cur_fact_epoch + 1
                 obs_id = f"iobs_{uuid.uuid4().hex[:12]}"
@@ -1576,6 +2020,7 @@ class IntegratedLedger:
 
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="add_attachment")
             next_seq = int(job["seq"]) + 1
             self._conn.execute(
                 """
@@ -1659,11 +2104,17 @@ class IntegratedLedger:
         tenant_id: str,
         job_id: str,
         details: Optional[dict[str, Any]] = None,
+        auth: Optional[IntegratedAuthContext] = None,
         now: Optional[datetime] = None,
     ) -> dict[str, Any]:
         """Record an unverified spoken correction candidate regardless of lease ownership."""
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
+            if auth is not None:
+                job = self._get_job_row_locked(auth.tenant_id, job_id)
+                self._authorize_job_access_locked(
+                    auth=auth, job=job, action="record_spoken_correction"
+                )
             res = self._add_correction_candidate_locked(
                 tenant_id=tenant_id,
                 job_id=job_id,
@@ -1688,6 +2139,7 @@ class IntegratedLedger:
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="clear_correction_fence")
             cur_ver = int(job["correction_fence_version"])
             if int(expected_correction_fence_version) != cur_ver:
                 raise IntegratedLedgerError(
@@ -1891,6 +2343,8 @@ class IntegratedLedger:
         expires_at = self._utc_iso(dt_now + timedelta(seconds=ttl_seconds))
 
         with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="create_preview")
             self._assert_device_not_recovery_fenced_locked(auth)
             snap = self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
             if snap["lease_state"] != "none":
@@ -1994,6 +2448,10 @@ class IntegratedLedger:
         ts = self._utc_iso(dt_now)
 
         with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(
+                auth=auth, job=job, action=f"publish_disclosure:{audience}"
+            )
             self._assert_device_not_recovery_fenced_locked(auth)
             prev = self._conn.execute(
                 """
@@ -2138,7 +2596,10 @@ class IntegratedLedger:
             )
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
-            self._get_job_row_locked(auth.tenant_id, job_id)
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(
+                auth=auth, job=job, action=f"revoke_disclosure:{audience}"
+            )
             cur = self._conn.execute(
                 """
                 UPDATE integrated_disclosures
@@ -2177,3 +2638,643 @@ class IntegratedLedger:
                 "grant_generation": new_gen,
                 "revoked_count": revoked_count,
             }
+
+    # ------------------------------------------------------------------
+    # Unsaved Passdown Drafts, Active Citations & Latched Stop Playback
+    # ------------------------------------------------------------------
+
+    def begin_manual_lookup(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        query: str,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Start an async manual lookup (bumps generation; NEVER writes an observation)."""
+        ts = self._utc_iso(now)
+        clean_query = str(query or "").strip()
+        with transaction(self._conn, immediate=True):
+            self._get_job_row_locked(tenant_id, job_id)
+            existing = self._conn.execute(
+                """
+                SELECT draft_id, draft_revision, draft_digest, equipment_model, summary_text,
+                       citations_json, citation_status, unsupported_notice, lookup_generation,
+                       status, prior_approval_invalidated, approval_version, saved_obs_id, saved_at
+                FROM integrated_passdown_drafts
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (tenant_id, job_id),
+            ).fetchone()
+            if existing is None:
+                draft_id = f"idraft_{uuid.uuid4().hex[:12]}"
+                next_gen = 1
+                digest = compute_passdown_draft_digest(
+                    draft_id=draft_id,
+                    draft_revision=0,
+                    equipment_model="",
+                    summary_text="",
+                    citations=[],
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO integrated_passdown_drafts (
+                        tenant_id, job_id, draft_id, draft_revision, draft_digest,
+                        equipment_model, summary_text, citations_json, citation_status,
+                        unsupported_notice, lookup_status, lookup_query, lookup_generation,
+                        status, prior_approval_invalidated, approval_version,
+                        saved_obs_id, saved_at, updated_at
+                    ) VALUES (?, ?, ?, 0, ?, '', '', '[]', 'searching', NULL, 'searching',
+                              ?, ?, 'unsaved', 0, 1, NULL, NULL, ?);
+                    """,
+                    (tenant_id, job_id, draft_id, digest, clean_query, next_gen, ts),
+                )
+            else:
+                next_gen = int(existing["lookup_generation"]) + 1
+                self._conn.execute(
+                    """
+                    UPDATE integrated_passdown_drafts
+                    SET lookup_status = 'searching',
+                        lookup_query = ?,
+                        lookup_generation = ?,
+                        updated_at = ?
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (clean_query, next_gen, ts, tenant_id, job_id),
+                )
+            self._append_event_locked(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                event_type="manual_lookup_started",
+                payload={"lookup_generation": next_gen, "query": clean_query},
+                ts=ts,
+            )
+            snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+            return {"lookup_generation": next_gen, "snapshot": snap}
+
+    def cancel_manual_lookup(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        reason: str = "canceled",
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Cancel any in-flight manual lookup by bumping lookup_generation (zero saves)."""
+        ts = self._utc_iso(now)
+        with transaction(self._conn, immediate=True):
+            self._get_job_row_locked(tenant_id, job_id)
+            existing = self._conn.execute(
+                """
+                SELECT lookup_generation FROM integrated_passdown_drafts
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (tenant_id, job_id),
+            ).fetchone()
+            if existing is None:
+                draft_id = f"idraft_{uuid.uuid4().hex[:12]}"
+                next_gen = 1
+                self._conn.execute(
+                    """
+                    INSERT INTO integrated_passdown_drafts (
+                        tenant_id, job_id, draft_id, draft_revision, draft_digest,
+                        equipment_model, summary_text, citations_json, citation_status,
+                        unsupported_notice, lookup_status, lookup_query, lookup_generation,
+                        status, prior_approval_invalidated, approval_version, updated_at
+                    ) VALUES (?, ?, ?, 0, '', '', '', '[]', 'idle', NULL,
+                              'canceled', NULL, ?, 'unsaved', 0, 1, ?);
+                    """,
+                    (tenant_id, job_id, draft_id, next_gen, ts),
+                )
+            else:
+                next_gen = int(existing["lookup_generation"]) + 1
+                self._conn.execute(
+                    """
+                    UPDATE integrated_passdown_drafts
+                    SET lookup_status = 'canceled',
+                        lookup_generation = ?,
+                        updated_at = ?
+                    WHERE tenant_id = ? AND job_id = ?;
+                    """,
+                    (next_gen, ts, tenant_id, job_id),
+                )
+            self._append_event_locked(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                event_type="manual_lookup_canceled",
+                payload={"lookup_generation": next_gen, "reason": reason},
+                ts=ts,
+            )
+            snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+            return {"lookup_generation": next_gen, "snapshot": snap}
+
+    def _upsert_passdown_draft_locked(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        equipment_model: str,
+        summary_text: str,
+        citations: Sequence[dict[str, Any]],
+        citation_status: str,
+        unsupported_notice: Optional[str] = None,
+        lookup_query: Optional[str] = None,
+        expected_lookup_generation: Optional[int] = None,
+        invalidate_prior_approval: bool = False,
+        ts: str,
+    ) -> dict[str, Any]:
+        cits_list = [dict(c) for c in citations]
+        eff_lookup_status = "unsupported" if citation_status == "unsupported_model" else "ready"
+        existing = self._conn.execute(
+            """
+            SELECT draft_id, draft_revision, equipment_model, lookup_generation,
+                   lookup_status, approval_version, status
+            FROM integrated_passdown_drafts
+            WHERE tenant_id = ? AND job_id = ?;
+            """,
+            (tenant_id, job_id),
+        ).fetchone()
+
+        if expected_lookup_generation is not None:
+            if (
+                existing is None
+                or int(existing["lookup_generation"]) != int(expected_lookup_generation)
+                or str(existing["lookup_status"] or "") == "canceled"
+            ):
+                snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+                return {"stale": True, "snapshot": snap}
+
+        model_changed = False
+        if existing is None:
+            draft_id = f"idraft_{uuid.uuid4().hex[:12]}"
+            next_rev = 1
+            next_gen = int(expected_lookup_generation or 1)
+            next_approval_ver = 1
+            prior_inv = 1 if invalidate_prior_approval else 0
+        else:
+            draft_id = str(existing["draft_id"])
+            next_rev = int(existing["draft_revision"]) + 1
+            next_gen = (
+                int(expected_lookup_generation)
+                if expected_lookup_generation is not None
+                else int(existing["lookup_generation"]) + 1
+            )
+            model_changed = (
+                bool(str(existing["equipment_model"] or "").strip())
+                and str(existing["equipment_model"]).strip().lower()
+                != str(equipment_model).strip().lower()
+            )
+            inv = bool(invalidate_prior_approval or model_changed or next_rev > 1)
+            prior_inv = 1 if inv else 0
+            next_approval_ver = int(existing["approval_version"]) + (1 if inv else 0)
+
+        if model_changed or invalidate_prior_approval:
+            self._retire_obsolete_equipment_observations_locked(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                reason="model_corrected",
+                ts=ts,
+            )
+
+        digest = compute_passdown_draft_digest(
+            draft_id=draft_id,
+            draft_revision=next_rev,
+            equipment_model=equipment_model,
+            summary_text=summary_text,
+            citations=cits_list,
+        )
+
+        self._conn.execute(
+            """
+            INSERT INTO integrated_passdown_drafts (
+                tenant_id, job_id, draft_id, draft_revision, draft_digest,
+                equipment_model, summary_text, citations_json, citation_status,
+                unsupported_notice, lookup_status, lookup_query, lookup_generation,
+                status, prior_approval_invalidated, approval_version,
+                saved_obs_id, saved_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unsaved', ?, ?, NULL, NULL, ?)
+            ON CONFLICT(tenant_id, job_id) DO UPDATE SET
+                draft_revision = excluded.draft_revision,
+                draft_digest = excluded.draft_digest,
+                equipment_model = excluded.equipment_model,
+                summary_text = excluded.summary_text,
+                citations_json = excluded.citations_json,
+                citation_status = excluded.citation_status,
+                unsupported_notice = excluded.unsupported_notice,
+                lookup_status = excluded.lookup_status,
+                lookup_query = COALESCE(
+                    excluded.lookup_query, integrated_passdown_drafts.lookup_query
+                ),
+                lookup_generation = excluded.lookup_generation,
+                status = 'unsaved',
+                prior_approval_invalidated = excluded.prior_approval_invalidated,
+                approval_version = excluded.approval_version,
+                saved_obs_id = NULL,
+                saved_at = NULL,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                tenant_id,
+                job_id,
+                draft_id,
+                next_rev,
+                digest,
+                str(equipment_model),
+                str(summary_text),
+                json.dumps(cits_list),
+                str(citation_status),
+                unsupported_notice,
+                eff_lookup_status,
+                lookup_query,
+                next_gen,
+                prior_inv,
+                next_approval_ver,
+                ts,
+            ),
+        )
+        self._invalidate_previews_and_bump_grants_locked(tenant_id=tenant_id, job_id=job_id, ts=ts)
+        self._append_event_locked(
+            tenant_id=tenant_id,
+            job_id=job_id,
+            event_type="passdown_draft_staged",
+            payload={
+                "draft_id": draft_id,
+                "draft_revision": next_rev,
+                "draft_digest": digest,
+                "equipment_model": str(equipment_model),
+                "citation_status": str(citation_status),
+                "citation_count": len(cits_list),
+                "prior_approval_invalidated": bool(prior_inv),
+            },
+            ts=ts,
+        )
+        snap = self._build_snapshot_locked(tenant_id=tenant_id, job_id=job_id)
+        return {
+            "stale": False,
+            "draft_id": draft_id,
+            "draft_revision": next_rev,
+            "draft_digest": digest,
+            "lookup_generation": next_gen,
+            "snapshot": snap,
+        }
+
+    def upsert_passdown_draft(
+        self,
+        *,
+        tenant_id: str,
+        job_id: str,
+        equipment_model: str,
+        summary_text: str,
+        citations: Sequence[dict[str, Any]],
+        citation_status: str,
+        unsupported_notice: Optional[str] = None,
+        lookup_query: Optional[str] = None,
+        expected_lookup_generation: Optional[int] = None,
+        invalidate_prior_approval: bool = False,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Stage or update an UNSAVED passdown draft + active citations (never auto-saves).
+
+        Replaces active citations completely (clearing stale citations on model correction)
+        and bumps `draft_revision` + `draft_digest` so any prior approval becomes stale.
+        """
+        ts = self._utc_iso(now)
+        with transaction(self._conn, immediate=True):
+            self._get_job_row_locked(tenant_id, job_id)
+            return self._upsert_passdown_draft_locked(
+                tenant_id=tenant_id,
+                job_id=job_id,
+                equipment_model=equipment_model,
+                summary_text=summary_text,
+                citations=citations,
+                citation_status=citation_status,
+                unsupported_notice=unsupported_notice,
+                lookup_query=lookup_query,
+                expected_lookup_generation=expected_lookup_generation,
+                invalidate_prior_approval=invalidate_prior_approval,
+                ts=ts,
+            )
+
+    def correct_passdown_model(
+        self,
+        *,
+        auth: IntegratedAuthContext,
+        job_id: str,
+        model: str,
+        context_note: str = "",
+        operation_id: Optional[str] = None,
+        resolver: Callable[[str, str, int, int], dict[str, Any]],
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Authorized, atomic, idempotent model correction for passdown drafts."""
+        ts = self._utc_iso(now)
+        req_digest = hashlib.sha256(
+            json.dumps(
+                {
+                    "kind": "correct_passdown_model",
+                    "model": str(model),
+                    "context_note": str(context_note),
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+        with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="correct_passdown_model")
+            if operation_id:
+                dedup = self._conn.execute(
+                    """
+                    SELECT request_digest, response_json
+                    FROM integrated_operations_dedup
+                    WHERE tenant_id = ? AND job_id = ? AND operation_id = ?;
+                    """,
+                    (auth.tenant_id, job_id, operation_id),
+                ).fetchone()
+                if dedup is not None:
+                    if str(dedup["request_digest"]) != req_digest:
+                        raise IntegratedLedgerError(
+                            409,
+                            "IDEMPOTENCY_CONFLICT",
+                            "operation_id was previously used with a different payload",
+                        )
+                    cached = dict(json.loads(str(dedup["response_json"])))
+                    cached["deduplicated"] = True
+                    return cached
+
+            prior_confirmed_key = _canonical_equipment_key(job["confirmed_model"])
+            incoming_req_key = _canonical_equipment_key(str(model))
+            bump_epoch = bool(
+                incoming_req_key and prior_confirmed_key and incoming_req_key != prior_confirmed_key
+            )
+            next_asset_epoch = int(job["asset_epoch"]) + (1 if bump_epoch else 0)
+            resolved = resolver(
+                str(model),
+                str(job["asset_id"]),
+                next_asset_epoch,
+                int(job["fact_epoch"]),
+            )
+            resolved_model = str(resolved["equipment_model"])
+            self._conn.execute(
+                """
+                UPDATE integrated_correction_candidates
+                SET status = 'resolved'
+                WHERE tenant_id = ? AND job_id = ?
+                  AND status = 'open'
+                  AND details_json LIKE '%"photo_equipment_conflict"%';
+                """,
+                (auth.tenant_id, job_id),
+            )
+            self._conn.execute(
+                "DELETE FROM integrated_job_citations WHERE tenant_id = ? AND job_id = ?;",
+                (auth.tenant_id, job_id),
+            )
+            self._conn.execute(
+                """
+                UPDATE integrated_jobs
+                SET confirmed_model = ?,
+                    asset_epoch = ?,
+                    job_revision = job_revision + 1,
+                    seq = seq + 1,
+                    updated_at = ?
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (resolved_model, next_asset_epoch, ts, auth.tenant_id, job_id),
+            )
+            res = self._upsert_passdown_draft_locked(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                equipment_model=resolved_model,
+                summary_text=str(resolved["summary_text"]),
+                citations=resolved.get("citations") or (),
+                citation_status=str(resolved["citation_status"]),
+                unsupported_notice=resolved.get("unsupported_notice"),
+                invalidate_prior_approval=True,
+                ts=ts,
+            )
+            if operation_id:
+                self._conn.execute(
+                    """
+                    INSERT INTO integrated_operations_dedup (
+                        tenant_id, job_id, operation_id, request_digest,
+                        status_code, response_json, created_at
+                    ) VALUES (?, ?, ?, ?, 200, ?, ?);
+                    """,
+                    (auth.tenant_id, job_id, operation_id, req_digest, json.dumps(res), ts),
+                )
+            return res
+
+    def confirm_passdown_draft(
+        self,
+        *,
+        auth: IntegratedAuthContext,
+        job_id: str,
+        draft_id: str,
+        draft_revision: int,
+        draft_digest: str,
+        operation_id: Optional[str] = None,
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Save the exact on-screen passdown draft EXACLY ONCE after explicit confirmation.
+
+        Enforces job authorization before any read/write. Rejects stale revisions/digests
+        (409 STALE_DRAFT_APPROVAL) with zero writes. Idempotent on repeat confirmation.
+        """
+        del operation_id  # Exact (draft_id, draft_revision, draft_digest) enforces single-save.
+        ts = self._utc_iso(now)
+        with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="confirm_passdown_draft")
+            snap_pre = self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
+            if snap_pre["effective_hold"] != "NONE":
+                raise IntegratedLedgerError(
+                    409,
+                    "SAFETY_HOLD_ACTIVE",
+                    "Cannot save passdown draft while a safety hold is active",
+                )
+            if snap_pre["unresolved_correction_fence"]:
+                raise IntegratedLedgerError(
+                    409,
+                    "CORRECTION_FENCE_ACTIVE",
+                    "Cannot save passdown draft while an unresolved correction fence is active",
+                )
+
+            draft_row = self._conn.execute(
+                """
+                SELECT draft_id, draft_revision, draft_digest, equipment_model,
+                       summary_text, status, prior_approval_invalidated, saved_obs_id
+                FROM integrated_passdown_drafts
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (auth.tenant_id, job_id),
+            ).fetchone()
+            if draft_row is None:
+                raise IntegratedLedgerError(
+                    404,
+                    "DRAFT_NOT_FOUND",
+                    "No unsaved passdown draft is staged for this job",
+                )
+            if not str(draft_row["summary_text"] or "").strip():
+                if bool(draft_row["prior_approval_invalidated"]):
+                    raise IntegratedLedgerError(
+                        409,
+                        "STALE_DRAFT_APPROVAL",
+                        "Draft was invalidated by an equipment conflict or correction; "
+                        "reconfirm equipment and stage a fresh draft before saving.",
+                    )
+                raise IntegratedLedgerError(
+                    404,
+                    "DRAFT_NOT_FOUND",
+                    "No unsaved passdown draft is staged for this job",
+                )
+
+            cur_id = str(draft_row["draft_id"])
+            cur_rev = int(draft_row["draft_revision"])
+            cur_digest = str(draft_row["draft_digest"])
+            exact_match = (
+                str(draft_id) == cur_id
+                and int(draft_revision) == cur_rev
+                and str(draft_digest) == cur_digest
+            )
+            if not exact_match:
+                raise IntegratedLedgerError(
+                    409,
+                    "STALE_DRAFT_APPROVAL",
+                    "Draft changed or prior approval invalidated; confirm latest draft on screen.",
+                )
+
+            if str(draft_row["status"]) == "saved" and draft_row["saved_obs_id"]:
+                return {
+                    "saved": True,
+                    "already_saved": True,
+                    "obs_id": str(draft_row["saved_obs_id"]),
+                    "draft_id": cur_id,
+                    "draft_revision": cur_rev,
+                    "draft_digest": cur_digest,
+                    "snapshot": snap_pre,
+                }
+
+            obs_id = f"ipass_{uuid.uuid4().hex[:12]}"
+            next_job_rev = int(job["job_revision"]) + 1
+            saved_text = str(draft_row["summary_text"]).replace(
+                "Shift Passdown Draft (UNSAVED)", "Confirmed Shift Passdown"
+            )
+            self._conn.execute(
+                """
+                INSERT INTO integrated_observations (
+                    obs_id, tenant_id, job_id, kind, scope, status,
+                    submitted_asset_id, submitted_asset_epoch,
+                    submitted_fact_epoch, effective_fact_epoch,
+                    rev, text, value, unit, actor_user_id, actor_device_id,
+                    is_private, created_at
+                ) VALUES (?, ?, ?, 'passdown', 'component', 'active',
+                          ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 0, ?);
+                """,
+                (
+                    obs_id,
+                    auth.tenant_id,
+                    job_id,
+                    str(job["asset_id"]),
+                    int(job["asset_epoch"]),
+                    int(job["fact_epoch"]),
+                    int(job["fact_epoch"]),
+                    next_job_rev,
+                    saved_text,
+                    str(draft_row["equipment_model"] or ""),
+                    auth.user_id,
+                    auth.authenticated_device_id,
+                    ts,
+                ),
+            )
+            self._conn.execute(
+                """
+                UPDATE integrated_passdown_drafts
+                SET status = 'saved',
+                    saved_obs_id = ?,
+                    saved_at = ?,
+                    prior_approval_invalidated = 0,
+                    updated_at = ?
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (obs_id, ts, ts, auth.tenant_id, job_id),
+            )
+            self._conn.execute(
+                """
+                UPDATE integrated_jobs
+                SET job_revision = ?, updated_at = ?
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (next_job_rev, ts, auth.tenant_id, job_id),
+            )
+            self._invalidate_previews_and_bump_grants_locked(
+                tenant_id=auth.tenant_id, job_id=job_id, ts=ts
+            )
+            self._append_event_locked(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                event_type="passdown_draft_saved",
+                payload={
+                    "obs_id": obs_id,
+                    "draft_id": cur_id,
+                    "draft_revision": cur_rev,
+                    "draft_digest": cur_digest,
+                    "job_revision": next_job_rev,
+                },
+                ts=ts,
+            )
+            snap_after = self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
+            return {
+                "saved": True,
+                "already_saved": False,
+                "obs_id": obs_id,
+                "draft_id": cur_id,
+                "draft_revision": cur_rev,
+                "draft_digest": cur_digest,
+                "snapshot": snap_after,
+            }
+
+    def set_playback_stopped(
+        self,
+        *,
+        auth: IntegratedAuthContext,
+        job_id: str,
+        stopped: bool = True,
+        reason: str = "user_stop",
+        now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Persist latched user playback stop so audio never resumes on reconnect."""
+        ts = self._utc_iso(now)
+        flag = 1 if stopped else 0
+        with transaction(self._conn, immediate=True):
+            job = self._get_job_row_locked(auth.tenant_id, job_id)
+            self._authorize_job_access_locked(auth=auth, job=job, action="stop_playback")
+            self._conn.execute(
+                """
+                INSERT INTO integrated_playback_stops (
+                    tenant_id, job_id, stopped, reason,
+                    stopped_by_user_id, stopped_by_device_id, stopped_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id, job_id) DO UPDATE SET
+                    stopped = excluded.stopped,
+                    reason = excluded.reason,
+                    stopped_by_user_id = excluded.stopped_by_user_id,
+                    stopped_by_device_id = excluded.stopped_by_device_id,
+                    stopped_at = excluded.stopped_at;
+                """,
+                (
+                    auth.tenant_id,
+                    job_id,
+                    flag,
+                    str(reason or "user_stop"),
+                    auth.user_id,
+                    auth.authenticated_device_id,
+                    ts,
+                ),
+            )
+            self._append_event_locked(
+                tenant_id=auth.tenant_id,
+                job_id=job_id,
+                event_type="playback_stopped" if stopped else "playback_resumed",
+                payload={"stopped": bool(stopped), "reason": str(reason or "user_stop")},
+                ts=ts,
+            )
+            return self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)

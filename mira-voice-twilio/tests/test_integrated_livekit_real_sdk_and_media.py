@@ -427,9 +427,9 @@ async def test_real_sdk_imports_models_connect_config_and_wire_serialization(
         # Real google.genai.live wire serialization
         api_client = rt_sess._client._api_client
         param_model = await genai_live._t_live_connect_config(api_client, connect_cfg)
-        raw_params = types.LiveConnectParameters(
-            model=cfg.model, config=param_model
-        ).model_dump(exclude_none=True)
+        raw_params = types.LiveConnectParameters(model=cfg.model, config=param_model).model_dump(
+            exclude_none=True
+        )
         if cfg.use_vertex:
             wire_dict = _common.convert_to_dict(
                 live_converters._LiveConnectParameters_to_vertex(
@@ -737,9 +737,7 @@ def test_local_media_safety_hold_cuts_off_playing_440hz_pcm_and_blocks_new_audio
         def _crashing_say(*_args: Any, **_kwargs: Any) -> Any:
             nonlocal say_crash_count
             say_crash_count += 1
-            raise RuntimeError(
-                "trying to generate speech from text without a TTS model or say()"
-            )
+            raise RuntimeError("trying to generate speech from text without a TTS model or say()")
 
         sdk_session_a.interrupt = _track_interrupt_a  # type: ignore[method-assign]
         sdk_session_a.say = _crashing_say  # type: ignore[method-assign]
@@ -1069,15 +1067,18 @@ def test_local_media_safety_hold_cuts_off_playing_440hz_pcm_and_blocks_new_audio
         with client.websocket_connect("/integrated/field") as field_ws_c:
             field_ws_c.send_text(json.dumps({"type": "auth", "ticket": s3["ws_ticket"]}))
             init_snap_c = field_ws_c.receive_json()
-            assert _send_sheet_ack(
-                field_ws_c,
-                session_id=s3["session_id"],
-                attempt_id=s3["attempt_id"],
-                job_id=peer_job_id,
-                tenant_id=tenant_id,
-                snap=init_snap_c,
-                renewal_seq=1,
-            )["type"] == "sheet_ack_granted"
+            assert (
+                _send_sheet_ack(
+                    field_ws_c,
+                    session_id=s3["session_id"],
+                    attempt_id=s3["attempt_id"],
+                    job_id=peer_job_id,
+                    tenant_id=tenant_id,
+                    snap=init_snap_c,
+                    renewal_seq=1,
+                )["type"]
+                == "sheet_ack_granted"
+            )
 
             # Trigger REST spoken-correction -> suppresses LiveKit audio/video immediately
             r_corr = _signed_request(

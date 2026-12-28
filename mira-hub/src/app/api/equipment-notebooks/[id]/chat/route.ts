@@ -158,7 +158,8 @@ import {
 } from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
 import { MANUAL_NOT_FOUND_DIRECTIVE, directValueMiss, manualNotFoundArm, manualNotFoundPreface, unsuppliedQuantity } from "@/capabilities/manual-not-found-fallback";
-import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
+import { displayPage, pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
+import { hasVerifiedPublicHttpsUrl } from "@/lib/safe-download";
 import {
   ENERGIZED_WORK_TRIGGER,
   LOCKOUT_PAGE_QUERY,
@@ -461,7 +462,7 @@ GROUNDING & CITATIONS:
 - Cite every factual claim inline like [1] or [2], matching the numbered excerpts. When one sentence combines facts drawn from different excerpts (for example power draw from one page and isolation rating from another page), place EACH excerpt's [n] immediately after the value or clause it supports — never collapse two pages into a single marker at the end.
 - Preserve parameter IDs, fault codes, terminal identifiers, and units EXACTLY (P042, F004, terminal 07, 60 Hz).
 - A ratings table often gives several figures for one condition (a relay contact: make, break, continuous). Say which column each figure you quote is from. A load that stays on is compared with the continuous figure. A closing surge (inrush) is compared with the make figure. Do not approve a load whose steady current exceeds the continuous figure, or whose switched-off current exceeds the break figure. For an inductive load (a coil), a volt-ampere rating in the same table also applies.
-- When a specification table lists multiple power or current-consumption rows for one module (for example power dissipation, backplane/bus current, and external supply current), report every listed row with its label rather than picking only one.
+- When a specification table lists multiple power or current-consumption rows for one module (for example power dissipation, backplane/bus current, and external supply current), report every listed row with its label rather than picking only one. When asked whether a module is isolated, also quote the table's stated isolation rating (voltage or "none") and isolation boundaries rather than answering only yes or no.
 - **TABLE ROWS contain answers.** When an excerpt shows a fault table, parameter table, or LED status table, and a row in that table answers the question (e.g. F081 in a fault table, P06.53 in a parameter list, or "solid yellow" in an LED table), that IS the answer — cite it. Do not refuse with "not in the excerpts" when a table row contains the requested fault code, parameter, or status indicator.
 - Cite ONLY an excerpt that actually supports the sentence it is attached to. Never cite an excerpt just because it was retrieved.
 - If the excerpts genuinely do not contain the answer, say so plainly in one sentence and cite NOTHING. Never present unrelated pages as if they were evidence. But if a table row, fault code entry, or parameter definition IS present in an excerpt, answer from it — do not refuse.
@@ -589,12 +590,14 @@ async function buildCitations(
       citationId: String(seen.size + 1),
       docId: c.docId ?? "",
       sourceTitle: citationTitle(c),
-      page: c.sourcePage,
+      page: displayPage(c),
       ...(c.pageLabel ? { pageLabel: c.pageLabel } : {}),
       fileId: null,
       // A manufacturer manual's own address, so the reader can open it; only a
-      // place a browser can actually go (http/https) is carried.
-      ...(/^https?:\/\//i.test(c.sourceUrl ?? "") ? { sourceUrl: c.sourceUrl } : {}),
+      // verified public HTTPS locator (never http://, loopback/private hosts,
+      // single-label intranet names, credentials, non-443 ports, or gdrive://)
+      // is carried.
+      ...(hasVerifiedPublicHttpsUrl(c.sourceUrl) ? { sourceUrl: c.sourceUrl.trim() } : {}),
       // Claim-centered window (CIT-07 phase 2) — not the chunk head.
       quote: relevantQuoteWindow(c.content, question),
     });
@@ -5813,14 +5816,25 @@ async function handleChatTurn(
       // ships no citations. Unlike that floor it has no safety-trigger
       // exemption — a flagged turn must not approve an overload either — and
       // the turn's hazard banner is kept over the replacement (below).
+      const citationIdByKey = new Map<string, string>();
+      for (const c of chunks) {
+        const key = citationSourceKey(c);
+        if (!citationIdByKey.has(key)) citationIdByKey.set(key, String(citationIdByKey.size + 1));
+      }
       const ratingColumnFor = (text: string) => {
-        const used = citationsUsedInAnswer(text, citations);
+        const usedIds = new Set(citationsUsedInAnswer(text, citations).map((u) => u.citationId));
         return ratingColumnFinding(
           message,
           text,
           chunks.map((c) => {
             const title = citationTitle(c);
-            return { content: c.content, title, page: c.sourcePage, cited: used.some((u) => u.sourceTitle === title && u.page === c.sourcePage) };
+            const citationId = citationIdByKey.get(citationSourceKey(c));
+            return {
+              content: c.content,
+              title,
+              page: displayPage(c),
+              cited: citationId !== undefined && usedIds.has(citationId),
+            };
           }),
         );
       };

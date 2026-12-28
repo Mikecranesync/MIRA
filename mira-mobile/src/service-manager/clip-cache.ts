@@ -31,9 +31,20 @@ export interface CachedClipPackEntry {
   readonly sha256: string;
   readonly assetId: string;
   readonly componentId: string;
+  readonly tenantId?: string;
+  readonly siteId?: string;
+  readonly sharedOem?: boolean;
   readonly localUri: string;
   readonly cachedAtMs: number;
   readonly validUntilMs: number;
+}
+
+export interface PlayableClipRequirements {
+  readonly expectedVersion: string;
+  readonly expectedSha256: string;
+  readonly expectedTenantId: string;
+  readonly expectedSiteId: string;
+  readonly allowSharedOem?: boolean;
 }
 
 export interface ClipRevocationTombstone {
@@ -159,6 +170,20 @@ function tombstoneKey(mediaId: string, version?: string | null): string {
   return version ? `${mediaId}::${version}` : `${mediaId}::*`;
 }
 
+function cacheEntryKey(params: {
+  readonly mediaId: string;
+  readonly version: string;
+  readonly sha256: string;
+  readonly tenantId?: string;
+  readonly siteId?: string;
+  readonly sharedOem?: boolean;
+}): string {
+  const scope = params.sharedOem
+    ? "shared_oem"
+    : `${params.tenantId ?? ""}::${params.siteId ?? ""}`;
+  return `${scope}::${params.mediaId}::${params.version}::${params.sha256.toLowerCase()}`;
+}
+
 /**
  * Explicit mode separation helper ensuring technicians never mistake offline/stale
  * cached walkthrough playback for live plant telemetry.
@@ -209,16 +234,21 @@ export class OfflineClipCache {
   async savePack(entry: CachedClipPackEntry): Promise<boolean> {
     const mediaId = entry.mediaId.trim();
     const version = entry.version.trim();
+    const sha256 = entry.sha256.trim().toLowerCase();
     const assetId = entry.assetId.trim();
     const componentId = entry.componentId.trim();
     const localUri = entry.localUri.trim();
+    const sharedOem = Boolean(entry.sharedOem);
+    const tenantId = (entry.tenantId ?? "").trim();
+    const siteId = (entry.siteId ?? "").trim();
     if (
       !mediaId ||
       !version ||
-      !entry.sha256.trim() ||
+      !sha256 ||
       !assetId ||
       !componentId ||
       !localUri ||
+      (!sharedOem && (!tenantId || !siteId)) ||
       !Number.isFinite(entry.cachedAtMs) ||
       !Number.isFinite(entry.validUntilMs)
     ) {
@@ -232,12 +262,21 @@ export class OfflineClipCache {
       return false;
     }
 
-    manifest.entries[mediaId] = {
+    const key = cacheEntryKey({
       mediaId,
       version,
-      sha256: entry.sha256.trim(),
+      sha256,
+      tenantId: sharedOem ? undefined : tenantId,
+      siteId: sharedOem ? undefined : siteId,
+      sharedOem,
+    });
+    manifest.entries[key] = {
+      mediaId,
+      version,
+      sha256,
       assetId,
       componentId,
+      ...(sharedOem ? { sharedOem: true } : { tenantId, siteId, sharedOem: false }),
       localUri,
       cachedAtMs: entry.cachedAtMs,
       validUntilMs: entry.validUntilMs,
@@ -251,28 +290,82 @@ export class OfflineClipCache {
     expectedAssetId: string,
     expectedComponentId: string,
     nowMs: number = Date.now(),
+    requirements?: PlayableClipRequirements,
   ): Promise<CachedClipPackEntry | null> {
     const cleanMediaId = mediaId.trim();
     const cleanAssetId = expectedAssetId.trim();
     const cleanComponentId = expectedComponentId.trim();
-    if (!cleanMediaId || !cleanAssetId || !cleanComponentId || !Number.isFinite(nowMs)) {
+    const cleanVersion = requirements?.expectedVersion?.trim() ?? "";
+    const cleanSha256 = requirements?.expectedSha256?.trim().toLowerCase() ?? "";
+    const cleanTenantId = requirements?.expectedTenantId?.trim() ?? "";
+    const cleanSiteId = requirements?.expectedSiteId?.trim() ?? "";
+    const allowSharedOem = Boolean(requirements?.allowSharedOem);
+
+    if (
+      !cleanMediaId ||
+      !cleanAssetId ||
+      !cleanComponentId ||
+      !cleanVersion ||
+      !cleanSha256 ||
+      (!allowSharedOem && (!cleanTenantId || !cleanSiteId)) ||
+      !Number.isFinite(nowMs)
+    ) {
       return null;
     }
 
     const manifest = await this.load();
-    const entry = manifest.entries[cleanMediaId];
-    if (!entry) return null;
-
-    if (this.findTombstone(manifest, cleanMediaId, entry.version)) {
+    if (this.findTombstone(manifest, cleanMediaId, cleanVersion)) {
       return null;
     }
+
+    let entry: CachedClipPackEntry | undefined;
+    if (cleanTenantId && cleanSiteId) {
+      const privateKey = cacheEntryKey({
+        mediaId: cleanMediaId,
+        version: cleanVersion,
+        sha256: cleanSha256,
+        tenantId: cleanTenantId,
+        siteId: cleanSiteId,
+        sharedOem: false,
+      });
+      entry = manifest.entries[privateKey];
+    }
+    if (!entry && allowSharedOem) {
+      const sharedKey = cacheEntryKey({
+        mediaId: cleanMediaId,
+        version: cleanVersion,
+        sha256: cleanSha256,
+        sharedOem: true,
+      });
+      entry = manifest.entries[sharedKey];
+    }
+    if (!entry) return null;
 
     if (nowMs > entry.validUntilMs) {
       return null;
     }
 
-    if (entry.assetId !== cleanAssetId || entry.componentId !== cleanComponentId) {
+    if (
+      entry.mediaId !== cleanMediaId ||
+      entry.version !== cleanVersion ||
+      entry.sha256.trim().toLowerCase() !== cleanSha256 ||
+      entry.assetId !== cleanAssetId ||
+      entry.componentId !== cleanComponentId
+    ) {
       return null;
+    }
+
+    if (entry.sharedOem) {
+      if (!allowSharedOem) return null;
+    } else {
+      if (
+        !cleanTenantId ||
+        !cleanSiteId ||
+        (entry.tenantId ?? "").trim() !== cleanTenantId ||
+        (entry.siteId ?? "").trim() !== cleanSiteId
+      ) {
+        return null;
+      }
     }
 
     return entry;
@@ -354,13 +447,18 @@ export class OfflineClipCache {
         }
         mutated = true;
 
-        const existing = manifest.entries[mediaId];
-        if (existing && (!version || existing.version === version)) {
-          delete manifest.entries[mediaId];
-          await this.storage.deleteFile(existing.localUri);
-          if (!seen.has(mediaId)) {
-            seen.add(mediaId);
-            deletedIds.push(mediaId);
+        for (const [entryKey, existing] of Object.entries(manifest.entries)) {
+          if (
+            existing &&
+            existing.mediaId === mediaId &&
+            (!version || existing.version === version)
+          ) {
+            delete manifest.entries[entryKey];
+            await this.storage.deleteFile(existing.localUri);
+            if (!seen.has(mediaId)) {
+              seen.add(mediaId);
+              deletedIds.push(mediaId);
+            }
           }
         }
       }

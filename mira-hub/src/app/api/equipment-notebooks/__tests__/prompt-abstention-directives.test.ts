@@ -12,7 +12,7 @@ import { readFileSync } from "fs";
 import { join } from "path";
 import { describe, expect, it } from "vitest";
 
-import { GENERAL_SYSTEM_PROMPT } from "@/app/api/equipment-notebooks/[id]/chat/route";
+import { BASE_SYSTEM_PROMPT, GENERAL_SYSTEM_PROMPT } from "@/app/api/equipment-notebooks/[id]/chat/route";
 
 // Read the route file and extract the prompts
 const routeFile = join(__dirname, "../[id]/chat/route.ts");
@@ -91,5 +91,12 @@ describe("prompt abstention directives (#3764)", () => {
   it("Both prompts forbid guessing generic values for plant-specific data", () => {
     expect(routeText).toContain("Do NOT guess");
     expect(routeText).toContain("generic value");
+  });
+
+  it("BASE_SYSTEM_PROMPT requires quoting stated isolation ratings from spec tables (#6300)", () => {
+    const grounding = BASE_SYSTEM_PROMPT.match(/GROUNDING & CITATIONS:([\s\S]*?)PREMISE CHECK/);
+    expect(grounding).toBeTruthy();
+    expect(grounding![1]).toMatch(/isolation rating/i);
+    expect(grounding![1]).toMatch(/isolation boundaries/i);
   });
 });

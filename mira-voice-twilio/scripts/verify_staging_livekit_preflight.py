@@ -317,9 +317,7 @@ def validate_env(env: Mapping[str, str], result: PreflightResult) -> None:
     # 1. Required key presence (never echo secret values!)
     missing_keys = [key for key in ALL_REQUIRED_ENV_KEYS if key not in env]
     if missing_keys:
-        result.add_error(
-            f"Missing required environment key name(s): {', '.join(missing_keys)}"
-        )
+        result.add_error(f"Missing required environment key name(s): {', '.join(missing_keys)}")
     else:
         result.add_pass(
             f"All {len(ALL_REQUIRED_ENV_KEYS)} required environment key names are present"
@@ -363,10 +361,7 @@ def validate_env(env: Mapping[str, str], result: PreflightResult) -> None:
             "use MIRA_PRIVACY_MODE='paid_zero_training'"
         )
     elif privacy_mode != "paid_zero_training":
-        result.add_error(
-            "MIRA_PRIVACY_MODE must be 'paid_zero_training' "
-            f"(got {privacy_mode!r})"
-        )
+        result.add_error(f"MIRA_PRIVACY_MODE must be 'paid_zero_training' (got {privacy_mode!r})")
     else:
         result.add_pass("MIRA_PRIVACY_MODE=paid_zero_training")
 
@@ -731,9 +726,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             msg = f"Env file not found: {args.env_file}"
             if args.as_json:
                 print(
-                    json.dumps(
-                        {"ok": False, "passed_count": 0, "error_count": 1, "errors": [msg]}
-                    )
+                    json.dumps({"ok": False, "passed_count": 0, "error_count": 1, "errors": [msg]})
                 )
             else:
                 print(f"[FAIL] {msg}", file=sys.stderr)

@@ -76,8 +76,18 @@ export interface EquipmentClipStageProps {
   readonly revokedReason?: string | null;
   readonly landmarkFreeze?: ClipFreezeLandmarkRpc | null;
   readonly activeStep?: ProcedureStepUpdateRpc | null;
-  readonly seekCommand?: { readonly seq: number; readonly deltaMs: number } | null;
+  readonly seekCommand?: {
+    readonly seq: number;
+    readonly deltaMs: number;
+    readonly mediaId?: string;
+    readonly version?: string;
+    readonly sha256?: string;
+  } | null;
   readonly pauseCommandSeq?: number;
+  readonly queuedClipsCount?: number;
+  readonly nextQueuedClipLabel?: string | null;
+  readonly onClipEnded?: () => void;
+  readonly onAdvanceQueuedClip?: () => void;
   readonly agentSpeaking?: boolean;
   readonly avatarPresenter?: ReactNode;
   readonly pushToTalkActive?: boolean;
@@ -128,6 +138,10 @@ export function EquipmentClipStage({
   activeStep = null,
   seekCommand = null,
   pauseCommandSeq = 0,
+  queuedClipsCount = 0,
+  nextQueuedClipLabel = null,
+  onClipEnded,
+  onAdvanceQueuedClip,
   agentSpeaking = false,
   avatarPresenter,
   pushToTalkActive = false,
@@ -186,8 +200,22 @@ export function EquipmentClipStage({
     ? (resolvedClipUrl?.trim() || playableClip.url)
     : null;
 
+  // F1: Landmark freeze ONLY applies when its (mediaId, version, sha256) matches the displayed clip
+  const activeLandmarkFreeze = useMemo(() => {
+    if (!landmarkFreeze) return null;
+    if (!playableClip) return landmarkFreeze;
+    if (
+      landmarkFreeze.mediaId !== playableClip.mediaId ||
+      landmarkFreeze.version !== playableClip.version ||
+      landmarkFreeze.sha256.toLowerCase() !== playableClip.sha256.toLowerCase()
+    ) {
+      return null;
+    }
+    return landmarkFreeze;
+  }, [landmarkFreeze, playableClip]);
+
   // Mutual exclusion: equipment clip or landmark freeze ALWAYS replaces any synthetic avatar
-  const equipmentStageActive = Boolean(playableClip || landmarkFreeze);
+  const equipmentStageActive = Boolean(playableClip || activeLandmarkFreeze);
 
   // Audio ducking contract: muted/ducked by default and whenever MIRA is speaking
   const effectiveMuted = agentSpeaking || !origAudioEnabled;
@@ -216,16 +244,20 @@ export function EquipmentClipStage({
   useEffect(() => {
     if (!playableClip) return;
     setPlaybackCompleted(false);
+    setIsPlaying(true);
     setCurrentMs(playableClip.startMs);
     const el = videoRef.current;
     if (el) {
       try {
         el.currentTime = playableClip.startMs / 1000;
+        if (typeof el.play === "function") {
+          void Promise.resolve(el.play()).catch(() => {});
+        }
       } catch {
-        // Ignore jsdom media seek restrictions
+        // Ignore jsdom media seek/autoplay restrictions
       }
     }
-  }, [playableClip?.mediaId, playableClip?.version, playableClip?.startMs]);
+  }, [playableClip?.mediaId, playableClip?.version, playableClip?.sha256, playableClip?.startMs]);
 
   // Reset isolation confirmation on step change if new step requires isolation
   useEffect(() => {
@@ -289,6 +321,14 @@ export function EquipmentClipStage({
     if (!seekCommand || seekCommand.seq === lastHandledSeekSeqRef.current) return;
     lastHandledSeekSeqRef.current = seekCommand.seq;
     if (!playableClip) return;
+    if (
+      (seekCommand.mediaId !== undefined && seekCommand.mediaId !== playableClip.mediaId) ||
+      (seekCommand.version !== undefined && seekCommand.version !== playableClip.version) ||
+      (seekCommand.sha256 !== undefined &&
+        seekCommand.sha256.toLowerCase() !== playableClip.sha256.toLowerCase())
+    ) {
+      return;
+    }
     performLocalSeek(seekCommand.deltaMs);
   }, [seekCommand, playableClip, performLocalSeek]);
 
@@ -307,13 +347,13 @@ export function EquipmentClipStage({
     setIsPlaying(false);
   }, [pauseCommandSeq]);
 
-  // Handle `clip.freeze_landmark`: pause and jump to landmark frame
+  // Handle `clip.freeze_landmark`: pause and jump to landmark frame (exact identity match required)
   useEffect(() => {
-    if (!landmarkFreeze) return;
+    if (!activeLandmarkFreeze) return;
     const el = videoRef.current;
     if (el) {
       try {
-        el.currentTime = landmarkFreeze.atMs / 1000;
+        el.currentTime = activeLandmarkFreeze.atMs / 1000;
         if (typeof el.pause === "function") {
           el.pause();
         }
@@ -321,9 +361,9 @@ export function EquipmentClipStage({
         // Ignore jsdom media errors
       }
     }
-    setCurrentMs(landmarkFreeze.atMs);
+    setCurrentMs(activeLandmarkFreeze.atMs);
     setIsPlaying(false);
-  }, [landmarkFreeze]);
+  }, [activeLandmarkFreeze]);
 
   const handleTogglePlayPause = useCallback(() => {
     const el = videoRef.current;
@@ -496,9 +536,9 @@ export function EquipmentClipStage({
         approvedDate: playableClip.approvedDate,
       });
     }
-    if (landmarkFreeze) {
+    if (activeLandmarkFreeze) {
       return formatSourceBadge("RECORDED_WALKTHROUGH", {
-        version: landmarkFreeze.modelRevision,
+        version: activeLandmarkFreeze.modelRevision,
       });
     }
     if (!clipBlockedReason && avatarPresenter) {
@@ -506,7 +546,7 @@ export function EquipmentClipStage({
     }
     const fallbackType: MediaSourceType = "OEM_MANUAL_SCHEMATIC";
     return formatSourceBadge(fallbackType);
-  }, [playableClip, landmarkFreeze, clipBlockedReason, avatarPresenter]);
+  }, [playableClip, activeLandmarkFreeze, clipBlockedReason, avatarPresenter]);
 
   const activeCaptionText = useMemo(() => {
     if (!playableClip || playableClip.captions.length === 0) return null;
@@ -581,6 +621,7 @@ export function EquipmentClipStage({
                 className="osm-clip-stage__video"
                 data-testid="osm-clip-video"
                 src={effectiveClipUrl}
+                autoPlay
                 playsInline
                 muted={effectiveMuted}
                 loop={loopStep}
@@ -599,6 +640,10 @@ export function EquipmentClipStage({
                     setCurrentMs(playableClip.startMs);
                     return;
                   }
+                  if (queuedClipsCount > 0 && onClipEnded) {
+                    onClipEnded();
+                    return;
+                  }
                   setIsPlaying(false);
                   setPlaybackCompleted(true);
                 }}
@@ -612,16 +657,16 @@ export function EquipmentClipStage({
                   {seekToast}
                 </div>
               ) : null}
-              {landmarkFreeze ? (
+              {activeLandmarkFreeze ? (
                 <div
                   className="osm-clip-stage__landmark-callout"
                   role="status"
                   data-testid="osm-clip-landmark-callout"
                 >
-                  <strong>Landmark Freeze ({formatTimestampMs(landmarkFreeze.atMs)}):</strong>{" "}
-                  <span>{landmarkFreeze.landmarkLabel}</span>
+                  <strong>Landmark Freeze ({formatTimestampMs(activeLandmarkFreeze.atMs)}):</strong>{" "}
+                  <span>{activeLandmarkFreeze.landmarkLabel}</span>
                   <span className="osm-mono">
-                    {" "}· {landmarkFreeze.assetHandle} ({landmarkFreeze.modelRevision})
+                    {" "}· {activeLandmarkFreeze.assetHandle} ({activeLandmarkFreeze.modelRevision})
                   </span>
                 </div>
               ) : null}
@@ -635,16 +680,16 @@ export function EquipmentClipStage({
                 </div>
               ) : null}
             </>
-          ) : landmarkFreeze ? (
+          ) : activeLandmarkFreeze ? (
             <div
               className="osm-clip-stage__landmark-callout"
               role="status"
               data-testid="osm-clip-landmark-callout"
             >
-              <strong>Landmark Freeze ({formatTimestampMs(landmarkFreeze.atMs)}):</strong>{" "}
-              <span>{landmarkFreeze.landmarkLabel}</span>
+              <strong>Landmark Freeze ({formatTimestampMs(activeLandmarkFreeze.atMs)}):</strong>{" "}
+              <span>{activeLandmarkFreeze.landmarkLabel}</span>
               <span className="osm-mono">
-                {" "}· {landmarkFreeze.assetHandle} ({landmarkFreeze.modelRevision})
+                {" "}· {activeLandmarkFreeze.assetHandle} ({activeLandmarkFreeze.modelRevision})
               </span>
             </div>
           ) : !equipmentStageActive && avatarPresenter ? (
@@ -717,6 +762,22 @@ export function EquipmentClipStage({
           >
             🎤 Push to Talk
           </button>
+          {queuedClipsCount > 0 ? (
+            <button
+              type="button"
+              className="osm-btn osm-btn--primary osm-clip-transport-btn"
+              style={{ minHeight: "56px" }}
+              data-testid="osm-clip-btn-next-shot"
+              onClick={() => onAdvanceQueuedClip?.()}
+              aria-label={
+                nextQueuedClipLabel
+                  ? `Next Shot (${nextQueuedClipLabel})`
+                  : `Next Shot (${queuedClipsCount} queued)`
+              }
+            >
+              ⏭ Next Shot ({queuedClipsCount})
+            </button>
+          ) : null}
         </div>
       </div>
 

@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import gs10Pack from "@/lib/drive-packs/gs10-pack.json";
-import { citationPageLabel } from "@/lib/citation-page";
+import { citationPageLabel, displayPage } from "@/lib/citation-page";
+import { hasVerifiedPublicHttpsUrl } from "@/lib/safe-download";
 import type { IdentityStatus } from "@/lib/equipment-notebooks";
 import { familySqlTerms, inferEquipmentType } from "@/lib/equipment-type";
 import { manufacturerInGroup, manufacturerSearchNames, normalizeManufacturer } from "@/lib/manufacturerNormalize";
@@ -3572,22 +3573,7 @@ function citationIndex(chunks: ManualChunk[]): Map<string, number> {
   return idx;
 }
 
-/**
- * The page number safe to SHOW the user. Legacy ingest paths (gdrive /
- * ingest_manuals.py) stamped `source_page` with the chunk ORDINAL, so a
- * ~140-page manual "cites" p.1254 and the "we cite the real OEM page" promise
- * breaks (#2910). A row is a mis-stamp exactly when `sourcePage === chunkIndex`
- * (verified against staging: legacy copies are 100% sp==cidx; the crawler copy,
- * which stores a real page, is sp!=cidx for 1067/1069). Suppress the label for
- * mis-stamps; rows with a real page (crawler ingest, or node `page_start` where
- * chunkIndex is null) still render it. Display-only — never mutates stored data,
- * and `sourceKey` still keys on the raw page so citation numbering is unchanged.
- */
-export function displayPage(c: Pick<ManualChunk, "sourcePage" | "chunkIndex">): number | null {
-  if (c.sourcePage == null) return null;
-  if (c.chunkIndex != null && c.sourcePage === c.chunkIndex) return null;
-  return c.sourcePage;
-}
+export { displayPage };
 
 /**
  * Build the grounded context block for the system prompt. Each chunk is labelled
@@ -3677,9 +3663,20 @@ export function chunksToSources(chunks: ManualChunk[]): ManualSource[] {
   const out: ManualSource[] = [];
   for (const c of chunks) {
     const key = sourceKey(c);
+    // Shared OEM corpus chunks (no tenant docId, or synthetic `oem-pack:` docId)
+    // only count as verified when backed by a public, browser-openable HTTPS
+    // locator (parity with Quickstart / #6688). Tenant-uploaded workspace docs
+    // resolve inside the tenant's own file store by `docId` and remain governed
+    // by upload approval rather than an external URL.
+    const isTenantUploadDoc =
+      typeof c.docId === "string" &&
+      c.docId.length > 0 &&
+      !c.docId.startsWith("oem-pack:");
+    const sourceVerified =
+      c.verified === true && (isTenantUploadDoc || hasVerifiedPublicHttpsUrl(c.sourceUrl));
     if (seen.has(key)) {
       const existing = out.find((s) => s.index === idx.get(key));
-      if (existing) existing.verified ||= c.verified === true;
+      if (existing) existing.verified ||= sourceVerified;
       continue;
     }
     seen.add(key);
@@ -3690,7 +3687,7 @@ export function chunksToSources(chunks: ManualChunk[]): ManualSource[] {
       title,
       url: c.sourceUrl || null,
       page: displayPage(c),
-      verified: c.verified === true,
+      verified: sourceVerified,
     });
   }
   return out;

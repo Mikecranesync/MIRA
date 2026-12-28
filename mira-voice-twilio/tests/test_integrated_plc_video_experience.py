@@ -259,6 +259,10 @@ def _cv101_fixture_data() -> dict[str, Any]:
             landmark_ms=4200,
             title="CV-101 Wide Orientation to PE-101",
             drawing_ref="DWG-CV101-E04 Sh.2",
+            tenant_id="tenant-factorylm",
+            site_id="plant-cv101",
+            url="https://media.factorylm.local/plant-cv101/clip_cv101_pe101_wide_v1.mp4",
+            approved_date="2025-12-23",
         ),
         MediaClipRecord(
             media_id="clip_cv101_pe101_closeup_v1",
@@ -276,6 +280,10 @@ def _cv101_fixture_data() -> dict[str, Any]:
             landmark_ms=12500,
             title="CV-101 Close-up PE-101",
             drawing_ref="DWG-CV101-E04 Sh.2",
+            tenant_id="tenant-factorylm",
+            site_id="plant-cv101",
+            url="https://media.factorylm.local/plant-cv101/clip_cv101_pe101_closeup_v1.mp4",
+            approved_date="2025-12-23",
         ),
         MediaClipRecord(
             media_id="clip_cv101_pe101_pm_v1",
@@ -293,6 +301,10 @@ def _cv101_fixture_data() -> dict[str, Any]:
             landmark_ms=8500,
             title="CV-101 PE-101 Stationary PM Walkthrough",
             drawing_ref="DWG-CV101-E04 Sh.2",
+            tenant_id="tenant-factorylm",
+            site_id="plant-cv101",
+            url="https://media.factorylm.local/plant-cv101/clip_cv101_pe101_pm_v1.mp4",
+            approved_date="2025-12-23",
         ),
     ]
     pm_procedure = PMProcedureSpec(
@@ -534,7 +546,8 @@ async def test_mike_five_utterances_cv101_e2e_camera_off_throughout() -> None:
         clip_catalog=fx["clips"],
         expected_model_rev="CV-101-REV3",
     )
-    assert loc_res["status"] == "playing"
+    assert loc_res["status"] == "queued"
+    assert loc_res["playback_confirmed"] is False
     assert loc_res["found"] is True
     assert loc_res["fallback_used"] is False
     assert loc_res["camera_enabled"] is False
@@ -625,9 +638,9 @@ async def test_mike_five_utterances_cv101_e2e_camera_off_throughout() -> None:
     assert turn5.allowed is True
 
     mismatch_res = await session.handle_which_one_and_mismatch(
-        media_id="clip_cv101_pe101_closeup_v1",
-        timestamp_ms=12500,
-        landmark_label="PE-101 Sensor Head & Wire #105A",
+        media_id="clip_cv101_pe101_pm_v1",
+        timestamp_ms=8500,
+        landmark_label="PE-101 Reflector Alignment Bracket",
         callout_text="Lower-right discharge bracket eye labeled PE-101 on CV-101.",
         component_id="PE-101",
         procedure=fx["pm_procedure"],
@@ -641,12 +654,12 @@ async def test_mike_five_utterances_cv101_e2e_camera_off_throughout() -> None:
     assert mismatch_res["discrepancy_record"]["event"] == "configuration_discrepancy"
     assert mismatch_res["discrepancy_record"]["camera_kept_off"] is True
 
-    # Emits clip.freeze_landmark AND procedure.step_update(halted_mismatch)
+    # Emits clip.freeze_landmark AND procedure.step_update(mismatch_halted)
     freeze_rpcs = [r for r in room.parsed_clip_rpcs() if r["method"] == "clip.freeze_landmark"]
     assert len(freeze_rpcs) == 1
-    assert freeze_rpcs[0]["landmark_label"] == "PE-101 Sensor Head & Wire #105A"
-    assert freeze_rpcs[0]["timestamp_ms"] == 12500
-    assert mismatch_res["step_rpc"]["status"] == "halted_mismatch"
+    assert freeze_rpcs[0]["landmark_label"] == "PE-101 Reflector Alignment Bracket"
+    assert freeze_rpcs[0]["timestamp_ms"] == 8500
+    assert mismatch_res["step_rpc"]["status"] == "mismatch_halted"
 
     # Camera remained STRICTLY OFF throughout ALL 5 utterances and zero auto vision requests!
     assert mismatch_res["camera_enabled"] is False
@@ -891,6 +904,10 @@ async def test_negative_control_4_revoked_clip_hash_emits_revoke_and_stale_telem
         shot_type="locate_wide",
         status="approved",
         source_type="recorded_walkthrough",
+        tenant_id="tenant-factorylm",
+        site_id="plant-cv101",
+        url="https://media.factorylm.local/plant-cv101/clip_cv101_pe101_revoked.mp4",
+        approved_date="2025-12-20",
     )
     loc_res = await session.handle_show_component_location(
         asset_id="CV-101",
