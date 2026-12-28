@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 from urllib.parse import urlparse
@@ -235,25 +236,21 @@ _MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
     ),
 )
 
-# Negation prefix immediately preceding a model or fault token — uses a strict POSITIVE allowlist
-# of inline separators so NO ASCII or Unicode sentence terminator ('.', '?', '!', '。', '｡',
-# '！', '？', '．', newlines, etc.) can ever be crossed, while handling spoken/abbreviated fault
-# labels ("not fault: CE10", "not fault #CE10", "not fault No.CE10", "not fault num. CE10")
-# (R3-H4, R5-H3, R6-H2, R7-H2, R7-H3, R8-H1, R8-H2).
-_NEG_SEP_CHARS = r" \t,:;#\-—–/=\(\)\[\]\"'`~+"
-_NEG_SEP = rf"[{_NEG_SEP_CHARS}]+"
-_NEG_SEP_OPT = rf"[{_NEG_SEP_CHARS}]*"
-_NEG_ABBREV = r"\b(?:no|num|nr|param|err|flt|alm)\."
-_NEG_WORD = (
-    r"\b(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment|"
-    r"number|num|nr|id)\b"
+# Negation prefix regex operates on NFKC-normalized prefixes whose inline whitespace/punctuation
+# (NBSP, fullwidth colon, curly quotes, *, #, :, -, etc.) have been mapped to ASCII spaces while
+# every ASCII & Unicode sentence terminator (., ?, !, 。, ｡, newlines, Zl/Zp, FULL STOP /
+# QUESTION MARK / EXCLAMATION MARK) is mapped to '.' so negation never crosses sentence boundaries
+# (R3-H4, R5-H3, R6-H2, R7-H2, R7-H3, R8-H1, R8-H2, R9-H1).
+_NEG_ABBREV_RE = re.compile(r"\b(no|num|nr|param|err|flt|alm)\.", re.I)
+_NEG_DESCRIPTOR_WORD = (
+    r"(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment|"
+    r"number|num|no|nr|err|flt|alm|id)"
 )
-_NEG_DESCRIPTOR_STEP = rf"(?:{_NEG_ABBREV}{_NEG_SEP_OPT}|{_NEG_WORD}{_NEG_SEP})"
 _NEGATION_PREFIX_RE = re.compile(
     rf"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
-    rf"instead\s+of|rather\s+than)\b{_NEG_SEP}"
-    rf"(?:(?:a|an|the|any)\b{_NEG_SEP})?"
-    rf"(?:{_NEG_DESCRIPTOR_STEP}){{0,4}})$",
+    rf"instead\s+of|rather\s+than)\b +"
+    rf"(?:(?:a|an|the|any)\b +)?"
+    rf"(?:{_NEG_DESCRIPTOR_WORD}\b +){{0,4}})$",
     re.I,
 )
 
@@ -479,9 +476,28 @@ def all_verified_citations(oem_store: EvidenceProvider) -> list[OEMCitation]:
     return [c for c in out if c.verified and validate_official_oem_url(c.official_public_url)]
 
 
+def _is_sentence_boundary_char(ch: str) -> bool:
+    """Return True for ASCII and Unicode sentence/line terminators (R8-H2, R9-H1)."""
+    if ch in (".", "?", "!", "\n", "\r", "\u3002", "\uff61", "\u06d4", "\u0964", "\u0965"):
+        return True
+    cat = unicodedata.category(ch)
+    if cat in ("Zl", "Zp"):
+        return True
+    if ord(ch) > 127:
+        uname = unicodedata.name(ch, "")
+        if "FULL STOP" in uname or "QUESTION MARK" in uname or "EXCLAMATION MARK" in uname:
+            return True
+    return False
+
+
 def _is_negated_at(text: str, start_idx: int) -> bool:
-    prefix = text[max(0, start_idx - 48) : start_idx]
-    return bool(_NEGATION_PREFIX_RE.search(prefix))
+    raw_prefix = unicodedata.normalize("NFKC", text[max(0, start_idx - 48) : start_idx])
+    protected = _NEG_ABBREV_RE.sub(r"\1 ", raw_prefix)
+    normalized = "".join(
+        ch if (ch.isalnum() or ch == "'") else ("." if _is_sentence_boundary_char(ch) else " ")
+        for ch in protected
+    )
+    return bool(_NEGATION_PREFIX_RE.search(normalized))
 
 
 def _extract_model_mentions(
