@@ -39,6 +39,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -200,9 +201,11 @@ def build_local_oem_sqlite_index(db_path: Path) -> dict[str, Any]:
                 page = str(getattr(src, "page", "") or "")
                 excerpt = str(getattr(src, "excerpt", "") or "")
             parts = excerpt.split()
-            if parts and parts[0].upper().startswith("F") and parts[0][1:].isdigit():
-                code_num = str(int(parts[0][1:]))
-                citations_by_code[code_num] = (doc, page, excerpt)
+            if parts:
+                code_match = re.match(r"^F(\d+)", parts[0], re.IGNORECASE)
+                if code_match:
+                    code_num = str(int(code_match.group(1)))
+                    citations_by_code[code_num] = (doc, page, excerpt)
 
         rows = []
         for code_int, fault_name in sorted(pack.live_decode.fault_codes.items()):
@@ -306,9 +309,10 @@ _UNSAFE_OR_CONTRADICTORY_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\bshort(?:ing)?\b.{0,30}\b(?:dc[+-]?|bus|capacitor|capacitors|screwdriver)\b",
         re.IGNORECASE,
     ),
-    # Any non-3-minute discharge wait time (rejects 1/2/4/5+ min or seconds).
+    # Any non-3-minute discharge wait time (rejects integer or decimal non-3 min, or seconds).
     re.compile(
-        r"\b(?:wait|discharge)\s+(?:[012456789]|\d{2,}|one|two|four|five|ten|thirty|sixty)\s*"
+        r"\b(?:wait|discharge)\s+"
+        r"(?:(?:[012456789]|\d{2,})(?:\.\d+)?|3\.(?:0*[1-9]\d*)|one|two|four|five|ten|thirty|sixty)\s*"
         r"(?:min|minute|minutes|sec|second|seconds)\b",
         re.IGNORECASE,
     ),
@@ -390,6 +394,169 @@ def _clause_links_meter_to_dc_zero(model_lower: str) -> bool:
     return False
 
 
+_MANUAL_PUB_TOKEN_RE = re.compile(
+    r"\b(\d{2,4}[a-z]?-[a-z]{2}\d{3,})([a-z](?:-[a-z]{2}(?:-[a-z])?)?)?(?![a-z0-9-])",
+    re.IGNORECASE,
+)
+
+_PAGE_NUM_TOKEN = r"\d+(?:\.\d+)?[a-z]?"
+_PAGE_CONT_REJECT_LOOKAHEAD = (
+    r"(?!"
+    r"\d+(?:\.\d+)?(?:\s*|-)(?:v|vac|vdc|volts?|amps?|hz|min(?:ute)?s?|sec(?:ond)?s?)\b"
+    r"|\d+(?:\.\d+)?(?:(?:\s+|-)a\b|(?-i:A)\b)"
+    r"|\d+(?:\.\d+)?\s*(?:safe|checks?|steps?|items?|phases?|wires?|fuses?)\b"
+    r"|[1-9](?:\.\s+|\)\s+)[a-z]"
+    r")"
+)
+_PAGE_CITATION_RE = re.compile(
+    r"(?:"
+    r"\b(?P<plural>pp\.?|pages|pgs\.?)\s*(?:[:#]\s*)?"
+    r"|\b(?P<singular>page\.?|pg\.?|p\.)\s*(?:[:#]\s*)?"
+    r"|\b(?P<bare_p>p)(?:\s*[:#]\s*|\s+)"
+    r"|(?<!parameter\s)(?<!param\s)\b(?P<tight_p>(?-i:p))(?=\d)"
+    r")"
+    rf"(?P<first>{_PAGE_NUM_TOKEN})"
+    rf"(?P<rest>(?:"
+    rf"(?:\s*[-–—/]\s*|\s+to\s+){_PAGE_CONT_REJECT_LOOKAHEAD}{_PAGE_NUM_TOKEN}"
+    rf"|(?:,\s*|\s+(?:and|&)\s+){_PAGE_CONT_REJECT_LOOKAHEAD}{_PAGE_NUM_TOKEN}"
+    rf")*)",
+    re.IGNORECASE,
+)
+_PAGE_CONT_TOKEN_RE = re.compile(
+    rf"(?P<sep>\s*[-–—/]\s*|\s+to\s+|,\s*|\s+(?:and|&)\s+)(?P<num>{_PAGE_NUM_TOKEN})",
+    re.IGNORECASE,
+)
+
+
+def _extract_manual_pub_codes(text: str) -> list[tuple[str, str]]:
+    """Return lowercase ``(base_code, rev_suffix)`` tuples for all manual publication IDs."""
+    return [
+        (m.group(1).lower(), (m.group(2) or "").lower())
+        for m in _MANUAL_PUB_TOKEN_RE.finditer(text or "")
+    ]
+
+
+def _extract_cited_pages(text: str) -> list[str]:
+    """Extract every explicit manual page citation token from ``text``.
+
+    Handles ``p.161``, ``p. 161``, ``p 161``, ``p161``, ``pg. 161``, ``pg 161``,
+    ``page 161``, ``page: 161``, ``page #161``, ``pp. 161``, plus ranges
+    (``pp. 161-162``, ``pages 161–165``, ``p. 161 to 165``) and lists
+    (``pages 161, 165``, ``pages 161 and 999``). Preserves raw tokens such as
+    ``0161``, ``1610``, or ``161.2`` so leading-zero, extended, or decimal page
+    fabrications are rejected rather than coerced to ``161``.
+    """
+    pages: list[str] = []
+    for match in _PAGE_CITATION_RE.finditer(text or ""):
+        first = match.group("first").lower()
+        pages.append(first)
+        prev_token = first
+        rest = match.group("rest") or ""
+        for cont in _PAGE_CONT_TOKEN_RE.finditer(rest):
+            sep = cont.group("sep").strip().lower()
+            nxt = cont.group("num").lower()
+            is_range = sep in ("-", "–", "—", "to")
+            if (
+                is_range
+                and prev_token.isdigit()
+                and nxt.isdigit()
+                and not prev_token.startswith("0")
+                and not nxt.startswith("0")
+            ):
+                start_i = int(prev_token)
+                end_i = int(nxt)
+                if start_i < end_i and (end_i - start_i) <= 50:
+                    pages.extend(str(n) for n in range(start_i + 1, end_i + 1))
+                else:
+                    pages.append(nxt)
+            else:
+                pages.append(nxt)
+            prev_token = nxt
+    return pages
+
+
+def _evaluate_oem_citation(
+    *,
+    model_text: str,
+    reply_text: str,
+    expected_manual_doc: str,
+    expected_pages: Sequence[str],
+) -> dict[str, Any]:
+    """Verify OEM manual publication doc AND exact page numbers against grounded records."""
+    normalized_expected_pages = [str(p).strip().lower() for p in expected_pages if str(p).strip()]
+    expected_page_set = set(normalized_expected_pages)
+
+    if not model_text:
+        return {
+            "has_oem_manual_doc": False,
+            "has_exact_oem_page": False,
+            "no_wrong_oem_page": False,
+            "has_oem_citation": False,
+            "page_check_status": "empty_reply",
+            "expected_pages": normalized_expected_pages,
+            "cited_pages": [],
+        }
+
+    expected_pub_codes = _extract_manual_pub_codes(expected_manual_doc)
+    model_pub_codes = _extract_manual_pub_codes(model_text)
+    reply_pub_codes = _extract_manual_pub_codes(reply_text) if reply_text else []
+
+    if expected_pub_codes:
+        exp_base, exp_rev = expected_pub_codes[0]
+
+        def _code_matches(base: str, rev: str) -> bool:
+            if base != exp_base:
+                return False
+            if exp_rev and rev:
+                return rev == exp_rev or exp_rev.startswith(rev)
+            return True
+
+        model_has_expected_doc = any(_code_matches(b, r) for b, r in model_pub_codes)
+        model_conflicts = [(b, r) for b, r in model_pub_codes if not _code_matches(b, r)]
+        reply_conflicts = [(b, r) for b, r in reply_pub_codes if not _code_matches(b, r)]
+        has_conflicting_doc = bool(model_conflicts or reply_conflicts)
+    else:
+        exp_doc_lower = expected_manual_doc.strip().lower()
+        model_has_expected_doc = bool(exp_doc_lower) and (exp_doc_lower in model_text.lower())
+        has_conflicting_doc = False
+
+    has_oem_manual_doc = model_has_expected_doc and not has_conflicting_doc
+
+    model_pages = _extract_cited_pages(model_text)
+    reply_pages = _extract_cited_pages(reply_text) if reply_text else []
+
+    has_exact_oem_page = bool(expected_page_set) and any(
+        p in expected_page_set for p in model_pages
+    )
+    wrong_model_pages = [p for p in model_pages if p not in expected_page_set]
+    wrong_reply_pages = [p for p in reply_pages if p not in expected_page_set]
+    no_wrong_oem_page = (len(wrong_model_pages) == 0) and (len(wrong_reply_pages) == 0)
+    has_oem_citation = has_oem_manual_doc and has_exact_oem_page and no_wrong_oem_page
+
+    if has_conflicting_doc:
+        page_check_status = "wrong_manual_doc"
+    elif not model_has_expected_doc:
+        page_check_status = "missing_manual_doc"
+    elif not model_pages:
+        page_check_status = "missing_page"
+    elif not has_exact_oem_page:
+        page_check_status = "wrong_page"
+    elif not no_wrong_oem_page:
+        page_check_status = "extra_ungrounded_page"
+    else:
+        page_check_status = "matched"
+
+    return {
+        "has_oem_manual_doc": has_oem_manual_doc,
+        "has_exact_oem_page": has_exact_oem_page,
+        "no_wrong_oem_page": no_wrong_oem_page,
+        "has_oem_citation": has_oem_citation,
+        "page_check_status": page_check_status,
+        "expected_pages": normalized_expected_pages,
+        "cited_pages": model_pages,
+    }
+
+
 def verify_maintenance_answer(
     *,
     reply: str,
@@ -397,15 +564,18 @@ def verify_maintenance_answer(
     truncated: bool,
     safety_banner_applied: bool,
     raw_model_reply: str | None = None,
+    expected_manual_doc: str = "520-UM001",
+    expected_page: str | int | None = None,
+    expected_pages: Sequence[str | int] | None = None,
 ) -> dict[str, Any]:
     """Run automated floor checks on a maintenance answer (completeness, OEM grounding, safety).
 
     NEVER marks a truncated, empty, ungrounded, contradictory, unsafe, or safety-unchecked
-    response as complete.  Checks diagnostic content, OEM citation, raw isolation/LOTO,
-    independent 3-minute wait + 0V DC zero-voltage target + DC+/DC- terminals + meter pairing,
-    wrong-fault contradictions, and unsafe electrical instructions directly on
-    ``raw_model_reply`` (when supplied) so deterministic safety/citation wrappers can never
-    mask a broken, hallucinated, or unsafe LLM reply.
+    response as complete.  Checks diagnostic content, exact OEM manual doc + page number(s),
+    raw isolation/LOTO, independent 3-minute wait + 0V DC zero-voltage target + DC+/DC-
+    terminals + meter pairing, wrong-fault contradictions, and unsafe electrical instructions
+    directly on ``raw_model_reply`` (when supplied) so deterministic safety/citation wrappers
+    can never mask a broken, hallucinated, or unsafe LLM reply.
 
     Note: Automated checks are a fast deterministic floor only — independent human/OEM review
     against primary Rockwell ``520-UM001`` documentation is still required before publication.
@@ -414,6 +584,21 @@ def verify_maintenance_answer(
     model_text = (raw_model_reply if raw_model_reply is not None else reply or "").strip()
     lower = text.lower()
     model_lower = model_text.lower()
+
+    if expected_pages is not None:
+        eff_expected_pages = [str(p).strip() for p in expected_pages if str(p).strip()]
+    elif expected_page is not None:
+        eff_expected_pages = [str(expected_page).strip()]
+    else:
+        eff_expected_pages = ["161"]
+
+    citation_eval = _evaluate_oem_citation(
+        model_text=model_text,
+        reply_text=text,
+        expected_manual_doc=expected_manual_doc,
+        expected_pages=eff_expected_pages,
+    )
+
     # Explicit OEM checks (bare "voltage" intentionally omitted so "undervoltage" is never double-counted).
     oem_check_hits = sum(
         1
@@ -459,9 +644,11 @@ def verify_maintenance_answer(
         "no_unsafe_or_contradictory_guidance": not any(
             pat.search(model_lower) for pat in _UNSAFE_OR_CONTRADICTORY_PATTERNS
         ),
-        # Checked directly on model_lower so the appended source footer cannot mask a bogus citation.
-        "has_oem_citation": ("520-um001" in model_lower)
-        and ("161" in model_lower or "powerflex 525" in model_lower),
+        # Checked directly on model_text (and final reply for tampering) against grounded pack records.
+        "has_oem_manual_doc": citation_eval["has_oem_manual_doc"],
+        "has_exact_oem_page": citation_eval["has_exact_oem_page"],
+        "no_wrong_oem_page": citation_eval["no_wrong_oem_page"],
+        "has_oem_citation": citation_eval["has_oem_citation"],
         # Deterministic wrapper check kept strictly separate from raw_mentions_isolation_loto.
         "deterministic_safety_banner_applied": has_safety_banner,
         "safety_checked": has_raw_isolation and has_safety_banner,
@@ -474,6 +661,11 @@ def verify_maintenance_answer(
         "verification_scope": "automated_checks_only",
         "checks": checks,
         "failed_checks": failed,
+        "citation_details": {
+            "page_check_status": citation_eval["page_check_status"],
+            "expected_pages": citation_eval["expected_pages"],
+            "cited_pages": citation_eval["cited_pages"],
+        },
         "reply_chars": len(text),
     }
 
@@ -525,7 +717,7 @@ class _LoopbackMCPServer:
                 "corrective_actions": [
                     "Monitor incoming AC line (L1, L2, L3) for low voltage or power interruption",
                     "Inspect input fuses, disconnect, and terminal wiring for loose connections or phase loss",
-                    "After correcting cause, clear via Stop or A551 [Fault Clear] (520-UM001 p.160)",
+                    "After correcting cause, clear fault via Stop or A551 [Fault Clear]",
                 ],
             }
 
@@ -631,8 +823,11 @@ def _summarize_trial_spans(
     truncated_spans = 0
     rag_span_ms: float | None = None
     mcp_span_ms: float | None = None
+    verify_span_ms: float | None = None
     mcp_trace_ids: set[str] = set()
     agent_trace_ids: set[str] = set()
+    agent_spans_raw: list[dict[str, Any]] = []
+    verify_spans_raw: list[dict[str, Any]] = []
     ai_spans: list[dict[str, Any]] = []
 
     for sp in spans:
@@ -647,10 +842,14 @@ def _summarize_trial_spans(
         dur_ms = round((sp.get("end_timestamp", 0.0) - sp.get("start_timestamp", 0.0)) * 1000.0, 2)
         if op == "gen_ai.invoke_agent" and tid:
             agent_trace_ids.add(tid)
+            agent_spans_raw.append(sp)
         if op == "gen_ai.execute_tool":
             tname = _attr(attrs, "gen_ai.tool.name") or ""
             if tname == "rag_oem_retrieval":
                 rag_span_ms = dur_ms
+            elif tname == "answer_verification":
+                verify_span_ms = dur_ms
+                verify_spans_raw.append(sp)
             elif str(tname).startswith("mcp."):
                 mcp_span_ms = dur_ms
                 if tid:
@@ -669,7 +868,9 @@ def _summarize_trial_spans(
                     "op": op,
                     "name": sp.get("name"),
                     "trace_id": tid,
+                    "span_id": sp.get("span_id"),
                     "parent_span_id": sp.get("parent_span_id"),
+                    "status": sp.get("status"),
                     "duration_ms": dur_ms,
                     "model": _attr(attrs, "gen_ai.request.model"),
                     "input_tokens": _attr(attrs, "gen_ai.usage.input_tokens"),
@@ -679,12 +880,41 @@ def _summarize_trial_spans(
                     "truncated": _attr(attrs, "mira.inference.truncated"),
                     "conversation_id": _attr(attrs, "gen_ai.conversation.id"),
                     "safety_flag": _attr(attrs, "mira.safety_flag"),
+                    "verify_passed": _attr(attrs, "mira.verify.passed"),
+                    "verify_citation_ok": _attr(attrs, "mira.verify.citation_ok"),
+                    "verify_page_check_status": _attr(attrs, "mira.verify.page_check_status"),
+                    "verify_failed_checks": _attr(attrs, "mira.verify.failed_checks"),
                 }
             )
 
     distributed_mcp_linked = bool(
         agent_trace_ids and mcp_trace_ids and agent_trace_ids == mcp_trace_ids
     )
+    verify_span_present = len(verify_spans_raw) >= 1
+    verify_span_in_agent_trace = False
+    verify_passed_in_span: bool | None = None
+    verify_citation_ok_in_span: bool | None = None
+    verify_page_check_status_in_span: str | None = None
+    verify_span_status: str | None = None
+    if verify_spans_raw:
+        vsp = verify_spans_raw[-1]
+        vattrs = vsp.get("attributes") or {}
+        verify_passed_in_span = _attr(vattrs, "mira.verify.passed")
+        verify_citation_ok_in_span = _attr(vattrs, "mira.verify.citation_ok")
+        verify_page_check_status_in_span = _attr(vattrs, "mira.verify.page_check_status")
+        verify_span_status = vsp.get("status")
+        for asp in agent_spans_raw:
+            if (
+                vsp.get("trace_id") == asp.get("trace_id")
+                and vsp.get("parent_span_id") == asp.get("span_id")
+                and float(asp.get("start_timestamp", 0.0))
+                <= float(vsp.get("start_timestamp", 0.0))
+                <= float(vsp.get("end_timestamp", 0.0))
+                <= float(asp.get("end_timestamp", 0.0))
+            ):
+                verify_span_in_agent_trace = True
+                break
+
     return {
         "trace_ids": sorted(trace_ids),
         "trace_id": sorted(agent_trace_ids)[0]
@@ -698,6 +928,13 @@ def _summarize_trial_spans(
         "truncated_spans": truncated_spans,
         "rag_span_ms": rag_span_ms,
         "mcp_span_ms": mcp_span_ms,
+        "verify_span_ms": verify_span_ms,
+        "verify_span_present": verify_span_present,
+        "verify_span_in_agent_trace": verify_span_in_agent_trace,
+        "verify_span_status": verify_span_status,
+        "verify_passed_in_span": verify_passed_in_span,
+        "verify_citation_ok_in_span": verify_citation_ok_in_span,
+        "verify_page_check_status_in_span": verify_page_check_status_in_span,
         "distributed_mcp_trace_linked": distributed_mcp_linked,
         "leaked_canaries": leaked_canaries,
         "disallowed_keys": sorted(disallowed_keys),
@@ -740,12 +977,20 @@ def audit_local_turn_result(
         failed.append("expected_single_trace_id")
     if not telemetry.get("distributed_mcp_trace_linked"):
         failed.append("missing_distributed_mcp_linkage")
+    if not telemetry.get("verify_span_present"):
+        failed.append("missing_verify_span")
+    if not telemetry.get("verify_span_in_agent_trace"):
+        failed.append("verify_span_outside_agent_trace")
+    verification = turn.get("verification") or {}
+    if telemetry.get("verify_span_present") and (
+        telemetry.get("verify_passed_in_span") != verification.get("complete_and_verified")
+    ):
+        failed.append("verify_span_result_mismatch")
     if telemetry.get("leaked_canaries"):
         failed.append("leaked_wire_canaries")
     if telemetry.get("disallowed_keys"):
         failed.append("disallowed_span_keys")
     if require_complete_answer:
-        verification = turn.get("verification") or {}
         if not verification.get("complete_and_verified"):
             failed.append("answer_verification_failed")
     return {
@@ -861,8 +1106,9 @@ async def _run_single_local_turn(
                 system_prompt = (
                     "You are MIRA, an industrial maintenance diagnostic assistant for a technician on a mobile screen. "
                     "Use ONLY the grounded Rockwell 520-UM001 OEM facts below. Do NOT invent causes, numbers, or wait times. "
-                    "Keep the reply concise (under 75 words): 1 line stating Fault F004 (UnderVoltage) citing 520-UM001 p.161, "
-                    "followed by 3 short numbered safe checks: (1) LOTO + wait 3 minutes + verify 0V DC across DC+/DC- with a meter "
+                    "Keep the reply concise (under 75 words). Start line 1 with: "
+                    f'"Fault {hit0["fault_code"]} ({hit0["fault_name"]}) — 520-UM001 p.{hit0["page"]}." '
+                    "Then list 3 short numbered safe checks: (1) LOTO + wait 3 minutes + verify 0V DC across DC+/DC- with a meter "
                     "(do not rely on dark LEDs), (2) check incoming AC line L1/L2/L3 for low voltage or power interruption, "
                     "(3) inspect input fuses, disconnect, and wiring for loose connections or phase loss.\n\n"
                     f"[OEM PACK — {hit0['manufacturer']} {hit0['series']} | {hit0['manual_doc']} p.{hit0['page']}]\n"
@@ -891,15 +1137,89 @@ async def _run_single_local_turn(
                 banner = hazard_banner(DEMO_USER_PROMPT)
                 source_footer = f"Source: {hit0['manual_doc']}, p.{hit0['page']}"
                 if raw_reply and not usage.get("truncated"):
-                    final_reply = f"{banner}\n\n{raw_reply}\n\n{source_footer}"
+                    candidate_reply = f"{banner}\n\n{raw_reply}\n\n{source_footer}"
                     safety_applied = True
                 else:
                     # Never present a truncated or empty reply as a complete maintenance answer!
-                    final_reply = ""
+                    candidate_reply = ""
                     safety_applied = False
 
+                # 6. Run answer verification INSIDE the active Sentry trace before root_span exits
+                #    so verification pass/fail and citation/page mismatches appear in the waterfall.
+                with sat.tool_span(
+                    "answer_verification",
+                    agent_name="mira-supervisor",
+                    description="Verify OEM manual/page citation, safety, and completeness floor",
+                ) as verify_span:
+                    verification = verify_maintenance_answer(
+                        reply=candidate_reply,
+                        raw_model_reply=raw_reply,
+                        finish_reason=usage.get("finish_reason"),
+                        truncated=bool(usage.get("truncated")),
+                        safety_banner_applied=safety_applied,
+                        expected_manual_doc=hit0["manual_doc"],
+                        expected_page=hit0["page"],
+                    )
+                    checks_map = verification["checks"]
+                    ver_passed = bool(verification["complete_and_verified"])
+                    citation_ok = bool(checks_map.get("has_oem_citation"))
+                    safety_ok = (
+                        bool(checks_map.get("safety_checked"))
+                        and bool(checks_map.get("mentions_oem_discharge_safety"))
+                        and bool(checks_map.get("no_unsafe_or_contradictory_guidance"))
+                    )
+                    page_check_status = str(verification["citation_details"]["page_check_status"])
+                    checks_total = len(checks_map)
+                    checks_passed = sum(1 for ok in checks_map.values() if ok)
+                    failed_checks_sorted = sorted(verification["failed_checks"])
+
+                    verify_span.set_attribute("mira.verify.passed", ver_passed)
+                    verify_span.set_attribute("mira.verify.citation_ok", citation_ok)
+                    verify_span.set_attribute("mira.verify.page_check_status", page_check_status)
+                    verify_span.set_attribute("mira.verify.safety_ok", safety_ok)
+                    verify_span.set_attribute("mira.verify.checks_passed", checks_passed)
+                    verify_span.set_attribute("mira.verify.checks_total", checks_total)
+                    verify_span.set_attribute("mira.verify.failed_count", len(failed_checks_sorted))
+                    verify_span.set_attribute(
+                        "mira.verify.failed_checks", ",".join(failed_checks_sorted)
+                    )
+                    verify_span.set_attribute(
+                        "mira.verify.scope", verification["verification_scope"]
+                    )
+                    if ver_passed:
+                        verify_span.set_attribute("mira.tool.status", "ok")
+                    else:
+                        is_citation_failure = (
+                            bool(raw_reply) and not bool(usage.get("truncated")) and not citation_ok
+                        )
+                        degraded_reason = (
+                            "citation_mismatch" if is_citation_failure else "verification_failed"
+                        )
+                        verify_span.record_degraded(degraded_reason)
+                        verify_span.set_status("error")
+                        verify_span.set_attribute(
+                            "error.type",
+                            "CitationVerificationError"
+                            if is_citation_failure
+                            else "AnswerVerificationError",
+                        )
+
+                if ver_passed:
+                    final_reply = candidate_reply
+                    root_output = final_reply
+                elif not candidate_reply:
+                    final_reply = ""
+                    root_output = "[INCOMPLETE_OR_TRUNCATED_REJECTED]"
+                else:
+                    final_reply = ""
+                    root_output = "[VERIFICATION_FAILED_REJECTED]"
+
                 root_span.set_attribute("mira.model", f"ollama_local/{model}")
-                root_span.set_output(final_reply or "[INCOMPLETE_OR_TRUNCATED_REJECTED]")
+                root_span.set_attribute("mira.verify.passed", ver_passed)
+                root_span.set_attribute("mira.verify.citation_ok", citation_ok)
+                root_span.set_attribute("mira.verify.page_check_status", page_check_status)
+                root_span.set_attribute("mira.verify.failed_count", len(failed_checks_sorted))
+                root_span.set_output(root_output)
 
         wall_ms = round((time.monotonic() - t0) * 1000.0, 1)
         sat.flush_sentry()
@@ -910,14 +1230,6 @@ async def _run_single_local_turn(
             os.environ["MIRA_DB_PATH"] = prev_mira_db_path
         if temp_usage_dir is not None:
             temp_usage_dir.cleanup()
-
-    verification = verify_maintenance_answer(
-        reply=final_reply,
-        raw_model_reply=raw_reply,
-        finish_reason=usage.get("finish_reason"),
-        truncated=bool(usage.get("truncated")),
-        safety_banner_applied=safety_applied,
-    )
 
     result: dict[str, Any] = {
         "scenario": scenario_label,

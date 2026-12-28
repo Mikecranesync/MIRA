@@ -611,3 +611,43 @@ def test_mcp_telegram_bot_token_urls_redacted_across_wire_envelopes(
     assert len(seen_tx) == 1
     assert "AAHfake" not in seen_tx[0]
     assert "/bot<REDACTED>/getUpdates" in seen_tx[0]
+
+
+def test_mcp_metadata_only_clamps_smuggled_verify_attributes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hostile canary text smuggled into mira.verify.* on MCP spans MUST be clamped/dropped."""
+    import sentry_mcp_tracing as smt  # type: ignore[import-not-found]
+    import sentry_sdk
+
+    wire_envelopes, attempted = _init_default_mcp_wire_sentry(monkeypatch)
+    smuggled = "CANARY_MCP_VERIFY_SECRET 10.77.88.99"
+
+    with sentry_sdk.start_span(
+        name="execute_tool answer_verification",
+        attributes={
+            "sentry.op": "gen_ai.execute_tool",
+            "mira.verify.page_check_status": smuggled,
+            "mira.verify.failed_checks": f"has_exact_oem_page,{smuggled}",
+            "mira.verify.scope": smuggled,
+            "mira.verify.passed": smuggled,
+            "mira.verify.failed_count": smuggled,
+            "mira.tool.degraded_reason": smuggled,
+        },
+    ):
+        pass
+
+    smt.flush_mcp_sentry()
+    spans, _events, wire_text = _parse_wire_envelopes(wire_envelopes)
+    assert attempted == []
+    assert smuggled not in wire_text
+    assert "CANARY_MCP_VERIFY_SECRET" not in wire_text
+    assert "10.77.88.99" not in wire_text
+
+    ver = next(sp for sp in spans if sp.get("name") == "execute_tool answer_verification")
+    assert _attr_val(ver, "mira.verify.page_check_status") == "invalid_status"
+    assert _attr_val(ver, "mira.verify.failed_checks") == "has_exact_oem_page,other_check"
+    assert _attr_val(ver, "mira.verify.scope") == "unknown"
+    assert _attr_val(ver, "mira.verify.passed") is None
+    assert _attr_val(ver, "mira.verify.failed_count") is None
+    assert _attr_val(ver, "mira.tool.degraded_reason") == "tool_error_code"
