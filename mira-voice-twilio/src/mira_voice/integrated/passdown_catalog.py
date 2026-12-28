@@ -236,13 +236,20 @@ _MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
 )
 
 # Negation prefix immediately preceding a model or fault token — accepts any non-sentence-ending
-# punctuation separator (e.g. "GS10 not fault: CE10", "GS10 not fault #CE10", "not code=CE10")
-# without crossing sentence terminators ('.', '?', '!') (R3-H4, R5-H3, R6-H2).
+# separator ("not fault: CE10", "not fault #CE10", "not fault number CE10", "not fault No. CE10")
+# without crossing ASCII or Unicode sentence terminators ('.', '?', '!', '。', '！', '？', '．',
+# or newlines) (R3-H4, R5-H3, R6-H2, R7-H2, R7-H3).
+_NEG_SEP = r"[^\w.?!。！？．\r\n]+"
+_NEG_DESCRIPTOR = (
+    r"(?:no\.|"
+    r"(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment|"
+    r"number|num|id)\b)"
+)
 _NEGATION_PREFIX_RE = re.compile(
-    r"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
-    r"instead\s+of|rather\s+than)\b[^\w.?!]+"
-    r"(?:(?:a|an|the|any)\b[^\w.?!]+)?"
-    r"(?:(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment)\b[^\w.?!]+){0,3})$",
+    rf"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
+    rf"instead\s+of|rather\s+than)\b{_NEG_SEP}"
+    rf"(?:(?:a|an|the|any)\b{_NEG_SEP})?"
+    rf"(?:{_NEG_DESCRIPTOR}{_NEG_SEP}){{0,4}})$",
     re.I,
 )
 
@@ -469,7 +476,7 @@ def all_verified_citations(oem_store: EvidenceProvider) -> list[OEMCitation]:
 
 
 def _is_negated_at(text: str, start_idx: int) -> bool:
-    prefix = text[max(0, start_idx - 40) : start_idx]
+    prefix = text[max(0, start_idx - 48) : start_idx]
     return bool(_NEGATION_PREFIX_RE.search(prefix))
 
 

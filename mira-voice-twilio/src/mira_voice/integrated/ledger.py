@@ -164,19 +164,44 @@ _PRIVACY_COMMON_WORDS: frozenset[str] = frozenset(
 
 
 def _is_invisible_or_ignorable_char(ch: str) -> bool:
-    """Return True for invisible Unicode format/variation/joiner chars (R5-B1)."""
+    """Return True for invisible Unicode format/filler/variation/joiner chars (R5-B1, R7-B1)."""
     cp = ord(ch)
-    if (0xFE00 <= cp <= 0xFE0F) or (0xE0100 <= cp <= 0xE01EF) or (0x180B <= cp <= 0x180D):
+    if cp in (
+        0x00AD,  # Soft hyphen
+        0x034F,  # Combining grapheme joiner
+        0x061C,  # Arabic letter mark
+        0x115F,  # Hangul choseong filler
+        0x1160,  # Hangul jungseong filler
+        0x17B4,  # Khmer vowel inherent aq
+        0x17B5,  # Khmer vowel inherent aa
+        0x180E,  # Mongolian vowel separator
+        0x2800,  # Braille pattern blank
+        0x3164,  # Hangul filler (cat Lo, Default_Ignorable_Code_Point)
+        0xFEFF,  # Zero-width no-break space / BOM
+        0xFFA0,  # Halfwidth Hangul filler
+    ):
+        return True
+    if (
+        (0x180B <= cp <= 0x180F)
+        or (0x200B <= cp <= 0x200F)
+        or (0x202A <= cp <= 0x202E)
+        or (0x2060 <= cp <= 0x206F)
+        or (0xFE00 <= cp <= 0xFE0F)
+        or (0xFFF0 <= cp <= 0xFFFF)
+        or (0x1BCA0 <= cp <= 0x1BCA3)
+        or (0x1D173 <= cp <= 0x1D17A)
+        or (0xE0000 <= cp <= 0xE0FFF)
+    ):
         return True
     cat = unicodedata.category(ch)
-    if cat == "Cf":
-        return True
-    if cat == "Mn":
-        # After NFKC composition, remaining non-spacing marks include variation selectors
-        # and invisible joiners (e.g. U+034F) that can break contiguous token/bigram matching.
+    if cat in ("Cf", "Mn", "Cs", "Co"):
         return True
     if cat == "Cc" and ch not in ("\t", "\n", "\r"):
         return True
+    if cp > 127:
+        uname = unicodedata.name(ch, "")
+        if "FILLER" in uname or "BLANK" in uname or "ZERO WIDTH" in uname:
+            return True
     return False
 
 
@@ -226,9 +251,10 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
     if not cand_norm:
         return False
     cand_words = set(cand_norm.split())
-    # R6-B1: Space-collapsed candidate closes zero-width/deleted/substituted word-boundary
-    # bypasses (e.g. "cobalt\u200borchard", "cobaltorchard", "cobalt-orchard").
+    # R6-B1 & R7-B1: Space-collapsed AND ASCII-only compact candidates close zero-width,
+    # Hangul-filler, Braille-blank, or arbitrary non-ASCII insertion bypasses forever.
     cand_compact = cand_norm.replace(" ", "")
+    cand_ascii_compact = "".join(ch for ch in cand_compact if ch.isascii() and ch.isalnum())
     cand_nonspaced_joined = "".join(_extract_nonspaced_runs(cand_norm))
     cand_ns_bigrams: set[str] = set()
     if len(cand_nonspaced_joined) >= 2:
@@ -261,12 +287,17 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
                 for idx in range(len(pn_ns_joined) - 1):
                     if pn_ns_joined[idx : idx + 2] in cand_ns_bigrams:
                         return True
-        # R2-B4 & R6-B1: Catch partial private-note fragments via contiguous meaningful bigrams
-        # in BOTH spaced AND space-collapsed forms ("cobalt orchard" AND "cobalt\u200borchard").
+        # R2-B4, R6-B1 & R7-B1: Catch partial private-note fragments via contiguous meaningful
+        # bigrams in spaced, compact, AND ASCII-only compact forms.
         meaningful_tokens = [t for t in pn_tokens if len(t) >= 3 and t not in _PRIVACY_COMMON_WORDS]
         for idx in range(len(meaningful_tokens) - 1):
             w1, w2 = meaningful_tokens[idx], meaningful_tokens[idx + 1]
-            if f"{w1} {w2}" in cand_norm or f"{w1}{w2}" in cand_compact:
+            joined = f"{w1}{w2}"
+            if (
+                f"{w1} {w2}" in cand_norm
+                or joined in cand_compact
+                or (joined.isascii() and joined in cand_ascii_compact)
+            ):
                 return True
         for idx in range(len(pn_tokens) - 1):
             w1, w2 = pn_tokens[idx], pn_tokens[idx + 1]
@@ -276,7 +307,12 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
                 and w1 not in _PRIVACY_COMMON_WORDS
                 and w2 not in _PRIVACY_COMMON_WORDS
             ):
-                if f"{w1} {w2}" in cand_norm or f"{w1}{w2}" in cand_compact:
+                joined = f"{w1}{w2}"
+                if (
+                    f"{w1} {w2}" in cand_norm
+                    or joined in cand_compact
+                    or (joined.isascii() and joined in cand_ascii_compact)
+                ):
                     return True
     return False
 

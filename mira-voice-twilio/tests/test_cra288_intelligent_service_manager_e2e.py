@@ -2107,6 +2107,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             ("GS10 not fault CE10", "r4-rest-neg-fault-1"),
             ("GS10 not fault: CE10", "r5-rest-neg-fault-colon-1"),
             ("GS10 not fault #CE10", "r6-rest-neg-fault-hash-1"),
+            ("GS10 not fault number CE10", "r7-rest-neg-fault-num-1"),
+            ("GS10 not fault No. CE10", "r7-rest-neg-fault-no-dot-1"),
         ):
             c_set = await orch.correct_equipment_model("GS10 CE10")
             assert c_set["confirmed_code"] == "CE10"
@@ -2116,6 +2118,10 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             assert snap_chk["confirmed_code"] is None
             assert all(c.get("faultCode") != "CE10" for c in snap_chk["citations"])
             assert "CE10" not in (snap_chk["passdown_draft"]["summary_text"] or "")
+
+        # R7-H3: Unicode sentence boundary (U+3002 "。") MUST NOT negate an active fault
+        c_uni_sent = await orch.correct_equipment_model("GS10 not fault。 CE10 active.")
+        assert c_uni_sent["confirmed_code"] == "CE10"
 
         c5 = await orch.correct_equipment_model("GS10 CE10")
         assert c5["confirmed_code"] == "CE10"
@@ -2146,6 +2152,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             ("GS10 not fault CE10", "r4-rest-neg-fault-1"),
             ("GS10 not fault: CE10", "r5-rest-neg-fault-colon-1"),
             ("GS10 not fault #CE10", "r6-rest-neg-fault-hash-1"),
+            ("GS10 not fault number CE10", "r7-rest-neg-fault-num-1"),
+            ("GS10 not fault No. CE10", "r7-rest-neg-fault-no-dot-1"),
         ):
             await orch.correct_equipment_model("GS10 CE10")
             rest_body = json.dumps({"model": neg_phrase}).encode("utf-8")
@@ -2212,6 +2220,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             "極 秘 契 約",
             "c\u200bobalt o\ufe0frchard",
             "cobalt\u200borchard",
+            "cobalt\u3164orchard",
+            "cobalt\u2800orchard",
             "cobaltorchard",
         ):
             rej_lkp = await orch.lookup_oem_citation(f"GS10 {leak_frag}")
@@ -2245,6 +2255,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             "Actually it's not CE10.",
             "Actually it's not fault: CE10.",
             "Actually it's not fault #CE10.",
+            "Actually it's not fault number CE10.",
+            "Actually it's not fault No. CE10.",
         ):
             r4h1_started = asyncio.Event()
             r4h1_release = asyncio.Event()
@@ -2507,6 +2519,77 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             f"R6-H1 cancellation during queued Stop send dropped Stop: {ws_r6_1.sent}"
         )
         assert any(m.get("playback_stopped") is True for m in ws_r6_2.sent)
+
+        # R7-H1: Direct Stop broadcast (no prior pending frame) canceled while Client 1 is
+        # suspended inside send_json MUST still deliver Stop to BOTH Client 1 and Client 2!
+        r7_stop_entered = asyncio.Event()
+        r7_stop_release = asyncio.Event()
+
+        class _SuspendDirectStopWS(_FakeFieldWS):
+            def __init__(self) -> None:
+                super().__init__()
+                self.armed = True
+
+            async def send_json(self, payload: dict[str, Any]) -> None:
+                if self.armed and payload.get("playback_stopped") is True:
+                    self.armed = False
+                    r7_stop_entered.set()
+                    await r7_stop_release.wait()
+                await super().send_json(payload)
+
+        ws_r7_1 = _SuspendDirectStopWS()
+        ws_r7_2 = _FakeFieldWS()
+        field_broker._clients = {
+            "sess_r7_01": ConnectedFieldClient(
+                websocket=ws_r7_1,  # type: ignore[arg-type]
+                session_id="sess_r7_01",
+                attempt_id="att_r7_01",
+                tenant_id=TENANT,
+                user_id=USER_OWNER,
+                device_id="pixel-r7-01",
+                job_id=job_id,
+                server_lease_expires_at_ms=exp_ms,
+                acked_watermarks=wm_now,
+            ),
+            "sess_r7_02": ConnectedFieldClient(
+                websocket=ws_r7_2,  # type: ignore[arg-type]
+                session_id="sess_r7_02",
+                attempt_id="att_r7_02",
+                tenant_id=TENANT,
+                user_id=USER_OWNER,
+                device_id="pixel-r7-02",
+                job_id=job_id,
+                server_lease_expires_at_ms=exp_ms,
+                acked_watermarks=wm_now,
+            ),
+        }
+        snap_r7_run = ledger.set_playback_stopped(
+            auth=owner_auth, job_id=job_id, stopped=False, reason="r7_h1_run"
+        )
+        await field_broker.broadcast_to_job(
+            tenant_id=TENANT, job_id=job_id, message=snap_r7_run, forward_remote=False
+        )
+        snap_r7_stop = ledger.set_playback_stopped(
+            auth=owner_auth, job_id=job_id, stopped=True, reason="r7_h1_stop"
+        )
+        t_r7_stop = asyncio.create_task(
+            field_broker.broadcast_to_job(
+                tenant_id=TENANT, job_id=job_id, message=snap_r7_stop, forward_remote=False
+            )
+        )
+        await asyncio.wait_for(r7_stop_entered.wait(), timeout=2.0)
+        t_r7_stop.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_r7_stop
+        r7_stop_release.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert any(m.get("playback_stopped") is True for m in ws_r7_1.sent), (
+            f"R7-H1 direct Stop cancel dropped Stop on client 1: {ws_r7_1.sent}"
+        )
+        assert any(m.get("playback_stopped") is True for m in ws_r7_2.sent), (
+            f"R7-H1 direct Stop cancel dropped Stop on client 2: {ws_r7_2.sent}"
+        )
 
         # R3-H2 & R4-L1: set_playback_stopped advances seq by exactly +1, and _safe_say
         # fails CLOSED when authoritative ledger read raises.
