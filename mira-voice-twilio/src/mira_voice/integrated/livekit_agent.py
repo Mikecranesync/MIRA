@@ -136,14 +136,16 @@ _STOP_PLAYBACK_COMMAND_RE = re.compile(
 # lookup/utterance WITHOUT latching permanent `user_stopped` silence.
 # Narrow imperative lead-ins avoid false positives on benign prose ("This is not a problem.",
 # "Actually the reading is stable.", "Actually it's stable.", "Actually that's normal.",
-# "Wait time is five seconds.", "We did not install the wrong model.").
+# "Actually, no change.", "Wait time is five seconds.", "We did not install the wrong model.").
 _CONTROLLED_BARGE_IN_RE = re.compile(
-    r"(?:^\s*(?:hold\s+on|hang\s+on|"
-    r"wait(?:\s+(?:a\s+(?:sec|second|minute)|up)|[,!—\-]|$)|"
-    r"actually(?:\s*[,!—\-]\s*(?:wait|hold|no|cancel|forget|never\s*mind|not\b|wrong\b)|"
-    r"\s+(?:no|wait|hold|cancel|forget|never\s*mind|stop)\b)|"
-    r"never\s*mind|cancel(?:\s+that)?|forget\s+that|scratch\s+that|"
-    r"no[,:\s]+(?:that'?s|it'?s|not\b)|wrong\s+(?:drive|model|unit|manual))\b"
+    r"(?:^\s*(?:hold\s+on\b|hang\s+on\b|"
+    r"wait(?:\s+(?:a\s+(?:sec|second|minute)|up)\b|[,!—\-]|$)|"
+    r"actually(?:\s*[,!—\-]\s*(?:wait\b|hold\b|cancel\b|forget\b|never\s*mind\b|not\b|wrong\b|"
+    r"no\b(?:[,.!?\s]*$|[,:\s]+(?:wait|hold|stop|cancel|that'?s|it'?s|not|wrong)\b))|"
+    r"\s+(?:wait\b|hold\b|cancel\b|forget\b|never\s*mind\b|stop\b|"
+    r"no\b(?:[,.!?\s]*$|[,:\s]+(?:wait|hold|stop|cancel|that'?s|it'?s|not|wrong)\b)))|"
+    r"never\s*mind\b|cancel(?:\s+that)?\b|forget\s+that\b|scratch\s+that\b|"
+    r"no[,:\s]+(?:that'?s|it'?s|not\b)|wrong\s+(?:drive|model|unit|manual)\b)"
     r"|\b(?:cancel\s+(?:that|the)\s+lookup|"
     r"(?:that'?s|it'?s)\s+the\s+wrong\s+(?:drive|model|unit|manual))\b)",
     re.I,
@@ -2168,15 +2170,22 @@ class MiraLiveKitAgentSession:
                     q_codes = {
                         m.group(1).upper()
                         for m in _EXPLICIT_FAULT_QUERY_RE.finditer(active_lookup_text)
+                        if not _is_negated_at(active_lookup_text, m.start())
                     }
-                    u_codes = {
-                        m.group(1).upper() for m in _EXPLICIT_FAULT_QUERY_RE.finditer(utterance)
+                    u_pos_codes = {
+                        m.group(1).upper()
+                        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(utterance)
+                        if not _is_negated_at(utterance, m.start())
                     }
-                    # R2-H7: Cancel active lookup if caller identifies a different model,
-                    # narrows a model-less lookup to a concrete model, OR changes fault/parameter!
+                    u_neg_codes = extract_negated_codes(utterance)
+                    # R2-H7 & R4-H1: Cancel active lookup if caller identifies a different model,
+                    # narrows a model-less lookup, changes fault/parameter, OR explicitly rejects
+                    # the fault/parameter currently being looked up ("Actually it's not CE10.").
                     if u_models and (not q_models or u_models != q_models):
                         barge_in_cue = True
-                    elif u_codes and (not q_codes or u_codes != q_codes):
+                    elif u_neg_codes and (not q_codes or bool(u_neg_codes & q_codes)):
+                        barge_in_cue = True
+                    elif u_pos_codes and (not q_codes or u_pos_codes != q_codes):
                         barge_in_cue = True
 
         interrupted_prior_turn = False
@@ -2693,6 +2702,26 @@ class MiraLiveKitAgentSession:
                 "message": (
                     "Empty query; specify an equipment model or fault/parameter on the "
                     "confirmed equipment."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
+        private_notes = [
+            str(o.get("text") or "")
+            for o in (snap.get("observations") or [])
+            if isinstance(o, Mapping) and bool(o.get("is_private"))
+        ]
+        if contains_private_note_leak(clean_query, private_notes):
+            return {
+                "status": "rejected_private_note_leak",
+                "code": "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                "verified": False,
+                "citations": [],
+                "resolved_from_job_memory": False,
+                "job_memory_model": None,
+                "message": (
+                    "Technician-private note text cannot be included in a public manual lookup."
                 ),
                 "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                 "scheduling": TOOL_SCHEDULING_WHEN_IDLE,

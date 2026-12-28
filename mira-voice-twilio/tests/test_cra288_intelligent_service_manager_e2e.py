@@ -2085,8 +2085,14 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
     try:
         run_info = started_runs[-1]
 
-        # R3-H4: Confirm CE10, then explicitly negate ("GS10 not CE10") -> clears confirmed CE10
-        # AND removes CE10 citation from replacement draft!
+        # R3-H4: Confirm CE10, then explicitly negate ("GS10 not CE10" AND "GS10 not fault CE10")
+        # -> clears confirmed CE10 and removes CE10 citation/text on BOTH orchestrator AND REST!
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from mira_voice.integrated.router import IntegratedAppState, create_integrated_router
+        from mira_voice.oem_knowledge import OEMKnowledgeStore
+
         c1 = await orch.correct_equipment_model("GS10 CE10")
         assert c1["confirmed_code"] == "CE10"
         c2 = await orch.correct_equipment_model("GS10 not CE10")
@@ -2096,21 +2102,99 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
         assert all(c.get("faultCode") != "CE10" for c in snap_neg["citations"])
         assert "CE10" not in (snap_neg["passdown_draft"]["summary_text"] or "")
 
-        # R3-H3: Case-insensitive unknown brand rejection (AcmeDrive / acmedrive / ACMEDRIVE)
-        for q in ("GS10 AcmeDrive P01.12", "GS10 acmedrive P01.12", "GS10 ACMEDRIVE P01.12"):
+        # R3-H4 (R4): "GS10 not fault CE10" via orchestrator AND authenticated REST
+        c3 = await orch.correct_equipment_model("GS10 CE10")
+        assert c3["confirmed_code"] == "CE10"
+        c4 = await orch.correct_equipment_model("GS10 not fault CE10")
+        assert c4["confirmed_code"] is None
+        snap_neg2 = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        assert snap_neg2["confirmed_code"] is None
+        assert all(c.get("faultCode") != "CE10" for c in snap_neg2["citations"])
+        assert "CE10" not in (snap_neg2["passdown_draft"]["summary_text"] or "")
+
+        c5 = await orch.correct_equipment_model("GS10 CE10")
+        assert c5["confirmed_code"] == "CE10"
+        from mira_voice.integrated.auth import IntegratedDeviceRegistry
+
+        monkeypatch.setenv("MIRA_VOICE_HUB_SECRET", HUB_SECRET)
+        rest_devices = IntegratedDeviceRegistry(comps["conn"])
+        rest_app = FastAPI()
+        rest_state = IntegratedAppState(
+            devices=rest_devices,
+            ledger=ledger,
+            budget=comps["budget"],
+            sessions=comps["sessions"],
+            field_broker=field_broker,
+            livekit_broker=comps["livekit_broker"],
+            oem_store=OEMKnowledgeStore(),
+        )
+        rest_app.include_router(create_integrated_router(rest_state))
+        rest_devices.enroll_device(
+            tenant_id=TENANT,
+            user_id=USER_OWNER,
+            device_id="pixel-r3-01",
+            device_secret_hex="bb" * 32,
+        )
+        rest_client = TestClient(rest_app)
+        rest_path = f"/api/voice/jobs/{job_id}/passdown-draft/correct-model"
+        rest_body = json.dumps({"model": "GS10 not fault CE10"}).encode("utf-8")
+        rest_headers = _sign_headers(
+            method="POST",
+            path=rest_path,
+            body_bytes=rest_body,
+            device_id="pixel-r3-01",
+            device_secret="bb" * 32,
+            nonce="r4-rest-neg-fault-1",
+        )
+        rest_resp = rest_client.post(rest_path, content=rest_body, headers=rest_headers)
+        assert rest_resp.status_code == 200, rest_resp.text
+        snap_neg_rest = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        assert snap_neg_rest["confirmed_code"] is None
+        assert all(c.get("faultCode") != "CE10" for c in snap_neg_rest["citations"])
+        assert "CE10" not in (snap_neg_rest["passdown_draft"]["summary_text"] or "")
+
+        # R3-H3 (R4): Unknown brands in query AND explicit_model (ASCII + single/multi-char CJK)
+        for q in (
+            "GS10 AcmeDrive P01.12",
+            "GS10 acmedrive P01.12",
+            "GS10 ACMEDRIVE P01.12",
+            "GS10 東京電機 P01.12",
+            "GS10 龍 P01.12",
+        ):
             r = await orch.lookup_oem_citation(q)
             assert r["status"] == "no_verified_match", f"Expected abstention for {q!r}, got {r}"
+        for bad_model in ("GS10 acmedrive", "GS10 東京電機", "GS10 龍"):
+            r_exp = await orch.stage_passdown_draft("P01.12", model=bad_model)
+            assert r_exp["verified"] is False, f"Expected abstention for {bad_model!r}: {r_exp}"
 
-        # R3-B1: Unicode/non-Latin private note fragment blocked across correction/staging/previews
-        uni_note = "Secret cobalt orchard 内部機密"
+        # R4-M1: Valid diagnostic vocabulary MUST remain verified (no over-broad rejection)
+        r_low = await orch.lookup_oem_citation("PowerFlex 525 low bus")
+        assert r_low["status"] == "ok" and any(
+            c.get("faultCode") == "F004" for c in r_low["citations"]
+        )
+        r_trb = await orch.lookup_oem_citation("GS10 CE10 troubleshooting")
+        assert r_trb["status"] == "ok" and any(
+            c.get("faultCode") == "CE10" for c in r_trb["citations"]
+        )
+        r_uni_q = await orch.lookup_oem_citation("GS10 P01.12 units")
+        assert r_uni_q["status"] == "ok" and any(
+            c.get("faultCode") == "P01.12" for c in r_uni_q["citations"]
+        )
+
+        # R3-B1 (R4): Continuous CJK embedded private fragment ("極秘契約" inside
+        # "東京工場の極秘契約情報") blocked across lookup, correction, staging, and previews!
+        uni_note = "Secret cobalt orchard 内部機密 東京工場の極秘契約情報"
         await orch.on_user_transcript(f"Please save a private note: {uni_note}", is_final=True)
         assert (await orch.record_private_note(uni_note, model_invoked=True))["status"] == "ok"
-        rej_uni = await orch.correct_equipment_model("GS10 CE10", context_note="内部機密")
-        assert rej_uni["status"] == "rejected_private_note_leak"
-        rej_uni_stage = await orch.stage_passdown_draft("GS10 CE10", context_note="内部機密")
-        assert rej_uni_stage["status"] == "rejected_private_note_leak"
+        for leak_frag in ("内部機密", "極秘契約", "確認極秘契約完了"):
+            rej_lkp = await orch.lookup_oem_citation(f"GS10 {leak_frag}")
+            assert rej_lkp["status"] == "rejected_private_note_leak", leak_frag
+            rej_cor = await orch.correct_equipment_model("GS10 CE10", context_note=leak_frag)
+            assert rej_cor["status"] == "rejected_private_note_leak", leak_frag
+            rej_stg = await orch.stage_passdown_draft("GS10 CE10", context_note=leak_frag)
+            assert rej_stg["status"] == "rejected_private_note_leak", leak_frag
 
-        # R3-M1: Benign "Actually it's stable." / "Actually that's normal." MUST NOT cancel lookup
+        # R3-M1 (R4): Benign phrases including "Actually, no change." MUST NOT cancel lookup
         m1_started = asyncio.Event()
         m1_release = asyncio.Event()
 
@@ -2120,7 +2204,7 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
 
         _, m1_task = await orch.start_manual_lookup_and_draft("GS10 P01.12", lookup_fn=_slow_m1)
         await asyncio.wait_for(m1_started.wait(), timeout=2.0)
-        for benign in ("Actually it's stable.", "Actually that's normal."):
+        for benign in ("Actually it's stable.", "Actually that's normal.", "Actually, no change."):
             res_b = await orch.on_user_transcript(benign, is_final=True)
             assert res_b.action == "allowed", f"False cancel on {benign!r}: {res_b}"
             assert res_b.interrupted_prior_turn is False
@@ -2128,7 +2212,25 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
         m1_out = await m1_task
         assert m1_out["status"] == "draft_ready"
 
-        # R3-H1: Multi-recipient suspended broadcast enforces monotonic playback_stopped delivery
+        # R4-H1: Explicit fault rejection ("Actually it's not CE10.") MUST cancel active CE10 lookup
+        r4h1_started = asyncio.Event()
+        r4h1_release = asyncio.Event()
+
+        async def _slow_r4h1(_q: str, _m: str | None) -> None:
+            r4h1_started.set()
+            await r4h1_release.wait()
+
+        _, r4h1_task = await orch.start_manual_lookup_and_draft("GS10 CE10", lookup_fn=_slow_r4h1)
+        await asyncio.wait_for(r4h1_started.wait(), timeout=2.0)
+        res_rej = await orch.on_user_transcript("Actually it's not CE10.", is_final=True)
+        assert res_rej.interrupted_prior_turn is True
+        assert res_rej.canceled_lookup_generation is not None
+        r4h1_release.set()
+        r4h1_out = await r4h1_task
+        assert r4h1_out["status"] == "canceled"
+
+        # R3-H1 (R4) & R4-L1: Suspended client 1 AND client 2 BOTH receive monotonic Stop
+        # (never (15, True) -> (12, False)), AND Stop increments seq by exactly 1.
         send1_entered = asyncio.Event()
         send1_release = asyncio.Event()
 
@@ -2201,17 +2303,32 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
         send1_release.set()
         await barge_c
         await h1_task
-        saw_stop_c2 = False
-        for msg in ws_c2.sent:
-            if msg.get("playback_stopped") is True:
-                saw_stop_c2 = True
-            elif saw_stop_c2 and msg.get("playback_stopped") is False:
-                pytest.fail(f"R3-H1 stale playback_stopped=False reached client 2: {msg}")
-        assert saw_stop_c2 is True
+        for label, ws_peer in (("client 1", ws_c1), ("client 2", ws_c2)):
+            saw_stop = False
+            prev_seq = -1
+            for msg in ws_peer.sent:
+                if msg.get("type") != "snapshot":
+                    continue
+                cur_seq = int(msg.get("seq") or 0)
+                assert cur_seq >= prev_seq, f"R3-H1 seq regression on {label}: {ws_peer.sent}"
+                prev_seq = cur_seq
+                if msg.get("playback_stopped") is True:
+                    saw_stop = True
+                elif saw_stop and msg.get("playback_stopped") is False:
+                    pytest.fail(f"R3-H1 stale playback_stopped=False reached {label}: {msg}")
+            assert saw_stop is True, f"R3-H1 Stop never reached {label}"
 
-        # R3-H2: _safe_say fails CLOSED when authoritative ledger read raises
+        # R3-H2 & R4-L1: set_playback_stopped advances seq by exactly +1, and _safe_say
+        # fails CLOSED when authoritative ledger read raises.
         orch._state.user_stopped = False
-        ledger.set_playback_stopped(auth=owner_auth, job_id=job_id, stopped=True, reason="r3_h2")
+        seq_before_direct_stop = int(ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["seq"])
+        snap_after_direct_stop = ledger.set_playback_stopped(
+            auth=owner_auth, job_id=job_id, stopped=True, reason="r3_h2"
+        )
+        assert int(snap_after_direct_stop["seq"]) == seq_before_direct_stop + 1, (
+            f"R4-L1 expected single seq increment (+1), got "
+            f"{seq_before_direct_stop} -> {snap_after_direct_stop['seq']}"
+        )
         spoken_before = len(run_info["spoken_texts"])
         orig_get_snap = ledger.get_snapshot
 

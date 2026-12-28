@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
@@ -48,6 +48,10 @@ class ConnectedFieldClient:
     server_lease_expires_at_ms: int = 0
     acked_watermarks: Optional[tuple[int, ...]] = None
     last_sent_snapshot_order: tuple[int, int, int, int] = (-1, -1, -1, -1)
+    sending: bool = False
+    pending_snapshot: Optional[dict[str, Any]] = None
+    pending_snapshot_order: tuple[int, int, int, int] = (-1, -1, -1, -1)
+    pending_non_snapshots: list[dict[str, Any]] = field(default_factory=list)
 
 
 class IntegratedFieldBroker:
@@ -293,6 +297,48 @@ class IntegratedFieldBroker:
         client.last_sent_snapshot_order = order
         return True
 
+    async def _deliver_to_client(
+        self, client: ConnectedFieldClient, message: dict[str, Any]
+    ) -> bool:
+        """Deliver per-client with monotonic snapshot ordering and deadlock-free coalescing."""
+        order = self._snapshot_order_key(message)
+        scoped_msg = self._filter_message_for_recipient(message, recipient_user_id=client.user_id)
+        if order is not None:
+            floor = max(client.last_sent_snapshot_order, client.pending_snapshot_order)
+            if order < floor:
+                return False
+            if client.sending:
+                client.pending_snapshot = scoped_msg
+                client.pending_snapshot_order = order
+                return True
+        elif client.sending:
+            client.pending_non_snapshots.append(scoped_msg)
+            return True
+
+        client.sending = True
+        try:
+            if order is not None:
+                client.last_sent_snapshot_order = order
+            await client.websocket.send_json(scoped_msg)
+            while client.pending_non_snapshots or client.pending_snapshot is not None:
+                if client.pending_non_snapshots:
+                    nxt = client.pending_non_snapshots.pop(0)
+                    await client.websocket.send_json(nxt)
+                elif client.pending_snapshot is not None:
+                    snap_msg = client.pending_snapshot
+                    snap_order = client.pending_snapshot_order
+                    client.pending_snapshot = None
+                    client.pending_snapshot_order = (-1, -1, -1, -1)
+                    if snap_order >= client.last_sent_snapshot_order:
+                        client.last_sent_snapshot_order = snap_order
+                        await client.websocket.send_json(snap_msg)
+            return True
+        finally:
+            client.sending = False
+            client.pending_snapshot = None
+            client.pending_snapshot_order = (-1, -1, -1, -1)
+            client.pending_non_snapshots.clear()
+
     async def broadcast_to_job(
         self,
         *,
@@ -301,20 +347,20 @@ class IntegratedFieldBroker:
         message: dict[str, Any],
         forward_remote: bool = True,
     ) -> int:
+        targets = [
+            (sid, client)
+            for sid, client in list(self._clients.items())
+            if client.tenant_id == tenant_id and client.job_id == job_id
+        ]
+
         sent = 0
-        for sid, client in list(self._clients.items()):
-            if client.tenant_id == tenant_id and client.job_id == job_id:
-                try:
-                    if not self._should_deliver_to_client(client, message):
-                        continue
-                    scoped_msg = self._filter_message_for_recipient(
-                        message, recipient_user_id=client.user_id
-                    )
-                    await client.websocket.send_json(scoped_msg)
+        for sid, client in targets:
+            try:
+                if await self._deliver_to_client(client, message):
                     sent += 1
-                except Exception:
-                    self._clients.pop(sid, None)
-                    self._delete_session_ack(sid)
+            except Exception:
+                self._clients.pop(sid, None)
+                self._delete_session_ack(sid)
 
         if forward_remote:
             base_url = self._resolve_broadcast_url()
@@ -396,16 +442,13 @@ class IntegratedFieldBroker:
         self._clients[client.session_id] = client
 
         try:
-            # 4. Send initial authoritative snapshot (recipient-scoped for private notes).
+            # 4. Send initial authoritative snapshot (serialized & recipient-scoped).
             snap = self._ledger.get_snapshot(
                 tenant_id=client.tenant_id,
                 job_id=client.job_id,
                 session_id=client.session_id,
             )
-            self._should_deliver_to_client(client, snap)
-            await websocket.send_json(
-                self._filter_message_for_recipient(snap, recipient_user_id=client.user_id)
-            )
+            await self._deliver_to_client(client, snap)
 
             # 5. Process subsequent frames.
             while True:
@@ -413,7 +456,7 @@ class IntegratedFieldBroker:
                 try:
                     msg = json.loads(raw_msg)
                 except json.JSONDecodeError:
-                    await websocket.send_json({"type": "error", "code": "INVALID_JSON"})
+                    await self._deliver_to_client(client, {"type": "error", "code": "INVALID_JSON"})
                     continue
 
                 if not isinstance(msg, dict):
@@ -426,13 +469,11 @@ class IntegratedFieldBroker:
                         job_id=client.job_id,
                         session_id=client.session_id,
                     )
-                    await websocket.send_json(
-                        self._filter_message_for_recipient(fresh, recipient_user_id=client.user_id)
-                    )
+                    await self._deliver_to_client(client, fresh)
 
                 elif mtype == "sheet_ack":
                     reply = self._process_sheet_ack(client, msg)
-                    await websocket.send_json(reply)
+                    await self._deliver_to_client(client, reply)
                     if reply.get("type") == "sheet_ack_granted":
                         if self._on_sheet_ack_granted is not None:
                             try:
@@ -452,10 +493,12 @@ class IntegratedFieldBroker:
 
                 elif mtype == "suppression_ack":
                     reply = self._process_suppression_ack(client, msg)
-                    await websocket.send_json(reply)
+                    await self._deliver_to_client(client, reply)
 
                 elif mtype == "ping":
-                    await websocket.send_json({"type": "pong", "server_ms": self._now_ms()})
+                    await self._deliver_to_client(
+                        client, {"type": "pong", "server_ms": self._now_ms()}
+                    )
 
         except WebSocketDisconnect:
             pass

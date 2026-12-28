@@ -166,8 +166,42 @@ _PRIVACY_COMMON_WORDS: frozenset[str] = frozenset(
 def _normalize_privacy_text(text: str) -> str:
     """Unicode-preserving casefolded normalization (R3-B1: retains non-Latin scripts)."""
     nfkc = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    cleaned = re.sub(r"[^\w]+", " ", nfkc, flags=re.UNICODE).replace("_", " ")
+    cleaned = "".join(
+        ch if (ch.isalnum() or unicodedata.category(ch) == "Mn") else " " for ch in nfkc
+    )
     return " ".join(cleaned.split())
+
+
+def _is_nonspaced_script_char(ch: str) -> bool:
+    """Return True for scripts without mandatory word spaces (CJK, Kana, Hangul, Thai, etc.)."""
+    cp = ord(ch)
+    return (
+        (0x3040 <= cp <= 0x30FF)  # Hiragana + Katakana
+        or (0x3400 <= cp <= 0x4DBF)  # CJK Extension A
+        or (0x4E00 <= cp <= 0x9FFF)  # CJK Unified Ideographs
+        or (0xF900 <= cp <= 0xFAFF)  # CJK Compatibility Ideographs
+        or (0xAC00 <= cp <= 0xD7AF)  # Hangul Syllables
+        or (0x0E00 <= cp <= 0x0E7F)  # Thai
+        or (0x0E80 <= cp <= 0x0EFF)  # Lao
+        or (0x1000 <= cp <= 0x109F)  # Myanmar
+        or (0x1780 <= cp <= 0x17FF)  # Khmer
+        or (0x20000 <= cp <= 0x2CEAF)  # CJK Extensions B-E
+    )
+
+
+def _extract_nonspaced_runs(norm_text: str) -> list[str]:
+    """Return contiguous runs of non-spaced script characters."""
+    runs: list[str] = []
+    buf: list[str] = []
+    for ch in norm_text:
+        if _is_nonspaced_script_char(ch):
+            buf.append(ch)
+        elif buf:
+            runs.append("".join(buf))
+            buf = []
+    if buf:
+        runs.append("".join(buf))
+    return runs
 
 
 def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]) -> bool:
@@ -176,6 +210,12 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
     if not cand_norm:
         return False
     cand_words = set(cand_norm.split())
+    cand_nonspaced = _extract_nonspaced_runs(cand_norm)
+    cand_ns_bigrams: set[str] = set()
+    for run in cand_nonspaced:
+        if len(run) >= 2:
+            for idx in range(len(run) - 1):
+                cand_ns_bigrams.add(run[idx : idx + 2])
     for note in private_notes:
         pn_norm = _normalize_privacy_text(note)
         if not pn_norm:
@@ -186,11 +226,20 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
         pn_words = set(pn_tokens)
         if len(pn_words) >= 3 and pn_words.issubset(cand_words):
             return True
-        # R3-B1: Catch non-Latin / CJK / Cyrillic / accented private tokens (len >= 2)
+        # R3-B1: Catch non-Latin / Cyrillic / accented private tokens (len >= 2)
         for tok in pn_tokens:
             if len(tok) >= 2 and any(ord(ch) > 127 for ch in tok):
                 if tok in cand_norm:
                     return True
+        # R3-B1 (R4): Catch embedded substrings inside continuous CJK / Kana / Hangul / Thai
+        # private notes (e.g. "極秘契約" extracted from "東京工場の極秘契約情報", whether
+        # isolated or embedded inside another continuous non-spaced string).
+        if cand_ns_bigrams:
+            for pn_run in _extract_nonspaced_runs(pn_norm):
+                if len(pn_run) >= 2:
+                    for idx in range(len(pn_run) - 1):
+                        if pn_run[idx : idx + 2] in cand_ns_bigrams:
+                            return True
         # R2-B4: Catch partial private-note fragments via contiguous meaningful bigrams
         # (e.g. "cobalt orchard" extracted from "Secret cobalt orchard").
         meaningful_tokens = [t for t in pn_tokens if len(t) >= 3 and t not in _PRIVACY_COMMON_WORDS]
@@ -3584,14 +3633,6 @@ class IntegratedLedger:
                     auth.authenticated_device_id,
                     ts,
                 ),
-            )
-            self._conn.execute(
-                """
-                UPDATE integrated_jobs
-                SET seq = seq + 1, updated_at = ?
-                WHERE tenant_id = ? AND job_id = ?;
-                """,
-                (ts, auth.tenant_id, job_id),
             )
             self._append_event_locked(
                 tenant_id=auth.tenant_id,

@@ -235,10 +235,13 @@ _MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
     ),
 )
 
-# Negation prefix immediately preceding a model token (e.g. "GS20 not GS10", "instead of GS10").
+# Negation prefix immediately preceding a model or fault token
+# (e.g. "GS20 not GS10", "GS10 not fault CE10", "instead of the fault code CE10").
 _NEGATION_PREFIX_RE = re.compile(
     r"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
-    r"instead\s+of|rather\s+than|not\s+a|not\s+an|not\s+the)\s+)$",
+    r"instead\s+of|rather\s+than)\s+"
+    r"(?:(?:a|an|the|any)\s+)?"
+    r"(?:(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment)\s+){0,3})$",
     re.I,
 )
 
@@ -465,7 +468,7 @@ def all_verified_citations(oem_store: EvidenceProvider) -> list[OEMCitation]:
 
 
 def _is_negated_at(text: str, start_idx: int) -> bool:
-    prefix = text[max(0, start_idx - 24) : start_idx]
+    prefix = text[max(0, start_idx - 40) : start_idx]
     return bool(_NEGATION_PREFIX_RE.search(prefix))
 
 
@@ -579,8 +582,10 @@ def _extract_requested_topics_and_codes(text: str) -> tuple[set[str], set[str]]:
     if not topics and not codes:
         residual = _strip_model_spans(clean)
         residual = _EXPLICIT_FAULT_QUERY_RE.sub(" ", residual)
-        for tok in re.findall(r"[A-Za-z][A-Za-z0-9._-]{1,}", residual):
-            low = tok.strip("._-").lower()
+        for tok_m in re.finditer(r"[A-Za-z][A-Za-z0-9._-]{1,}", residual):
+            if _is_negated_at(residual, tok_m.start()):
+                continue
+            low = tok_m.group(0).strip("._-").lower()
             if not low or low in _GENERAL_REQUEST_WORDS or low.upper() in _IGNORED_TOKENS:
                 continue
             topics.add(f"unverified_symptom:{low}")
@@ -657,111 +662,285 @@ def _citation_matches_requested_topics(
 
 _FOLLOWUP_ALLOWED_WORDS: frozenset[str] = _GENERAL_REQUEST_WORDS | frozenset(
     {
+        "abnormal",
+        "ac",
         "accel",
         "acceleration",
+        "action",
+        "actions",
         "active",
+        "address",
+        "after",
+        "again",
+        "airflow",
         "alarm",
         "alarms",
+        "all",
+        "also",
+        "amp",
+        "amps",
+        "analog",
+        "any",
+        "arc",
         "are",
+        "asset",
+        "at",
+        "auto",
+        "baud",
         "bearing",
+        "before",
+        "blinking",
+        "blown",
         "board",
         "brake",
         "braking",
         "breaker",
+        "burnt",
         "bus",
+        "but",
         "cabinet",
         "cable",
+        "cables",
+        "capacitor",
+        "card",
+        "cause",
+        "causes",
+        "caution",
+        "change",
+        "changed",
         "chapter",
         "checks",
         "circuit",
         "clear",
         "code",
         "codes",
+        "cold",
         "comm",
         "comms",
         "communication",
+        "communications",
+        "config",
+        "configuration",
         "confirmed",
+        "constant",
         "contact",
+        "contactor",
+        "continuity",
         "control",
         "controller",
         "conveyor",
+        "cooling",
         "current",
+        "damaged",
+        "danger",
+        "dc",
+        "dead",
         "decel",
         "deceleration",
+        "deenergized",
         "default",
+        "delay",
         "detail",
         "details",
+        "diagnose",
+        "diagnostic",
+        "diagnostics",
+        "diagram",
         "did",
+        "diode",
+        "disconnect",
         "display",
         "do",
         "does",
+        "drives",
+        "drop",
+        "dropped",
+        "dropping",
         "earth",
+        "edition",
         "encoder",
+        "energized",
         "error",
         "errors",
+        "ethernet",
         "explain",
         "external",
+        "factory",
+        "failed",
+        "failing",
+        "failure",
         "fan",
         "far",
         "fault",
         "faults",
+        "feedback",
+        "firmware",
+        "fix",
+        "flashing",
+        "forward",
         "frequency",
         "fuse",
+        "fuses",
         "give",
         "ground",
         "has",
         "have",
+        "hazard",
         "here",
+        "high",
+        "history",
+        "hot",
         "how",
+        "hp",
+        "hum",
+        "humming",
+        "hz",
+        "igbt",
+        "imbalance",
         "input",
+        "inputs",
+        "inspect",
+        "inspection",
+        "insulation",
         "interlock",
+        "intermittent",
         "inverter",
+        "isolate",
+        "isolation",
+        "issue",
         "jam",
+        "jammed",
+        "jog",
+        "just",
         "keypad",
+        "kw",
         "label",
         "latched",
+        "led",
+        "limit",
+        "limits",
         "line",
         "list",
+        "live",
         "load",
+        "local",
+        "lockout",
+        "log",
+        "loose",
         "loss",
         "loto",
+        "low",
         "machine",
+        "maintenance",
+        "max",
+        "maximum",
         "mean",
         "meaning",
         "means",
+        "measure",
+        "measured",
+        "meter",
+        "min",
+        "minimum",
+        "minute",
+        "minutes",
+        "missing",
         "modbus",
+        "module",
         "motor",
+        "motors",
+        "noise",
+        "nominal",
+        "normal",
+        "note",
+        "notes",
         "number",
+        "ohm",
+        "ohms",
+        "only",
+        "or",
         "our",
         "output",
+        "outputs",
         "overcurrent",
+        "overheat",
         "overheating",
         "overload",
+        "overtemp",
+        "overtemperature",
         "overvoltage",
         "panel",
+        "param",
         "parameter",
         "parameters",
+        "params",
+        "parity",
         "phase",
+        "phases",
         "power",
+        "ppe",
+        "problem",
         "procedure",
+        "pump",
         "ramp",
         "range",
+        "rate",
+        "rated",
+        "read",
+        "reading",
+        "readings",
+        "regen",
+        "regenerative",
+        "register",
+        "registers",
         "relay",
+        "remedy",
+        "remote",
+        "repair",
+        "replace",
+        "replacement",
         "reset",
+        "resistance",
+        "resistor",
+        "reverse",
+        "revision",
+        "rpm",
+        "rtu",
         "run",
         "running",
         "safety",
+        "sag",
         "same",
         "screen",
+        "sec",
+        "second",
+        "seconds",
+        "secs",
         "sensor",
+        "serial",
         "set",
         "setting",
         "settings",
+        "setup",
+        "shield",
         "short",
+        "side",
+        "single",
+        "slip",
+        "smoke",
         "so",
+        "solid",
+        "source",
+        "spark",
         "spec",
+        "specification",
+        "specifications",
         "specs",
         "speed",
+        "spike",
+        "stable",
+        "stall",
+        "stalled",
         "start",
         "status",
         "step",
@@ -769,24 +948,47 @@ _FOLLOWUP_ALLOWED_WORDS: frozenset[str] = _GENERAL_REQUEST_WORDS | frozenset(
         "still",
         "sto",
         "stop",
+        "stopped",
         "summary",
         "switch",
+        "symptom",
+        "symptoms",
+        "table",
+        "tach",
+        "tagout",
+        "tcp",
         "tell",
         "terminal",
         "terminals",
+        "test",
+        "testing",
         "there",
         "thermal",
+        "three",
         "time",
         "timeout",
+        "timer",
         "torque",
         "trip",
         "tripped",
         "tripping",
+        "trips",
+        "troubleshoot",
+        "troubleshooting",
+        "tuning",
+        "unbalance",
         "undervoltage",
+        "unit",
+        "units",
+        "unstable",
         "value",
         "values",
+        "version",
         "vibration",
+        "volt",
         "voltage",
+        "volts",
+        "warm",
         "warning",
         "warnings",
         "what",
@@ -795,7 +997,10 @@ _FOLLOWUP_ALLOWED_WORDS: frozenset[str] = _GENERAL_REQUEST_WORDS | frozenset(
         "which",
         "why",
         "wire",
+        "wires",
         "wiring",
+        "without",
+        "wrong",
     }
 )
 
@@ -817,14 +1022,16 @@ def is_safe_job_memory_followup(query: str) -> bool:
         return False
 
     # Strip matched explicit fault/parameter codes, then inspect every remaining token for
-    # unknown numeric model numbers, CamelCase brand names, or unrecognized words.
+    # unknown numeric model numbers, CamelCase brand names, non-ASCII brands, or unknown words.
     scrubbed = _EXPLICIT_FAULT_QUERY_RE.sub(" ", clean)
-    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]*", scrubbed):
+    for tok in re.findall(r"[^\W_][\w._-]*", scrubbed, flags=re.UNICODE):
         cleaned_tok = tok.strip("._-")
         if not cleaned_tok:
             continue
         if _FAULT_CODE_TOKEN_RE.match(cleaned_tok):
             continue
+        if any(ord(ch) > 127 for ch in cleaned_tok):
+            return False
         if re.search(r"\d", cleaned_tok):
             return False
         if re.search(r"[a-z][A-Z]", cleaned_tok):
@@ -873,17 +1080,26 @@ def match_manual_citations(
         return (model_label, [], False)
 
     combined_query = f"{explicit_model or ''} {query}".strip()
-    # R3-H3: Case-insensitive unknown equipment/brand ambiguity check — catches lowercase and
-    # uppercase unknown brand tokens (e.g. "GS10 acmedrive P01.12", "GS10 ACMEDRIVE P01.12")
-    # just as strictly as CamelCase ("GS10 AcmeDrive P01.12").
-    if query:
-        residual_check = _EXPLICIT_FAULT_QUERY_RE.sub(" ", _strip_model_spans(str(query)))
+    if explicit_model and query:
+        c_pos_known, _, c_pos_unknown = _extract_model_mentions(combined_query)
+        if len(c_pos_known) + len(c_pos_unknown) > 1:
+            names = [lbl for lbl, _ in c_pos_known] + c_pos_unknown
+            return (f"Conflicting models ({', '.join(names)})", [], False)
+        if c_pos_unknown:
+            return (c_pos_unknown[0], [], False)
+
+    # R3-H3 & R4-M1: Inspect BOTH explicit_model and query for unknown equipment/brand tokens
+    # (case-insensitive ASCII + single/multi-char Unicode like "龍" or "東京電機") while keeping
+    # standard industrial diagnostic vocabulary ("low bus", "troubleshooting", "units").
+    if combined_query:
+        residual_check = _EXPLICIT_FAULT_QUERY_RE.sub(" ", _strip_model_spans(combined_query))
         known_brand_words = {
             "abb",
             "allen",
             "altivar",
             "automation",
             "automationdirect",
+            "automationdrive",
             "bradley",
             "controllogix",
             "danfoss",
@@ -893,8 +1109,11 @@ def match_manual_citations(
             "electronic",
             "eurodrive",
             "ifm",
+            "io",
             "link",
+            "machine",
             "master",
+            "micro",
             "movidrive",
             "omron",
             "powerflex",
@@ -911,11 +1130,15 @@ def match_manual_citations(
         allowed_lower = (
             _FOLLOWUP_ALLOWED_WORDS | known_brand_words | {t.lower() for t in _IGNORED_TOKENS}
         )
-        for tok_m in re.finditer(r"[^\W\d_][\w._-]{1,}", residual_check, flags=re.UNICODE):
+        for tok_m in re.finditer(r"[^\W\d_][\w._-]*", residual_check, flags=re.UNICODE):
             cleaned_tok = tok_m.group(0).strip("._-")
             if not cleaned_tok or _FAULT_CODE_TOKEN_RE.match(cleaned_tok):
                 continue
             if _is_negated_at(residual_check, tok_m.start()):
+                continue
+            if any(ord(ch) > 127 for ch in cleaned_tok):
+                return (f"Conflicting or unrecognized token ({cleaned_tok})", [], False)
+            if len(cleaned_tok) == 1:
                 continue
             low_tok = cleaned_tok.lower()
             if low_tok not in allowed_lower:
