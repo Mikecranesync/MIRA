@@ -4,7 +4,7 @@ Pillow>=12.2.0
 # QR/DataMatrix identification-link decode (#5070); Apache-2.0, single native module.
 zxing-cpp==3.1.1
 pytesseract>=0.3.13
-PyYAML==6.0.3
+PyYAML==6.0.5
 langfuse>=2.50.0,<3.0.0
 # 2.1 defaults PostgreSQL URLs to psycopg 3; these services use psycopg2.
 sqlalchemy>=2.0.50,<2.1
