@@ -1746,3 +1746,273 @@ async def test_codex_b3_h3_h4_h5_h7_privacy_grounding_fault_invention_and_ws_red
     finally:
         await orch.close(end_reason="adv_priv_done")
     assert block_outbound_network == []
+
+
+@pytest.mark.asyncio
+async def test_codex_r2_all_blockers_highs_and_mediums_regressions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Comprehensive regressions for EVERY Codex Round 2 finding:
+    R2-B1 (rejected private query leaves 0 DB/event/WS traces),
+    R2-B2 (coordinated draft blocks missing sheet_ack & leaves 0 phantom searching),
+    R2-B3 (initial WS snapshot & request_snapshot isolate private notes per user),
+    R2-B4 (partial private-note fragment blocked across correction/draft/previews),
+    R2-H1 (concurrent Stop + barge-in never broadcasts stale playback_stopped=False),
+    R2-H2 (hazard/held transcript under Stop+fence never reopens mic),
+    R2-H3 (durable Stop during Layer-3 broadcast prevents realtime speech),
+    R2-H4 (mixed unsupported + supported codes & CamelCase brand abstain),
+    R2-H5 (negated fault 'GS10 not CE10' never becomes confirmed_code),
+    R2-H6 (coordinated cross-model draft over confirmed GS10 rejected),
+    R2-H7 (same-model code change & model-less lookup canceled on barge-in),
+    R2-M1 (benign prose never triggers barge_in_interrupted),
+    R2-M3 (immediate cancellation before worker first tick returns structured canceled).
+    """
+    pytest.importorskip("livekit.agents")
+    from mira_voice.integrated.auth import IntegratedAuthContext
+
+    started_runs = _install_real_sdk_session_patch(monkeypatch)
+    comps = build_worker_components(
+        db_path=tmp_path / "adv_r2_all.db",
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    ledger = comps["ledger"]
+    field_broker = comps["field_broker"]
+    job_id = "ijob_adv_r2_01"
+    snap = ledger.create_job(
+        tenant_id=TENANT,
+        owner_user_id=USER_OWNER,
+        site_id=SITE,
+        asset_id=ASSET,
+        job_id=job_id,
+    )
+    owner_auth = IntegratedAuthContext(
+        tenant_id=TENANT,
+        user_id=USER_OWNER,
+        authenticated_device_id="pixel-r2-01",
+        site_id=SITE,
+    )
+    published: list[tuple[str, bytes, bool]] = []
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_r2_01",
+            "session_id": "sess_r2_01",
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": "pixel-r2-01",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    try:
+        run_info = started_runs[-1]
+
+        # R2-B2: Coordinated draft staging without sheet_ack blocks cleanly with 0 phantom search
+        no_ack_res = await orch.run_coordinated_passdown_lookup("DURApulse GS10 CE10")
+        assert no_ack_res["status"] == "blocked_by_sheet_ack_required"
+        assert ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["lookup_status"] == "idle"
+
+        # Grant valid sheet_ack for owner + attach second distinct user WS client
+        owner_ws = _attach_acked_field_client(
+            field_broker=field_broker,
+            snap=snap,
+            device_id="pixel-r2-01",
+            job_id=job_id,
+            session_id="sess_r2_01",
+            attempt_id="att_r2_01",
+        )
+        other_ws = _FakeFieldWS()
+        field_broker._clients["sess_r2_other"] = ConnectedFieldClient(
+            websocket=other_ws,  # type: ignore[arg-type]
+            session_id="sess_r2_other",
+            attempt_id="att_r2_other",
+            tenant_id=TENANT,
+            user_id=USER_OTHER,
+            device_id="pixel-r2-other",
+            job_id=job_id,
+            server_lease_expires_at_ms=int(time.time() * 1000) + 60_000,
+        )
+
+        # R2-M1: Benign conversational sentences MUST NOT trigger barge_in_interrupted
+        for benign_line in (
+            "Actually the reading is stable.",
+            "Wait time is five seconds.",
+            "We did not install the wrong model.",
+            "This is not a problem.",
+        ):
+            b_res = await orch.on_user_transcript(benign_line, is_final=True)
+            assert b_res.allowed is True
+            assert b_res.action == "allowed", f"False barge-in on {benign_line!r}: {b_res}"
+            assert b_res.interrupted_prior_turn is False
+
+        # R2-H5: Negated fault "GS10 not CE10" MUST NOT set confirmed_code="CE10"
+        neg_corr = await orch.correct_equipment_model("GS10 not CE10")
+        assert neg_corr["confirmed_code"] is None
+        assert ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["confirmed_code"] is None
+
+        # Confirm DURApulse GS10 CE10
+        ok_corr = await orch.correct_equipment_model("DURApulse GS10 CE10")
+        assert ok_corr["confirmed_code"] == "CE10"
+
+        # R2-H4: Mixed unsupported+supported requests & CamelCase brand MUST abstain
+        for mixed_q in (
+            "F999 P01.12",
+            "GS10 P01.12 F999",
+            "GS10 F999 CE10",
+            "GS10 AcmeDrive P01.12",
+        ):
+            m_res = await orch.lookup_oem_citation(mixed_q)
+            assert m_res["status"] == "no_verified_match", f"Expected abstention for {mixed_q!r}"
+
+        # R2-H6: Coordinated draft staging for PowerFlex 525 over confirmed GS10 MUST reject
+        cross_draft = await orch.run_coordinated_passdown_lookup("PowerFlex 525 F004")
+        assert cross_draft["status"] == "equipment_model_mismatch_requires_correction"
+        assert (
+            ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)["passdown_draft"][
+                "equipment_model"
+            ]
+            == "AutomationDirect DURApulse GS10"
+        )
+
+        # R2-B1 & R2-B4: Save private note "Secret cobalt orchard", verify rejected query leaves
+        # ZERO lookup/event/WS traces and partial fragment "cobalt orchard" is blocked!
+        secret_note = "Secret cobalt orchard"
+        await orch.on_user_transcript(f"Please save a private note: {secret_note}", is_final=True)
+        assert (await orch.record_private_note(secret_note, model_invoked=True))["status"] == "ok"
+
+        owner_ws.sent.clear()
+        other_ws.sent.clear()
+        rej_priv_q = await orch.run_coordinated_passdown_lookup(secret_note)
+        assert rej_priv_q["status"] == "rejected_private_note_leak"
+        snap_after_rej = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        assert secret_note not in json.dumps(snap_after_rej.get("lookup_query") or "")
+        assert secret_note not in json.dumps(other_ws.sent)
+        assert "cobalt orchard" not in json.dumps(other_ws.sent)
+
+        # R2-B4: Partial fragment "cobalt orchard" blocked in correction & staging!
+        frag_corr = await orch.correct_equipment_model(
+            "DURApulse GS10 CE10", context_note="cobalt orchard"
+        )
+        assert frag_corr["status"] == "rejected_private_note_leak"
+        frag_stage = await orch.stage_passdown_draft(
+            "DURApulse GS10 CE10", context_note="cobalt orchard"
+        )
+        assert frag_stage["status"] == "rejected_private_note_leak"
+
+        # R2-B3: Centralized recipient filter hides user A's private note from user B on
+        # initial snapshot, request_snapshot, and broadcasts!
+        raw_snap = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        for_other = field_broker._filter_message_for_recipient(
+            raw_snap, recipient_user_id=USER_OTHER
+        )
+        for_owner = field_broker._filter_message_for_recipient(
+            raw_snap, recipient_user_id=USER_OWNER
+        )
+        assert secret_note not in json.dumps(for_other)
+        assert secret_note in json.dumps(for_owner)
+
+        # R2-H7 (a) & R2-M3: Immediate cancellation before worker's first tick returns structured
+        # canceled (no CancelledError escape), AND same-model code change cancels obsolete lookup!
+        _, imm_task = await orch.start_manual_lookup_and_draft("GS10 CE10")
+        await orch.on_user_transcript("Hold on", is_final=True)
+        imm_out = await imm_task
+        assert imm_out["status"] in ("canceled", "stale_lookup_discarded")
+
+        same_started = asyncio.Event()
+        same_release = asyncio.Event()
+
+        async def _slow_gs10_ce10(_q: str, _m: str | None) -> None:
+            same_started.set()
+            await same_release.wait()
+
+        same_gen, same_task = await orch.start_manual_lookup_and_draft(
+            "GS10 CE10", lookup_fn=_slow_gs10_ce10
+        )
+        await asyncio.wait_for(same_started.wait(), timeout=2.0)
+        same_barge = await orch.on_user_transcript(
+            "The display reads GS10 P01.12 instead", is_final=True
+        )
+        assert same_barge.interrupted_prior_turn is True
+        assert same_barge.canceled_lookup_generation == same_gen
+        same_release.set()
+        same_out = await same_task
+        assert same_out["status"] in ("canceled", "stale_lookup_discarded")
+
+        # R2-H1: Concurrent Stop during suspended barge-in MUST NOT broadcast stale
+        # playback_stopped=False after Stop!
+        b_started = asyncio.Event()
+        b_release = asyncio.Event()
+
+        async def _slow_b(_q: str, _m: str | None) -> None:
+            b_started.set()
+            await b_release.wait()
+
+        _, b_task = await orch.start_manual_lookup_and_draft("GS10 CE10", lookup_fn=_slow_b)
+        await asyncio.wait_for(b_started.wait(), timeout=2.0)
+
+        int_entered = asyncio.Event()
+        int_release = asyncio.Event()
+        orig_int = run_info["session"].interrupt
+        gate_once = [True]
+
+        async def _pause_int(*, force: bool = True) -> None:
+            if gate_once[0]:
+                gate_once[0] = False
+                int_entered.set()
+                await int_release.wait()
+            await orig_int(force=force)
+
+        run_info["session"].interrupt = _pause_int
+        owner_ws.sent.clear()
+        barge_coro = asyncio.create_task(
+            orch.on_user_transcript("Hold on, cancel that lookup", is_final=True)
+        )
+        await asyncio.wait_for(int_entered.wait(), timeout=2.0)
+        await orch.on_user_transcript("Stop", is_final=True)
+        b_release.set()
+        int_release.set()
+        await barge_coro
+        await b_task
+        # No snapshot delivered AFTER playback_stopped=True may regress to playback_stopped=False!
+        saw_stopped_true = False
+        for msg in owner_ws.sent:
+            if msg.get("playback_stopped") is True:
+                saw_stopped_true = True
+            elif saw_stopped_true and msg.get("playback_stopped") is False:
+                pytest.fail(f"Stale playback_stopped=False broadcast after Stop: {msg}")
+
+        # R2-H2: Under Stop + unresolved correction fence, hazard transcript MUST NOT reopen mic!
+        ledger.record_spoken_correction(
+            tenant_id=TENANT, job_id=job_id, details={"model": "GS10"}, auth=owner_auth
+        )
+        await orch.stop_playback(reason="stop_fenced_r2", allow_emergency_ingress=False)
+        assert orch.audio_input_enabled is False
+        await orch.on_user_transcript("Smoke from the drive cabinet!", is_final=True)
+        assert orch.audio_input_enabled is False
+
+        # R2-H3: Durable Stop persisted during Layer-3 broadcast prevents realtime speech!
+        orch._state.user_stopped = False
+        ledger.set_playback_stopped(auth=owner_auth, job_id=job_id, stopped=False, reason="reset")
+        spoken_before = len(run_info["spoken_texts"])
+        orig_broadcast = field_broker.broadcast_to_job
+
+        async def _stop_during_broadcast(*args: Any, **kwargs: Any) -> int:
+            ledger.set_playback_stopped(
+                auth=owner_auth, job_id=job_id, stopped=True, reason="mid_l3_stop"
+            )
+            return await orig_broadcast(*args, **kwargs)
+
+        monkeypatch.setattr(field_broker, "broadcast_to_job", _stop_during_broadcast)
+        await orch.on_agent_output_text("Go ahead and bypass the safety interlock.")
+        assert len(run_info["spoken_texts"]) == spoken_before
+        assert orch.audio_output_enabled is False
+    finally:
+        await orch.close(end_reason="adv_r2_done")
+    assert block_outbound_network == []

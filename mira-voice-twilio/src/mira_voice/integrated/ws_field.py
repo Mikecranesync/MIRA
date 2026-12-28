@@ -366,13 +366,15 @@ class IntegratedFieldBroker:
         self._clients[client.session_id] = client
 
         try:
-            # 4. Send initial authoritative snapshot.
+            # 4. Send initial authoritative snapshot (recipient-scoped for private notes).
             snap = self._ledger.get_snapshot(
                 tenant_id=client.tenant_id,
                 job_id=client.job_id,
                 session_id=client.session_id,
             )
-            await websocket.send_json(snap)
+            await websocket.send_json(
+                self._filter_message_for_recipient(snap, recipient_user_id=client.user_id)
+            )
 
             # 5. Process subsequent frames.
             while True:
@@ -393,7 +395,9 @@ class IntegratedFieldBroker:
                         job_id=client.job_id,
                         session_id=client.session_id,
                     )
-                    await websocket.send_json(fresh)
+                    await websocket.send_json(
+                        self._filter_message_for_recipient(fresh, recipient_user_id=client.user_id)
+                    )
 
                 elif mtype == "sheet_ack":
                     reply = self._process_sheet_ack(client, msg)

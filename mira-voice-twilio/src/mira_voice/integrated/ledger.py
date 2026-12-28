@@ -100,13 +100,75 @@ def max_hold(*holds: str) -> str:
     return best
 
 
+_PRIVACY_COMMON_WORDS: frozenset[str] = frozenset(
+    {
+        "about",
+        "after",
+        "all",
+        "and",
+        "are",
+        "asset",
+        "automationdirect",
+        "before",
+        "cabinet",
+        "ce10",
+        "check",
+        "checked",
+        "code",
+        "confirmed",
+        "conveyor",
+        "corrected",
+        "draft",
+        "drive",
+        "durapulse",
+        "equipment",
+        "fault",
+        "for",
+        "from",
+        "gs10",
+        "has",
+        "have",
+        "into",
+        "job",
+        "line",
+        "manual",
+        "model",
+        "motor",
+        "nameplate",
+        "next",
+        "not",
+        "note",
+        "page",
+        "panel",
+        "passdown",
+        "powerflex",
+        "private",
+        "rev",
+        "saved",
+        "shift",
+        "showing",
+        "shows",
+        "status",
+        "tech",
+        "technician",
+        "that",
+        "the",
+        "this",
+        "unit",
+        "unsaved",
+        "verified",
+        "with",
+    }
+)
+
+
 def _normalize_privacy_text(text: str) -> str:
     cleaned = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower())
     return " ".join(cleaned.split())
 
 
 def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]) -> bool:
-    """Return True if candidate public text contains any technician-private note content."""
+    """Return True if candidate public text contains full or partial technician-private content."""
     cand_norm = _normalize_privacy_text(candidate_text)
     if not cand_norm:
         return False
@@ -117,9 +179,27 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
             continue
         if len(pn_norm) >= 3 and pn_norm in cand_norm:
             return True
-        pn_words = set(pn_norm.split())
+        pn_tokens = pn_norm.split()
+        pn_words = set(pn_tokens)
         if len(pn_words) >= 3 and pn_words.issubset(cand_words):
             return True
+        # R2-B4: Catch partial private-note fragments via contiguous meaningful bigrams
+        # (e.g. "cobalt orchard" extracted from "Secret cobalt orchard").
+        meaningful_tokens = [t for t in pn_tokens if len(t) >= 3 and t not in _PRIVACY_COMMON_WORDS]
+        for idx in range(len(meaningful_tokens) - 1):
+            bigram = f"{meaningful_tokens[idx]} {meaningful_tokens[idx + 1]}"
+            if bigram in cand_norm:
+                return True
+        for idx in range(len(pn_tokens) - 1):
+            w1, w2 = pn_tokens[idx], pn_tokens[idx + 1]
+            if (
+                len(w1) >= 3
+                and len(w2) >= 3
+                and w1 not in _PRIVACY_COMMON_WORDS
+                and w2 not in _PRIVACY_COMMON_WORDS
+            ):
+                if f"{w1} {w2}" in cand_norm:
+                    return True
     return False
 
 
@@ -406,6 +486,11 @@ class IntegratedLedger:
             (tenant_id, job_id),
         ).fetchall()
         observations = [dict(r) for r in obs_rows]
+        private_note_texts = [
+            str(o.get("text") or "").strip()
+            for o in observations
+            if bool(o.get("is_private")) and str(o.get("text") or "").strip()
+        ]
 
         disc_rows = self._conn.execute(
             """
@@ -443,10 +528,18 @@ class IntegratedLedger:
                 if isinstance(parsed_cits, list):
                     active_citations = [c for c in parsed_cits if isinstance(c, dict)]
                 lookup_status = str(draft_row["lookup_status"] or "idle")
-                lookup_query = (
+                raw_lookup_query = (
                     str(draft_row["lookup_query"])
                     if draft_row["lookup_query"] is not None
                     else None
+                )
+                lookup_query = (
+                    None
+                    if (
+                        raw_lookup_query
+                        and contains_private_note_leak(raw_lookup_query, private_note_texts)
+                    )
+                    else raw_lookup_query
                 )
                 lookup_generation = int(draft_row["lookup_generation"] or 0)
                 has_draft_body = bool(str(draft_row["summary_text"] or "").strip())
@@ -2754,6 +2847,13 @@ class IntegratedLedger:
         clean_query = str(query or "").strip()
         with transaction(self._conn, immediate=True):
             self._get_job_row_locked(tenant_id, job_id)
+            private_notes = self._get_private_note_texts_locked(tenant_id, job_id)
+            if clean_query and contains_private_note_leak(clean_query, private_notes):
+                raise IntegratedLedgerError(
+                    400,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Technician-private note text cannot be persisted as a manual lookup query",
+                )
             existing = self._conn.execute(
                 """
                 SELECT draft_id, draft_revision, draft_digest, equipment_model, summary_text,
@@ -3048,6 +3148,17 @@ class IntegratedLedger:
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             self._get_job_row_locked(tenant_id, job_id)
+            private_notes = self._get_private_note_texts_locked(tenant_id, job_id)
+            if (
+                contains_private_note_leak(str(equipment_model or ""), private_notes)
+                or contains_private_note_leak(str(summary_text or ""), private_notes)
+                or (lookup_query and contains_private_note_leak(str(lookup_query), private_notes))
+            ):
+                raise IntegratedLedgerError(
+                    400,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Technician-private note text cannot be persisted in a passdown draft",
+                )
             return self._upsert_passdown_draft_locked(
                 tenant_id=tenant_id,
                 job_id=job_id,

@@ -407,8 +407,9 @@ async def test_pinned_sdk_worker_starts_offline_without_live_connection(tmp_path
     import livekit.agents as lk_agents
     import livekit.plugins.google.realtime as lk_google_rt
 
+    # pyproject.toml pins `livekit-agents[google]~=1.9.6`; verify tested 1.9.6 or staging 1.9.7.
     ver_parts = tuple(int(p) for p in str(lk_agents.__version__).split(".")[:3])
-    assert ver_parts[:2] == (1, 9) and ver_parts[2] >= 6
+    assert ver_parts in {(1, 9, 6), (1, 9, 7)}
     assert hasattr(lk_google_rt, "RealtimeModel")
 
     env = _build_env(tmp_path)

@@ -253,6 +253,16 @@ _GENERIC_MODEL_TOKEN_RE = re.compile(
     r"\b([A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)+|[A-Z]{2,}\d{2,}[A-Z0-9]*)\b",
     re.I,
 )
+# CamelCase brand/product names without digits (e.g. "AcmeDrive", "ZetaTron").
+_CAMELCASE_BRAND_TOKEN_RE = re.compile(r"\b([A-Z][a-z]+[A-Z][A-Za-z0-9]*)\b")
+_KNOWN_CAMELCASE_WORDS = frozenset(
+    {
+        "AutomationDirect",
+        "ControlLogix",
+        "DuraPulse",
+        "PowerFlex",
+    }
+)
 _IGNORED_TOKENS = frozenset(
     {
         "VFD",
@@ -489,6 +499,20 @@ def _extract_model_mentions(
         tok = m.group(1)
         tok_u = tok.upper()
         if tok_u in _IGNORED_TOKENS or _FAULT_CODE_TOKEN_RE.match(tok):
+            continue
+        overlaps_known = any(not (m.end() <= s or m.start() >= e) for s, e in matched_spans)
+        if overlaps_known:
+            continue
+        if _is_negated_at(clean, m.start()):
+            continue
+        if tok_u not in seen_unknown:
+            seen_unknown.add(tok_u)
+            positive_unknown.append(tok)
+
+    for m in _CAMELCASE_BRAND_TOKEN_RE.finditer(clean):
+        tok = m.group(1)
+        tok_u = tok.upper()
+        if tok in _KNOWN_CAMELCASE_WORDS or tok_u in _IGNORED_TOKENS:
             continue
         overlaps_known = any(not (m.end() <= s or m.start() >= e) for s, e in matched_spans)
         if overlaps_known:
@@ -853,6 +877,17 @@ def match_manual_citations(
 
     candidates.sort(key=lambda item: (-item[0], item[1].entry_id))
     matched = [c for _, c in candidates[:2]]
+    # R2-H4: Require complete requested-code coverage — never return an unqualified verified
+    # result when any explicitly requested fault/parameter code (e.g. F999) has no verified match.
+    if requested_codes and matched:
+        covered_codes: set[str] = set()
+        for c in matched:
+            covered_codes.add(c.fault_code.upper())
+            c_meta = SUPPLEMENTAL_EVIDENCE_META.get(c.entry_id)
+            if c_meta is not None:
+                covered_codes.update(t.upper() for t in c_meta.topics)
+        if not requested_codes.issubset(covered_codes):
+            return (model_label, [], False)
     return (model_label, matched, len(matched) > 0)
 
 
