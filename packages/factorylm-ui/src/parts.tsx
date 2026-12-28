@@ -679,6 +679,22 @@ export function PartRenderer({ part, turn, state, dispatch, adapter, hooks }: Pa
 
     case "evidence_basis": {
       const { basis } = part;
+      const ungrounded = basis.kind === "general_reasoning" && !basis.authorized;
+      if (ungrounded) {
+        return <div
+          className="fl-part fl-pill fl-pill--uncertain"
+          role="note"
+          data-part-type="evidence_basis"
+          data-basis-kind={basis.kind}
+          data-authorized={basis.authorized}
+          data-uncertain="true"
+        >
+          <span className="fl-pill__glyph" aria-hidden="true">⚠</span>
+          <span>
+            <strong className="fl-pill__lead">Unverified guidance</strong> · {basis.label} Verify against the equipment manual before acting.
+          </span>
+        </div>;
+      }
       return <span
         className={`fl-part fl-pill${basis.authorized ? " fl-pill--primary" : ""}`}
         data-part-type="evidence_basis"
