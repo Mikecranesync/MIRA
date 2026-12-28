@@ -476,9 +476,14 @@ def all_verified_citations(oem_store: EvidenceProvider) -> list[OEMCitation]:
     return [c for c in out if c.verified and validate_official_oem_url(c.official_public_url)]
 
 
+_NEG_CONTRACTION_APOS_RE = re.compile(r"(?<=[A-Za-z])['\u2019](?=[A-Za-z])")
+
+
 def _is_sentence_boundary_char(ch: str) -> bool:
-    """Return True for ASCII and Unicode sentence/line terminators (R8-H2, R9-H1)."""
-    if ch in (".", "?", "!", "\n", "\r", "\u3002", "\uff61", "\u06d4", "\u0964", "\u0965"):
+    """Return True for ASCII and Unicode sentence/line terminators (R8-H2, R9-H1, R10-H2)."""
+    if ch in (".", "?", "!", "\u3002", "\uff61", "\u06d4", "\u0964", "\u0965"):
+        return True
+    if len(f"a{ch}b".splitlines()) > 1:
         return True
     cat = unicodedata.category(ch)
     if cat in ("Zl", "Zp"):
@@ -493,9 +498,11 @@ def _is_sentence_boundary_char(ch: str) -> bool:
 def _is_negated_at(text: str, start_idx: int) -> bool:
     raw_prefix = unicodedata.normalize("NFKC", text[max(0, start_idx - 48) : start_idx])
     protected = _NEG_ABBREV_RE.sub(r"\1 ", raw_prefix)
+    # R10-H1: Collapse intra-word apostrophes (isn't -> isnt) so standalone quotes ('CE10')
+    # normalize cleanly to spaces rather than breaking negation matching.
+    protected = _NEG_CONTRACTION_APOS_RE.sub("", protected)
     normalized = "".join(
-        ch if (ch.isalnum() or ch == "'") else ("." if _is_sentence_boundary_char(ch) else " ")
-        for ch in protected
+        ch if ch.isalnum() else ("." if _is_sentence_boundary_char(ch) else " ") for ch in protected
     )
     return bool(_NEGATION_PREFIX_RE.search(normalized))
 

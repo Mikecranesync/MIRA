@@ -2115,6 +2115,7 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             ("GS10 not fault\uff1a CE10", "r9-rest-neg-fault-fwcolon-1"),
             ("GS10 not fault \u201cCE10\u201d", "r9-rest-neg-fault-curly-1"),
             ("GS10 not fault *CE10*", "r9-rest-neg-fault-star-1"),
+            ("GS10 not fault 'CE10'", "r10-rest-neg-fault-squote-1"),
         ):
             c_set = await orch.correct_equipment_model("GS10 CE10")
             assert c_set["confirmed_code"] == "CE10"
@@ -2125,11 +2126,12 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             assert all(c.get("faultCode") != "CE10" for c in snap_chk["citations"])
             assert "CE10" not in (snap_chk["passdown_draft"]["summary_text"] or "")
 
-        # R7-H3 & R8-H2: Unicode fullwidth/halfwidth sentence boundaries MUST NOT negate CE10
+        # R7-H3, R8-H2 & R10-H2: Unicode sentence & line boundaries MUST NOT negate CE10
         for uni_sent in (
             "GS10 not fault。 CE10 active.",
             "GS10 not fault number｡ CE10 active.",
             "GS10 not fault\nCE10 active.",
+            "GS10 not fault\u0085CE10 active.",
         ):
             c_uni_sent = await orch.correct_equipment_model(uni_sent)
             assert c_uni_sent["confirmed_code"] == "CE10", uni_sent
@@ -2171,6 +2173,7 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             ("GS10 not fault\uff1a CE10", "r9-rest-neg-fault-fwcolon-1"),
             ("GS10 not fault \u201cCE10\u201d", "r9-rest-neg-fault-curly-1"),
             ("GS10 not fault *CE10*", "r9-rest-neg-fault-star-1"),
+            ("GS10 not fault 'CE10'", "r10-rest-neg-fault-squote-1"),
         ):
             await orch.correct_equipment_model("GS10 CE10")
             rest_body = json.dumps({"model": neg_phrase}).encode("utf-8")
