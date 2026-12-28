@@ -298,28 +298,56 @@ class IntegratedFieldBroker:
         client.last_sent_snapshot_order = order
         return True
 
+    def _schedule_cancel_drain(self, client: ConnectedFieldClient) -> None:
+        """Schedule an independent drain task if pending frames remain after cancellation."""
+        if client.pending_snapshot is None and not client.pending_non_snapshots:
+            return
+        try:
+            t = asyncio.get_running_loop().create_task(
+                self._drain_after_cancel(client.session_id, client)
+            )
+            self._drain_tasks.add(t)
+            t.add_done_callback(self._drain_tasks.discard)
+        except RuntimeError:
+            pass
+
     async def _drain_pending_frames(self, client: ConnectedFieldClient) -> None:
-        """Drain queued frames for a client while preserving monotonic snapshot order."""
+        """Drain queued frames atomically; restore undelivered snapshot if canceled (R6-H1)."""
         while client.pending_non_snapshots or client.pending_snapshot is not None:
             if client.pending_non_snapshots:
-                nxt = client.pending_non_snapshots.pop(0)
+                nxt = client.pending_non_snapshots[0]
                 await client.websocket.send_json(nxt)
+                if client.pending_non_snapshots and client.pending_non_snapshots[0] is nxt:
+                    client.pending_non_snapshots.pop(0)
             elif client.pending_snapshot is not None:
                 snap_msg = client.pending_snapshot
                 snap_order = client.pending_snapshot_order
                 client.pending_snapshot = None
                 client.pending_snapshot_order = (-1, -1, -1, -1)
                 if snap_order >= client.last_sent_snapshot_order:
+                    prev_order = client.last_sent_snapshot_order
                     client.last_sent_snapshot_order = snap_order
-                    await client.websocket.send_json(snap_msg)
+                    try:
+                        await client.websocket.send_json(snap_msg)
+                    except asyncio.CancelledError:
+                        # R6-H1: Restore undelivered snapshot unless a strictly newer one arrived.
+                        client.last_sent_snapshot_order = prev_order
+                        if snap_order > client.pending_snapshot_order:
+                            client.pending_snapshot = snap_msg
+                            client.pending_snapshot_order = snap_order
+                        raise
 
     async def _drain_after_cancel(self, sid: str, client: ConnectedFieldClient) -> None:
         """Deliver preserved queued Stop/snapshots if the previous sender was canceled (R5-H1)."""
         if self._clients.get(sid) is not client or client.sending:
             return
         client.sending = True
+        canceled = False
         try:
             await self._drain_pending_frames(client)
+        except asyncio.CancelledError:
+            canceled = True
+            raise
         except Exception:
             self._clients.pop(sid, None)
             self._delete_session_ack(sid)
@@ -328,6 +356,8 @@ class IntegratedFieldBroker:
             client.pending_non_snapshots.clear()
         finally:
             client.sending = False
+            if canceled and self._clients.get(sid) is client:
+                self._schedule_cancel_drain(client)
 
     async def _deliver_to_client(
         self, client: ConnectedFieldClient, message: dict[str, Any]
@@ -350,14 +380,19 @@ class IntegratedFieldBroker:
         client.sending = True
         canceled = False
         failed = False
+        prev_order = client.last_sent_snapshot_order
+        initial_sent = False
         try:
             if order is not None:
                 client.last_sent_snapshot_order = order
             await client.websocket.send_json(scoped_msg)
+            initial_sent = True
             await self._drain_pending_frames(client)
             return True
         except asyncio.CancelledError:
             canceled = True
+            if not initial_sent and order is not None:
+                client.last_sent_snapshot_order = prev_order
             raise
         except Exception:
             failed = True
@@ -368,17 +403,8 @@ class IntegratedFieldBroker:
                 client.pending_snapshot = None
                 client.pending_snapshot_order = (-1, -1, -1, -1)
                 client.pending_non_snapshots.clear()
-            elif canceled and (client.pending_snapshot is not None or client.pending_non_snapshots):
-                # R5-H1: Preserve queued Stop/frames when an earlier sender task is canceled
-                # and hand off immediate draining to an independent task.
-                try:
-                    t = asyncio.get_running_loop().create_task(
-                        self._drain_after_cancel(client.session_id, client)
-                    )
-                    self._drain_tasks.add(t)
-                    t.add_done_callback(self._drain_tasks.discard)
-                except RuntimeError:
-                    pass
+            elif canceled:
+                self._schedule_cancel_drain(client)
 
     async def broadcast_to_job(
         self,

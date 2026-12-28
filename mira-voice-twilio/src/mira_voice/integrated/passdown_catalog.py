@@ -235,13 +235,14 @@ _MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
     ),
 )
 
-# Negation prefix immediately preceding a model or fault token (including punctuation
-# such as "GS10 not fault: CE10" or "Actually it's not fault: CE10." — R3-H4, R5-H3).
+# Negation prefix immediately preceding a model or fault token — accepts any non-sentence-ending
+# punctuation separator (e.g. "GS10 not fault: CE10", "GS10 not fault #CE10", "not code=CE10")
+# without crossing sentence terminators ('.', '?', '!') (R3-H4, R5-H3, R6-H2).
 _NEGATION_PREFIX_RE = re.compile(
     r"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
-    r"instead\s+of|rather\s+than)\b[\s,:;\-—]+"
-    r"(?:(?:a|an|the|any)\b[\s,:;\-—]+)?"
-    r"(?:(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment)\b[\s,:;\-—]+){0,3})$",
+    r"instead\s+of|rather\s+than)\b[^\w.?!]+"
+    r"(?:(?:a|an|the|any)\b[^\w.?!]+)?"
+    r"(?:(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment)\b[^\w.?!]+){0,3})$",
     re.I,
 )
 

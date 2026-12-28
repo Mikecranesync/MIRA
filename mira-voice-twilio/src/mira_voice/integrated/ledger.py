@@ -226,6 +226,9 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
     if not cand_norm:
         return False
     cand_words = set(cand_norm.split())
+    # R6-B1: Space-collapsed candidate closes zero-width/deleted/substituted word-boundary
+    # bypasses (e.g. "cobalt\u200borchard", "cobaltorchard", "cobalt-orchard").
+    cand_compact = cand_norm.replace(" ", "")
     cand_nonspaced_joined = "".join(_extract_nonspaced_runs(cand_norm))
     cand_ns_bigrams: set[str] = set()
     if len(cand_nonspaced_joined) >= 2:
@@ -237,14 +240,17 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
             continue
         if len(pn_norm) >= 2 and pn_norm in cand_norm:
             return True
+        pn_compact = pn_norm.replace(" ", "")
+        if len(pn_compact) >= 6 and pn_compact in cand_compact:
+            return True
         pn_tokens = pn_norm.split()
         pn_words = set(pn_tokens)
         if len(pn_words) >= 3 and pn_words.issubset(cand_words):
             return True
-        # R3-B1: Catch non-Latin / Cyrillic / accented private tokens (len >= 2)
+        # R3-B1 & R6-B1: Catch non-Latin / Cyrillic / accented private tokens (len >= 2)
         for tok in pn_tokens:
             if len(tok) >= 2 and any(ord(ch) > 127 for ch in tok):
-                if tok in cand_norm:
+                if tok in cand_norm or tok in cand_compact:
                     return True
         # R3-B1 & R5-B1: Catch embedded or separator-split fragments inside continuous
         # CJK / Kana / Hangul / Thai private notes (including ZWSP / variation-selector /
@@ -255,12 +261,12 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
                 for idx in range(len(pn_ns_joined) - 1):
                     if pn_ns_joined[idx : idx + 2] in cand_ns_bigrams:
                         return True
-        # R2-B4: Catch partial private-note fragments via contiguous meaningful bigrams
-        # (e.g. "cobalt orchard" extracted from "Secret cobalt orchard").
+        # R2-B4 & R6-B1: Catch partial private-note fragments via contiguous meaningful bigrams
+        # in BOTH spaced AND space-collapsed forms ("cobalt orchard" AND "cobalt\u200borchard").
         meaningful_tokens = [t for t in pn_tokens if len(t) >= 3 and t not in _PRIVACY_COMMON_WORDS]
         for idx in range(len(meaningful_tokens) - 1):
-            bigram = f"{meaningful_tokens[idx]} {meaningful_tokens[idx + 1]}"
-            if bigram in cand_norm:
+            w1, w2 = meaningful_tokens[idx], meaningful_tokens[idx + 1]
+            if f"{w1} {w2}" in cand_norm or f"{w1}{w2}" in cand_compact:
                 return True
         for idx in range(len(pn_tokens) - 1):
             w1, w2 = pn_tokens[idx], pn_tokens[idx + 1]
@@ -270,7 +276,7 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
                 and w1 not in _PRIVACY_COMMON_WORDS
                 and w2 not in _PRIVACY_COMMON_WORDS
             ):
-                if f"{w1} {w2}" in cand_norm:
+                if f"{w1} {w2}" in cand_norm or f"{w1}{w2}" in cand_compact:
                     return True
     return False
 

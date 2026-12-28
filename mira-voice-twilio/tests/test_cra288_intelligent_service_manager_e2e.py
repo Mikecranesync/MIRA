@@ -2106,6 +2106,7 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
         for neg_phrase, nonce_id in (
             ("GS10 not fault CE10", "r4-rest-neg-fault-1"),
             ("GS10 not fault: CE10", "r5-rest-neg-fault-colon-1"),
+            ("GS10 not fault #CE10", "r6-rest-neg-fault-hash-1"),
         ):
             c_set = await orch.correct_equipment_model("GS10 CE10")
             assert c_set["confirmed_code"] == "CE10"
@@ -2144,6 +2145,7 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
         for neg_phrase, nonce_id in (
             ("GS10 not fault CE10", "r4-rest-neg-fault-1"),
             ("GS10 not fault: CE10", "r5-rest-neg-fault-colon-1"),
+            ("GS10 not fault #CE10", "r6-rest-neg-fault-hash-1"),
         ):
             await orch.correct_equipment_model("GS10 CE10")
             rest_body = json.dumps({"model": neg_phrase}).encode("utf-8")
@@ -2209,6 +2211,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             "極\ufe0f秘\ufe0f契\ufe0f約",
             "極 秘 契 約",
             "c\u200bobalt o\ufe0frchard",
+            "cobalt\u200borchard",
+            "cobaltorchard",
         ):
             rej_lkp = await orch.lookup_oem_citation(f"GS10 {leak_frag}")
             assert rej_lkp["status"] == "rejected_private_note_leak", repr(leak_frag)
@@ -2235,9 +2239,13 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
         m1_out = await m1_task
         assert m1_out["status"] == "draft_ready"
 
-        # R4-H1 & R5-H3: Explicit fault rejection ("Actually it's not CE10." AND
-        # "Actually it's not fault: CE10.") MUST cancel active CE10 lookup
-        for reject_utterance in ("Actually it's not CE10.", "Actually it's not fault: CE10."):
+        # R4-H1, R5-H3 & R6-H2: Explicit fault rejection ("Actually it's not CE10.",
+        # "Actually it's not fault: CE10.", "Actually it's not fault #CE10.") cancels CE10 lookup
+        for reject_utterance in (
+            "Actually it's not CE10.",
+            "Actually it's not fault: CE10.",
+            "Actually it's not fault #CE10.",
+        ):
             r4h1_started = asyncio.Event()
             r4h1_release = asyncio.Event()
 
@@ -2421,6 +2429,84 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             f"R5-H1 canceled sender dropped Stop for client 1: {ws_cc1.sent}"
         )
         assert any(m.get("playback_stopped") is True for m in ws_cc2.sent)
+
+        # R6-H1: Canceling the original broadcast task WHILE suspended inside queued Stop's
+        # send_json MUST restore & redeliver Stop to client 1 after drain!
+        r6_f_entered = asyncio.Event()
+        r6_f_release = asyncio.Event()
+        r6_stop_entered = asyncio.Event()
+        r6_stop_block = asyncio.Event()
+
+        class _SuspendBothWS(_FakeFieldWS):
+            def __init__(self) -> None:
+                super().__init__()
+                self.armed_f = True
+                self.armed_t = True
+
+            async def send_json(self, payload: dict[str, Any]) -> None:
+                if self.armed_f and payload.get("playback_stopped") is False:
+                    self.armed_f = False
+                    r6_f_entered.set()
+                    await r6_f_release.wait()
+                elif self.armed_t and payload.get("playback_stopped") is True:
+                    self.armed_t = False
+                    r6_stop_entered.set()
+                    await r6_stop_block.wait()
+                await super().send_json(payload)
+
+        ws_r6_1 = _SuspendBothWS()
+        ws_r6_2 = _FakeFieldWS()
+        field_broker._clients = {
+            "sess_r6_01": ConnectedFieldClient(
+                websocket=ws_r6_1,  # type: ignore[arg-type]
+                session_id="sess_r6_01",
+                attempt_id="att_r6_01",
+                tenant_id=TENANT,
+                user_id=USER_OWNER,
+                device_id="pixel-r6-01",
+                job_id=job_id,
+                server_lease_expires_at_ms=exp_ms,
+                acked_watermarks=wm_now,
+            ),
+            "sess_r6_02": ConnectedFieldClient(
+                websocket=ws_r6_2,  # type: ignore[arg-type]
+                session_id="sess_r6_02",
+                attempt_id="att_r6_02",
+                tenant_id=TENANT,
+                user_id=USER_OWNER,
+                device_id="pixel-r6-02",
+                job_id=job_id,
+                server_lease_expires_at_ms=exp_ms,
+                acked_watermarks=wm_now,
+            ),
+        }
+        snap_r6_f = ledger.set_playback_stopped(
+            auth=owner_auth, job_id=job_id, stopped=False, reason="r6_h1_resume"
+        )
+        t_r6 = asyncio.create_task(
+            field_broker.broadcast_to_job(
+                tenant_id=TENANT, job_id=job_id, message=snap_r6_f, forward_remote=False
+            )
+        )
+        await asyncio.wait_for(r6_f_entered.wait(), timeout=2.0)
+        snap_r6_t = ledger.set_playback_stopped(
+            auth=owner_auth, job_id=job_id, stopped=True, reason="r6_h1_stop"
+        )
+        await field_broker.broadcast_to_job(
+            tenant_id=TENANT, job_id=job_id, message=snap_r6_t, forward_remote=False
+        )
+        r6_f_release.set()
+        await asyncio.wait_for(r6_stop_entered.wait(), timeout=2.0)
+        t_r6.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t_r6
+        r6_stop_block.set()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert any(m.get("playback_stopped") is True for m in ws_r6_1.sent), (
+            f"R6-H1 cancellation during queued Stop send dropped Stop: {ws_r6_1.sent}"
+        )
+        assert any(m.get("playback_stopped") is True for m in ws_r6_2.sent)
 
         # R3-H2 & R4-L1: set_playback_stopped advances seq by exactly +1, and _safe_say
         # fails CLOSED when authoritative ledger read raises.
