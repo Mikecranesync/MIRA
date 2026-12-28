@@ -2109,6 +2109,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             ("GS10 not fault #CE10", "r6-rest-neg-fault-hash-1"),
             ("GS10 not fault number CE10", "r7-rest-neg-fault-num-1"),
             ("GS10 not fault No. CE10", "r7-rest-neg-fault-no-dot-1"),
+            ("GS10 not fault No.CE10", "r8-rest-neg-fault-nodot-tight-1"),
+            ("GS10 not fault num. CE10", "r8-rest-neg-fault-num-dot-1"),
         ):
             c_set = await orch.correct_equipment_model("GS10 CE10")
             assert c_set["confirmed_code"] == "CE10"
@@ -2119,9 +2121,10 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             assert all(c.get("faultCode") != "CE10" for c in snap_chk["citations"])
             assert "CE10" not in (snap_chk["passdown_draft"]["summary_text"] or "")
 
-        # R7-H3: Unicode sentence boundary (U+3002 "。") MUST NOT negate an active fault
-        c_uni_sent = await orch.correct_equipment_model("GS10 not fault。 CE10 active.")
-        assert c_uni_sent["confirmed_code"] == "CE10"
+        # R7-H3 & R8-H2: Unicode fullwidth/halfwidth sentence boundaries MUST NOT negate CE10
+        for uni_sent in ("GS10 not fault。 CE10 active.", "GS10 not fault number｡ CE10 active."):
+            c_uni_sent = await orch.correct_equipment_model(uni_sent)
+            assert c_uni_sent["confirmed_code"] == "CE10", uni_sent
 
         c5 = await orch.correct_equipment_model("GS10 CE10")
         assert c5["confirmed_code"] == "CE10"
@@ -2154,6 +2157,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             ("GS10 not fault #CE10", "r6-rest-neg-fault-hash-1"),
             ("GS10 not fault number CE10", "r7-rest-neg-fault-num-1"),
             ("GS10 not fault No. CE10", "r7-rest-neg-fault-no-dot-1"),
+            ("GS10 not fault No.CE10", "r8-rest-neg-fault-nodot-tight-1"),
+            ("GS10 not fault num. CE10", "r8-rest-neg-fault-num-dot-1"),
         ):
             await orch.correct_equipment_model("GS10 CE10")
             rest_body = json.dumps({"model": neg_phrase}).encode("utf-8")
@@ -2257,6 +2262,8 @@ async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_
             "Actually it's not fault #CE10.",
             "Actually it's not fault number CE10.",
             "Actually it's not fault No. CE10.",
+            "Actually it's not fault No.CE10.",
+            "Actually it's not fault num. CE10.",
         ):
             r4h1_started = asyncio.Event()
             r4h1_release = asyncio.Event()

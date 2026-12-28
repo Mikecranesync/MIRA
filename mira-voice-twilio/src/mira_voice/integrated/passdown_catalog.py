@@ -235,21 +235,25 @@ _MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
     ),
 )
 
-# Negation prefix immediately preceding a model or fault token — accepts any non-sentence-ending
-# separator ("not fault: CE10", "not fault #CE10", "not fault number CE10", "not fault No. CE10")
-# without crossing ASCII or Unicode sentence terminators ('.', '?', '!', '。', '！', '？', '．',
-# or newlines) (R3-H4, R5-H3, R6-H2, R7-H2, R7-H3).
-_NEG_SEP = r"[^\w.?!。！？．\r\n]+"
-_NEG_DESCRIPTOR = (
-    r"(?:no\.|"
-    r"(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment|"
-    r"number|num|id)\b)"
+# Negation prefix immediately preceding a model or fault token — uses a strict POSITIVE allowlist
+# of inline separators so NO ASCII or Unicode sentence terminator ('.', '?', '!', '。', '｡',
+# '！', '？', '．', newlines, etc.) can ever be crossed, while handling spoken/abbreviated fault
+# labels ("not fault: CE10", "not fault #CE10", "not fault No.CE10", "not fault num. CE10")
+# (R3-H4, R5-H3, R6-H2, R7-H2, R7-H3, R8-H1, R8-H2).
+_NEG_SEP_CHARS = r" \t,:;#\-—–/=\(\)\[\]\"'`~+"
+_NEG_SEP = rf"[{_NEG_SEP_CHARS}]+"
+_NEG_SEP_OPT = rf"[{_NEG_SEP_CHARS}]*"
+_NEG_ABBREV = r"\b(?:no|num|nr|param|err|flt|alm)\."
+_NEG_WORD = (
+    r"\b(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment|"
+    r"number|num|nr|id)\b"
 )
+_NEG_DESCRIPTOR_STEP = rf"(?:{_NEG_ABBREV}{_NEG_SEP_OPT}|{_NEG_WORD}{_NEG_SEP})"
 _NEGATION_PREFIX_RE = re.compile(
     rf"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
     rf"instead\s+of|rather\s+than)\b{_NEG_SEP}"
     rf"(?:(?:a|an|the|any)\b{_NEG_SEP})?"
-    rf"(?:{_NEG_DESCRIPTOR}{_NEG_SEP}){{0,4}})$",
+    rf"(?:{_NEG_DESCRIPTOR_STEP}){{0,4}})$",
     re.I,
 )
 
