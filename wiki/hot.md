@@ -1,3 +1,11 @@
+# Build & Governance Snapshot (`#6594` / `CRA-317`) — 2026-12-26
+
+- **Mainline state:** `origin/main` @ `f3a4e70f3` (`CI 51897398670` 29/29 green + Smoke Test green; `v3.505.0` tagged at `87ba996fa`; staging live at `87ba996fa`).
+- **Active Linear projects:** `P-CRA-16` (MIRA HMI Avatar Intelligence — CV-101 intake `#6679`, Stage 1 Replay `#6685` / `CRA-298`, Sentry QC `#6689` / `CRA-304` due Dec 26–27, LiveKit voice/clip PRs `#6683`/`#6684`), `P-CRA-17` (Level 3 First-Customer Release Hold `#5232`/RC6 & ProveIt! 2027), `P-CRA-4` (Ops & Infra — `#6682`/`#6686`/`#6688`/`#6691`/`#6692`/`#6693`/`#6695` merged; `CRA-319` Jan 15 decisions & `CRA-313` human-gated rollout open).
+- **Tooling alignment (`#6594`):** Active development lanes are **Codex** and **Google Antigravity** (`CHARLIE-CODEX`, `CHARLIE-ANTIGRAVITY`, `BRAVO-CODEX`, `BRAVO-ANTIGRAVITY`); Claude retired effective `2026-12-15`. Full inventory and flagged residual items: `docs/architecture/claude-retirement-6594-inventory.md`.
+
+---
+
 # Notebook false refusals core (carved out of #6030) - 2026-11-28
 
 Owner option C: #6030 closed; its reviewed-passing parts moved to draft branch `fix/notebook-false-refusals-core` (hub 2.70.2). Tables are bounded exactly as on main (1200 characters). Kept: distinct same-page passages shown once under one citation (line-broken copy wins), "see page N" references read upstream into one evidence set by printed label, one document-aware source key for prompt, chips, citations and validators, and one output-hygiene check on every buffered release candidate. Fixtures 73 and 76 run through the real notebook POST; the pipeline runner excludes them (#6157). Still open: late table rows past 1200 characters (#6200, with rounds 3-6 history and the R6 findings), retrieval ranking of pp.161-162 (#5998), #6194-#6197, #6169, staging/prod/device verification, and the pre-existing Next.js SecurityFatalError build gate. Details: `docs/investigations/2026-11-26-notebook-false-refusals.md`.

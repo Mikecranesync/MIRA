@@ -1,7 +1,7 @@
 # FactoryLM / MIRA — Shared Delivery Plan
 
-Status date: 2026-11-27. Sequencing and dispatch: the orchestrator Mike designates
-([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)); Claude Desktop supports engineering coordination.
+Status date: 2026-12-26 (baseline 2026-11-27; aligned to Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) retiring Claude effective 2026-12-15 — active dev tools are **Codex** and **Google Antigravity** only; full inventory in [docs/architecture/claude-retirement-6594-inventory.md](docs/architecture/claude-retirement-6594-inventory.md)). Sequencing and dispatch: the orchestrator Mike designates
+([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)); Google Antigravity supports engineering coordination.
 Independent technical audit: Codex Desktop. Existing implementation and integration
 claims retain their owners until an acknowledged handoff.
 Strategy: [NORTH_STAR.md](NORTH_STAR.md).
@@ -51,7 +51,7 @@ a date or scope.
 | Nov 7, 2026 — historical target | First Dollar | Mike | Agent reports target missed; verify current commercial state. Preserve the miss; Mike sets any replacement date and offer. |
 | Nov 16, 2026, 11:59 PM ET | I-Corps report; reported 5–10 interviews | Mike; CHARLIE Codex tracks | Read assignment; verify interview count and requirements; retain report and submission receipt without publishing private interview data. |
 | Nov 17, 2026, 7:00 AM ET | Government RFI questions | Mike; CHARLIE Codex tracks | Work from the original solicitation and the private bid plan in the factorylm repository; retain the authorized submission receipt there. |
-| Nov 24, 2026 — internal target | Evidence-backed tablet demonstration | CHARLIE Codex + CHARLIE Claude | One identified build, reviewed composition, physical workflow receipts and explicit gaps. This is not an external procurement deadline. |
+| Nov 24, 2026 — internal target | Evidence-backed tablet demonstration | CHARLIE Codex + CHARLIE Antigravity *(historical: CHARLIE Claude)* | One identified build, reviewed composition, physical workflow receipts and explicit gaps. This is not an external procurement deadline. |
 | Dec 1, 2026, 7:00 AM ET | Government RFI response | Mike; CHARLIE Codex tracks | Verify deadline and page limit against the original documents; requirements-to-evidence matrix, response and submission receipt live in the private factorylm repository. |
 | Dec 2, 2026–Jan 6, 2027 — reported window | Second government opportunity decision | Mike | Verify the official opportunity and dates before committing work; details stay private. |
 | Feb 9–12, 2027 — historical strategy date | ProveIt demonstration | Mike | NORTH_STAR records Dallas showcase goal; verify official dates and participation before travel or external commitments. |
@@ -107,9 +107,9 @@ reassigned by a documentation change.
 | Agent | Responsibility | Starting references |
 |---|---|---|
 | CHARLIE Codex | Integration, release composition, Pixel acceptance, combined evidence and deadline tracking | #5232; coordinate all lanes and preserve rollback |
-| CHARLIE Claude | Offline runtime, passage usefulness, safety, source-page UI, packaging and Samsung acceptance | #5265/#5266; existing #5300–#5306 slices as applicable |
+| CHARLIE Antigravity | Offline runtime, HMI avatar/replay, passage usefulness, safety, source-page UI, packaging and Samsung acceptance *(supersedes retired CHARLIE Claude per #6594)* | #5265/#5266; existing #5300–#5306 slices and Linear `P-CRA-16` as applicable |
 | BRAVO Codex | Retrieval/applicability, saved-evidence recall/photo work and bounded memory repair after handoff | #5285/#5294, #5289, existing photo/recall candidates |
-| BRAVO Claude | Dependable project setup, pending manual recovery and sign-out follow-up | #5295/#5302 (#5312), #5297/#5308 (#5311); follow-ups #5315, #5316 |
+| BRAVO Antigravity | Dependable project setup, pending manual recovery and sign-out follow-up *(supersedes retired BRAVO Claude per #6594)* | #5295/#5302 (#5312), #5297/#5308 (#5311); follow-ups #5315, #5316 |
 
 The #5204 owner retains overlapping loader/route hunks until explicit handoff.
 CHARLIE Codex coordinates the boundary; a blocked lane continues authorized independent
@@ -148,7 +148,7 @@ If GitHub is unavailable, retain the same update locally with UTC timestamp, exp
 mark it UNPUBLISHED, and publish/reconcile when access returns. Never imply peers saw it.
 
 ```text
-[DELIVERY-UPDATE: CHARLIE-CODEX | CHARLIE-CLAUDE | BRAVO-CODEX | BRAVO-CLAUDE]
+[DELIVERY-UPDATE: CHARLIE-CODEX | CHARLIE-ANTIGRAVITY | BRAVO-CODEX | BRAVO-ANTIGRAVITY]
 Goal / slice: <candidate full 40-hex head SHA>; <goal>; candidate #<n>; branch: <name>
 Updated: <ISO-8601 UTC>; session: <id>; claim: <full URL>
 Owner / contact: <agent, host, Desktop or CLI, verified receiver/task or GitHub thread URL>
@@ -195,18 +195,18 @@ Two constraints of the current cockpit parser (`tools/mission-control/reports.py
 
 Keep base/review/runtime revisions labelled separately; the cockpit is not their validator.
 
-The Claude Desktop coordinator maintains the existing combined acceptance summary
+The Antigravity coordination role maintains the existing combined acceptance summary
 in #5232 with the CHARLIE Codex integration owner and independent Codex Desktop auditor, linking the
-four latest lane comments, candidate, milestone status and next decision. Refresh it
+four latest lane comments (historical `*-CLAUDE` comments remain readable in Mission Control for auditability), candidate, milestone status and next decision. Refresh it
 when a material update changes integration or acceptance, and at integration closeout.
 The summary must distinguish VERIFIED, REPORTED, BLOCKED and NOT TESTED. Conflicting
 reports remain visible until reconciled against source or receipts.
 
 **Orchestrator:** day-to-day assignment, sequencing and handoffs follow
-[docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md) (adopted by Mike 2026-11-27). It grants no merge,
+[docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md) (adopted by Mike 2026-11-27; updated for `#6594`). It grants no merge,
 deploy, spend, migration, OTA or device authority. The orchestrator is the single sequencing
 and dispatch authority: only it selects the next owner and sends the assignment. Any other
-coordinator, including the Claude Desktop role below, proposes to it unless Mike records a
+coordinator, including the Antigravity coordination role below, proposes to it unless Mike records a
 delegation or handoff in #5232. During a handoff the outgoing holder keeps dispatch until the
 incoming holder acknowledges the handoff on that record. A delegation record must name
 the one dispatcher for its scope, when that authority starts and when it returns. While
@@ -229,9 +229,9 @@ The complete integrated milestone and controlling acceptance scope above remain.
 
 | Role | Responsibility | Boundary |
 |---|---|---|
-| Claude Desktop — engineering coordinator (support) | Reconcile existing claims and reports; maintain the combined summary; propose the next dependency, execution owner, intended outcome, reuse candidates and acceptance evidence to the orchestrator. | Does not select owners or dispatch assignments unless Mike records a delegation or handoff in #5232. A role designation is not proof of a live session or authority to interrupt, override a claim, spend, merge or deploy. Register the actual coordinator session and backup in #5232. |
+| Google Antigravity — engineering coordinator (support) | Reconcile existing claims and reports (including Linear read-only context); maintain the combined summary; propose the next dependency, execution owner, intended outcome, reuse candidates and acceptance evidence to the orchestrator. *(Supersedes retired Claude Desktop role per #6594.)* | Does not select owners or dispatch assignments unless Mike records a delegation or handoff in #5232. A role designation is not proof of a live session or authority to interrupt, override a claim, spend, merge or deploy. Register the actual coordinator session and backup in #5232. |
 | Codex Desktop — independent technical auditor | Challenge the source/requirement mapping and completion claims; inspect exact source, tests, reviews and deployed evidence; identify unproven acceptance and regression risks. | Do not audit your own authored change as independent. This plan was authored by Codex and needs a separate authorized reviewer. Desktop audit does not substitute for the trusted-base R3 review producer. |
-| CLI agents — execution workers | Execute one claimed slice in an isolated worktree; recover and qualify existing work first; report using the template above; provide a reproducible handoff. | Preserve the repository's Claude implementation/Codex read-only review separation. An explicitly assigned exception remains bounded to that assignment; it grants no self-review. |
+| CLI agents (Codex / Antigravity) — execution workers | Execute one claimed slice in an isolated worktree; recover and qualify existing work first; report using the template above; provide a reproducible handoff. | Preserve independent implementer / Codex read-only review separation (no self-review; Claude retired per #6594). An explicitly assigned exception remains bounded to that assignment; it grants no self-review. |
 | Mike — product and authorization owner | Decide supported offer/scope, resolve authority or requirement conflicts, arrange representative technicians, and make existing human-gated decisions. | Retain explicit merge, deploy, device, migration, sharing and spend boundaries and durable review budgets. |
 
 **#5232 is the authoritative assignment and outcome queue.** Its existing claims and
@@ -313,7 +313,7 @@ allowance, or mismatched candidate/CI/runtime evidence. Record the failure and e
 owner/action needed; continue only independent authorized work. Never bypass a gate,
 invent acceptance or turn a status report into permission. Follow
 [SDLC v1](docs/architecture/mira-sdlc-v1.md), the
-[multi-session protocol](.claude/rules/multi-session-protocol.md) and
+[multi-session protocol](.agents/rules/03-session-and-tdd-protocol.md) and
 [environment rules](docs/environments.md).
 
 Adoption and first read order for each current session are in the
