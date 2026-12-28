@@ -559,25 +559,52 @@ def _strip_model_spans(text: str) -> str:
 
 
 def _extract_requested_topics_and_codes(text: str) -> tuple[set[str], set[str]]:
-    """Extract explicit fault/symptom topics, codes, and unverified residual symptom terms."""
+    """Extract explicit affirmative fault/symptom topics, codes, and residual symptom terms."""
     clean = str(text or "")
     topics: set[str] = set()
     for name, pat in _TOPIC_PATTERNS:
-        if pat.search(clean):
-            topics.add(name)
-    codes = {m.group(1).upper() for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)}
+        for m in pat.finditer(clean):
+            if not _is_negated_at(clean, m.start()):
+                topics.add(name)
+                break
+    codes = {
+        m.group(1).upper()
+        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)
+        if not _is_negated_at(clean, m.start())
+    }
 
     # If no known topic/code matched, check whether the caller specified an unverified
     # symptom/fault word (e.g. "GS10 overheating", "GS10 tripping", "GS10 humming")
     # vs a general manual request ("Find the right GS10 manual page and draft my passdown").
     if not topics and not codes:
         residual = _strip_model_spans(clean)
+        residual = _EXPLICIT_FAULT_QUERY_RE.sub(" ", residual)
         for tok in re.findall(r"[A-Za-z][A-Za-z0-9._-]{1,}", residual):
             low = tok.strip("._-").lower()
             if not low or low in _GENERAL_REQUEST_WORDS or low.upper() in _IGNORED_TOKENS:
                 continue
             topics.add(f"unverified_symptom:{low}")
     return (topics, codes)
+
+
+def extract_affirmative_codes(text: str) -> set[str]:
+    """Return explicit fault/parameter codes NOT preceded by a negation cue."""
+    clean = str(text or "")
+    return {
+        m.group(1).upper()
+        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)
+        if not _is_negated_at(clean, m.start())
+    }
+
+
+def extract_negated_codes(text: str) -> set[str]:
+    """Return explicit fault/parameter codes preceded by a negation cue (e.g. 'not CE10')."""
+    clean = str(text or "")
+    return {
+        m.group(1).upper()
+        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)
+        if _is_negated_at(clean, m.start())
+    }
 
 
 def _citation_matches_requested_topics(
@@ -846,7 +873,56 @@ def match_manual_citations(
         return (model_label, [], False)
 
     combined_query = f"{explicit_model or ''} {query}".strip()
+    # R3-H3: Case-insensitive unknown equipment/brand ambiguity check — catches lowercase and
+    # uppercase unknown brand tokens (e.g. "GS10 acmedrive P01.12", "GS10 ACMEDRIVE P01.12")
+    # just as strictly as CamelCase ("GS10 AcmeDrive P01.12").
+    if query:
+        residual_check = _EXPLICIT_FAULT_QUERY_RE.sub(" ", _strip_model_spans(str(query)))
+        known_brand_words = {
+            "abb",
+            "allen",
+            "altivar",
+            "automation",
+            "automationdirect",
+            "bradley",
+            "controllogix",
+            "danfoss",
+            "direct",
+            "durapulse",
+            "electric",
+            "electronic",
+            "eurodrive",
+            "ifm",
+            "link",
+            "master",
+            "movidrive",
+            "omron",
+            "powerflex",
+            "rockwell",
+            "schneider",
+            "sew",
+            "siemens",
+            "simatic",
+            "sinamics",
+            "sysmac",
+            "vlt",
+            "yaskawa",
+        }
+        allowed_lower = (
+            _FOLLOWUP_ALLOWED_WORDS | known_brand_words | {t.lower() for t in _IGNORED_TOKENS}
+        )
+        for tok_m in re.finditer(r"[^\W\d_][\w._-]{1,}", residual_check, flags=re.UNICODE):
+            cleaned_tok = tok_m.group(0).strip("._-")
+            if not cleaned_tok or _FAULT_CODE_TOKEN_RE.match(cleaned_tok):
+                continue
+            if _is_negated_at(residual_check, tok_m.start()):
+                continue
+            low_tok = cleaned_tok.lower()
+            if low_tok not in allowed_lower:
+                return (f"Conflicting or unrecognized token ({cleaned_tok})", [], False)
+
     requested_topics, requested_codes = _extract_requested_topics_and_codes(combined_query)
+    negated_codes = extract_negated_codes(combined_query)
 
     candidates: list[tuple[int, OEMCitation]] = []
     for cit in all_verified_citations(oem_store):
@@ -854,6 +930,14 @@ def match_manual_citations(
             continue
         if cit.record_type == "MISMATCH_CONTROL":
             continue
+        # R3-H4: Exclude any citation for an explicitly negated fault/parameter (e.g. "not CE10")
+        if negated_codes:
+            c_meta_neg = SUPPLEMENTAL_EVIDENCE_META.get(cit.entry_id)
+            if cit.fault_code.upper() in negated_codes or (
+                c_meta_neg is not None
+                and any(nc.lower() in c_meta_neg.topics for nc in negated_codes)
+            ):
+                continue
         if not _citation_matches_requested_topics(cit, requested_topics, requested_codes):
             continue
 

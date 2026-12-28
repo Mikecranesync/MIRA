@@ -47,6 +47,7 @@ class ConnectedFieldClient:
     last_renewal_seq: int = 0
     server_lease_expires_at_ms: int = 0
     acked_watermarks: Optional[tuple[int, ...]] = None
+    last_sent_snapshot_order: tuple[int, int, int, int] = (-1, -1, -1, -1)
 
 
 class IntegratedFieldBroker:
@@ -265,6 +266,33 @@ class IntegratedFieldBroker:
         cloned["observations"] = filtered
         return cloned
 
+    @staticmethod
+    def _snapshot_order_key(message: dict[str, Any]) -> Optional[tuple[int, int, int, int]]:
+        if message.get("type") != "snapshot":
+            return None
+        return (
+            int(message.get("seq") or 0),
+            int(message.get("job_revision") or 0),
+            int(message.get("lookup_generation") or 0),
+            1 if bool(message.get("playback_stopped")) else 0,
+        )
+
+    @classmethod
+    def _should_deliver_to_client(
+        cls, client: ConnectedFieldClient, message: dict[str, Any]
+    ) -> bool:
+        """Enforce monotonic per-recipient snapshot ordering across broadcasts (R3-H1)."""
+        order = cls._snapshot_order_key(message)
+        if order is None:
+            return True
+        prev = client.last_sent_snapshot_order
+        if order < prev:
+            return False
+        # Reserve watermark synchronously BEFORE awaiting send_json so suspended earlier
+        # broadcasts cannot regress this recipient after a newer Stop/Hold snapshot completes.
+        client.last_sent_snapshot_order = order
+        return True
+
     async def broadcast_to_job(
         self,
         *,
@@ -277,6 +305,8 @@ class IntegratedFieldBroker:
         for sid, client in list(self._clients.items()):
             if client.tenant_id == tenant_id and client.job_id == job_id:
                 try:
+                    if not self._should_deliver_to_client(client, message):
+                        continue
                     scoped_msg = self._filter_message_for_recipient(
                         message, recipient_user_id=client.user_id
                     )
@@ -372,6 +402,7 @@ class IntegratedFieldBroker:
                 job_id=client.job_id,
                 session_id=client.session_id,
             )
+            self._should_deliver_to_client(client, snap)
             await websocket.send_json(
                 self._filter_message_for_recipient(snap, recipient_user_id=client.user_id)
             )

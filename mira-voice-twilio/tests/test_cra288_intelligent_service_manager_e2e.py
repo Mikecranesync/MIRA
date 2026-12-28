@@ -2016,3 +2016,212 @@ async def test_codex_r2_all_blockers_highs_and_mediums_regressions(
     finally:
         await orch.close(end_reason="adv_r2_done")
     assert block_outbound_network == []
+
+
+@pytest.mark.asyncio
+async def test_codex_r3_unicode_privacy_monotonic_ws_failclosed_say_and_negated_fault(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    block_outbound_network: list[str],
+) -> None:
+    """Exact adversarial regressions for all 6 Codex Round 3 findings:
+    R3-B1 (Unicode/CJK private-note fragments blocked across correction/draft/previews),
+    R3-H1 (multi-recipient suspended broadcast enforces monotonic Stop delivery),
+    R3-H2 (_safe_say fails closed when authoritative ledger read raises),
+    R3-H3 (case-insensitive unknown brand rejection: acmedrive / ACMEDRIVE / AcmeDrive),
+    R3-H4 (negated fault 'GS10 not CE10' clears prior confirmed CE10 and excludes CE10 draft),
+    R3-M1 ('Actually it's stable.' / 'Actually that's normal.' never cancel active lookups).
+    """
+    pytest.importorskip("livekit.agents")
+    from mira_voice.integrated.auth import IntegratedAuthContext
+
+    started_runs = _install_real_sdk_session_patch(monkeypatch)
+    comps = build_worker_components(
+        db_path=tmp_path / "adv_r3_all.db",
+        env={
+            "MIRA_OFFLINE_ONLY": "1",
+            "MIRA_VOICE_TRANSPORT": "livekit",
+            "MIRA_VOICE_HMAC_SECRET": HMAC_SECRET,
+            "GEMINI_API_KEY": "offline-fake-key-never-sent",
+        },
+    )
+    ledger = comps["ledger"]
+    field_broker = comps["field_broker"]
+    job_id = "ijob_adv_r3_01"
+    snap = ledger.create_job(
+        tenant_id=TENANT,
+        owner_user_id=USER_OWNER,
+        site_id=SITE,
+        asset_id=ASSET,
+        job_id=job_id,
+    )
+    owner_auth = IntegratedAuthContext(
+        tenant_id=TENANT,
+        user_id=USER_OWNER,
+        authenticated_device_id="pixel-r3-01",
+        site_id=SITE,
+    )
+    _attach_acked_field_client(
+        field_broker=field_broker,
+        snap=snap,
+        device_id="pixel-r3-01",
+        job_id=job_id,
+        session_id="sess_r3_01",
+        attempt_id="att_r3_01",
+    )
+    published: list[tuple[str, bytes, bool]] = []
+    ctx = _make_fake_job_ctx(
+        {
+            "attempt_id": "att_r3_01",
+            "session_id": "sess_r3_01",
+            "job_id": job_id,
+            "tenant_id": TENANT,
+            "user_id": USER_OWNER,
+            "device_id": "pixel-r3-01",
+        },
+        published,
+    )
+    orch = await comps["entrypoint"](ctx)
+    try:
+        run_info = started_runs[-1]
+
+        # R3-H4: Confirm CE10, then explicitly negate ("GS10 not CE10") -> clears confirmed CE10
+        # AND removes CE10 citation from replacement draft!
+        c1 = await orch.correct_equipment_model("GS10 CE10")
+        assert c1["confirmed_code"] == "CE10"
+        c2 = await orch.correct_equipment_model("GS10 not CE10")
+        assert c2["confirmed_code"] is None
+        snap_neg = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        assert snap_neg["confirmed_code"] is None
+        assert all(c.get("faultCode") != "CE10" for c in snap_neg["citations"])
+        assert "CE10" not in (snap_neg["passdown_draft"]["summary_text"] or "")
+
+        # R3-H3: Case-insensitive unknown brand rejection (AcmeDrive / acmedrive / ACMEDRIVE)
+        for q in ("GS10 AcmeDrive P01.12", "GS10 acmedrive P01.12", "GS10 ACMEDRIVE P01.12"):
+            r = await orch.lookup_oem_citation(q)
+            assert r["status"] == "no_verified_match", f"Expected abstention for {q!r}, got {r}"
+
+        # R3-B1: Unicode/non-Latin private note fragment blocked across correction/staging/previews
+        uni_note = "Secret cobalt orchard 内部機密"
+        await orch.on_user_transcript(f"Please save a private note: {uni_note}", is_final=True)
+        assert (await orch.record_private_note(uni_note, model_invoked=True))["status"] == "ok"
+        rej_uni = await orch.correct_equipment_model("GS10 CE10", context_note="内部機密")
+        assert rej_uni["status"] == "rejected_private_note_leak"
+        rej_uni_stage = await orch.stage_passdown_draft("GS10 CE10", context_note="内部機密")
+        assert rej_uni_stage["status"] == "rejected_private_note_leak"
+
+        # R3-M1: Benign "Actually it's stable." / "Actually that's normal." MUST NOT cancel lookup
+        m1_started = asyncio.Event()
+        m1_release = asyncio.Event()
+
+        async def _slow_m1(_q: str, _m: str | None) -> None:
+            m1_started.set()
+            await m1_release.wait()
+
+        _, m1_task = await orch.start_manual_lookup_and_draft("GS10 P01.12", lookup_fn=_slow_m1)
+        await asyncio.wait_for(m1_started.wait(), timeout=2.0)
+        for benign in ("Actually it's stable.", "Actually that's normal."):
+            res_b = await orch.on_user_transcript(benign, is_final=True)
+            assert res_b.action == "allowed", f"False cancel on {benign!r}: {res_b}"
+            assert res_b.interrupted_prior_turn is False
+        m1_release.set()
+        m1_out = await m1_task
+        assert m1_out["status"] == "draft_ready"
+
+        # R3-H1: Multi-recipient suspended broadcast enforces monotonic playback_stopped delivery
+        send1_entered = asyncio.Event()
+        send1_release = asyncio.Event()
+
+        class _SuspendOnceWS(_FakeFieldWS):
+            def __init__(self) -> None:
+                super().__init__()
+                self.armed = True
+
+            async def send_json(self, payload: dict[str, Any]) -> None:
+                if self.armed and payload.get("lookup_status") == "canceled":
+                    self.armed = False
+                    send1_entered.set()
+                    await send1_release.wait()
+                await super().send_json(payload)
+
+        ws_c1 = _SuspendOnceWS()
+        ws_c2 = _FakeFieldWS()
+        snap_now = ledger.get_snapshot(tenant_id=TENANT, job_id=job_id)
+        wm_now = (
+            int(snap_now["safety_version"]),
+            int(snap_now["site_hold_version"]),
+            int(snap_now["asset_hold_version"]),
+            int(snap_now["external_latch_version"]),
+            int(snap_now["correction_fence_version"]),
+            int(snap_now["lease_epoch"]),
+            int(snap_now["asset_epoch"]),
+            int(snap_now["fact_epoch"]),
+        )
+        exp_ms = int(time.time() * 1000) + 60_000
+        field_broker._clients = {
+            "sess_r3_01": ConnectedFieldClient(
+                websocket=ws_c1,  # type: ignore[arg-type]
+                session_id="sess_r3_01",
+                attempt_id="att_r3_01",
+                tenant_id=TENANT,
+                user_id=USER_OWNER,
+                device_id="pixel-r3-01",
+                job_id=job_id,
+                server_lease_expires_at_ms=exp_ms,
+                acked_watermarks=wm_now,
+            ),
+            "sess_r3_02": ConnectedFieldClient(
+                websocket=ws_c2,  # type: ignore[arg-type]
+                session_id="sess_r3_02",
+                attempt_id="att_r3_02",
+                tenant_id=TENANT,
+                user_id=USER_OWNER,
+                device_id="pixel-r3-02",
+                job_id=job_id,
+                server_lease_expires_at_ms=exp_ms,
+                acked_watermarks=wm_now,
+            ),
+        }
+        h1_started = asyncio.Event()
+        h1_release = asyncio.Event()
+
+        async def _slow_h1(_q: str, _m: str | None) -> None:
+            h1_started.set()
+            await h1_release.wait()
+
+        _, h1_task = await orch.start_manual_lookup_and_draft("GS10 CE10", lookup_fn=_slow_h1)
+        await asyncio.wait_for(h1_started.wait(), timeout=2.0)
+
+        barge_c = asyncio.create_task(
+            orch.on_user_transcript("Hold on, cancel that lookup", is_final=True)
+        )
+        await asyncio.wait_for(send1_entered.wait(), timeout=2.0)
+        await orch.on_user_transcript("Stop", is_final=True)
+        h1_release.set()
+        send1_release.set()
+        await barge_c
+        await h1_task
+        saw_stop_c2 = False
+        for msg in ws_c2.sent:
+            if msg.get("playback_stopped") is True:
+                saw_stop_c2 = True
+            elif saw_stop_c2 and msg.get("playback_stopped") is False:
+                pytest.fail(f"R3-H1 stale playback_stopped=False reached client 2: {msg}")
+        assert saw_stop_c2 is True
+
+        # R3-H2: _safe_say fails CLOSED when authoritative ledger read raises
+        orch._state.user_stopped = False
+        ledger.set_playback_stopped(auth=owner_auth, job_id=job_id, stopped=True, reason="r3_h2")
+        spoken_before = len(run_info["spoken_texts"])
+        orig_get_snap = ledger.get_snapshot
+
+        def _boom(*_a: Any, **_kw: Any) -> Any:
+            raise RuntimeError("sqlite_busy_injected")
+
+        monkeypatch.setattr(ledger, "get_snapshot", _boom)
+        await orch._safe_say("Should never be spoken on ledger failure", allow_interruptions=False)
+        monkeypatch.setattr(ledger, "get_snapshot", orig_get_snap)
+        assert len(run_info["spoken_texts"]) == spoken_before
+    finally:
+        await orch.close(end_reason="adv_r3_done")
+    assert block_outbound_network == []

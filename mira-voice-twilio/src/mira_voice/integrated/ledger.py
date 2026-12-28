@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Sequence
@@ -163,12 +164,14 @@ _PRIVACY_COMMON_WORDS: frozenset[str] = frozenset(
 
 
 def _normalize_privacy_text(text: str) -> str:
-    cleaned = re.sub(r"[^a-z0-9]+", " ", str(text or "").lower())
+    """Unicode-preserving casefolded normalization (R3-B1: retains non-Latin scripts)."""
+    nfkc = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    cleaned = re.sub(r"[^\w]+", " ", nfkc, flags=re.UNICODE).replace("_", " ")
     return " ".join(cleaned.split())
 
 
 def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]) -> bool:
-    """Return True if candidate public text contains full or partial technician-private content."""
+    """Return True if candidate public text contains full, partial, or Unicode private content."""
     cand_norm = _normalize_privacy_text(candidate_text)
     if not cand_norm:
         return False
@@ -177,12 +180,17 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
         pn_norm = _normalize_privacy_text(note)
         if not pn_norm:
             continue
-        if len(pn_norm) >= 3 and pn_norm in cand_norm:
+        if len(pn_norm) >= 2 and pn_norm in cand_norm:
             return True
         pn_tokens = pn_norm.split()
         pn_words = set(pn_tokens)
         if len(pn_words) >= 3 and pn_words.issubset(cand_words):
             return True
+        # R3-B1: Catch non-Latin / CJK / Cyrillic / accented private tokens (len >= 2)
+        for tok in pn_tokens:
+            if len(tok) >= 2 and any(ord(ch) > 127 for ch in tok):
+                if tok in cand_norm:
+                    return True
         # R2-B4: Catch partial private-note fragments via contiguous meaningful bigrams
         # (e.g. "cobalt orchard" extracted from "Secret cobalt orchard").
         meaningful_tokens = [t for t in pn_tokens if len(t) >= 3 and t not in _PRIVACY_COMMON_WORDS]
@@ -3278,12 +3286,23 @@ class IntegratedLedger:
                             resolved_vendor = (
                                 str(offline_pg.get("manufacturer") or "").strip() or None
                             )
-                # H4: NEVER invent a fault code on model-only correction or overwrite with a
-                # parameter ID. Only set confirmed_code from an explicitly observed fault code.
+                # H4 & R3-H4: NEVER invent a fault code on model-only correction or overwrite
+                # with a parameter ID, AND clear a previously confirmed fault when explicitly
+                # negated (e.g. "GS10 not CE10").
+                negated_codes = {
+                    str(c).strip().upper()
+                    for c in (resolved.get("negated_codes") or ())
+                    if str(c).strip()
+                }
+                existing_code_u = str(job["confirmed_code"] or "").strip().upper()
                 explicit_code = resolved.get("confirmed_code")
                 if explicit_code is not None:
                     resolved_code: Optional[str] = str(explicit_code).strip() or None
-                elif bump_epoch:
+                elif (
+                    bump_epoch
+                    or bool(resolved.get("clear_confirmed_code"))
+                    or (existing_code_u and existing_code_u in negated_codes)
+                ):
                     resolved_code = None
                 else:
                     resolved_code = job["confirmed_code"]
@@ -3565,6 +3584,14 @@ class IntegratedLedger:
                     auth.authenticated_device_id,
                     ts,
                 ),
+            )
+            self._conn.execute(
+                """
+                UPDATE integrated_jobs
+                SET seq = seq + 1, updated_at = ?
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (ts, auth.tenant_id, job_id),
             )
             self._append_event_locked(
                 tenant_id=auth.tenant_id,

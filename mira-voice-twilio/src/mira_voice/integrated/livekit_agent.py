@@ -66,6 +66,7 @@ from mira_voice.integrated.passdown_catalog import (
     _extract_model_mentions,
     _is_negated_at,
     build_passdown_draft_text,
+    extract_negated_codes,
     format_citations_for_field_sheet,
     is_safe_job_memory_followup,
     match_manual_citations,
@@ -134,12 +135,13 @@ _STOP_PLAYBACK_COMMAND_RE = re.compile(
 # Controlled mid-lookup / mid-speech barge-in cues that interrupt the active
 # lookup/utterance WITHOUT latching permanent `user_stopped` silence.
 # Narrow imperative lead-ins avoid false positives on benign prose ("This is not a problem.",
-# "Actually the reading is stable.", "Wait time is five seconds.",
-# "We did not install the wrong model.").
+# "Actually the reading is stable.", "Actually it's stable.", "Actually that's normal.",
+# "Wait time is five seconds.", "We did not install the wrong model.").
 _CONTROLLED_BARGE_IN_RE = re.compile(
     r"(?:^\s*(?:hold\s+on|hang\s+on|"
     r"wait(?:\s+(?:a\s+(?:sec|second|minute)|up)|[,!—\-]|$)|"
-    r"actually(?:\s*[,!—\-]|\s+(?:no|wait|hold|it'?s|that'?s|cancel|forget|never\s*mind)\b)|"
+    r"actually(?:\s*[,!—\-]\s*(?:wait|hold|no|cancel|forget|never\s*mind|not\b|wrong\b)|"
+    r"\s+(?:no|wait|hold|cancel|forget|never\s*mind|stop)\b)|"
     r"never\s*mind|cancel(?:\s+that)?|forget\s+that|scratch\s+that|"
     r"no[,:\s]+(?:that'?s|it'?s|not\b)|wrong\s+(?:drive|model|unit|manual))\b"
     r"|\b(?:cancel\s+(?:that|the)\s+lookup|"
@@ -1373,7 +1375,8 @@ class MiraLiveKitAgentSession:
     async def _safe_say(self, message: str, *, allow_interruptions: bool) -> None:
         if self._state.user_stopped:
             return
-        # R2-H3: Revalidate durable playback Stop right before emitting realtime speech.
+        # R2-H3 & R3-H2: Revalidate durable playback Stop right before emitting realtime speech.
+        # Fail CLOSED if authoritative Stop state cannot be verified!
         try:
             snap_now = self._ledger.get_snapshot(
                 tenant_id=self._call.tenant_id,
@@ -1384,7 +1387,11 @@ class MiraLiveKitAgentSession:
                 self._state.user_stopped = True
                 return
         except Exception:
-            pass
+            logger.warning(
+                "Authoritative playback Stop check failed before speech; suppressing fail-closed",
+                exc_info=True,
+            )
+            return
         try:
             res = self._realtime.say(message, allow_interruptions=allow_interruptions)
             if inspect.isawaitable(res):
@@ -3323,13 +3330,13 @@ class MiraLiveKitAgentSession:
         self._state.active_lookup_model = None
         self._signal_cancel_pending_lookup_task()
 
-        effective_note = clean_note or f"Model corrected by technician to {clean_model}"
-        # R2-H5: Only accept affirmative (non-negated) fault codes as observed equipment faults.
+        # R2-H5 & R3-H4: Separate affirmative observed fault codes from negated codes ("not CE10").
         explicit_codes = {
             m.group(1).upper()
             for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean_model)
             if not _is_negated_at(clean_model, m.start())
         }
+        negated_codes = extract_negated_codes(clean_model)
 
         def _resolve(
             raw_model: str, asset_id: str, asset_epoch: int, fact_epoch: int
@@ -3352,13 +3359,6 @@ class MiraLiveKitAgentSession:
                     "Previous citation removed."
                 )
             )
-            draft_text = build_passdown_draft_text(
-                equipment_model=model_label,
-                citations=formatted,
-                job_id=self._call.job_id,
-                asset_id=asset_id,
-                context_note=effective_note,
-            )
             # H4: Only record confirmed_code when an EXPLICITLY stated FAULT code matches.
             observed_fault_code: Optional[str] = None
             if supported and matched and explicit_codes:
@@ -3369,10 +3369,21 @@ class MiraLiveKitAgentSession:
                     ):
                         observed_fault_code = cit.fault_code
                         break
+            default_note = f"Model corrected by technician to {model_label}" + (
+                f" ({observed_fault_code})" if observed_fault_code else ""
+            )
+            draft_text = build_passdown_draft_text(
+                equipment_model=model_label,
+                citations=formatted,
+                job_id=self._call.job_id,
+                asset_id=asset_id,
+                context_note=clean_note or default_note,
+            )
             return {
                 "equipment_model": model_label,
                 "confirmed_vendor": matched[0].manufacturer if (supported and matched) else None,
                 "confirmed_code": observed_fault_code,
+                "negated_codes": sorted(negated_codes),
                 "citations": formatted,
                 "citation_status": "verified" if supported else "unsupported_model",
                 "unsupported_notice": notice,
@@ -3384,7 +3395,7 @@ class MiraLiveKitAgentSession:
             auth=auth,
             job_id=self._call.job_id,
             model=clean_model,
-            context_note=effective_note,
+            context_note=clean_note,
             resolver=_resolve,
         )
         updated_snap = res["snapshot"]

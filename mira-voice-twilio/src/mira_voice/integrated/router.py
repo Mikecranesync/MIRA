@@ -30,6 +30,8 @@ from mira_voice.integrated.nameplate import (
 )
 from mira_voice.integrated.passdown_catalog import (
     build_passdown_draft_text,
+    extract_affirmative_codes,
+    extract_negated_codes,
     format_citations_for_field_sheet,
     match_manual_citations,
 )
@@ -608,8 +610,22 @@ def create_integrated_router(state: IntegratedAppState) -> APIRouter:
                 asset_id=asset_id,
                 context_note=context_note,
             )
+            explicit_codes = extract_affirmative_codes(raw_model)
+            negated_codes = extract_negated_codes(raw_model)
+            observed_fault_code: Optional[str] = None
+            if supported and matched and explicit_codes:
+                for cit in matched:
+                    if (
+                        str(cit.record_type).upper() == "FAULT"
+                        and cit.fault_code.upper() in explicit_codes
+                    ):
+                        observed_fault_code = cit.fault_code
+                        break
             return {
                 "equipment_model": model_label,
+                "confirmed_vendor": matched[0].manufacturer if (supported and matched) else None,
+                "confirmed_code": observed_fault_code,
+                "negated_codes": sorted(negated_codes),
                 "citations": formatted,
                 "citation_status": "verified" if supported else "unsupported_model",
                 "unsupported_notice": notice,
