@@ -30,6 +30,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from typing import (
@@ -215,7 +216,8 @@ def _extract_explicit_private_note_content(utterance: str) -> Optional[str]:
     rest = match.group("rest") or ""
     content = re.sub(r"^[\s:,\-—]+", "", rest).strip()
     content = re.sub(r"^(?:that|saying|to\s+say|about)\s+", "", content, flags=re.I).strip()
-    if not re.search(r"[a-z0-9]{2,}", content, re.I):
+    # R5-M1: Accept Unicode/CJK note content (not ASCII-only) with at least 2 alnum chars.
+    if sum(1 for ch in content if ch.isalnum()) < 2:
         return None
     return content
 
@@ -226,9 +228,9 @@ def _has_explicit_private_note_intent(utterance: str) -> bool:
 
 
 def _normalize_private_note_exact(text: str) -> str:
-    """Normalize case/spaces/outer punctuation; preserve all words, digits, units & negations."""
-    stripped = str(text or "").strip().strip(".,!?;:\"'`")
-    return " ".join(stripped.lower().split())
+    """Normalize Unicode case/spaces/outer punctuation; preserve words, digits & scripts."""
+    nfkc = unicodedata.normalize("NFKC", str(text or "")).strip().strip(".,!?;:\"'`。、！？")
+    return " ".join(nfkc.casefold().split())
 
 
 def _note_matches_granted_content(granted_content: str, candidate_note: str) -> bool:

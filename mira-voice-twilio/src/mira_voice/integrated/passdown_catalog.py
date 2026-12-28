@@ -235,13 +235,13 @@ _MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
     ),
 )
 
-# Negation prefix immediately preceding a model or fault token
-# (e.g. "GS20 not GS10", "GS10 not fault CE10", "instead of the fault code CE10").
+# Negation prefix immediately preceding a model or fault token (including punctuation
+# such as "GS10 not fault: CE10" or "Actually it's not fault: CE10." — R3-H4, R5-H3).
 _NEGATION_PREFIX_RE = re.compile(
     r"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
-    r"instead\s+of|rather\s+than)\s+"
-    r"(?:(?:a|an|the|any)\s+)?"
-    r"(?:(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment)\s+){0,3})$",
+    r"instead\s+of|rather\s+than)\b[\s,:;\-—]+"
+    r"(?:(?:a|an|the|any)\b[\s,:;\-—]+)?"
+    r"(?:(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment)\b[\s,:;\-—]+){0,3})$",
     re.I,
 )
 
@@ -1088,47 +1088,19 @@ def match_manual_citations(
         if c_pos_unknown:
             return (c_pos_unknown[0], [], False)
 
-    # R3-H3 & R4-M1: Inspect BOTH explicit_model and query for unknown equipment/brand tokens
-    # (case-insensitive ASCII + single/multi-char Unicode like "龍" or "東京電機") while keeping
-    # standard industrial diagnostic vocabulary ("low bus", "troubleshooting", "units").
+    # R3-H3, R4-M1 & R5-H2: Inspect BOTH explicit_model and query for unknown OR competing
+    # equipment/brand tokens (case-insensitive ASCII + single/multi-char Unicode like "龍" or
+    # "東京電機") while allowing ONLY the matched model's OWN brand words (so competing brands
+    # like "danfoss automationdrive" on a GS10 query always abstain) plus standard diagnostic words.
     if combined_query:
         residual_check = _EXPLICIT_FAULT_QUERY_RE.sub(" ", _strip_model_spans(combined_query))
-        known_brand_words = {
-            "abb",
-            "allen",
-            "altivar",
-            "automation",
-            "automationdirect",
-            "automationdrive",
-            "bradley",
-            "controllogix",
-            "danfoss",
-            "direct",
-            "durapulse",
-            "electric",
-            "electronic",
-            "eurodrive",
-            "ifm",
-            "io",
-            "link",
-            "machine",
-            "master",
-            "micro",
-            "movidrive",
-            "omron",
-            "powerflex",
-            "rockwell",
-            "schneider",
-            "sew",
-            "siemens",
-            "simatic",
-            "sinamics",
-            "sysmac",
-            "vlt",
-            "yaskawa",
-        }
+        own_brand_words = {w.lower() for w in re.findall(r"[A-Za-z]+", model_label)}
+        if "allen" in own_brand_words or "bradley" in own_brand_words:
+            own_brand_words.add("rockwell")
+        if "automationdirect" in own_brand_words:
+            own_brand_words.update({"automation", "direct"})
         allowed_lower = (
-            _FOLLOWUP_ALLOWED_WORDS | known_brand_words | {t.lower() for t in _IGNORED_TOKENS}
+            _FOLLOWUP_ALLOWED_WORDS | own_brand_words | {t.lower() for t in _IGNORED_TOKENS}
         )
         for tok_m in re.finditer(r"[^\W\d_][\w._-]*", residual_check, flags=re.UNICODE):
             cleaned_tok = tok_m.group(0).strip("._-")

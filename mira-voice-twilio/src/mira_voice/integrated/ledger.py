@@ -163,12 +163,28 @@ _PRIVACY_COMMON_WORDS: frozenset[str] = frozenset(
 )
 
 
+def _is_invisible_or_ignorable_char(ch: str) -> bool:
+    """Return True for invisible Unicode format/variation/joiner chars (R5-B1)."""
+    cp = ord(ch)
+    if (0xFE00 <= cp <= 0xFE0F) or (0xE0100 <= cp <= 0xE01EF) or (0x180B <= cp <= 0x180D):
+        return True
+    cat = unicodedata.category(ch)
+    if cat == "Cf":
+        return True
+    if cat == "Mn":
+        # After NFKC composition, remaining non-spacing marks include variation selectors
+        # and invisible joiners (e.g. U+034F) that can break contiguous token/bigram matching.
+        return True
+    if cat == "Cc" and ch not in ("\t", "\n", "\r"):
+        return True
+    return False
+
+
 def _normalize_privacy_text(text: str) -> str:
-    """Unicode-preserving casefolded normalization (R3-B1: retains non-Latin scripts)."""
+    """Unicode-preserving casefolded normalization stripping invisible separators (R3-B1, R5-B1)."""
     nfkc = unicodedata.normalize("NFKC", str(text or "")).casefold()
-    cleaned = "".join(
-        ch if (ch.isalnum() or unicodedata.category(ch) == "Mn") else " " for ch in nfkc
-    )
+    stripped = "".join(ch for ch in nfkc if not _is_invisible_or_ignorable_char(ch))
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in stripped)
     return " ".join(cleaned.split())
 
 
@@ -210,12 +226,11 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
     if not cand_norm:
         return False
     cand_words = set(cand_norm.split())
-    cand_nonspaced = _extract_nonspaced_runs(cand_norm)
+    cand_nonspaced_joined = "".join(_extract_nonspaced_runs(cand_norm))
     cand_ns_bigrams: set[str] = set()
-    for run in cand_nonspaced:
-        if len(run) >= 2:
-            for idx in range(len(run) - 1):
-                cand_ns_bigrams.add(run[idx : idx + 2])
+    if len(cand_nonspaced_joined) >= 2:
+        for idx in range(len(cand_nonspaced_joined) - 1):
+            cand_ns_bigrams.add(cand_nonspaced_joined[idx : idx + 2])
     for note in private_notes:
         pn_norm = _normalize_privacy_text(note)
         if not pn_norm:
@@ -231,15 +246,15 @@ def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]
             if len(tok) >= 2 and any(ord(ch) > 127 for ch in tok):
                 if tok in cand_norm:
                     return True
-        # R3-B1 (R4): Catch embedded substrings inside continuous CJK / Kana / Hangul / Thai
-        # private notes (e.g. "極秘契約" extracted from "東京工場の極秘契約情報", whether
-        # isolated or embedded inside another continuous non-spaced string).
+        # R3-B1 & R5-B1: Catch embedded or separator-split fragments inside continuous
+        # CJK / Kana / Hangul / Thai private notes (including ZWSP / variation-selector /
+        # space-split variants of "極秘契約" from "東京工場の極秘契約情報").
         if cand_ns_bigrams:
-            for pn_run in _extract_nonspaced_runs(pn_norm):
-                if len(pn_run) >= 2:
-                    for idx in range(len(pn_run) - 1):
-                        if pn_run[idx : idx + 2] in cand_ns_bigrams:
-                            return True
+            pn_ns_joined = "".join(_extract_nonspaced_runs(pn_norm))
+            if len(pn_ns_joined) >= 2:
+                for idx in range(len(pn_ns_joined) - 1):
+                    if pn_ns_joined[idx : idx + 2] in cand_ns_bigrams:
+                        return True
         # R2-B4: Catch partial private-note fragments via contiguous meaningful bigrams
         # (e.g. "cobalt orchard" extracted from "Secret cobalt orchard").
         meaningful_tokens = [t for t in pn_tokens if len(t) >= 3 and t not in _PRIVACY_COMMON_WORDS]
