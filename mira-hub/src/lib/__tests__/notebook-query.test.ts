@@ -1098,3 +1098,56 @@ describe("#6401 control: a terse fault-code follow-up still carries the thread's
     expect(buildRetrievalQuery("overcurrent oC fault", thread)).toContain("F0004");
   });
 });
+
+describe("ABB 4-digit table codes and 5-digit Siemens SINAMICS codes", () => {
+  const mk = (content: string, rank: number, page: number) => ({ content, rank, sourcePage: page, docId: "d1" });
+
+  it("extracts 5-digit Siemens SINAMICS fault, alarm, and message codes into exactTokens", () => {
+    expect(expandIndustrialQuery("What does F30001 mean on a SINAMICS G120?").exactTokens).toContain("F30001");
+    expect(expandIndustrialQuery("SINAMICS S200 F07900 at enable").exactTokens).toContain("F07900");
+    expect(expandIndustrialQuery("Check alarm A30001 and message C01700").exactTokens).toEqual(
+      expect.arrayContaining(["A30001", "C01700"]),
+    );
+  });
+
+  it("does not award the bare-4-digit exact boost to Modbus registers or binary bitmasks (40001, 0001b)", () => {
+    const e = expandIndustrialQuery("What does F0001 mean on the ACS150?");
+    const modbus = mk("Modbus register 40001 status word bit 0001b indicates ready; see 10001", 0.95, 85);
+    const alarm2001 = mk(
+      "Alarm listing\nAlarm code | Alarm name in panel | Cause | What to do\n2001 | OVERCURRENT | Current limiter is active.",
+      0.9,
+      128,
+    );
+    const paramRow = mk("Parameter 1001 EXT1 COMMANDS: 0001 = DI1 start/stop control.", 0.5, 62);
+    const fault0001 = mk(
+      "Fault listing\nFault code | Fault name in panel | Cause | What to do\n0001 | OVERCURRENT | Output current has exceeded internal fault limit.",
+      0.1,
+      130,
+    );
+    const out = rerankChunks(e, [modbus, alarm2001, paramRow, fault0001]);
+    expect(out[0]).toBe(fault0001);
+    expect(out.indexOf(fault0001)).toBeLessThan(out.indexOf(paramRow));
+    expect(out.indexOf(fault0001)).toBeLessThan(out.indexOf(alarm2001));
+    expect(out.indexOf(paramRow)).toBeLessThan(out.indexOf(modbus));
+  });
+
+  it("ranks an ABB Alarm listing row above parameter rows for A5001 / A2001 queries", () => {
+    const e = expandIndustrialQuery("ACS355 showing A5001");
+    const modbus = mk("Holding register 45001 communication status", 0.95, 90);
+    const paramRow = mk("Group 50: value 5001 reserved for fieldbus", 0.6, 110);
+    const alarmRow = mk("Alarm listing\nAlarm code 5001 | PANEL LOSS | Check panel connection.", 0.1, 356);
+    const out = rerankChunks(e, [modbus, paramRow, alarmRow]);
+    expect(out[0]).toBe(alarmRow);
+    expect(out.indexOf(alarmRow)).toBeLessThan(out.indexOf(paramRow));
+    expect(out.indexOf(paramRow)).toBeLessThan(out.indexOf(modbus));
+  });
+
+  it("prioritizeCurrentCodeEvidence promotes ABB bare-table Fault listing 0001 for current-turn F0001 over prior-turn A2001", async () => {
+    const { prioritizeCurrentCodeEvidence } = await import("../notebook-query");
+    const alarm2001 = mk("Alarm listing\n2001 | OVERCURRENT | Current limiter active.", 0.9, 128);
+    const param0001 = mk("Parameter 1001 EXT1 COMMANDS: 0001 = DI1", 0.7, 62);
+    const fault0001 = mk("Fault listing\n0001 | OVERCURRENT | Output current exceeded fault limit.", 0.2, 130);
+    const out = prioritizeCurrentCodeEvidence([alarm2001, param0001, fault0001], ["F0001"]);
+    expect(out[0]).toBe(fault0001);
+  });
+});
