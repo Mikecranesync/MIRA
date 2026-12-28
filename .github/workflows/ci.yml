@@ -1032,6 +1032,74 @@ jobs:
           src/factorylm-ui/parameter-catalog.test.ts
           src/factorylm-ui/swap-catalog.test.ts
 
+  mira-voice-integrated:
+    name: Voice Integrated Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Offline ($0.00) real-SDK verification for MIRA's integrated Service Manager
+    # voice backend (`mira-voice-twilio/src/mira_voice/integrated/`), LiveKit tool
+    # registry/stop/memory/privacy regressions, staging preflight checks, and the
+    # CRA-288 offline E2E receipt harness. Same fail-closed always-runs shape as
+    # `mira-hub-unit` and `mobile-unit-tests` (no job-level `if:`, step-level
+    # dorny/paths-filter, gated by `require_success` in `ci-gate`).
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
+        id: voice
+        with:
+          filters: |
+            voice:
+              - '.github/workflows/ci.yml'
+              - 'mira-voice-twilio/**'
+              - 'packages/mira-safety-guard/**'
+              - 'mira-hub/src/lib/voice-proxy.ts'
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        if: steps.voice.outputs.voice == 'true'
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: mira-voice-twilio/pyproject.toml
+
+      - name: Install mira-voice-twilio integrated test dependencies
+        if: steps.voice.outputs.voice == 'true'
+        working-directory: mira-voice-twilio
+        run: pip install -e ".[dev,livekit]" "pyyaml>=6,<7"
+
+      - name: Lint integrated voice code and tests
+        if: steps.voice.outputs.voice == 'true'
+        working-directory: mira-voice-twilio
+        run: >
+          ruff check
+          src/mira_voice/integrated
+          tests/test_cra288_*.py
+          tests/test_integrated_*.py
+          tests/test_staging_livekit_preflight.py
+          scripts/run_cra288_service_manager_e2e.py
+
+      - name: Run integrated voice and CRA-288 pytest suite (offline $0.00)
+        if: steps.voice.outputs.voice == 'true'
+        working-directory: mira-voice-twilio
+        env:
+          MIRA_OFFLINE_ONLY: "1"
+          PYTHONPATH: "."
+        run: >
+          pytest -v
+          tests/test_cra288_*.py
+          tests/test_integrated_*.py
+          tests/test_staging_livekit_preflight.py
+
+      - name: Run CRA-288 offline real-SDK E2E receipt harness ($0.00)
+        if: steps.voice.outputs.voice == 'true'
+        working-directory: mira-voice-twilio
+        env:
+          MIRA_OFFLINE_ONLY: "1"
+          PYTHONPATH: ".:src:packages/mira-safety-guard/python"
+        run: >
+          python scripts/run_cra288_service_manager_e2e.py
+          --out "${RUNNER_TEMP}/cra288-ci-e2e-receipt.json"
+
   architecture-check:
     name: Architecture Check
     runs-on: ubuntu-latest
@@ -2186,6 +2254,7 @@ jobs:
       - ontology-db-contract
       - mobile-unit-tests
       - mira-web-pack-tests
+      - mira-voice-integrated
       - architecture-check
       - license-check
       - sast-semgrep
@@ -2216,6 +2285,7 @@ jobs:
           ONTOLOGY_DB_RESULT: ${{ needs.ontology-db-contract.result }}
           MOBILE_UNIT_RESULT: ${{ needs.mobile-unit-tests.result }}
           WEB_PACK_RESULT: ${{ needs.mira-web-pack-tests.result }}
+          VOICE_INTEGRATED_RESULT: ${{ needs.mira-voice-integrated.result }}
           ARCH_RESULT: ${{ needs.architecture-check.result }}
           LICENSE_RESULT: ${{ needs.license-check.result }}
           SEMGREP_RESULT: ${{ needs.sast-semgrep.result }}
@@ -2268,6 +2338,7 @@ jobs:
           # evaluation — no docs-only carve-out needed or wanted.
           require_success mobile-unit-tests     "$MOBILE_UNIT_RESULT"
           require_success mira-web-pack-tests   "$WEB_PACK_RESULT"
+          require_success mira-voice-integrated "$VOICE_INTEGRATED_RESULT"
           require_success architecture-check    "$ARCH_RESULT"
           require_success license-check         "$LICENSE_RESULT"
           require_success sast-semgrep          "$SEMGREP_RESULT"

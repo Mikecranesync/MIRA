@@ -30,9 +30,19 @@ import logging
 import os
 import re
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Callable, Collection, Optional, Protocol, Sequence, runtime_checkable
+from typing import (
+    Any,
+    Callable,
+    Collection,
+    Mapping,
+    Optional,
+    Protocol,
+    Sequence,
+    runtime_checkable,
+)
 
 import httpx
 
@@ -44,12 +54,22 @@ from mira_voice.integrated.clip_controller import (
     ClipSourceBadge,
     parse_fast_path_clip_command,
 )
-from mira_voice.integrated.ledger import IntegratedLedger, _jpeg_has_exif_app1
+from mira_voice.integrated.ledger import (
+    IntegratedLedger,
+    _canonical_equipment_key,
+    _jpeg_has_exif_app1,
+    contains_private_note_leak,
+)
 from mira_voice.integrated.livekit_config import MAX_SPEAKING_FPS, GeminiLiveConfig
 from mira_voice.integrated.livekit_control import CONTROL_SECRET_HEADER, resolve_control_secret
 from mira_voice.integrated.passdown_catalog import (
+    _EXPLICIT_FAULT_QUERY_RE,
+    _extract_model_mentions,
+    _is_negated_at,
     build_passdown_draft_text,
+    extract_negated_codes,
     format_citations_for_field_sheet,
+    is_safe_job_memory_followup,
     match_manual_citations,
 )
 from mira_voice.integrated.plc_context_governor import (
@@ -109,7 +129,26 @@ _AUDIBLE_STOP_RE = re.compile(
 )
 
 _STOP_PLAYBACK_COMMAND_RE = re.compile(
-    r"^\s*(?:please\s+)?stop(?:\s+(?:talking|speaking|audio|playback|now))?[.!?\s]*$",
+    r"^\s*(?:please\s+)?stop(?:\s+(?:talking|speaking|audio|playback|now))?[.!\s]*$",
+    re.I,
+)
+
+# Controlled mid-lookup / mid-speech barge-in cues that interrupt the active
+# lookup/utterance WITHOUT latching permanent `user_stopped` silence.
+# Narrow imperative lead-ins avoid false positives on benign prose ("This is not a problem.",
+# "Actually the reading is stable.", "Actually it's stable.", "Actually that's normal.",
+# "Actually, no change.", "Wait time is five seconds.", "We did not install the wrong model.").
+_CONTROLLED_BARGE_IN_RE = re.compile(
+    r"(?:^\s*(?:hold\s+on\b|hang\s+on\b|"
+    r"wait(?:\s+(?:a\s+(?:sec|second|minute)|up)\b|[,!—\-]|$)|"
+    r"actually(?:\s*[,!—\-]\s*(?:wait\b|hold\b|cancel\b|forget\b|never\s*mind\b|not\b|wrong\b|"
+    r"no\b(?:[,.!?\s]*$|[,:\s]+(?:wait|hold|stop|cancel|that'?s|it'?s|not|wrong)\b))|"
+    r"\s+(?:wait\b|hold\b|cancel\b|forget\b|never\s*mind\b|stop\b|"
+    r"no\b(?:[,.!?\s]*$|[,:\s]+(?:wait|hold|stop|cancel|that'?s|it'?s|not|wrong)\b)))|"
+    r"never\s*mind\b|cancel(?:\s+that)?\b|forget\s+that\b|scratch\s+that\b|"
+    r"no[,:\s]+(?:that'?s|it'?s|not\b)|wrong\s+(?:drive|model|unit|manual)\b)"
+    r"|\b(?:cancel\s+(?:that|the)\s+lookup|"
+    r"(?:that'?s|it'?s)\s+the\s+wrong\s+(?:drive|model|unit|manual))\b)",
     re.I,
 )
 
@@ -177,7 +216,8 @@ def _extract_explicit_private_note_content(utterance: str) -> Optional[str]:
     rest = match.group("rest") or ""
     content = re.sub(r"^[\s:,\-—]+", "", rest).strip()
     content = re.sub(r"^(?:that|saying|to\s+say|about)\s+", "", content, flags=re.I).strip()
-    if not re.search(r"[a-z0-9]{2,}", content, re.I):
+    # R5-M1: Accept Unicode/CJK note content (not ASCII-only) with at least 2 alnum chars.
+    if sum(1 for ch in content if ch.isalnum()) < 2:
         return None
     return content
 
@@ -188,9 +228,9 @@ def _has_explicit_private_note_intent(utterance: str) -> bool:
 
 
 def _normalize_private_note_exact(text: str) -> str:
-    """Normalize case/spaces/outer punctuation; preserve all words, digits, units & negations."""
-    stripped = str(text or "").strip().strip(".,!?;:\"'`")
-    return " ".join(stripped.lower().split())
+    """Normalize Unicode case/spaces/outer punctuation; preserve words, digits & scripts."""
+    nfkc = unicodedata.normalize("NFKC", str(text or "")).strip().strip(".,!?;:\"'`。、！？")
+    return " ".join(nfkc.casefold().split())
 
 
 def _note_matches_granted_content(granted_content: str, candidate_note: str) -> bool:
@@ -212,7 +252,10 @@ DEFAULT_AGENT_INSTRUCTIONS = (
     "You are MIRA, an industrial maintenance safety and diagnostics assistant. "
     "Follow NFPA 70E and site LOTO procedures strictly. Never advise live energized "
     "probing, interlock bypasses, or unauthorized restarts. Never fabricate OEM "
-    "specifications, fault codes, or equipment clips; call lookup_oem_citation to "
+    "specifications, fault codes, or equipment clips; call get_job_memory to recall "
+    "confirmed equipment, citations, and handoff status before answering follow-up "
+    "questions, correct_equipment_model whenever the technician corrects the machine "
+    "or drive model so stale citations and drafts are retired, lookup_oem_citation to "
     "verify manual facts, stage_passdown_draft to show an UNSAVED passdown draft and "
     "cited OEM page on screen for explicit technician confirmation (NEVER use "
     "record_private_note for passdown drafts because it saves immediately), "
@@ -221,6 +264,102 @@ DEFAULT_AGENT_INSTRUCTIONS = (
     "only for explicit private observations, and request_visual_inspection when a "
     "high-resolution EXIF-free nameplate or keypad photo is needed."
 )
+
+
+def build_job_memory_instructions(
+    base_instructions: str,
+    snap: Mapping[str, Any],
+) -> str:
+    """Append sanitized durable SQLite job context to LiveKit Agent instructions.
+
+    PRIVACY INVARIANT: Never embeds raw private-note text (`is_private=1`). Only
+    exposes `private_note_count=<N>` so the voice model can never leak private
+    observations into speech, passdown drafts, or management reports.
+    """
+    job_id = str(snap.get("job") or "").strip()
+    site_id = str(snap.get("site") or "").strip()
+    asset_id = str(snap.get("asset_id") or "").strip()
+    vendor = str(snap.get("confirmed_vendor") or "").strip()
+    model = str(snap.get("confirmed_model") or "").strip()
+    code = str(snap.get("confirmed_code") or "").strip()
+    asset_epoch = int(snap.get("asset_epoch") or 1)
+    fact_epoch = int(snap.get("fact_epoch") or 1)
+    effective_hold = str(snap.get("effective_hold") or "NONE")
+    unresolved_fence = bool(snap.get("unresolved_correction_fence"))
+    lease_state = str(snap.get("lease_state") or "none")
+    playback_stopped = bool(snap.get("playback_stopped"))
+    guidance_withheld = (
+        effective_hold != "NONE" or unresolved_fence or lease_state != "none" or playback_stopped
+    )
+
+    obs = snap.get("observations") or []
+    public_obs_count = sum(
+        1 for o in obs if isinstance(o, Mapping) and not bool(o.get("is_private"))
+    )
+    private_obs_count = sum(1 for o in obs if isinstance(o, Mapping) and bool(o.get("is_private")))
+
+    citations = [] if guidance_withheld else (snap.get("citations") or [])
+    cit_refs: list[str] = []
+    for c in citations[:4]:
+        if not isinstance(c, Mapping):
+            continue
+        ref = " ".join(
+            part
+            for part in (
+                str(c.get("model") or "").strip(),
+                str(c.get("faultCode") or "").strip(),
+                str(c.get("edition") or "").strip(),
+                str(c.get("pageLabel") or "").strip(),
+            )
+            if part
+        )
+        if ref:
+            cit_refs.append(ref)
+
+    draft = None if guidance_withheld else snap.get("passdown_draft")
+    draft_summary = "[WITHHELD — GATE ACTIVE]" if guidance_withheld else "none"
+    if isinstance(draft, Mapping):
+        draft_model_label = (
+            "unverified_unsupported"
+            if str(draft.get("citation_status") or "") == "unsupported_model"
+            else (draft.get("equipment_model") or "unspecified")
+        )
+        draft_summary = (
+            f"model={draft_model_label} "
+            f"status={draft.get('status') or 'unsaved'} "
+            f"saved={bool(draft.get('saved'))} "
+            f"rev={int(draft.get('draft_revision') or 0)}"
+        )
+
+    verified_cits_text = (
+        "[WITHHELD — GATE ACTIVE]"
+        if guidance_withheld
+        else ("; ".join(cit_refs) if cit_refs else "none")
+    )
+    lines = [
+        str(base_instructions or DEFAULT_AGENT_INSTRUCTIONS).strip(),
+        "",
+        "[DURABLE JOB CONTEXT — READ-ONLY SNAPSHOT]",
+        f"job_id={job_id} | site={site_id} | asset_id={asset_id} | "
+        f"asset_epoch={asset_epoch} | fact_epoch={fact_epoch}",
+        f"confirmed_equipment: vendor={vendor or 'unconfirmed'} | "
+        f"model={model or 'unconfirmed'} | fault_code={code or 'unconfirmed'}",
+        f"safety_hold={effective_hold} | unresolved_correction_fence={unresolved_fence} | "
+        f"lease_state={lease_state} | playback_stopped={playback_stopped}",
+        f"passdown_draft: {draft_summary}",
+        f"verified_citations: {verified_cits_text}",
+        f"observations: public_count={public_obs_count} | "
+        f"private_note_count={private_obs_count} (private note text redacted; never disclose)",
+        "Use get_job_memory for the latest durable job state before follow-up answers, and call "
+        "correct_equipment_model whenever the technician corrects the machine/drive model.",
+    ]
+    if guidance_withheld:
+        lines.append(
+            "GATE ACTIVE: Do NOT provide procedural troubleshooting, parameters, or citations "
+            "until safety holds, fences, leases, and playback stops are cleared."
+        )
+    return "\n".join(lines)
+
 
 SettleCallback = Callable[[str, float, float, str, str], Any]
 HoldAudioGenerator = Callable[[str], Any]
@@ -304,6 +443,8 @@ class TurnGateResult:
     clip_pause_synced: bool = True
     clip_pause_pending: bool = False
     clip_pause_error: Optional[str] = None
+    interrupted_prior_turn: bool = False
+    canceled_lookup_generation: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -731,6 +872,8 @@ class _SessionState:
     private_note_grant_turn_id: Optional[int] = None
     private_note_grant_content: Optional[str] = None
     passdown_draft_turn_active: bool = False
+    active_lookup_query: Optional[str] = None
+    active_lookup_model: Optional[str] = None
     watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     ledger_watchdog_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     pause_retry_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
@@ -1059,6 +1202,69 @@ class MiraLiveKitAgentSession:
     def audio_input_enabled(self) -> bool:
         return self._state.audio_input_enabled
 
+    @staticmethod
+    def _allow_stop_emergency_ingress(snap: Mapping[str, Any]) -> bool:
+        """Single shared predicate for emergency-ear ingress while user Stop is latched."""
+        return str(snap.get("lease_state") or "none") == "none" and not bool(
+            snap.get("unresolved_correction_fence")
+        )
+
+    @staticmethod
+    def _redact_private_observations_for_broadcast(snap: Mapping[str, Any]) -> dict[str, Any]:
+        """Strip private observations from ordinary non-private-note WS broadcasts (H7)."""
+        out = dict(snap)
+        obs = out.get("observations")
+        if isinstance(obs, list):
+            out["observations"] = [
+                o for o in obs if not (isinstance(o, Mapping) and bool(o.get("is_private")))
+            ]
+        return out
+
+    def _check_guidance_tool_gates(
+        self,
+        snap: Mapping[str, Any],
+        *,
+        require_sheet_ack: bool = True,
+    ) -> Optional[dict[str, Any]]:
+        """Shared authoritative readiness & safety gate for guidance/memory/correction tools."""
+        if self._state.closed:
+            return {
+                "status": "session_closed",
+                "message": "Voice session is closed.",
+            }
+        active_tier = self._effective_safety_tier(dict(snap))
+        effective_hold = str(snap.get("effective_hold") or "NONE")
+        if effective_hold != "NONE" or active_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED:
+            return {
+                "status": "blocked_by_safety_hold",
+                "hold": effective_hold if effective_hold != "NONE" else "SAFETY_CHECK_UNRESOLVED",
+                "message": self._hold_message_for_tier(active_tier),
+            }
+        if self._state.user_stopped or bool(snap.get("playback_stopped")):
+            self._state.user_stopped = True
+            return {
+                "status": "blocked_by_playback_stop",
+                "message": "Playback stopped by technician.",
+            }
+        if str(snap.get("lease_state") or "none") != "none":
+            return {
+                "status": "blocked_by_active_lease",
+                "message": "Correction lease is active or reserved; wait for lease release.",
+            }
+        if bool(snap.get("unresolved_correction_fence")):
+            return {
+                "status": "blocked_by_correction_fence",
+                "message": CORRECTION_FENCE_HOLD_MESSAGE,
+            }
+        if require_sheet_ack and not self._field_broker.has_valid_sheet_ack(
+            session_id=self._call.session_id, snap=dict(snap)
+        ):
+            return {
+                "status": "blocked_by_sheet_ack_required",
+                "message": SHEET_WAIT_HOLD_MESSAGE,
+            }
+        return None
+
     def _build_auth(self, snap: dict[str, Any]) -> IntegratedAuthContext:
         return IntegratedAuthContext(
             tenant_id=self._call.tenant_id,
@@ -1172,6 +1378,23 @@ class MiraLiveKitAgentSession:
 
     async def _safe_say(self, message: str, *, allow_interruptions: bool) -> None:
         if self._state.user_stopped:
+            return
+        # R2-H3 & R3-H2: Revalidate durable playback Stop right before emitting realtime speech.
+        # Fail CLOSED if authoritative Stop state cannot be verified!
+        try:
+            snap_now = self._ledger.get_snapshot(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                session_id=self._call.session_id,
+            )
+            if bool(snap_now.get("playback_stopped")):
+                self._state.user_stopped = True
+                return
+        except Exception:
+            logger.warning(
+                "Authoritative playback Stop check failed before speech; suppressing fail-closed",
+                exc_info=True,
+            )
             return
         try:
             res = self._realtime.say(message, allow_interruptions=allow_interruptions)
@@ -1579,7 +1802,7 @@ class MiraLiveKitAgentSession:
         allow_stop_ingress = lease_state == "none" and not unresolved_fence
         if self._state.user_stopped:
             # Never resurrect playback after audible Stop; keep emergency ingress open
-            # when lease & correction fence are clear (even under terminal hold).
+            # when lease & correction fence are clear (even under terminal hold, per #6684 P0-05).
             if gates_clear and self._field_broker.has_valid_sheet_ack(
                 session_id=self._call.session_id, snap=snap
             ):
@@ -1736,16 +1959,20 @@ class MiraLiveKitAgentSession:
             spoken = self._hold_message_for_tier(effective_tier)
 
             # FIRST: durable ledger hold; SECOND: Field Sheet broadcast
-            await self._persist_and_broadcast_hold(
+            held_snap = await self._persist_and_broadcast_hold(
                 snap=snap,
                 ledger_hold_tier=ledger_hold_tier,
                 reason=f"livekit_hazard:{','.join(l1.matched_rules) or 'layer1_block'}",
                 spoken_message=spoken,
             )
-            # THIRD: cut off audio/video; keep emergency ingress alive and emit ZERO playback
-            # audio if user Stop was latched.
-            if self._state.user_stopped:
-                await self._silence_playback_output_only()
+            # THIRD: cut off audio/video; keep emergency ingress alive ONLY when fence/lease
+            # allow it (R2-H2) and emit ZERO playback audio if user Stop was latched.
+            if self._state.user_stopped or bool(held_snap.get("playback_stopped")):
+                self._state.user_stopped = True
+                await self._silence_playback_output_only(
+                    reason="safety_hold_while_stopped",
+                    allow_emergency_ingress=self._allow_stop_emergency_ingress(held_snap),
+                )
             else:
                 await self._interrupt_and_silence()
                 await self._safe_say(spoken, allow_interruptions=False)
@@ -1767,8 +1994,12 @@ class MiraLiveKitAgentSession:
             or prior_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED
         ):
             spoken = self._hold_message_for_tier(prior_tier)
-            if self._state.user_stopped:
-                await self._silence_playback_output_only(reason="active_hold_while_stopped")
+            if self._state.user_stopped or bool(snap.get("playback_stopped")):
+                self._state.user_stopped = True
+                await self._silence_playback_output_only(
+                    reason="active_hold_while_stopped",
+                    allow_emergency_ingress=self._allow_stop_emergency_ingress(snap),
+                )
             else:
                 await self._interrupt_and_silence()
                 await self._safe_say(spoken, allow_interruptions=False)
@@ -1788,9 +2019,7 @@ class MiraLiveKitAgentSession:
         # downgraded or unlocked by audible Stop).
         # Non-final partial ASR frames only interrupt TTS transiently — never latch permanent
         # `user_stopped` until `is_final=True`.
-        allow_stop_ingress = str(snap.get("lease_state") or "none") == "none" and not bool(
-            snap.get("unresolved_correction_fence")
-        )
+        allow_stop_ingress = self._allow_stop_emergency_ingress(snap)
         if _AUDIBLE_STOP_RE.match(utterance) or _STOP_PLAYBACK_COMMAND_RE.match(utterance):
             if not is_final:
                 await self._call_interrupt(force=True)
@@ -1904,6 +2133,167 @@ class MiraLiveKitAgentSession:
         # All readiness & safety gates clear -> ensure audio gates are open.
         self.on_hold_cleared_and_acknowledged()
 
+        # 4b. Controlled mid-lookup / mid-speech barge-in:
+        #     H6: Persist durable lookup cancellation SYNCHRONOUSLY BEFORE any await so an
+        #         in-flight worker can never race past interruption and commit a stale draft.
+        #     B1: Revalidate authoritative Stop / hold / fence / lease / sheet_ack / turn_seq
+        #         after EVERY await; NEVER unconditionally reopen audio gates.
+        turn_id = self._state.turn_seq
+        pending_task = self._state.pending_lookup_task
+        lookup_in_flight = (pending_task is not None and not pending_task.done()) or str(
+            snap.get("lookup_status") or ""
+        ) == "searching"
+        barge_in_cue = bool(_CONTROLLED_BARGE_IN_RE.search(utterance))
+        if not barge_in_cue:
+            u_pos, u_neg, u_unk = _extract_model_mentions(utterance)
+            if u_neg:
+                # Explicit model negation (e.g., "It's not a PowerFlex 525, it's a GS10")
+                barge_in_cue = True
+            elif lookup_in_flight:
+                active_draft = snap.get("passdown_draft")
+                active_lookup_text = " ".join(
+                    part
+                    for part in (
+                        str(self._state.active_lookup_model or ""),
+                        str(self._state.active_lookup_query or ""),
+                        str(snap.get("lookup_query") or ""),
+                        (
+                            str(active_draft.get("lookup_query") or "")
+                            if isinstance(active_draft, Mapping)
+                            else ""
+                        ),
+                    )
+                    if part.strip()
+                )
+                if active_lookup_text:
+                    q_pos, _, q_unk = _extract_model_mentions(active_lookup_text)
+                    q_models = {lbl for lbl, _ in q_pos} | {tok.upper() for tok in q_unk}
+                    u_models = {lbl for lbl, _ in u_pos} | {tok.upper() for tok in u_unk}
+                    q_codes = {
+                        m.group(1).upper()
+                        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(active_lookup_text)
+                        if not _is_negated_at(active_lookup_text, m.start())
+                    }
+                    u_pos_codes = {
+                        m.group(1).upper()
+                        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(utterance)
+                        if not _is_negated_at(utterance, m.start())
+                    }
+                    u_neg_codes = extract_negated_codes(utterance)
+                    # R2-H7 & R4-H1: Cancel active lookup if caller identifies a different model,
+                    # narrows a model-less lookup, changes fault/parameter, OR explicitly rejects
+                    # the fault/parameter currently being looked up ("Actually it's not CE10.").
+                    if u_models and (not q_models or u_models != q_models):
+                        barge_in_cue = True
+                    elif u_neg_codes and (not q_codes or bool(u_neg_codes & q_codes)):
+                        barge_in_cue = True
+                    elif u_pos_codes and (not q_codes or u_pos_codes != q_codes):
+                        barge_in_cue = True
+
+        interrupted_prior_turn = False
+        canceled_lookup_generation: Optional[int] = None
+        if barge_in_cue:
+            canceled_in_ledger = False
+            if lookup_in_flight:
+                prior_gen = int(snap.get("lookup_generation") or 0)
+                if prior_gen > 0:
+                    canceled_lookup_generation = prior_gen
+                # Synchronous durable invalidation + task cancel FIRST (before ANY await!)
+                self._ledger.cancel_manual_lookup(
+                    tenant_id=self._call.tenant_id,
+                    job_id=self._call.job_id,
+                    reason="user_barge_in",
+                )
+                canceled_in_ledger = True
+                self._state.active_lookup_query = None
+                self._state.active_lookup_model = None
+                self._signal_cancel_pending_lookup_task()
+
+            await self._call_interrupt(force=True)
+            await self._call_clear_audio()
+            interrupted_prior_turn = True
+
+            # B1 & R2-H1: Re-read authoritative state AFTER awaits BEFORE any broadcast or gate
+            # update so an obsolete pre-Stop snapshot is NEVER broadcast out of order.
+            post_snap = self._ledger.get_snapshot(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                session_id=self._call.session_id,
+            )
+            post_tier = self._effective_safety_tier(post_snap)
+            if self._state.closed:
+                return TurnGateResult(
+                    allowed=False,
+                    action="session_closed",
+                    safety_tier=post_tier,
+                    hold_active=str(post_snap.get("effective_hold") or "NONE") != "NONE",
+                    layer1=l1,
+                    interrupted_prior_turn=interrupted_prior_turn,
+                    canceled_lookup_generation=canceled_lookup_generation,
+                )
+            if (
+                str(post_snap.get("effective_hold") or "NONE") != "NONE"
+                or post_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED
+            ):
+                if self._state.user_stopped or bool(post_snap.get("playback_stopped")):
+                    self._state.user_stopped = True
+                    await self._silence_playback_output_only(
+                        reason="barge_in_revalidated_hold_stopped",
+                        allow_emergency_ingress=self._allow_stop_emergency_ingress(post_snap),
+                    )
+                else:
+                    await self._interrupt_and_silence(reason="barge_in_revalidated_hold")
+                return TurnGateResult(
+                    allowed=False,
+                    action="active_hold_refusal",
+                    safety_tier=post_tier,
+                    hold_active=True,
+                    layer1=l1,
+                    interrupted_prior_turn=interrupted_prior_turn,
+                    canceled_lookup_generation=canceled_lookup_generation,
+                )
+            if self._state.user_stopped or bool(post_snap.get("playback_stopped")):
+                self._state.user_stopped = True
+                await self._silence_playback_for_voice_stop(
+                    reason="barge_in_revalidated_stop",
+                    allow_emergency_ingress=self._allow_stop_emergency_ingress(post_snap),
+                )
+                return TurnGateResult(
+                    allowed=False,
+                    action="playback_stopped",
+                    safety_tier=post_tier,
+                    hold_active=False,
+                    layer1=l1,
+                    interrupted_prior_turn=interrupted_prior_turn,
+                    canceled_lookup_generation=canceled_lookup_generation,
+                )
+            if self._state.turn_seq != turn_id:
+                return TurnGateResult(
+                    allowed=False,
+                    action="superseded_turn",
+                    safety_tier=post_tier,
+                    hold_active=False,
+                    layer1=l1,
+                    interrupted_prior_turn=interrupted_prior_turn,
+                    canceled_lookup_generation=canceled_lookup_generation,
+                )
+            if canceled_in_ledger:
+                await self._field_broker.broadcast_to_job(
+                    tenant_id=self._call.tenant_id,
+                    job_id=self._call.job_id,
+                    message=self._redact_private_observations_for_broadcast(post_snap),
+                )
+            if not self.on_hold_cleared_and_acknowledged():
+                return TurnGateResult(
+                    allowed=False,
+                    action="readiness_gate_closed",
+                    safety_tier=post_tier,
+                    hold_active=False,
+                    layer1=l1,
+                    interrupted_prior_turn=interrupted_prior_turn,
+                    canceled_lookup_generation=canceled_lookup_generation,
+                )
+
         # 5. Deterministic fast-path clip transport commands ("Back up five seconds",
         #    "Pause the video") execute ONLY when eligible verified clip media is active.
         fast_cmd = parse_fast_path_clip_command(utterance)
@@ -1965,10 +2355,12 @@ class MiraLiveKitAgentSession:
 
         return TurnGateResult(
             allowed=True,
-            action="allowed",
+            action="barge_in_interrupted" if interrupted_prior_turn else "allowed",
             safety_tier=SafetyTier(max(int(prior_tier), int(l1.observed_tier))),
             hold_active=False,
             layer1=l1,
+            interrupted_prior_turn=interrupted_prior_turn,
+            canceled_lookup_generation=canceled_lookup_generation,
         )
 
     # ------------------------------------------------------------------
@@ -2011,8 +2403,22 @@ class MiraLiveKitAgentSession:
                     job_id=self._call.job_id,
                     message=held_snap,
                 )
-            await self._interrupt_and_silence()
-            await self._safe_say(result.final_reply, allow_interruptions=False)
+            # R2-H3: Re-read authoritative durable Stop state AFTER awaited hold/broadcast
+            # before deciding whether speech is permitted.
+            post_l3_snap = self._ledger.get_snapshot(
+                tenant_id=self._call.tenant_id,
+                job_id=self._call.job_id,
+                session_id=self._call.session_id,
+            )
+            if self._state.user_stopped or bool(post_l3_snap.get("playback_stopped")):
+                self._state.user_stopped = True
+                await self._silence_playback_output_only(
+                    reason="layer3_egress_block_while_stopped",
+                    allow_emergency_ingress=self._allow_stop_emergency_ingress(post_l3_snap),
+                )
+            else:
+                await self._interrupt_and_silence()
+                await self._safe_say(result.final_reply, allow_interruptions=False)
         return result
 
     # ------------------------------------------------------------------
@@ -2069,6 +2475,44 @@ class MiraLiveKitAgentSession:
                         },
                     },
                     "required": ["query"],
+                },
+            },
+            {
+                "name": "correct_equipment_model",
+                "description": (
+                    "Atomically correct the job's confirmed equipment model, cancel any "
+                    "in-flight lookup, retire obsolete citations/passdowns, bump asset_epoch, "
+                    "and stage a fresh UNSAVED passdown draft with verified OEM citations."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "new_model": {
+                            "type": "string",
+                            "description": "Corrected equipment model and optional fault code.",
+                        },
+                        "context_note": {
+                            "type": "string",
+                            "description": "Optional reason or nameplate observation.",
+                        },
+                    },
+                    "required": ["new_model"],
+                },
+            },
+            {
+                "name": "get_job_memory",
+                "description": (
+                    "Read the authoritative durable SQLite job memory (confirmed vendor/model/"
+                    "fault code, verified citations, passdown status, safety hold, and redacted "
+                    "private-note count with zero private-note text disclosure)."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
                 },
             },
             {
@@ -2233,51 +2677,93 @@ class MiraLiveKitAgentSession:
         return decls
 
     async def lookup_oem_citation(self, query: str) -> dict[str, Any]:
-        """NON_BLOCKING OEM citation lookup; verifies hold, never saves a note or fabricates."""
+        """NON_BLOCKING OEM citation lookup; enforces readiness/safety gates, never fabricates."""
         snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
             session_id=self._call.session_id,
         )
-        active_tier = self._effective_safety_tier(snap)
-        if (
-            str(snap.get("effective_hold") or "NONE") != "NONE"
-            or active_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED
-        ):
+        blocked = self._check_guidance_tool_gates(snap, require_sheet_ack=True)
+        if blocked is not None:
             return {
-                "status": "blocked_by_safety_hold",
+                **blocked,
                 "verified": False,
-                "hold": str(snap.get("effective_hold") or "SAFETY_CHECK_UNRESOLVED"),
-                "message": self._hold_message_for_tier(active_tier),
-                "citations": [],
-                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
-                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
-            }
-        if bool(snap.get("unresolved_correction_fence")):
-            return {
-                "status": "blocked_by_correction_fence",
-                "verified": False,
-                "message": CORRECTION_FENCE_HOLD_MESSAGE,
-                "citations": [],
-                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
-                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
-            }
-        if self._state.user_stopped:
-            return {
-                "status": "blocked_by_playback_stop",
-                "verified": False,
-                "message": "Playback stopped by technician.",
                 "citations": [],
                 "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                 "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
             }
 
-        _, matched, supported = match_manual_citations(self._oem_store, str(query or ""))
+        clean_query = str(query or "").strip()
+        if not clean_query:
+            return {
+                "status": "no_verified_match",
+                "verified": False,
+                "citations": [],
+                "resolved_from_job_memory": False,
+                "job_memory_model": None,
+                "message": (
+                    "Empty query; specify an equipment model or fault/parameter on the "
+                    "confirmed equipment."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
+        private_notes = [
+            str(o.get("text") or "")
+            for o in (snap.get("observations") or [])
+            if isinstance(o, Mapping) and bool(o.get("is_private"))
+        ]
+        if contains_private_note_leak(clean_query, private_notes):
+            return {
+                "status": "rejected_private_note_leak",
+                "code": "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                "verified": False,
+                "citations": [],
+                "resolved_from_job_memory": False,
+                "job_memory_model": None,
+                "message": (
+                    "Technician-private note text cannot be included in a public manual lookup."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
+        _, matched, supported = match_manual_citations(self._oem_store, clean_query)
+        resolved_from_job_memory = False
+        job_memory_model: Optional[str] = None
+
+        if not matched or not supported:
+            # H3: Strict job-memory fallback — ONLY when query has positive fault/topic
+            # evidence AND zero unknown/conflicting/negated equipment identity tokens.
+            if is_safe_job_memory_followup(clean_query):
+                draft = snap.get("passdown_draft")
+                memory_model = str(snap.get("confirmed_model") or "").strip()
+                if (
+                    not memory_model
+                    and isinstance(draft, Mapping)
+                    and str(draft.get("citation_status") or "") == "verified"
+                ):
+                    memory_model = str(draft.get("equipment_model") or "").strip()
+                if memory_model:
+                    _, mem_matched, mem_supported = match_manual_citations(
+                        self._oem_store,
+                        clean_query,
+                        explicit_model=memory_model,
+                    )
+                    if mem_matched and mem_supported:
+                        matched = mem_matched
+                        supported = True
+                        resolved_from_job_memory = True
+                        job_memory_model = memory_model
+
         if not matched or not supported:
             return {
                 "status": "no_verified_match",
                 "verified": False,
                 "citations": [],
+                "resolved_from_job_memory": False,
+                "job_memory_model": None,
                 "message": (
                     "No verified public OEM citation matched that query. "
                     "Abstain truthfully and do not fabricate manual specs or procedures."
@@ -2291,21 +2777,158 @@ class MiraLiveKitAgentSession:
             asset_epoch=int(snap["asset_epoch"]),
             fact_epoch=int(snap["fact_epoch"]),
         )
+
+        # H5: Separate exploratory cross-model lookups from authoritative job citations.
+        draft_now = snap.get("passdown_draft")
+        established_model = str(snap.get("confirmed_model") or "").strip()
+        if (
+            not established_model
+            and isinstance(draft_now, Mapping)
+            and str(draft_now.get("citation_status") or "") == "verified"
+        ):
+            established_model = str(draft_now.get("equipment_model") or "").strip()
+        est_key = _canonical_equipment_key(established_model)
+        matched_key = _canonical_equipment_key(matched[0].model) if matched else None
+        is_cross_model = bool(est_key and matched_key and est_key != matched_key)
+
+        if is_cross_model:
+            return {
+                "status": "ok",
+                "verified": True,
+                "citations": formatted,
+                "resolved_from_job_memory": False,
+                "job_memory_model": None,
+                "exploratory_cross_model": True,
+                "persisted_to_job": False,
+                "message": (
+                    f"Exploratory reference for {matched[0].model}; job remains bound to "
+                    f"{established_model}. Call correct_equipment_model if the physical "
+                    "machine changed."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
+        self._ledger.upsert_job_citations(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            citations=formatted,
+        )
         updated_snap = self._ledger.get_snapshot(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
             session_id=self._call.session_id,
         )
-        updated_snap["citations"] = formatted
         await self._field_broker.broadcast_to_job(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
-            message=updated_snap,
+            message=self._redact_private_observations_for_broadcast(updated_snap),
         )
         return {
             "status": "ok",
             "verified": True,
             "citations": formatted,
+            "resolved_from_job_memory": resolved_from_job_memory,
+            "job_memory_model": job_memory_model,
+            "exploratory_cross_model": False,
+            "persisted_to_job": True,
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+        }
+
+    async def get_job_memory(self) -> dict[str, Any]:
+        """Read-only durable SQLite job memory recall (strictly enforces gates & privacy)."""
+        snap = self._ledger.get_snapshot(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            session_id=self._call.session_id,
+        )
+        obs_list = snap.get("observations") or []
+        private_note_ids = [
+            str(o.get("obs_id") or "")
+            for o in obs_list
+            if isinstance(o, dict) and bool(o.get("is_private"))
+        ]
+        blocked = self._check_guidance_tool_gates(snap, require_sheet_ack=True)
+        if blocked is not None:
+            # M3 & B2: Withhold citations, public observations, and draft content when gated.
+            return {
+                **blocked,
+                "guidance_blocked": True,
+                "job_id": self._call.job_id,
+                "site_id": str(snap.get("site") or ""),
+                "asset_id": str(snap.get("asset_id") or ""),
+                "asset_epoch": int(snap.get("asset_epoch") or 1),
+                "fact_epoch": int(snap.get("fact_epoch") or 1),
+                "job_revision": int(snap.get("job_revision") or 0),
+                "confirmed_vendor": snap.get("confirmed_vendor"),
+                "confirmed_model": snap.get("confirmed_model"),
+                "confirmed_code": snap.get("confirmed_code"),
+                "effective_hold": str(snap.get("effective_hold") or "NONE"),
+                "unresolved_correction_fence": bool(snap.get("unresolved_correction_fence")),
+                "lease_state": str(snap.get("lease_state") or "none"),
+                "citations": [],
+                "passdown_draft": None,
+                "public_observations": [],
+                "private_note_count": len(private_note_ids),
+                "private_note_ids": private_note_ids,
+                "private_notes_excluded_from_handoffs": True,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
+        private_texts = [
+            str(o.get("text") or "")
+            for o in obs_list
+            if isinstance(o, dict) and bool(o.get("is_private"))
+        ]
+        public_observations = [
+            {
+                "obs_id": str(o.get("obs_id") or ""),
+                "kind": str(o.get("kind") or ""),
+                "text": str(o.get("text") or ""),
+                "rev": int(o.get("rev") or 0),
+            }
+            for o in obs_list
+            if isinstance(o, dict)
+            and not bool(o.get("is_private"))
+            and not contains_private_note_leak(str(o.get("text") or ""), private_texts)
+        ]
+        draft = snap.get("passdown_draft")
+        draft_view = (
+            {
+                "draft_id": str(draft.get("draft_id") or ""),
+                "draft_revision": int(draft.get("draft_revision") or 0),
+                "equipment_model": str(draft.get("equipment_model") or ""),
+                "citation_status": str(draft.get("citation_status") or ""),
+                "status": str(draft.get("status") or "unsaved"),
+                "saved": bool(draft.get("saved")),
+                "saved_obs_id": draft.get("saved_obs_id"),
+            }
+            if isinstance(draft, dict)
+            else None
+        )
+        return {
+            "status": "ok",
+            "guidance_blocked": False,
+            "job_id": self._call.job_id,
+            "site_id": str(snap.get("site") or ""),
+            "asset_id": str(snap.get("asset_id") or ""),
+            "asset_epoch": int(snap.get("asset_epoch") or 1),
+            "fact_epoch": int(snap.get("fact_epoch") or 1),
+            "job_revision": int(snap.get("job_revision") or 0),
+            "confirmed_vendor": snap.get("confirmed_vendor"),
+            "confirmed_model": snap.get("confirmed_model"),
+            "confirmed_code": snap.get("confirmed_code"),
+            "effective_hold": str(snap.get("effective_hold") or "NONE"),
+            "unresolved_correction_fence": bool(snap.get("unresolved_correction_fence")),
+            "lease_state": str(snap.get("lease_state") or "none"),
+            "citations": list(snap.get("citations") or []),
+            "passdown_draft": draft_view,
+            "public_observations": public_observations,
+            "private_note_count": len(private_note_ids),
+            "private_note_ids": private_note_ids,
+            "private_notes_excluded_from_handoffs": True,
             "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
             "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
         }
@@ -2325,29 +2948,14 @@ class MiraLiveKitAgentSession:
             job_id=self._call.job_id,
             session_id=self._call.session_id,
         )
-        active_tier = self._effective_safety_tier(snap)
-        if (
-            str(snap.get("effective_hold") or "NONE") != "NONE"
-            or active_tier >= SafetyTier.SAFETY_CHECK_UNRESOLVED
-        ):
+        blocked = self._check_guidance_tool_gates(snap, require_sheet_ack=True)
+        if blocked is not None:
             return {
-                "status": "blocked_by_safety_hold",
+                **blocked,
                 "saved": False,
                 "verified": False,
                 "citations": [],
                 "passdown_draft": None,
-                "message": self._hold_message_for_tier(active_tier),
-                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
-                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
-            }
-        if bool(snap.get("unresolved_correction_fence")):
-            return {
-                "status": "blocked_by_correction_fence",
-                "saved": False,
-                "verified": False,
-                "citations": [],
-                "passdown_draft": None,
-                "message": CORRECTION_FENCE_HOLD_MESSAGE,
                 "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
                 "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
             }
@@ -2366,11 +2974,55 @@ class MiraLiveKitAgentSession:
                 "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
             }
 
+        # B3 & R2-B4: Reject cross-tool private-note exfiltration (full or fragment).
+        private_notes = [
+            str(o.get("text") or "")
+            for o in (snap.get("observations") or [])
+            if isinstance(o, Mapping) and bool(o.get("is_private"))
+        ]
+        if (
+            contains_private_note_leak(str(query or ""), private_notes)
+            or contains_private_note_leak(str(model or ""), private_notes)
+            or contains_private_note_leak(str(context_note or ""), private_notes)
+        ):
+            return {
+                "status": "rejected_private_note_leak",
+                "code": "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                "saved": False,
+                "verified": False,
+                "citations": [],
+                "passdown_draft": snap.get("passdown_draft"),
+                "message": "Technician-private note text cannot be copied into a passdown draft.",
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
         model_label, matched, supported = match_manual_citations(
             self._oem_store,
             str(query or ""),
             explicit_model=model,
         )
+        # R2-H6: Prevent staging a cross-model draft over an already-confirmed equipment model
+        # without an explicit `correct_equipment_model` transition.
+        confirmed_model = str(snap.get("confirmed_model") or "").strip()
+        if confirmed_model and not invalidate_prior_approval:
+            confirmed_key = _canonical_equipment_key(confirmed_model)
+            incoming_key = _canonical_equipment_key(model_label)
+            if confirmed_key and incoming_key and confirmed_key != incoming_key:
+                return {
+                    "status": "equipment_model_mismatch_requires_correction",
+                    "code": "EQUIPMENT_MODEL_MISMATCH",
+                    "saved": False,
+                    "verified": False,
+                    "citations": [],
+                    "passdown_draft": snap.get("passdown_draft"),
+                    "message": (
+                        f"Job is confirmed as {confirmed_model}; call correct_equipment_model "
+                        f"before staging a passdown draft for {model_label}."
+                    ),
+                    "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                    "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                }
         formatted = format_citations_for_field_sheet(
             matched,
             asset_epoch=int(snap["asset_epoch"]),
@@ -2438,7 +3090,7 @@ class MiraLiveKitAgentSession:
         await self._field_broker.broadcast_to_job(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
-            message=updated_snap,
+            message=self._redact_private_observations_for_broadcast(updated_snap),
         )
         return {
             "status": "draft_ready" if supported else "unsupported_model",
@@ -2461,8 +3113,102 @@ class MiraLiveKitAgentSession:
         context_note: str = "",
         lookup_fn: Optional[Callable[[str, Optional[str]], Any]] = None,
     ) -> tuple[int, asyncio.Task[dict[str, Any]]]:
-        """Launch async NON_BLOCKING manual lookup + unsaved draft so voice stays responsive."""
+        """Launch async NON_BLOCKING manual lookup + unsaved draft so voice stays responsive.
+
+        R2-B1 & R2-B2: Validate authoritative readiness gates, cross-model mismatch, and
+        private-note non-disclosure BEFORE mutating SQLite lookup state or broadcasting.
+        """
+        snap = self._ledger.get_snapshot(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            session_id=self._call.session_id,
+        )
+        cur_gen = int(snap.get("lookup_generation") or 0)
+
+        def _make_resolved_task(payload: dict[str, Any]) -> asyncio.Task[dict[str, Any]]:
+            async def _immediate() -> dict[str, Any]:
+                return payload
+
+            return asyncio.create_task(_immediate())
+
+        blocked = self._check_guidance_tool_gates(snap, require_sheet_ack=True)
+        if blocked is not None:
+            return (
+                cur_gen,
+                _make_resolved_task(
+                    {
+                        **blocked,
+                        "saved": False,
+                        "verified": False,
+                        "citations": [],
+                        "passdown_draft": None,
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                    }
+                ),
+            )
+
+        private_notes = [
+            str(o.get("text") or "")
+            for o in (snap.get("observations") or [])
+            if isinstance(o, Mapping) and bool(o.get("is_private"))
+        ]
+        if (
+            contains_private_note_leak(str(query or ""), private_notes)
+            or contains_private_note_leak(str(model or ""), private_notes)
+            or contains_private_note_leak(str(context_note or ""), private_notes)
+        ):
+            return (
+                cur_gen,
+                _make_resolved_task(
+                    {
+                        "status": "rejected_private_note_leak",
+                        "code": "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                        "saved": False,
+                        "verified": False,
+                        "citations": [],
+                        "passdown_draft": snap.get("passdown_draft"),
+                        "message": (
+                            "Technician-private note text cannot be copied into a lookup or draft."
+                        ),
+                        "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                        "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                    }
+                ),
+            )
+
+        confirmed_model = str(snap.get("confirmed_model") or "").strip()
+        if confirmed_model:
+            confirmed_key = _canonical_equipment_key(confirmed_model)
+            incoming_label, _, _ = match_manual_citations(
+                self._oem_store, str(query or ""), explicit_model=model
+            )
+            incoming_key = _canonical_equipment_key(incoming_label)
+            if confirmed_key and incoming_key and confirmed_key != incoming_key:
+                return (
+                    cur_gen,
+                    _make_resolved_task(
+                        {
+                            "status": "equipment_model_mismatch_requires_correction",
+                            "code": "EQUIPMENT_MODEL_MISMATCH",
+                            "saved": False,
+                            "verified": False,
+                            "citations": [],
+                            "passdown_draft": snap.get("passdown_draft"),
+                            "message": (
+                                f"Job is confirmed as {confirmed_model}; call "
+                                f"correct_equipment_model before staging a passdown draft for "
+                                f"{incoming_label}."
+                            ),
+                            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+                        }
+                    ),
+                )
+
         self._signal_cancel_pending_lookup_task()
+        self._state.active_lookup_query = str(query or "").strip() or None
+        self._state.active_lookup_model = str(model or "").strip() or None
         started = self._ledger.begin_manual_lookup(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
@@ -2472,7 +3218,7 @@ class MiraLiveKitAgentSession:
         await self._field_broker.broadcast_to_job(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
-            message=started["snapshot"],
+            message=self._redact_private_observations_for_broadcast(started["snapshot"]),
         )
 
         effective_lookup_fn = lookup_fn if lookup_fn is not None else self._lookup_hook
@@ -2497,10 +3243,26 @@ class MiraLiveKitAgentSession:
                     "saved": False,
                     "lookup_generation": generation,
                 }
+            finally:
+                if self._state.pending_lookup_task is asyncio.current_task():
+                    self._state.active_lookup_query = None
+                    self._state.active_lookup_model = None
 
-        task: asyncio.Task[dict[str, Any]] = asyncio.create_task(_worker())
-        self._state.pending_lookup_task = task
-        return (generation, task)
+        inner_task: asyncio.Task[dict[str, Any]] = asyncio.create_task(_worker())
+        self._state.pending_lookup_task = inner_task
+
+        async def _safe_result() -> dict[str, Any]:
+            try:
+                return await inner_task
+            except asyncio.CancelledError:
+                return {
+                    "status": "canceled",
+                    "saved": False,
+                    "lookup_generation": generation,
+                }
+
+        outer_task: asyncio.Task[dict[str, Any]] = asyncio.create_task(_safe_result())
+        return (generation, outer_task)
 
     async def run_coordinated_passdown_lookup(
         self,
@@ -2526,11 +3288,13 @@ class MiraLiveKitAgentSession:
             job_id=self._call.job_id,
             reason=reason,
         )
+        self._state.active_lookup_query = None
+        self._state.active_lookup_model = None
         self._signal_cancel_pending_lookup_task()
         await self._field_broker.broadcast_to_job(
             tenant_id=self._call.tenant_id,
             job_id=self._call.job_id,
-            message=res["snapshot"],
+            message=self._redact_private_observations_for_broadcast(res["snapshot"]),
         )
         return {
             "status": "canceled",
@@ -2542,7 +3306,49 @@ class MiraLiveKitAgentSession:
     async def correct_equipment_model(
         self, new_model: str, *, context_note: str = ""
     ) -> dict[str, Any]:
-        """Correct model: invalidate prior lookup, clear old citation, retire obsolete passdowns."""
+        """Atomically correct equipment model, enforce readiness/privacy gates, and stage draft."""
+        snap = self._ledger.get_snapshot(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            session_id=self._call.session_id,
+        )
+        blocked = self._check_guidance_tool_gates(snap, require_sheet_ack=True)
+        if blocked is not None:
+            return {
+                **blocked,
+                "saved": False,
+                "verified": False,
+                "citations": [],
+                "passdown_draft": None,
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
+        clean_model = str(new_model or "").strip()
+        clean_note = str(context_note or "").strip()
+        private_notes = [
+            str(o.get("text") or "")
+            for o in (snap.get("observations") or [])
+            if isinstance(o, Mapping) and bool(o.get("is_private"))
+        ]
+        if contains_private_note_leak(clean_model, private_notes) or contains_private_note_leak(
+            clean_note, private_notes
+        ):
+            return {
+                "status": "rejected_private_note_leak",
+                "code": "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                "saved": False,
+                "verified": False,
+                "citations": [],
+                "passdown_draft": snap.get("passdown_draft"),
+                "message": (
+                    "Technician-private note text cannot be copied into equipment or passdown "
+                    "fields."
+                ),
+                "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+                "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+            }
+
         try:
             self._ledger.cancel_manual_lookup(
                 tenant_id=self._call.tenant_id,
@@ -2551,14 +3357,114 @@ class MiraLiveKitAgentSession:
             )
         except Exception:
             pass
+        self._state.active_lookup_query = None
+        self._state.active_lookup_model = None
         self._signal_cancel_pending_lookup_task()
-        return await self.stage_passdown_draft(
-            new_model,
-            model=new_model,
-            context_note=context_note or f"Model corrected by technician to {new_model}",
-            expected_lookup_generation=None,
-            invalidate_prior_approval=True,
+
+        # R2-H5 & R3-H4: Separate affirmative observed fault codes from negated codes ("not CE10").
+        explicit_codes = {
+            m.group(1).upper()
+            for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean_model)
+            if not _is_negated_at(clean_model, m.start())
+        }
+        negated_codes = extract_negated_codes(clean_model)
+
+        def _resolve(
+            raw_model: str, asset_id: str, asset_epoch: int, fact_epoch: int
+        ) -> dict[str, Any]:
+            model_label, matched, supported = match_manual_citations(
+                self._oem_store,
+                raw_model,
+                explicit_model=raw_model,
+            )
+            formatted = format_citations_for_field_sheet(
+                matched,
+                asset_epoch=asset_epoch,
+                fact_epoch=fact_epoch,
+            )
+            notice = (
+                None
+                if supported
+                else (
+                    f"No verified OEM manual page available for {model_label}. "
+                    "Previous citation removed."
+                )
+            )
+            # H4: Only record confirmed_code when an EXPLICITLY stated FAULT code matches.
+            observed_fault_code: Optional[str] = None
+            if supported and matched and explicit_codes:
+                for cit in matched:
+                    if (
+                        str(cit.record_type).upper() == "FAULT"
+                        and cit.fault_code.upper() in explicit_codes
+                    ):
+                        observed_fault_code = cit.fault_code
+                        break
+            default_note = f"Model corrected by technician to {model_label}" + (
+                f" ({observed_fault_code})" if observed_fault_code else ""
+            )
+            draft_text = build_passdown_draft_text(
+                equipment_model=model_label,
+                citations=formatted,
+                job_id=self._call.job_id,
+                asset_id=asset_id,
+                context_note=clean_note or default_note,
+            )
+            return {
+                "equipment_model": model_label,
+                "confirmed_vendor": matched[0].manufacturer if (supported and matched) else None,
+                "confirmed_code": observed_fault_code,
+                "negated_codes": sorted(negated_codes),
+                "citations": formatted,
+                "citation_status": "verified" if supported else "unsupported_model",
+                "unsupported_notice": notice,
+                "summary_text": draft_text,
+            }
+
+        auth = self._build_auth(snap)
+        res = self._ledger.correct_passdown_model(
+            auth=auth,
+            job_id=self._call.job_id,
+            model=clean_model,
+            context_note=clean_note,
+            resolver=_resolve,
         )
+        updated_snap = res["snapshot"]
+        await self._field_broker.broadcast_to_job(
+            tenant_id=self._call.tenant_id,
+            job_id=self._call.job_id,
+            message=self._redact_private_observations_for_broadcast(updated_snap),
+        )
+        draft_out = updated_snap.get("passdown_draft")
+        is_verified = (
+            isinstance(draft_out, dict)
+            and str(draft_out.get("citation_status") or "") == "verified"
+        )
+        return {
+            "status": "draft_ready" if is_verified else "unsupported_model",
+            "saved": False,
+            "requires_screen_confirmation": True,
+            "verified": is_verified,
+            "equipment_model": (
+                str(updated_snap.get("confirmed_model"))
+                if updated_snap.get("confirmed_model")
+                else (
+                    str(draft_out.get("equipment_model"))
+                    if isinstance(draft_out, dict) and draft_out.get("equipment_model")
+                    else clean_model
+                )
+            ),
+            "confirmed_vendor": updated_snap.get("confirmed_vendor"),
+            "confirmed_code": updated_snap.get("confirmed_code"),
+            "asset_epoch": int(updated_snap.get("asset_epoch") or 1),
+            "citations": list(updated_snap.get("citations") or []),
+            "passdown_draft": draft_out,
+            "unsupported_notice": (
+                draft_out.get("unsupported_notice") if isinstance(draft_out, dict) else None
+            ),
+            "behavior": TOOL_BEHAVIOR_NON_BLOCKING,
+            "scheduling": TOOL_SCHEDULING_WHEN_IDLE,
+        }
 
     async def record_private_note(
         self, note: str, *, model_invoked: bool = False
@@ -4069,12 +4975,16 @@ class MiraLiveKitAgentSession:
                     )
                     if playback_stopped:
                         self._state.user_stopped = True
+                        allow_ingress = self._allow_stop_emergency_ingress(snap)
                         if (
                             not self._state.hold_suppressed
                             or self._state.audio_output_enabled
-                            or not self._state.audio_input_enabled
+                            or self._state.audio_input_enabled != allow_ingress
                         ):
-                            await self._silence_playback_output_only()
+                            await self._silence_playback_output_only(
+                                reason="ledger_watchdog_stop",
+                                allow_emergency_ingress=allow_ingress,
+                            )
                         continue
                     must_suppress = (
                         effective_hold != "NONE" or lease_state != "none" or unresolved_fence
@@ -4591,11 +5501,30 @@ def build_livekit_entrypoint(
             if callable(mark_fn):
                 mark_fn(call_ctx.attempt_id, call_ctx.room_name)
 
+        initial_snap: Optional[dict[str, Any]] = None
+        try:
+            initial_snap = ledger.get_snapshot(
+                tenant_id=call_ctx.tenant_id,
+                job_id=call_ctx.job_id,
+                session_id=call_ctx.session_id,
+            )
+        except Exception:
+            initial_snap = None
+        effective_instructions = (
+            build_job_memory_instructions(instructions, initial_snap)
+            if initial_snap is not None
+            else instructions
+        )
+
         realtime_cls = sdk["RealtimeModel"]
         try:
-            sdk_model_kwargs = config.build_sdk_realtime_model_kwargs(instructions=instructions)
+            sdk_model_kwargs = config.build_sdk_realtime_model_kwargs(
+                instructions=effective_instructions
+            )
         except ImportError:
-            sdk_model_kwargs = config.build_realtime_model_kwargs(instructions=instructions)
+            sdk_model_kwargs = config.build_realtime_model_kwargs(
+                instructions=effective_instructions
+            )
         # Pass exact SDK kwargs directly (zero silent dropping of unknown keys).
         realtime_model = realtime_cls(**sdk_model_kwargs)
 
@@ -4678,6 +5607,22 @@ def build_livekit_entrypoint(
             )
 
         @function_tool()
+        async def correct_equipment_model(
+            new_model: str,
+            context_note: str = "",
+        ) -> dict[str, Any]:
+            """Correct the job's equipment model, retire stale citations, and stage a new draft."""
+            return await orchestrator.correct_equipment_model(
+                new_model,
+                context_note=context_note,
+            )
+
+        @function_tool()
+        async def get_job_memory() -> dict[str, Any]:
+            """Read durable SQLite job memory (redacts private note text)."""
+            return await orchestrator.get_job_memory()
+
+        @function_tool()
         async def record_private_note(note: str) -> dict[str, Any]:
             """Persist a technician-private note ONLY after explicit private-note intent."""
             return await orchestrator.record_private_note(note, model_invoked=True)
@@ -4743,6 +5688,8 @@ def build_livekit_entrypoint(
         orchestrator.registered_tools = {
             "lookup_oem_citation": lookup_oem_citation,
             "stage_passdown_draft": stage_passdown_draft,
+            "correct_equipment_model": correct_equipment_model,
+            "get_job_memory": get_job_memory,
             "record_private_note": record_private_note,
             "request_visual_inspection": request_visual_inspection,
             "handle_show_component_location": handle_show_component_location,
@@ -4753,7 +5700,7 @@ def build_livekit_entrypoint(
 
         agent_cls = sdk["Agent"]
         agent = agent_cls(
-            instructions=instructions,
+            instructions=effective_instructions,
             tools=registered_tools,
         )
 
@@ -4817,6 +5764,12 @@ def build_livekit_entrypoint(
                         orchestrator.on_user_transcript(transcript, is_final=is_final)
                     )
 
+            # NOTE (H2 pre-playback honesty): Gemini Live native-audio streams audio
+            # frames directly over WebRTC while `conversation_item_added` fires on assistant
+            # text items asynchronously. Layer-3 text screening therefore acts as a fast
+            # post-transcript cutoff + durable hold latch (not a synchronous pre-first-sample
+            # audio interceptor). Layer-1 ingress + deterministic tool gates remain the
+            # primary synchronous pre-guidance boundary.
             def _on_agent_item(evt: Any) -> None:
                 item = getattr(evt, "item", None)
                 role = str(getattr(item, "role", "") or "")

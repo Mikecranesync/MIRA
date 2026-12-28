@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Optional, Sequence
 from urllib.parse import urlparse
@@ -235,10 +236,21 @@ _MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
     ),
 )
 
-# Negation prefix immediately preceding a model token (e.g. "GS20 not GS10", "instead of GS10").
+# Negation prefix regex operates on NFKC-normalized prefixes whose inline whitespace/punctuation
+# (NBSP, fullwidth colon, curly quotes, *, #, :, -, etc.) have been mapped to ASCII spaces while
+# every ASCII & Unicode sentence terminator (., ?, !, 。, ｡, newlines, Zl/Zp, FULL STOP /
+# QUESTION MARK / EXCLAMATION MARK) is mapped to '.' so negation never crosses sentence boundaries
+# (R3-H4, R5-H3, R6-H2, R7-H2, R7-H3, R8-H1, R8-H2, R9-H1).
+_NEG_ABBREV_RE = re.compile(r"\b(no|num|nr|param|err|flt|alm)\.", re.I)
+_NEG_DESCRIPTOR_WORD = (
+    r"(?:fault|error|alarm|code|parameter|param|drive|vfd|model|unit|equipment|"
+    r"number|num|no|nr|err|flt|alm|id)"
+)
 _NEGATION_PREFIX_RE = re.compile(
-    r"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
-    r"instead\s+of|rather\s+than|not\s+a|not\s+an|not\s+the)\s+)$",
+    rf"(?:\b(?:not|no|never|isn'?t|is\s+not|wasn'?t|was\s+not|aren'?t|wrong|"
+    rf"instead\s+of|rather\s+than)\b +"
+    rf"(?:(?:a|an|the|any)\b +)?"
+    rf"(?:{_NEG_DESCRIPTOR_WORD}\b +){{0,4}})$",
     re.I,
 )
 
@@ -252,6 +264,16 @@ _FAULT_CODE_TOKEN_RE = re.compile(
 _GENERIC_MODEL_TOKEN_RE = re.compile(
     r"\b([A-Z]{2,}[A-Z0-9]*(?:-[A-Z0-9]+)+|[A-Z]{2,}\d{2,}[A-Z0-9]*)\b",
     re.I,
+)
+# CamelCase brand/product names without digits (e.g. "AcmeDrive", "ZetaTron").
+_CAMELCASE_BRAND_TOKEN_RE = re.compile(r"\b([A-Z][a-z]+[A-Z][A-Za-z0-9]*)\b")
+_KNOWN_CAMELCASE_WORDS = frozenset(
+    {
+        "AutomationDirect",
+        "ControlLogix",
+        "DuraPulse",
+        "PowerFlex",
+    }
 )
 _IGNORED_TOKENS = frozenset(
     {
@@ -454,9 +476,35 @@ def all_verified_citations(oem_store: EvidenceProvider) -> list[OEMCitation]:
     return [c for c in out if c.verified and validate_official_oem_url(c.official_public_url)]
 
 
+_NEG_CONTRACTION_APOS_RE = re.compile(r"(?<=[A-Za-z])['\u2019](?=[A-Za-z])")
+
+
+def _is_sentence_boundary_char(ch: str) -> bool:
+    """Return True for ASCII and Unicode sentence/line terminators (R8-H2, R9-H1, R10-H2)."""
+    if ch in (".", "?", "!", "\u3002", "\uff61", "\u06d4", "\u0964", "\u0965"):
+        return True
+    if len(f"a{ch}b".splitlines()) > 1:
+        return True
+    cat = unicodedata.category(ch)
+    if cat in ("Zl", "Zp"):
+        return True
+    if ord(ch) > 127:
+        uname = unicodedata.name(ch, "")
+        if "FULL STOP" in uname or "QUESTION MARK" in uname or "EXCLAMATION MARK" in uname:
+            return True
+    return False
+
+
 def _is_negated_at(text: str, start_idx: int) -> bool:
-    prefix = text[max(0, start_idx - 24) : start_idx]
-    return bool(_NEGATION_PREFIX_RE.search(prefix))
+    raw_prefix = unicodedata.normalize("NFKC", text[max(0, start_idx - 48) : start_idx])
+    protected = _NEG_ABBREV_RE.sub(r"\1 ", raw_prefix)
+    # R10-H1: Collapse intra-word apostrophes (isn't -> isnt) so standalone quotes ('CE10')
+    # normalize cleanly to spaces rather than breaking negation matching.
+    protected = _NEG_CONTRACTION_APOS_RE.sub("", protected)
+    normalized = "".join(
+        ch if ch.isalnum() else ("." if _is_sentence_boundary_char(ch) else " ") for ch in protected
+    )
+    return bool(_NEGATION_PREFIX_RE.search(normalized))
 
 
 def _extract_model_mentions(
@@ -489,6 +537,20 @@ def _extract_model_mentions(
         tok = m.group(1)
         tok_u = tok.upper()
         if tok_u in _IGNORED_TOKENS or _FAULT_CODE_TOKEN_RE.match(tok):
+            continue
+        overlaps_known = any(not (m.end() <= s or m.start() >= e) for s, e in matched_spans)
+        if overlaps_known:
+            continue
+        if _is_negated_at(clean, m.start()):
+            continue
+        if tok_u not in seen_unknown:
+            seen_unknown.add(tok_u)
+            positive_unknown.append(tok)
+
+    for m in _CAMELCASE_BRAND_TOKEN_RE.finditer(clean):
+        tok = m.group(1)
+        tok_u = tok.upper()
+        if tok in _KNOWN_CAMELCASE_WORDS or tok_u in _IGNORED_TOKENS:
             continue
         overlaps_known = any(not (m.end() <= s or m.start() >= e) for s, e in matched_spans)
         if overlaps_known:
@@ -535,25 +597,54 @@ def _strip_model_spans(text: str) -> str:
 
 
 def _extract_requested_topics_and_codes(text: str) -> tuple[set[str], set[str]]:
-    """Extract explicit fault/symptom topics, codes, and unverified residual symptom terms."""
+    """Extract explicit affirmative fault/symptom topics, codes, and residual symptom terms."""
     clean = str(text or "")
     topics: set[str] = set()
     for name, pat in _TOPIC_PATTERNS:
-        if pat.search(clean):
-            topics.add(name)
-    codes = {m.group(1).upper() for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)}
+        for m in pat.finditer(clean):
+            if not _is_negated_at(clean, m.start()):
+                topics.add(name)
+                break
+    codes = {
+        m.group(1).upper()
+        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)
+        if not _is_negated_at(clean, m.start())
+    }
 
     # If no known topic/code matched, check whether the caller specified an unverified
     # symptom/fault word (e.g. "GS10 overheating", "GS10 tripping", "GS10 humming")
     # vs a general manual request ("Find the right GS10 manual page and draft my passdown").
     if not topics and not codes:
         residual = _strip_model_spans(clean)
-        for tok in re.findall(r"[A-Za-z][A-Za-z0-9._-]{1,}", residual):
-            low = tok.strip("._-").lower()
+        residual = _EXPLICIT_FAULT_QUERY_RE.sub(" ", residual)
+        for tok_m in re.finditer(r"[A-Za-z][A-Za-z0-9._-]{1,}", residual):
+            if _is_negated_at(residual, tok_m.start()):
+                continue
+            low = tok_m.group(0).strip("._-").lower()
             if not low or low in _GENERAL_REQUEST_WORDS or low.upper() in _IGNORED_TOKENS:
                 continue
             topics.add(f"unverified_symptom:{low}")
     return (topics, codes)
+
+
+def extract_affirmative_codes(text: str) -> set[str]:
+    """Return explicit fault/parameter codes NOT preceded by a negation cue."""
+    clean = str(text or "")
+    return {
+        m.group(1).upper()
+        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)
+        if not _is_negated_at(clean, m.start())
+    }
+
+
+def extract_negated_codes(text: str) -> set[str]:
+    """Return explicit fault/parameter codes preceded by a negation cue (e.g. 'not CE10')."""
+    clean = str(text or "")
+    return {
+        m.group(1).upper()
+        for m in _EXPLICIT_FAULT_QUERY_RE.finditer(clean)
+        if _is_negated_at(clean, m.start())
+    }
 
 
 def _citation_matches_requested_topics(
@@ -573,8 +664,8 @@ def _citation_matches_requested_topics(
     summary_low = f"{cit.fault_code} {cit.original_cited_summary}".lower()
 
     if meta is not None:
-        if requested_codes and any(c.lower() in meta.topics for c in requested_codes):
-            return True
+        if requested_codes:
+            return any(c.lower() in meta.topics for c in requested_codes)
         if requested_topics and any(t in meta.topics for t in requested_topics):
             return True
         return False
@@ -602,6 +693,388 @@ def _citation_matches_requested_topics(
         if any(term in summary_low for term in terms):
             return True
     return False
+
+
+_FOLLOWUP_ALLOWED_WORDS: frozenset[str] = _GENERAL_REQUEST_WORDS | frozenset(
+    {
+        "abnormal",
+        "ac",
+        "accel",
+        "acceleration",
+        "action",
+        "actions",
+        "active",
+        "address",
+        "after",
+        "again",
+        "airflow",
+        "alarm",
+        "alarms",
+        "all",
+        "also",
+        "amp",
+        "amps",
+        "analog",
+        "any",
+        "arc",
+        "are",
+        "asset",
+        "at",
+        "auto",
+        "baud",
+        "bearing",
+        "before",
+        "blinking",
+        "blown",
+        "board",
+        "brake",
+        "braking",
+        "breaker",
+        "burnt",
+        "bus",
+        "but",
+        "cabinet",
+        "cable",
+        "cables",
+        "capacitor",
+        "card",
+        "cause",
+        "causes",
+        "caution",
+        "change",
+        "changed",
+        "chapter",
+        "checks",
+        "circuit",
+        "clear",
+        "code",
+        "codes",
+        "cold",
+        "comm",
+        "comms",
+        "communication",
+        "communications",
+        "config",
+        "configuration",
+        "confirmed",
+        "constant",
+        "contact",
+        "contactor",
+        "continuity",
+        "control",
+        "controller",
+        "conveyor",
+        "cooling",
+        "current",
+        "damaged",
+        "danger",
+        "dc",
+        "dead",
+        "decel",
+        "deceleration",
+        "deenergized",
+        "default",
+        "delay",
+        "detail",
+        "details",
+        "diagnose",
+        "diagnostic",
+        "diagnostics",
+        "diagram",
+        "did",
+        "diode",
+        "disconnect",
+        "display",
+        "do",
+        "does",
+        "drives",
+        "drop",
+        "dropped",
+        "dropping",
+        "earth",
+        "edition",
+        "encoder",
+        "energized",
+        "error",
+        "errors",
+        "ethernet",
+        "explain",
+        "external",
+        "factory",
+        "failed",
+        "failing",
+        "failure",
+        "fan",
+        "far",
+        "fault",
+        "faults",
+        "feedback",
+        "firmware",
+        "fix",
+        "flashing",
+        "forward",
+        "frequency",
+        "fuse",
+        "fuses",
+        "give",
+        "ground",
+        "has",
+        "have",
+        "hazard",
+        "here",
+        "high",
+        "history",
+        "hot",
+        "how",
+        "hp",
+        "hum",
+        "humming",
+        "hz",
+        "igbt",
+        "imbalance",
+        "input",
+        "inputs",
+        "inspect",
+        "inspection",
+        "insulation",
+        "interlock",
+        "intermittent",
+        "inverter",
+        "isolate",
+        "isolation",
+        "issue",
+        "jam",
+        "jammed",
+        "jog",
+        "just",
+        "keypad",
+        "kw",
+        "label",
+        "latched",
+        "led",
+        "limit",
+        "limits",
+        "line",
+        "list",
+        "live",
+        "load",
+        "local",
+        "lockout",
+        "log",
+        "loose",
+        "loss",
+        "loto",
+        "low",
+        "machine",
+        "maintenance",
+        "max",
+        "maximum",
+        "mean",
+        "meaning",
+        "means",
+        "measure",
+        "measured",
+        "meter",
+        "min",
+        "minimum",
+        "minute",
+        "minutes",
+        "missing",
+        "modbus",
+        "module",
+        "motor",
+        "motors",
+        "noise",
+        "nominal",
+        "normal",
+        "note",
+        "notes",
+        "number",
+        "ohm",
+        "ohms",
+        "only",
+        "or",
+        "our",
+        "output",
+        "outputs",
+        "overcurrent",
+        "overheat",
+        "overheating",
+        "overload",
+        "overtemp",
+        "overtemperature",
+        "overvoltage",
+        "panel",
+        "param",
+        "parameter",
+        "parameters",
+        "params",
+        "parity",
+        "phase",
+        "phases",
+        "power",
+        "ppe",
+        "problem",
+        "procedure",
+        "pump",
+        "ramp",
+        "range",
+        "rate",
+        "rated",
+        "read",
+        "reading",
+        "readings",
+        "regen",
+        "regenerative",
+        "register",
+        "registers",
+        "relay",
+        "remedy",
+        "remote",
+        "repair",
+        "replace",
+        "replacement",
+        "reset",
+        "resistance",
+        "resistor",
+        "reverse",
+        "revision",
+        "rpm",
+        "rtu",
+        "run",
+        "running",
+        "safety",
+        "sag",
+        "same",
+        "screen",
+        "sec",
+        "second",
+        "seconds",
+        "secs",
+        "sensor",
+        "serial",
+        "set",
+        "setting",
+        "settings",
+        "setup",
+        "shield",
+        "short",
+        "side",
+        "single",
+        "slip",
+        "smoke",
+        "so",
+        "solid",
+        "source",
+        "spark",
+        "spec",
+        "specification",
+        "specifications",
+        "specs",
+        "speed",
+        "spike",
+        "stable",
+        "stall",
+        "stalled",
+        "start",
+        "status",
+        "step",
+        "steps",
+        "still",
+        "sto",
+        "stop",
+        "stopped",
+        "summary",
+        "switch",
+        "symptom",
+        "symptoms",
+        "table",
+        "tach",
+        "tagout",
+        "tcp",
+        "tell",
+        "terminal",
+        "terminals",
+        "test",
+        "testing",
+        "there",
+        "thermal",
+        "three",
+        "time",
+        "timeout",
+        "timer",
+        "torque",
+        "trip",
+        "tripped",
+        "tripping",
+        "trips",
+        "troubleshoot",
+        "troubleshooting",
+        "tuning",
+        "unbalance",
+        "undervoltage",
+        "unit",
+        "units",
+        "unstable",
+        "value",
+        "values",
+        "version",
+        "vibration",
+        "volt",
+        "voltage",
+        "volts",
+        "warm",
+        "warning",
+        "warnings",
+        "what",
+        "when",
+        "where",
+        "which",
+        "why",
+        "wire",
+        "wires",
+        "wiring",
+        "without",
+        "wrong",
+    }
+)
+
+
+def is_safe_job_memory_followup(query: str) -> bool:
+    """Return True strictly when a query has positive fault/topic evidence and NO unknown
+    equipment identity tokens, allowing safe fallback to the job's confirmed model."""
+    clean = str(query or "").strip()
+    if not clean:
+        return False
+
+    pos_known, neg_labels, pos_unknown = _extract_model_mentions(clean)
+    if pos_known or neg_labels or pos_unknown:
+        return False
+
+    requested_topics, requested_codes = _extract_requested_topics_and_codes(clean)
+    verified_topics = {t for t in requested_topics if not t.startswith("unverified_symptom:")}
+    if not requested_codes and not verified_topics:
+        return False
+
+    # Strip matched explicit fault/parameter codes, then inspect every remaining token for
+    # unknown numeric model numbers, CamelCase brand names, non-ASCII brands, or unknown words.
+    scrubbed = _EXPLICIT_FAULT_QUERY_RE.sub(" ", clean)
+    for tok in re.findall(r"[^\W_][\w._-]*", scrubbed, flags=re.UNICODE):
+        cleaned_tok = tok.strip("._-")
+        if not cleaned_tok:
+            continue
+        if _FAULT_CODE_TOKEN_RE.match(cleaned_tok):
+            continue
+        if any(ord(ch) > 127 for ch in cleaned_tok):
+            return False
+        if re.search(r"\d", cleaned_tok):
+            return False
+        if re.search(r"[a-z][A-Z]", cleaned_tok):
+            return False
+        low = cleaned_tok.lower()
+        if len(low) >= 2 and low not in _FOLLOWUP_ALLOWED_WORDS:
+            return False
+    return True
 
 
 def match_manual_citations(
@@ -642,7 +1115,44 @@ def match_manual_citations(
         return (model_label, [], False)
 
     combined_query = f"{explicit_model or ''} {query}".strip()
+    if explicit_model and query:
+        c_pos_known, _, c_pos_unknown = _extract_model_mentions(combined_query)
+        if len(c_pos_known) + len(c_pos_unknown) > 1:
+            names = [lbl for lbl, _ in c_pos_known] + c_pos_unknown
+            return (f"Conflicting models ({', '.join(names)})", [], False)
+        if c_pos_unknown:
+            return (c_pos_unknown[0], [], False)
+
+    # R3-H3, R4-M1 & R5-H2: Inspect BOTH explicit_model and query for unknown OR competing
+    # equipment/brand tokens (case-insensitive ASCII + single/multi-char Unicode like "龍" or
+    # "東京電機") while allowing ONLY the matched model's OWN brand words (so competing brands
+    # like "danfoss automationdrive" on a GS10 query always abstain) plus standard diagnostic words.
+    if combined_query:
+        residual_check = _EXPLICIT_FAULT_QUERY_RE.sub(" ", _strip_model_spans(combined_query))
+        own_brand_words = {w.lower() for w in re.findall(r"[A-Za-z]+", model_label)}
+        if "allen" in own_brand_words or "bradley" in own_brand_words:
+            own_brand_words.add("rockwell")
+        if "automationdirect" in own_brand_words:
+            own_brand_words.update({"automation", "direct"})
+        allowed_lower = (
+            _FOLLOWUP_ALLOWED_WORDS | own_brand_words | {t.lower() for t in _IGNORED_TOKENS}
+        )
+        for tok_m in re.finditer(r"[^\W\d_][\w._-]*", residual_check, flags=re.UNICODE):
+            cleaned_tok = tok_m.group(0).strip("._-")
+            if not cleaned_tok or _FAULT_CODE_TOKEN_RE.match(cleaned_tok):
+                continue
+            if _is_negated_at(residual_check, tok_m.start()):
+                continue
+            if any(ord(ch) > 127 for ch in cleaned_tok):
+                return (f"Conflicting or unrecognized token ({cleaned_tok})", [], False)
+            if len(cleaned_tok) == 1:
+                continue
+            low_tok = cleaned_tok.lower()
+            if low_tok not in allowed_lower:
+                return (f"Conflicting or unrecognized token ({cleaned_tok})", [], False)
+
     requested_topics, requested_codes = _extract_requested_topics_and_codes(combined_query)
+    negated_codes = extract_negated_codes(combined_query)
 
     candidates: list[tuple[int, OEMCitation]] = []
     for cit in all_verified_citations(oem_store):
@@ -650,6 +1160,14 @@ def match_manual_citations(
             continue
         if cit.record_type == "MISMATCH_CONTROL":
             continue
+        # R3-H4: Exclude any citation for an explicitly negated fault/parameter (e.g. "not CE10")
+        if negated_codes:
+            c_meta_neg = SUPPLEMENTAL_EVIDENCE_META.get(cit.entry_id)
+            if cit.fault_code.upper() in negated_codes or (
+                c_meta_neg is not None
+                and any(nc.lower() in c_meta_neg.topics for nc in negated_codes)
+            ):
+                continue
         if not _citation_matches_requested_topics(cit, requested_topics, requested_codes):
             continue
 
@@ -673,6 +1191,17 @@ def match_manual_citations(
 
     candidates.sort(key=lambda item: (-item[0], item[1].entry_id))
     matched = [c for _, c in candidates[:2]]
+    # R2-H4: Require complete requested-code coverage — never return an unqualified verified
+    # result when any explicitly requested fault/parameter code (e.g. F999) has no verified match.
+    if requested_codes and matched:
+        covered_codes: set[str] = set()
+        for c in matched:
+            covered_codes.add(c.fault_code.upper())
+            c_meta = SUPPLEMENTAL_EVIDENCE_META.get(c.entry_id)
+            if c_meta is not None:
+                covered_codes.update(t.upper() for t in c_meta.topics)
+        if not requested_codes.issubset(covered_codes):
+            return (model_label, [], False)
     return (model_label, matched, len(matched) > 0)
 
 

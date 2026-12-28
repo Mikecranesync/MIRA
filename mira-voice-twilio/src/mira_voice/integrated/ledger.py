@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional, Sequence
@@ -98,6 +99,222 @@ def max_hold(*holds: str) -> str:
             best_rank = rank
             best = h if h in HOLD_RANK else "HAZARD_TERMINAL"
     return best
+
+
+_PRIVACY_COMMON_WORDS: frozenset[str] = frozenset(
+    {
+        "about",
+        "after",
+        "all",
+        "and",
+        "are",
+        "asset",
+        "automationdirect",
+        "before",
+        "cabinet",
+        "ce10",
+        "check",
+        "checked",
+        "code",
+        "confirmed",
+        "conveyor",
+        "corrected",
+        "draft",
+        "drive",
+        "durapulse",
+        "equipment",
+        "fault",
+        "for",
+        "from",
+        "gs10",
+        "has",
+        "have",
+        "into",
+        "job",
+        "line",
+        "manual",
+        "model",
+        "motor",
+        "nameplate",
+        "next",
+        "not",
+        "note",
+        "page",
+        "panel",
+        "passdown",
+        "powerflex",
+        "private",
+        "rev",
+        "saved",
+        "shift",
+        "showing",
+        "shows",
+        "status",
+        "tech",
+        "technician",
+        "that",
+        "the",
+        "this",
+        "unit",
+        "unsaved",
+        "verified",
+        "with",
+    }
+)
+
+
+def _is_invisible_or_ignorable_char(ch: str) -> bool:
+    """Return True for invisible Unicode format/filler/variation/joiner chars (R5-B1, R7-B1)."""
+    cp = ord(ch)
+    if cp in (
+        0x00AD,  # Soft hyphen
+        0x034F,  # Combining grapheme joiner
+        0x061C,  # Arabic letter mark
+        0x115F,  # Hangul choseong filler
+        0x1160,  # Hangul jungseong filler
+        0x17B4,  # Khmer vowel inherent aq
+        0x17B5,  # Khmer vowel inherent aa
+        0x180E,  # Mongolian vowel separator
+        0x2800,  # Braille pattern blank
+        0x3164,  # Hangul filler (cat Lo, Default_Ignorable_Code_Point)
+        0xFEFF,  # Zero-width no-break space / BOM
+        0xFFA0,  # Halfwidth Hangul filler
+    ):
+        return True
+    if (
+        (0x180B <= cp <= 0x180F)
+        or (0x200B <= cp <= 0x200F)
+        or (0x202A <= cp <= 0x202E)
+        or (0x2060 <= cp <= 0x206F)
+        or (0xFE00 <= cp <= 0xFE0F)
+        or (0xFFF0 <= cp <= 0xFFFF)
+        or (0x1BCA0 <= cp <= 0x1BCA3)
+        or (0x1D173 <= cp <= 0x1D17A)
+        or (0xE0000 <= cp <= 0xE0FFF)
+    ):
+        return True
+    cat = unicodedata.category(ch)
+    if cat in ("Cf", "Mn", "Cs", "Co"):
+        return True
+    if cat == "Cc" and ch not in ("\t", "\n", "\r"):
+        return True
+    if cp > 127:
+        uname = unicodedata.name(ch, "")
+        if "FILLER" in uname or "BLANK" in uname or "ZERO WIDTH" in uname:
+            return True
+    return False
+
+
+def _normalize_privacy_text(text: str) -> str:
+    """Unicode-preserving casefolded normalization stripping invisible separators (R3-B1, R5-B1)."""
+    nfkc = unicodedata.normalize("NFKC", str(text or "")).casefold()
+    stripped = "".join(ch for ch in nfkc if not _is_invisible_or_ignorable_char(ch))
+    cleaned = "".join(ch if ch.isalnum() else " " for ch in stripped)
+    return " ".join(cleaned.split())
+
+
+def _is_nonspaced_script_char(ch: str) -> bool:
+    """Return True for scripts without mandatory word spaces (CJK, Kana, Hangul, Thai, etc.)."""
+    cp = ord(ch)
+    return (
+        (0x3040 <= cp <= 0x30FF)  # Hiragana + Katakana
+        or (0x3400 <= cp <= 0x4DBF)  # CJK Extension A
+        or (0x4E00 <= cp <= 0x9FFF)  # CJK Unified Ideographs
+        or (0xF900 <= cp <= 0xFAFF)  # CJK Compatibility Ideographs
+        or (0xAC00 <= cp <= 0xD7AF)  # Hangul Syllables
+        or (0x0E00 <= cp <= 0x0E7F)  # Thai
+        or (0x0E80 <= cp <= 0x0EFF)  # Lao
+        or (0x1000 <= cp <= 0x109F)  # Myanmar
+        or (0x1780 <= cp <= 0x17FF)  # Khmer
+        or (0x20000 <= cp <= 0x2CEAF)  # CJK Extensions B-E
+    )
+
+
+def _extract_nonspaced_runs(norm_text: str) -> list[str]:
+    """Return contiguous runs of non-spaced script characters."""
+    runs: list[str] = []
+    buf: list[str] = []
+    for ch in norm_text:
+        if _is_nonspaced_script_char(ch):
+            buf.append(ch)
+        elif buf:
+            runs.append("".join(buf))
+            buf = []
+    if buf:
+        runs.append("".join(buf))
+    return runs
+
+
+def contains_private_note_leak(candidate_text: str, private_notes: Sequence[str]) -> bool:
+    """Return True if candidate public text contains full, partial, or Unicode private content."""
+    cand_norm = _normalize_privacy_text(candidate_text)
+    if not cand_norm:
+        return False
+    cand_words = set(cand_norm.split())
+    # R6-B1 & R7-B1: Space-collapsed AND ASCII-only compact candidates close zero-width,
+    # Hangul-filler, Braille-blank, or arbitrary non-ASCII insertion bypasses forever.
+    cand_compact = cand_norm.replace(" ", "")
+    cand_ascii_compact = "".join(ch for ch in cand_compact if ch.isascii() and ch.isalnum())
+    cand_nonspaced_joined = "".join(_extract_nonspaced_runs(cand_norm))
+    cand_ns_bigrams: set[str] = set()
+    if len(cand_nonspaced_joined) >= 2:
+        for idx in range(len(cand_nonspaced_joined) - 1):
+            cand_ns_bigrams.add(cand_nonspaced_joined[idx : idx + 2])
+    for note in private_notes:
+        pn_norm = _normalize_privacy_text(note)
+        if not pn_norm:
+            continue
+        if len(pn_norm) >= 2 and pn_norm in cand_norm:
+            return True
+        pn_compact = pn_norm.replace(" ", "")
+        if len(pn_compact) >= 6 and pn_compact in cand_compact:
+            return True
+        pn_tokens = pn_norm.split()
+        pn_words = set(pn_tokens)
+        if len(pn_words) >= 3 and pn_words.issubset(cand_words):
+            return True
+        # R3-B1 & R6-B1: Catch non-Latin / Cyrillic / accented private tokens (len >= 2)
+        for tok in pn_tokens:
+            if len(tok) >= 2 and any(ord(ch) > 127 for ch in tok):
+                if tok in cand_norm or tok in cand_compact:
+                    return True
+        # R3-B1 & R5-B1: Catch embedded or separator-split fragments inside continuous
+        # CJK / Kana / Hangul / Thai private notes (including ZWSP / variation-selector /
+        # space-split variants of "極秘契約" from "東京工場の極秘契約情報").
+        if cand_ns_bigrams:
+            pn_ns_joined = "".join(_extract_nonspaced_runs(pn_norm))
+            if len(pn_ns_joined) >= 2:
+                for idx in range(len(pn_ns_joined) - 1):
+                    if pn_ns_joined[idx : idx + 2] in cand_ns_bigrams:
+                        return True
+        # R2-B4, R6-B1 & R7-B1: Catch partial private-note fragments via contiguous meaningful
+        # bigrams in spaced, compact, AND ASCII-only compact forms.
+        meaningful_tokens = [t for t in pn_tokens if len(t) >= 3 and t not in _PRIVACY_COMMON_WORDS]
+        for idx in range(len(meaningful_tokens) - 1):
+            w1, w2 = meaningful_tokens[idx], meaningful_tokens[idx + 1]
+            joined = f"{w1}{w2}"
+            if (
+                f"{w1} {w2}" in cand_norm
+                or joined in cand_compact
+                or (joined.isascii() and joined in cand_ascii_compact)
+            ):
+                return True
+        for idx in range(len(pn_tokens) - 1):
+            w1, w2 = pn_tokens[idx], pn_tokens[idx + 1]
+            if (
+                len(w1) >= 3
+                and len(w2) >= 3
+                and w1 not in _PRIVACY_COMMON_WORDS
+                and w2 not in _PRIVACY_COMMON_WORDS
+            ):
+                joined = f"{w1}{w2}"
+                if (
+                    f"{w1} {w2}" in cand_norm
+                    or joined in cand_compact
+                    or (joined.isascii() and joined in cand_ascii_compact)
+                ):
+                    return True
+    return False
 
 
 def compute_passdown_draft_digest(
@@ -383,6 +600,11 @@ class IntegratedLedger:
             (tenant_id, job_id),
         ).fetchall()
         observations = [dict(r) for r in obs_rows]
+        private_note_texts = [
+            str(o.get("text") or "").strip()
+            for o in observations
+            if bool(o.get("is_private")) and str(o.get("text") or "").strip()
+        ]
 
         disc_rows = self._conn.execute(
             """
@@ -398,6 +620,7 @@ class IntegratedLedger:
         active_citations: list[dict[str, Any]] = []
         passdown_draft: Optional[dict[str, Any]] = None
         lookup_status = "idle"
+        lookup_query: Optional[str] = None
         has_passdown_row = False
         lookup_generation = 0
         try:
@@ -419,6 +642,19 @@ class IntegratedLedger:
                 if isinstance(parsed_cits, list):
                     active_citations = [c for c in parsed_cits if isinstance(c, dict)]
                 lookup_status = str(draft_row["lookup_status"] or "idle")
+                raw_lookup_query = (
+                    str(draft_row["lookup_query"])
+                    if draft_row["lookup_query"] is not None
+                    else None
+                )
+                lookup_query = (
+                    None
+                    if (
+                        raw_lookup_query
+                        and contains_private_note_leak(raw_lookup_query, private_note_texts)
+                    )
+                    else raw_lookup_query
+                )
                 lookup_generation = int(draft_row["lookup_generation"] or 0)
                 has_draft_body = bool(str(draft_row["summary_text"] or "").strip())
                 if has_draft_body:
@@ -431,7 +667,7 @@ class IntegratedLedger:
                         "citation_status": str(draft_row["citation_status"] or "idle"),
                         "unsupported_notice": draft_row["unsupported_notice"],
                         "lookup_status": lookup_status,
-                        "lookup_query": draft_row["lookup_query"],
+                        "lookup_query": lookup_query,
                         "lookup_generation": lookup_generation,
                         "status": str(draft_row["status"]),
                         "saved": str(draft_row["status"]) == "saved",
@@ -443,8 +679,42 @@ class IntegratedLedger:
                     }
         except sqlite3.OperationalError:
             pass
+        confirmed_key = _canonical_equipment_key(job["confirmed_model"])
+        current_asset_epoch = int(job["asset_epoch"])
+        current_fact_epoch = int(job["fact_epoch"])
         if not has_passdown_row:
-            active_citations = self._get_job_citations_locked(tenant_id, job_id)
+            raw_cits = self._get_job_citations_locked(tenant_id, job_id)
+            active_citations = [
+                c
+                for c in raw_cits
+                if int(c.get("assetEpoch", current_asset_epoch)) == current_asset_epoch
+                and int(c.get("effectiveFactEpoch", current_fact_epoch)) == current_fact_epoch
+                and (
+                    not confirmed_key
+                    or _canonical_equipment_key(str(c.get("model") or "")) == confirmed_key
+                )
+            ]
+        elif str(draft_row["citation_status"] or "") != "unsupported_model":
+            seen_ids = {str(c.get("id") or "") for c in active_citations if c.get("id")}
+            for persisted in self._get_job_citations_locked(tenant_id, job_id):
+                pid = str(persisted.get("id") or "")
+                if pid and pid in seen_ids:
+                    continue
+                if int(persisted.get("assetEpoch", current_asset_epoch)) != current_asset_epoch:
+                    continue
+                if (
+                    int(persisted.get("effectiveFactEpoch", current_fact_epoch))
+                    != current_fact_epoch
+                ):
+                    continue
+                if (
+                    confirmed_key
+                    and _canonical_equipment_key(str(persisted.get("model") or "")) != confirmed_key
+                ):
+                    continue
+                active_citations.append(persisted)
+                if pid:
+                    seen_ids.add(pid)
 
         playback_stopped = False
         try:
@@ -488,6 +758,7 @@ class IntegratedLedger:
             "citations": active_citations,
             "passdown_draft": passdown_draft,
             "lookup_status": lookup_status,
+            "lookup_query": lookup_query,
             "lookup_generation": lookup_generation,
             "playback_stopped": playback_stopped,
             "grants": grants,
@@ -550,6 +821,22 @@ class IntegratedLedger:
                 tenant_id=tenant_id, job_id=job_id, session_id=session_id
             )
 
+    def _get_private_note_texts_locked(self, tenant_id: str, job_id: str) -> list[str]:
+        rows = self._conn.execute(
+            """
+            SELECT text FROM integrated_observations
+            WHERE tenant_id = ? AND job_id = ? AND is_private = 1 AND status != 'retired';
+            """,
+            (tenant_id, job_id),
+        ).fetchall()
+        return [str(r["text"] or "").strip() for r in rows if str(r["text"] or "").strip()]
+
+    def get_private_note_texts(self, *, tenant_id: str, job_id: str) -> list[str]:
+        """Return active technician-private note strings for leak-prevention checks."""
+        with transaction(self._conn, immediate=False):
+            self._get_job_row_locked(tenant_id, job_id)
+            return self._get_private_note_texts_locked(tenant_id, job_id)
+
     def _get_job_citations_locked(self, tenant_id: str, job_id: str) -> list[dict[str, Any]]:
         rows = self._conn.execute(
             """
@@ -599,7 +886,7 @@ class IntegratedLedger:
                     continue
                 asset_ep = int(cit.get("assetEpoch", default_asset_epoch))
                 fact_ep = int(cit.get("effectiveFactEpoch", default_fact_epoch))
-                payload = {
+                payload: dict[str, Any] = {
                     "id": cit_id,
                     "model": str(cit.get("model") or ""),
                     "edition": str(cit.get("edition") or ""),
@@ -614,6 +901,18 @@ class IntegratedLedger:
                     "assetEpoch": asset_ep,
                     "effectiveFactEpoch": fact_ep,
                 }
+                for extra_key in (
+                    "pageNumber",
+                    "printedPageLabel",
+                    "fileUrl",
+                    "sourceUrl",
+                    "pdfSha256",
+                    "publicationId",
+                    "chapterLabel",
+                    "offlinePage",
+                ):
+                    if extra_key in cit and cit[extra_key] is not None:
+                        payload[extra_key] = cit[extra_key]
                 self._conn.execute(
                     """
                     INSERT INTO integrated_job_citations (
@@ -2360,7 +2659,12 @@ class IntegratedLedger:
                     "Cannot preview report while unresolved correction candidates exist",
                 )
 
-            # Redact private notes and retired observations (default deny).
+            # Redact private notes, retired observations, and any observation leaking private text.
+            private_texts = [
+                str(o["text"])
+                for o in snap["observations"]
+                if o.get("is_private") and str(o.get("text") or "").strip()
+            ]
             public_obs = [
                 {
                     "obs_id": o["obs_id"],
@@ -2372,6 +2676,7 @@ class IntegratedLedger:
                 }
                 for o in snap["observations"]
                 if not o.get("is_private")
+                and not contains_private_note_leak(str(o.get("text") or ""), private_texts)
             ]
             rendered_obj = {
                 "audience": audience,
@@ -2656,6 +2961,13 @@ class IntegratedLedger:
         clean_query = str(query or "").strip()
         with transaction(self._conn, immediate=True):
             self._get_job_row_locked(tenant_id, job_id)
+            private_notes = self._get_private_note_texts_locked(tenant_id, job_id)
+            if clean_query and contains_private_note_leak(clean_query, private_notes):
+                raise IntegratedLedgerError(
+                    400,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Technician-private note text cannot be persisted as a manual lookup query",
+                )
             existing = self._conn.execute(
                 """
                 SELECT draft_id, draft_revision, draft_digest, equipment_model, summary_text,
@@ -2835,6 +3147,15 @@ class IntegratedLedger:
                 reason="model_corrected",
                 ts=ts,
             )
+        if (
+            model_changed
+            or invalidate_prior_approval
+            or str(citation_status) == "unsupported_model"
+        ):
+            self._conn.execute(
+                "DELETE FROM integrated_job_citations WHERE tenant_id = ? AND job_id = ?;",
+                (tenant_id, job_id),
+            )
 
         digest = compute_passdown_draft_digest(
             draft_id=draft_id,
@@ -2941,6 +3262,17 @@ class IntegratedLedger:
         ts = self._utc_iso(now)
         with transaction(self._conn, immediate=True):
             self._get_job_row_locked(tenant_id, job_id)
+            private_notes = self._get_private_note_texts_locked(tenant_id, job_id)
+            if (
+                contains_private_note_leak(str(equipment_model or ""), private_notes)
+                or contains_private_note_leak(str(summary_text or ""), private_notes)
+                or (lookup_query and contains_private_note_leak(str(lookup_query), private_notes))
+            ):
+                raise IntegratedLedgerError(
+                    400,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Technician-private note text cannot be persisted in a passdown draft",
+                )
             return self._upsert_passdown_draft_locked(
                 tenant_id=tenant_id,
                 job_id=job_id,
@@ -2981,6 +3313,28 @@ class IntegratedLedger:
         with transaction(self._conn, immediate=True):
             job = self._get_job_row_locked(auth.tenant_id, job_id)
             self._authorize_job_access_locked(auth=auth, job=job, action="correct_passdown_model")
+            snap_pre = self._build_snapshot_locked(tenant_id=auth.tenant_id, job_id=job_id)
+            if snap_pre["effective_hold"] != "NONE":
+                raise IntegratedLedgerError(
+                    409,
+                    "SAFETY_HOLD_ACTIVE",
+                    "Cannot change equipment model while a safety hold is active",
+                )
+            if snap_pre["lease_state"] != "none":
+                raise IntegratedLedgerError(
+                    409,
+                    "LEASE_ACTIVE_OR_RESERVED",
+                    "Cannot change equipment model while a correction lease is active",
+                )
+            private_notes = self._get_private_note_texts_locked(auth.tenant_id, job_id)
+            if contains_private_note_leak(str(model), private_notes) or contains_private_note_leak(
+                str(context_note), private_notes
+            ):
+                raise IntegratedLedgerError(
+                    400,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Technician-private note text cannot be copied into public job fields",
+                )
             if operation_id:
                 dedup = self._conn.execute(
                     """
@@ -3001,7 +3355,20 @@ class IntegratedLedger:
                     cached["deduplicated"] = True
                     return cached
 
-            prior_confirmed_key = _canonical_equipment_key(job["confirmed_model"])
+            existing_draft_row = self._conn.execute(
+                """
+                SELECT equipment_model
+                FROM integrated_passdown_drafts
+                WHERE tenant_id = ? AND job_id = ?;
+                """,
+                (auth.tenant_id, job_id),
+            ).fetchone()
+            prior_model_raw = job["confirmed_model"] or (
+                str(existing_draft_row["equipment_model"] or "").strip()
+                if existing_draft_row is not None
+                else None
+            )
+            prior_confirmed_key = _canonical_equipment_key(prior_model_raw)
             incoming_req_key = _canonical_equipment_key(str(model))
             bump_epoch = bool(
                 incoming_req_key and prior_confirmed_key and incoming_req_key != prior_confirmed_key
@@ -3014,6 +3381,43 @@ class IntegratedLedger:
                 int(job["fact_epoch"]),
             )
             resolved_model = str(resolved["equipment_model"])
+            is_verified_model = str(resolved.get("citation_status") or "") == "verified"
+            if is_verified_model:
+                resolved_vendor: Optional[str] = resolved.get("confirmed_vendor")
+                if resolved_vendor is None:
+                    cits_res = resolved.get("citations") or ()
+                    if cits_res and isinstance(cits_res[0], dict):
+                        offline_pg = cits_res[0].get("offlinePage")
+                        if isinstance(offline_pg, dict):
+                            resolved_vendor = (
+                                str(offline_pg.get("manufacturer") or "").strip() or None
+                            )
+                # H4 & R3-H4: NEVER invent a fault code on model-only correction or overwrite
+                # with a parameter ID, AND clear a previously confirmed fault when explicitly
+                # negated (e.g. "GS10 not CE10").
+                negated_codes = {
+                    str(c).strip().upper()
+                    for c in (resolved.get("negated_codes") or ())
+                    if str(c).strip()
+                }
+                existing_code_u = str(job["confirmed_code"] or "").strip().upper()
+                explicit_code = resolved.get("confirmed_code")
+                if explicit_code is not None:
+                    resolved_code: Optional[str] = str(explicit_code).strip() or None
+                elif (
+                    bump_epoch
+                    or bool(resolved.get("clear_confirmed_code"))
+                    or (existing_code_u and existing_code_u in negated_codes)
+                ):
+                    resolved_code = None
+                else:
+                    resolved_code = job["confirmed_code"]
+                persisted_confirmed_model: Optional[str] = resolved_model
+            else:
+                # B3: NEVER persist arbitrary unverified prose into confirmed_model/vendor/code.
+                resolved_vendor = None
+                persisted_confirmed_model = None
+                resolved_code = None
             self._conn.execute(
                 """
                 UPDATE integrated_correction_candidates
@@ -3031,14 +3435,24 @@ class IntegratedLedger:
             self._conn.execute(
                 """
                 UPDATE integrated_jobs
-                SET confirmed_model = ?,
+                SET confirmed_vendor = ?,
+                    confirmed_model = ?,
+                    confirmed_code = ?,
                     asset_epoch = ?,
                     job_revision = job_revision + 1,
                     seq = seq + 1,
                     updated_at = ?
                 WHERE tenant_id = ? AND job_id = ?;
                 """,
-                (resolved_model, next_asset_epoch, ts, auth.tenant_id, job_id),
+                (
+                    resolved_vendor,
+                    persisted_confirmed_model,
+                    resolved_code,
+                    next_asset_epoch,
+                    ts,
+                    auth.tenant_id,
+                    job_id,
+                ),
             )
             res = self._upsert_passdown_draft_locked(
                 tenant_id=auth.tenant_id,
@@ -3158,6 +3572,13 @@ class IntegratedLedger:
             saved_text = str(draft_row["summary_text"]).replace(
                 "Shift Passdown Draft (UNSAVED)", "Confirmed Shift Passdown"
             )
+            private_notes = self._get_private_note_texts_locked(auth.tenant_id, job_id)
+            if contains_private_note_leak(saved_text, private_notes):
+                raise IntegratedLedgerError(
+                    409,
+                    "PRIVATE_NOTE_DISCLOSURE_BLOCKED",
+                    "Passdown draft contains technician-private note text and cannot be saved",
+                )
             self._conn.execute(
                 """
                 INSERT INTO integrated_observations (

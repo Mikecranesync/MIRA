@@ -14,7 +14,7 @@ import json
 import logging
 import os
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
@@ -47,6 +47,11 @@ class ConnectedFieldClient:
     last_renewal_seq: int = 0
     server_lease_expires_at_ms: int = 0
     acked_watermarks: Optional[tuple[int, ...]] = None
+    last_sent_snapshot_order: tuple[int, int, int, int] = (-1, -1, -1, -1)
+    sending: bool = False
+    pending_snapshot: Optional[dict[str, Any]] = None
+    pending_snapshot_order: tuple[int, int, int, int] = (-1, -1, -1, -1)
+    pending_non_snapshots: list[dict[str, Any]] = field(default_factory=list)
 
 
 class IntegratedFieldBroker:
@@ -78,10 +83,9 @@ class IntegratedFieldBroker:
         self._on_sheet_ack_granted = on_sheet_ack_granted
         self._on_sheet_ack_session_granted: Optional[Callable[[str], Awaitable[Any]]] = None
         self._clients: dict[str, ConnectedFieldClient] = {}
+        self._drain_tasks: set[asyncio.Task[Any]] = set()
 
-    def set_on_sheet_ack_granted(
-        self, callback: Optional[Callable[[str], Awaitable[Any]]]
-    ) -> None:
+    def set_on_sheet_ack_granted(self, callback: Optional[Callable[[str], Awaitable[Any]]]) -> None:
         """Register async callback invoked with session_id after sheet_ack_granted is sent."""
         self._on_sheet_ack_session_granted = callback
 
@@ -241,6 +245,163 @@ class IntegratedFieldBroker:
                 peers.append(client.session_id)
         return sorted(peers)
 
+    @staticmethod
+    def _filter_message_for_recipient(
+        message: dict[str, Any], *, recipient_user_id: Optional[str]
+    ) -> dict[str, Any]:
+        """Strip private observations that do not belong to the recipient user."""
+        obs = message.get("observations")
+        if not isinstance(obs, list):
+            return message
+        filtered = [
+            o
+            for o in obs
+            if not (
+                isinstance(o, dict)
+                and bool(o.get("is_private"))
+                and (
+                    recipient_user_id is None
+                    or str(o.get("actor_user_id") or "") != str(recipient_user_id)
+                )
+            )
+        ]
+        if len(filtered) == len(obs):
+            return message
+        cloned = dict(message)
+        cloned["observations"] = filtered
+        return cloned
+
+    @staticmethod
+    def _snapshot_order_key(message: dict[str, Any]) -> Optional[tuple[int, int, int, int]]:
+        if message.get("type") != "snapshot":
+            return None
+        return (
+            int(message.get("seq") or 0),
+            int(message.get("job_revision") or 0),
+            int(message.get("lookup_generation") or 0),
+            1 if bool(message.get("playback_stopped")) else 0,
+        )
+
+    @classmethod
+    def _should_deliver_to_client(
+        cls, client: ConnectedFieldClient, message: dict[str, Any]
+    ) -> bool:
+        """Enforce monotonic per-recipient snapshot ordering across broadcasts (R3-H1)."""
+        order = cls._snapshot_order_key(message)
+        if order is None:
+            return True
+        prev = client.last_sent_snapshot_order
+        if order < prev:
+            return False
+        # Reserve watermark synchronously BEFORE awaiting send_json so suspended earlier
+        # broadcasts cannot regress this recipient after a newer Stop/Hold snapshot completes.
+        client.last_sent_snapshot_order = order
+        return True
+
+    def _schedule_cancel_drain(self, client: ConnectedFieldClient) -> None:
+        """Schedule an independent drain task if pending frames remain after cancellation."""
+        if client.pending_snapshot is None and not client.pending_non_snapshots:
+            return
+        try:
+            t = asyncio.get_running_loop().create_task(
+                self._drain_after_cancel(client.session_id, client)
+            )
+            self._drain_tasks.add(t)
+            t.add_done_callback(self._drain_tasks.discard)
+        except RuntimeError:
+            pass
+
+    async def _drain_pending_frames(self, client: ConnectedFieldClient) -> None:
+        """Drain queued frames atomically; restore undelivered snapshot if canceled (R6-H1)."""
+        while client.pending_non_snapshots or client.pending_snapshot is not None:
+            if client.pending_non_snapshots:
+                nxt = client.pending_non_snapshots[0]
+                await client.websocket.send_json(nxt)
+                if client.pending_non_snapshots and client.pending_non_snapshots[0] is nxt:
+                    client.pending_non_snapshots.pop(0)
+            elif client.pending_snapshot is not None:
+                snap_msg = client.pending_snapshot
+                snap_order = client.pending_snapshot_order
+                client.pending_snapshot = None
+                client.pending_snapshot_order = (-1, -1, -1, -1)
+                if snap_order >= client.last_sent_snapshot_order:
+                    prev_order = client.last_sent_snapshot_order
+                    client.last_sent_snapshot_order = snap_order
+                    try:
+                        await client.websocket.send_json(snap_msg)
+                    except asyncio.CancelledError:
+                        # R6-H1: Restore undelivered snapshot unless a strictly newer one arrived.
+                        client.last_sent_snapshot_order = prev_order
+                        if snap_order > client.pending_snapshot_order:
+                            client.pending_snapshot = snap_msg
+                            client.pending_snapshot_order = snap_order
+                        raise
+
+    async def _drain_after_cancel(self, sid: str, client: ConnectedFieldClient) -> None:
+        """Deliver preserved queued Stop/snapshots if the previous sender was canceled (R5-H1)."""
+        if self._clients.get(sid) is not client or client.sending:
+            return
+        client.sending = True
+        canceled = False
+        try:
+            await self._drain_pending_frames(client)
+        except asyncio.CancelledError:
+            canceled = True
+            raise
+        except Exception:
+            self._clients.pop(sid, None)
+            self._delete_session_ack(sid)
+            client.pending_snapshot = None
+            client.pending_snapshot_order = (-1, -1, -1, -1)
+            client.pending_non_snapshots.clear()
+        finally:
+            client.sending = False
+            if canceled and self._clients.get(sid) is client:
+                self._schedule_cancel_drain(client)
+
+    def _enqueue_for_client(self, client: ConnectedFieldClient, message: dict[str, Any]) -> bool:
+        """Synchronously enqueue a message on one client, enforcing monotonic snapshot floor."""
+        order = self._snapshot_order_key(message)
+        scoped_msg = self._filter_message_for_recipient(message, recipient_user_id=client.user_id)
+        if order is not None:
+            floor = max(client.last_sent_snapshot_order, client.pending_snapshot_order)
+            if order < floor:
+                return False
+            client.pending_snapshot = scoped_msg
+            client.pending_snapshot_order = order
+            return True
+        client.pending_non_snapshots.append(scoped_msg)
+        return True
+
+    async def _deliver_to_client(
+        self, client: ConnectedFieldClient, message: dict[str, Any]
+    ) -> bool:
+        """Deliver per-client with monotonic snapshot ordering and cancel-safe coalescing."""
+        if not self._enqueue_for_client(client, message):
+            return False
+        if client.sending:
+            return True
+        client.sending = True
+        canceled = False
+        failed = False
+        try:
+            await self._drain_pending_frames(client)
+            return True
+        except asyncio.CancelledError:
+            canceled = True
+            raise
+        except Exception:
+            failed = True
+            raise
+        finally:
+            client.sending = False
+            if failed:
+                client.pending_snapshot = None
+                client.pending_snapshot_order = (-1, -1, -1, -1)
+                client.pending_non_snapshots.clear()
+            elif canceled:
+                self._schedule_cancel_drain(client)
+
     async def broadcast_to_job(
         self,
         *,
@@ -249,15 +410,47 @@ class IntegratedFieldBroker:
         message: dict[str, Any],
         forward_remote: bool = True,
     ) -> int:
+        targets = [
+            (sid, client)
+            for sid, client in list(self._clients.items())
+            if client.tenant_id == tenant_id and client.job_id == job_id
+        ]
+        # R7-H1: Enqueue onto EVERY recipient synchronously BEFORE any await so canceling
+        # a direct Stop broadcast while Client 1 is suspended still guarantees delivery to
+        # BOTH Client 1 and Client 2 via cancel-recovery drain.
+        queued_targets: list[tuple[str, ConnectedFieldClient]] = []
+        for sid, client in targets:
+            if self._enqueue_for_client(client, message):
+                queued_targets.append((sid, client))
+
         sent = 0
-        for sid, client in list(self._clients.items()):
-            if client.tenant_id == tenant_id and client.job_id == job_id:
-                try:
-                    await client.websocket.send_json(message)
+        try:
+            for sid, client in queued_targets:
+                if client.sending:
                     sent += 1
+                    continue
+                client.sending = True
+                failed = False
+                try:
+                    await self._drain_pending_frames(client)
+                    sent += 1
+                except asyncio.CancelledError:
+                    raise
                 except Exception:
+                    failed = True
                     self._clients.pop(sid, None)
                     self._delete_session_ack(sid)
+                finally:
+                    client.sending = False
+                    if failed:
+                        client.pending_snapshot = None
+                        client.pending_snapshot_order = (-1, -1, -1, -1)
+                        client.pending_non_snapshots.clear()
+        except asyncio.CancelledError:
+            for sid, client in queued_targets:
+                if self._clients.get(sid) is client and not client.sending:
+                    self._schedule_cancel_drain(client)
+            raise
 
         if forward_remote:
             base_url = self._resolve_broadcast_url()
@@ -339,13 +532,13 @@ class IntegratedFieldBroker:
         self._clients[client.session_id] = client
 
         try:
-            # 4. Send initial authoritative snapshot.
+            # 4. Send initial authoritative snapshot (serialized & recipient-scoped).
             snap = self._ledger.get_snapshot(
                 tenant_id=client.tenant_id,
                 job_id=client.job_id,
                 session_id=client.session_id,
             )
-            await websocket.send_json(snap)
+            await self._deliver_to_client(client, snap)
 
             # 5. Process subsequent frames.
             while True:
@@ -353,7 +546,7 @@ class IntegratedFieldBroker:
                 try:
                     msg = json.loads(raw_msg)
                 except json.JSONDecodeError:
-                    await websocket.send_json({"type": "error", "code": "INVALID_JSON"})
+                    await self._deliver_to_client(client, {"type": "error", "code": "INVALID_JSON"})
                     continue
 
                 if not isinstance(msg, dict):
@@ -366,11 +559,11 @@ class IntegratedFieldBroker:
                         job_id=client.job_id,
                         session_id=client.session_id,
                     )
-                    await websocket.send_json(fresh)
+                    await self._deliver_to_client(client, fresh)
 
                 elif mtype == "sheet_ack":
                     reply = self._process_sheet_ack(client, msg)
-                    await websocket.send_json(reply)
+                    await self._deliver_to_client(client, reply)
                     if reply.get("type") == "sheet_ack_granted":
                         if self._on_sheet_ack_granted is not None:
                             try:
@@ -390,10 +583,12 @@ class IntegratedFieldBroker:
 
                 elif mtype == "suppression_ack":
                     reply = self._process_suppression_ack(client, msg)
-                    await websocket.send_json(reply)
+                    await self._deliver_to_client(client, reply)
 
                 elif mtype == "ping":
-                    await websocket.send_json({"type": "pong", "server_ms": self._now_ms()})
+                    await self._deliver_to_client(
+                        client, {"type": "pong", "server_ms": self._now_ms()}
+                    )
 
         except WebSocketDisconnect:
             pass
