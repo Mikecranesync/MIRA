@@ -19,6 +19,7 @@ import {
   safeDownloadPdf,
   isPublicHttpsUrl,
   isBlockedHost,
+  hasVerifiedPublicHttpsUrl,
   hostAllowed,
   safePdfFilename,
   __setResolverForTests,
@@ -129,6 +130,33 @@ describe("isBlockedHost", () => {
   for (const h of allowed) {
     it(`allows ${h}`, () => expect(isBlockedHost(h)).toBe(false));
   }
+});
+
+describe("hasVerifiedPublicHttpsUrl", () => {
+  it("accepts public dotted HTTPS URLs (trimming surrounding whitespace)", () => {
+    expect(hasVerifiedPublicHttpsUrl("https://literature.rockwellautomation.com/a.pdf")).toBe(true);
+    expect(hasVerifiedPublicHttpsUrl("  https://cdn.example.com:443/manual.pdf  ")).toBe(true);
+  });
+
+  it.each([
+    ["null", null],
+    ["undefined", undefined],
+    ["empty", ""],
+    ["plaintext http", "http://literature.rockwellautomation.com/a.pdf"],
+    ["gdrive scheme", "gdrive://drives-g-vg-4-manual.pdf"],
+    ["hub-upload scheme", "hub-upload://tenant/a.pdf"],
+    ["single-label host", "https://intranet/a.pdf"],
+    ["localhost", "https://localhost/a.pdf"],
+    ["loopback IPv4", "https://127.0.0.1/a.pdf"],
+    ["private RFC1918", "https://10.0.0.5/a.pdf"],
+    ["metadata IP", "https://169.254.169.254/latest/meta-data"],
+    ["local suffix", "https://drive-docs.local/a.pdf"],
+    ["credentials", "https://user:pass@cdn.example.com/a.pdf"],
+    ["non-443 port", "https://cdn.example.com:8443/a.pdf"],
+    ["malformed URL", "https://bad host/a.pdf"],
+  ])("rejects %s", (_label, candidate) => {
+    expect(hasVerifiedPublicHttpsUrl(candidate)).toBe(false);
+  });
 });
 
 describe("hostAllowed", () => {

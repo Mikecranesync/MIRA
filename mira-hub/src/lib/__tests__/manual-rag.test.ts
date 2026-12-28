@@ -1071,18 +1071,79 @@ describe("chunksToSources", () => {
     expect(sources[1].page).toBe(8);
   });
 
-  it("carries verified source metadata", () => {
+  it("carries verified source metadata for a public HTTPS OEM locator", () => {
     const c: ManualChunk = {
       content: "a",
       manufacturer: "AB",
       modelNumber: "PF525",
-      sourceUrl: "https://x/y.pdf",
+      sourceUrl: "https://literature.rockwellautomation.com/y.pdf",
       sourcePage: 7,
       title: "",
       rank: 1,
       verified: true,
     };
     expect(chunksToSources([c])[0].verified).toBe(true);
+  });
+
+  it("downgrades verified to false on shared OEM chunks with non-public, broken, or unverified locators", () => {
+    const invalidUrls = [
+      "gdrive://drives-g-vg-4-manual.pdf",
+      "mira://seeds/gs10/1",
+      "http://literature.rockwellautomation.com/y.pdf",
+      "https://127.0.0.1/manual.pdf",
+      "https://localhost/manual.pdf",
+      "https://10.0.0.5/manual.pdf",
+      "https://intranet/manual.pdf",
+      "https://x/y.pdf",
+      "https://user:pass@literature.rockwellautomation.com/y.pdf",
+      "https://literature.rockwellautomation.com:8443/y.pdf",
+      "https://not a valid url/manual.pdf",
+      "",
+    ];
+    for (const sourceUrl of invalidUrls) {
+      const c: ManualChunk = {
+        content: "BE1 fault",
+        manufacturer: "Magnetek",
+        modelNumber: "IMPULSE G+ Series 4",
+        sourceUrl,
+        sourcePage: 206,
+        title: "IMPULSE G+/VG+ Series 4",
+        rank: 1,
+        verified: true,
+      };
+      const [src] = chunksToSources([c]);
+      expect(src.verified, `expected verified=false for ${JSON.stringify(sourceUrl)}`).toBe(false);
+    }
+  });
+
+  it("preserves verified=true for tenant-uploaded workspace docs resolved by docId", () => {
+    const c: ManualChunk = {
+      docId: "5f9b2c1a-0000-4000-8000-000000000001",
+      content: "Uploaded site schematic",
+      manufacturer: "",
+      modelNumber: "",
+      sourceUrl: "node-doc/1/site-manual.pdf",
+      sourcePage: 4,
+      title: "site-manual.pdf",
+      rank: 1,
+      verified: true,
+    };
+    expect(chunksToSources([c])[0].verified).toBe(true);
+  });
+
+  it("does not promote verified=true when deduping unresolvable OEM chunks", () => {
+    const c: ManualChunk = {
+      content: "chunk 1",
+      manufacturer: "Magnetek",
+      modelNumber: "IMPULSE G+ Series 4",
+      sourceUrl: "gdrive://drives-g-vg-4-manual.pdf",
+      sourcePage: 206,
+      title: "IMPULSE G+ Series 4",
+      rank: 1,
+      verified: false,
+    };
+    const [src] = chunksToSources([c, { ...c, content: "chunk 2", verified: true }]);
+    expect(src.verified).toBe(false);
   });
 
   it("numbers chips contiguously even after a dedupe (#1912)", () => {

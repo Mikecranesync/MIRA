@@ -158,7 +158,8 @@ import {
 } from "@/capabilities/restart-advisory";
 import { BYPASS_BANNER, BYPASS_STOP_TRIGGER, bypassStopText, safetyBypassAsk, safetyBypassWarning } from "@/capabilities/safety-bypass-advisory";
 import { MANUAL_NOT_FOUND_DIRECTIVE, directValueMiss, manualNotFoundArm, manualNotFoundPreface, unsuppliedQuantity } from "@/capabilities/manual-not-found-fallback";
-import { pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
+import { displayPage, pageFromRetrievedChunks, withPageCitation } from "@/lib/citation-page";
+import { hasVerifiedPublicHttpsUrl } from "@/lib/safe-download";
 import {
   ENERGIZED_WORK_TRIGGER,
   LOCKOUT_PAGE_QUERY,
@@ -589,12 +590,14 @@ async function buildCitations(
       citationId: String(seen.size + 1),
       docId: c.docId ?? "",
       sourceTitle: citationTitle(c),
-      page: c.sourcePage,
+      page: displayPage(c),
       ...(c.pageLabel ? { pageLabel: c.pageLabel } : {}),
       fileId: null,
       // A manufacturer manual's own address, so the reader can open it; only a
-      // place a browser can actually go (http/https) is carried.
-      ...(/^https?:\/\//i.test(c.sourceUrl ?? "") ? { sourceUrl: c.sourceUrl } : {}),
+      // verified public HTTPS locator (never http://, loopback/private hosts,
+      // single-label intranet names, credentials, non-443 ports, or gdrive://)
+      // is carried.
+      ...(hasVerifiedPublicHttpsUrl(c.sourceUrl) ? { sourceUrl: c.sourceUrl.trim() } : {}),
       // Claim-centered window (CIT-07 phase 2) — not the chunk head.
       quote: relevantQuoteWindow(c.content, question),
     });

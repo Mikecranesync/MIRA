@@ -167,13 +167,14 @@ afterEach(async () => {
 
 
 describe("manufacturer-library citations carry an openable address", () => {
-  const chunk = (sourceUrl: string, page: number | null) => ({
+  const chunk = (sourceUrl: string, page: number | null, chunkIndex?: number | null) => ({
     content: "Set P9.01 to 2 for Modbus control of the drive.",
     docId: null,
     manufacturer: "Automation Direct",
     modelNumber: "GS10",
     sourceUrl,
     sourcePage: page,
+    ...(chunkIndex !== undefined ? { chunkIndex } : {}),
     title: "GS10 User Manual",
     rank: 1,
   });
@@ -190,7 +191,7 @@ describe("manufacturer-library citations carry an openable address", () => {
   }
 
   it("an https manual address rides the citation", async () => {
-    const [c] = await citationsFor([chunk("https://cdn.example.com/gs10m.pdf", 47)]);
+    const [c] = await citationsFor([chunk("https://cdn.example.com/gs10m.pdf", 47, 12)]);
     expect(c.sourceUrl).toBe("https://cdn.example.com/gs10m.pdf");
     expect(c.page).toBe(47);
   });
@@ -198,5 +199,26 @@ describe("manufacturer-library citations carry an openable address", () => {
   it("control — an address a browser cannot open is left off", async () => {
     const [c] = await citationsFor([chunk("hub-upload://tenant/gs10m.pdf", 47)]);
     expect(c).not.toHaveProperty("sourceUrl");
+  });
+
+  it.each([
+    ["plaintext http", "http://cdn.example.com/gs10m.pdf"],
+    ["loopback IPv4", "https://127.0.0.1/gs10m.pdf"],
+    ["localhost", "https://localhost/gs10m.pdf"],
+    ["private RFC1918 IP", "https://10.0.0.5/gs10m.pdf"],
+    ["single-label intranet host", "https://intranet/gs10m.pdf"],
+    ["embedded credentials", "https://user:pass@cdn.example.com/gs10m.pdf"],
+    ["non-standard port", "https://cdn.example.com:8443/gs10m.pdf"],
+    ["gdrive scheme", "gdrive://drives-g-vg-4-manual.pdf"],
+    ["malformed URL", "https://bad host/gs10m.pdf"],
+  ])("drops non-public or invalid locator (%s)", async (_label, badUrl) => {
+    const [c] = await citationsFor([chunk(badUrl, 47)]);
+    expect(c).not.toHaveProperty("sourceUrl");
+  });
+
+  it("suppresses legacy chunkIndex mis-stamps (sourcePage === chunkIndex) on notebook citations", async () => {
+    const [c] = await citationsFor([chunk("https://cdn.example.com/gs10m.pdf", 1106, 1106)]);
+    expect(c.sourceUrl).toBe("https://cdn.example.com/gs10m.pdf");
+    expect(c.page).toBeNull();
   });
 });

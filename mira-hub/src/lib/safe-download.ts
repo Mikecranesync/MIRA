@@ -225,6 +225,24 @@ export function isBlockedHost(hostname: string): boolean {
 }
 
 /**
+ * True when `rawUrl` is a public, browser-openable HTTPS locator:
+ *   - valid HTTPS URL on default port with no embedded credentials (`isPublicHttpsUrl`),
+ *   - dotted public hostname (rejects single-label intranet names), and
+ *   - not a loopback, private, link-local, CGNAT, or metadata host (`!isBlockedHost`).
+ */
+export function hasVerifiedPublicHttpsUrl(rawUrl: string | null | undefined): boolean {
+  const trimmed = (rawUrl ?? "").trim();
+  if (!trimmed || !isPublicHttpsUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.hostname.includes(".")) return false;
+    return !isBlockedHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Exact host, or a dot-suffix subdomain of an allowed host. A bare suffix test
  * would let `evil-rockwellautomation.com` through for `rockwellautomation.com`;
  * requiring the dot is the whole point of this function.

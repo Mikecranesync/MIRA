@@ -13,7 +13,7 @@ import {
   type ManualSource,
 } from "@/lib/manual-rag";
 import { stripConflictingVendors } from "@/lib/vendor-relevance";
-import { isBlockedHost, isPublicHttpsUrl } from "@/lib/safe-download";
+import { hasVerifiedPublicHttpsUrl } from "@/lib/safe-download";
 import {
   flagDirectiveFor, matchActiveSafetyIncidents, matchSafetyStop, safetyFlagHeaders, withSafetyFlag,
 } from "@/lib/safety-classifier";
@@ -137,18 +137,6 @@ export const SYSTEM_PROMPT = [
  * Returns: { answer, citations: [{ index, title, url, page }], provider }
  * A provider outage also returns error with the displayable warning and outage message.
  */
-function hasVerifiedPublicHttpsUrl(rawUrl: string | null | undefined): boolean {
-  const trimmed = (rawUrl ?? "").trim();
-  if (!trimmed || !isPublicHttpsUrl(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    if (!parsed.hostname.includes(".")) return false;
-    return !isBlockedHost(parsed.hostname);
-  } catch {
-    return false;
-  }
-}
-
 export async function POST(req: Request) {
   if (!process.env.NEON_DATABASE_URL) {
     return NextResponse.json({ error: "DB not configured" }, { status: 503 });

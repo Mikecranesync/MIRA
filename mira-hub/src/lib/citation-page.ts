@@ -51,17 +51,36 @@ export type RetrievedPageChunk = {
   content?: string;
   pageLabel?: string | null;
   sourcePage?: number | null;
+  chunkIndex?: number | null;
 };
+
+/**
+ * The page number safe to SHOW the user. Legacy ingest paths (gdrive /
+ * ingest_manuals.py) stamped `source_page` with the chunk ORDINAL, so a
+ * ~140-page manual "cites" p.1254 and the "we cite the real OEM page" promise
+ * breaks (#2910). A row is a mis-stamp exactly when `sourcePage === chunkIndex`
+ * (verified against staging: legacy copies are 100% sp==cidx; the crawler copy,
+ * which stores a real page, is sp!=cidx for 1067/1069). Suppress the label for
+ * mis-stamps; rows with a real page (crawler ingest, or node `page_start` where
+ * chunkIndex is null) still render it. Display-only — never mutates stored data,
+ * and `sourceKey` still keys on the raw page so citation numbering is unchanged.
+ */
+export function displayPage(c: Pick<RetrievedPageChunk, "sourcePage" | "chunkIndex">): number | null {
+  if (c.sourcePage == null) return null;
+  if (c.chunkIndex != null && c.sourcePage === c.chunkIndex) return null;
+  return c.sourcePage;
+}
 
 function labelOf(chunk: RetrievedPageChunk): string | null {
   const fromMeta = citationPageLabel(chunk.pageLabel);
   if (fromMeta) return fromMeta;
+  const shown = displayPage(chunk);
   if (
-    typeof chunk.sourcePage === "number" &&
-    Number.isFinite(chunk.sourcePage) &&
-    chunk.sourcePage > 0
+    typeof shown === "number" &&
+    Number.isFinite(shown) &&
+    shown > 0
   ) {
-    return String(chunk.sourcePage);
+    return String(shown);
   }
   return null;
 }
