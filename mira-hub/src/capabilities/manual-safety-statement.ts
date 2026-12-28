@@ -54,6 +54,14 @@ const SAFETY_MARKERS = [
 const SIGNAL_WORD_LEGEND_RE =
   /^(?:is\s+used\s+to\s+indicate|indicates|denotes|means)\s+(?:(?:an?\s+)?(?:imminently|potentially)\s+hazardous\s+situation\b|(?:special|additional|important)\s+(?:instructions?|information|procedures?)\b)/i;
 
+// List-introducing OEM safety preambles (e.g. ABB "WARNING! Ignoring the following
+// instructions can cause physical injury or death...") whose actionable electrical
+// safety bullets immediately follow under the same heading.
+const LIST_PREAMBLE_RE =
+  /\bfollowing\s+(?:instructions?|precautions?|safety\s+(?:instructions?|precautions?)|warnings?|rules?)\b/i;
+const CRITICAL_ELECTRICAL_BULLET_RE =
+  /\b(?:wait\s+(?:for\s+|at\s+least\s+)?\d+\s*(?:minutes?|min)|capacitors?\s+discharge|multimeter|voltmeter|impedance|no\s+voltage|externally\s+supplied\s+control\s+circuits?|external\s+control\s+circuits?|insulation\s+(?:or\s+voltage\s+withstand\s+)?tests?|voltage\s+withstand\s+tests?)\b/i;
+
 /**
  * Check if a line starts with a safety marker (case-sensitive uppercase as printed).
  * The marker must be followed by a colon or whitespace to disambiguate from mid-word matches.
@@ -113,19 +121,65 @@ function findMarkerAndStatement(text: string): ManualSafetyStatement | null {
           }
         }
 
+        // When a warning opens with a list-introducing preamble (e.g. ABB ACS150 p. 11 /
+        // ACS355 p. 18 "Ignoring the following instructions..."), retain the immediately
+        // following bulleted electrical-safety requirements (discharge wait, meter impedance,
+        // externally supplied control circuits, prohibited insulation/withstand tests)
+        // instead of dropping every bullet after the generic header.
+        const preambleText = statementLines.join(' ').trim();
+        let maxChars = 400;
+        if (LIST_PREAMBLE_RE.test(preambleText)) {
+          const bulletStart = start + statementLines.length - (afterMarker ? 1 : 0);
+          const collectedBullets: string[] = [];
+          let currentBullet: string[] = [];
+          const flushBullet = () => {
+            if (!currentBullet.length) return;
+            const joined = currentBullet.join(' ').replace(/\s+/g, ' ').trim();
+            if (CRITICAL_ELECTRICAL_BULLET_RE.test(joined)) {
+              collectedBullets.push(joined);
+            }
+            currentBullet = [];
+          };
+          for (let j = Math.max(start, bulletStart); j < lines.length; j++) {
+            const raw = lines[j].trim();
+            if (!raw) {
+              flushBullet();
+              break;
+            }
+            if (SAFETY_MARKERS.some((m) => new RegExp(`^[\\s\\-•*▪●■◆►▶⚠!]*(${m})(?:[:!\\s]|$)`).test(raw))) {
+              flushBullet();
+              break;
+            }
+            if (/^[•▪●■◆►▶]/.test(raw)) {
+              flushBullet();
+              currentBullet = [raw.replace(/^[•▪●■◆►▶\s]+/, '').trim()];
+            } else if (currentBullet.length > 0) {
+              currentBullet.push(raw);
+            } else {
+              break;
+            }
+            if (collectedBullets.join(' ').length > 900) break;
+          }
+          flushBullet();
+          if (collectedBullets.length > 0) {
+            statementLines.push(...collectedBullets);
+            maxChars = 1000;
+          }
+        }
+
         let statement = statementLines.join(' ').trim();
 
-        // Collapse whitespace and cap at ~400 chars on sentence boundary
+        // Collapse whitespace and cap at maxChars on sentence boundary
         statement = statement.replace(/\s+/g, ' ');
-        if (statement.length > 400) {
-          // Find last sentence boundary within 400 chars
-          const truncated = statement.substring(0, 400);
+        if (statement.length > maxChars) {
+          // Find last sentence boundary within maxChars
+          const truncated = statement.substring(0, maxChars);
           const lastDot = Math.max(
             truncated.lastIndexOf('.'),
             truncated.lastIndexOf('!'),
             truncated.lastIndexOf('?'),
           );
-          if (lastDot > 200) {
+          if (lastDot > Math.floor(maxChars / 2)) {
             // Reasonable sentence boundary found
             statement = statement.substring(0, lastDot + 1);
           } else {

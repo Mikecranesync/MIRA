@@ -214,3 +214,66 @@ describe("operating cautions written as manual notes", () => {
     expect(res?.statement).not.toContain("memory module");
   });
 });
+
+describe("extractManualSafetyStatement — ABB bulleted electrical-safety instructions (ACS355 p. 18 & ACS150 p. 11)", () => {
+  const ACS355_P18 = [
+    "Safety in installation and maintenance",
+    "These warnings are intended for all who work on the drive, motor cable or motor.",
+    "",
+    "WARNING! Ignoring the following instructions can cause physical injury or",
+    "death, or damage to the equipment.",
+    "Only qualified electricians are allowed to install and maintain the drive!",
+    "• Never work on the drive, motor cable or motor when input power is applied. After",
+    "disconnecting the input power, always wait for 5 minutes to let the intermediate",
+    "circuit capacitors discharge before you start working on the drive, motor or motor",
+    "cable.",
+    "Always ensure by measuring with a multimeter (impedance at least 1 Mohm) that",
+    "1. there is no voltage between the drive input phases U1, V1 and W1 and the",
+    "ground",
+    "2. there is no voltage between terminals BRK+ and BRK- and the ground.",
+    "• Do not work on the control cables when power is applied to the drive or to the",
+    "external control circuits. Externally supplied control circuits may carry dangerous",
+    "voltage even when the input power of the drive is switched off.",
+    "• Do not make any insulation or voltage withstand tests on the drive.",
+    "• Disconnect the internal EMC filter when installing the drive on an IT system.",
+  ].join("\n");
+
+  const ACS150_P11 = [
+    "WARNING! Ignoring the following instructions can cause physical injury or death, or damage to the equipment.",
+    "Only qualified electricians are allowed to install and maintain the drive!",
+    "• Never work on the drive, motor cable or motor when main power is applied. After disconnecting the input power, always wait for 5 minutes to let the intermediate circuit capacitors discharge before you start working on the drive, motor or motor cable.",
+    "Always ensure by measuring with a multimeter (impedance at least 1 Mohm) that there is no voltage between input phases U1, V1 and W1 and ground.",
+    "• Do not work on the control cables when power is applied to the drive or to the external control circuits. Externally supplied control circuits may carry dangerous voltage even when the input power of the drive is switched off.",
+    "• Do not make any insulation or voltage withstand tests on the drive.",
+  ].join("\n");
+
+  it("retains discharge wait, meter impedance, external control-circuit warning, and test prohibition on ACS355 p. 18", () => {
+    const hit = extractManualSafetyStatement(ACS355_P18);
+    expect(hit?.marker).toBe("WARNING");
+    expect(hit?.statement).toMatch(/wait for 5 minutes/i);
+    expect(hit?.statement).toMatch(/impedance at least 1 Mohm/i);
+    expect(hit?.statement).toMatch(/Externally supplied control circuits may carry dangerous voltage/i);
+    expect(hit?.statement).toMatch(/Do not make any insulation or voltage withstand tests on the drive/i);
+  });
+
+  it("retains critical electrical-safety bullets on ACS150 p. 11", () => {
+    const hit = extractManualSafetyStatement(ACS150_P11);
+    expect(hit?.marker).toBe("WARNING");
+    expect(hit?.statement).toMatch(/wait for 5 minutes/i);
+    expect(hit?.statement).toMatch(/impedance at least 1 Mohm/i);
+    expect(hit?.statement).toMatch(/Externally supplied control circuits may carry dangerous voltage/i);
+    expect(hit?.statement).toMatch(/Do not make any insulation or voltage withstand tests on the drive/i);
+  });
+
+  it("control: does not pull unrelated non-safety bullets after a self-contained warning", () => {
+    const text = [
+      "WARNING: Hot surfaces can cause burns. Allow the heatsink to cool before touching.",
+      "• Parameter P01 sets acceleration time in seconds.",
+      "• Parameter P02 sets deceleration time in seconds.",
+    ].join("\n");
+    const hit = extractManualSafetyStatement(text);
+    expect(hit?.marker).toBe("WARNING");
+    expect(hit?.statement).toBe("Hot surfaces can cause burns. Allow the heatsink to cool before touching.");
+    expect(hit?.statement).not.toContain("Parameter P01");
+  });
+});
