@@ -6,7 +6,7 @@ import { hubOrigin, hubUrl, PRODUCTION_HUB_ORIGIN } from "../capabilities/hub-or
 import { isCheckoutEnabled, miraCheckoutPriceId } from "../capabilities/checkout-gate.js";
 import { FAULT_GUIDES, FAULT_GUIDES_UPDATED } from "./fault-guides-data.js";
 import { renderOptionBPricingHtml } from "./pricing-plg.js";
-import { SITE_ORIGIN, escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
+import { DRIVE_PAGES, SITE_ORIGIN, driveActions, escapeHtml, renderEquipmentGuideHtml, renderKnowledgeHubHtml } from "./content-system.js";
 import {
   CONTENT_LAST_UPDATED,
   EQUIPMENT_ALIAS_REDIRECTS,
@@ -66,49 +66,49 @@ function withProofVideoSlots(html: string): string {
   const end = hero < 0 ? -1 : html.indexOf("</section>", hero);
   if (end < 0) return html;
   const boundary = end + "</section>".length;
-  const quickstart = `${PRODUCTION_HUB_ORIGIN}/quickstart`;
+  const signup = `${PRODUCTION_HUB_ORIGIN}/signup/`;
   const slots = `
 <section class="section tight proof-strip" aria-label="Field demonstrations" data-proof-videos>
   <div class="wrap">
     <div class="proof-head">
       <div>
-        <p class="eyebrow">Real MIRA captures · Try live without signing in</p>
-        <h2 class="proof-strip-title">Built for the floor, tested against real faults.</h2>
+        <p class="eyebrow">Inside MIRA</p>
+        <h2 class="proof-strip-title">From fault lookup to shift handoff.</h2>
       </div>
-      <a class="btn btn-ghost btn-sm" href="${quickstart}">Try live sandbox →</a>
+      <a class="btn btn-ghost btn-sm" href="${signup}">Try MIRA free →</a>
     </div>
     <div class="proof-grid">
       <figure class="card proof-card" data-proof-video="bare-hand-belt">
-        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Live capture · Fault lookup</span><span class="proof-tag">MIRA</span></div>
+        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Product example · Fault lookup</span><span class="proof-tag">MIRA</span></div>
         <div class="proof-frame">
           <img class="proof-shot proof-shot--center" src="/factorylm-next-assets/assets/proof-fault-diagnosis.webp" alt="MIRA Diagnostic prompt showing a Line 3 PowerFlex 753 fault code F-012 question with voice and attachment tools" width="1280" height="733" loading="lazy">
         </div>
         <div class="proof-body">
           <figcaption>Bare-Hand Belt Test</figcaption>
           <p class="proof-desc">Ask by fault code or voice right beside the machine. MIRA opens a focused diagnostic thread for the exact drive on the line.</p>
-          <a class="proof-link" href="${quickstart}">Try live in MIRA →</a>
+          <a class="proof-link" href="${signup}">Try MIRA free →</a>
         </div>
       </figure>
       <figure class="card proof-card" data-proof-video="airplane-mode">
-        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Live capture · Grounding guard</span><span class="proof-tag">MIRA</span></div>
+        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Product example · Grounding guard</span><span class="proof-tag">MIRA</span></div>
         <div class="proof-frame">
           <img class="proof-shot" src="/factorylm-next-assets/assets/proof-offline-safety.webp" alt="MIRA Diagnostic explicitly disclosing when equipment documentation is not loaded instead of guessing" width="1280" height="733" loading="lazy">
         </div>
         <div class="proof-body">
           <figcaption>Airplane Mode Test</figcaption>
           <p class="proof-desc">When a manual isn’t loaded or connectivity drops, MIRA tells you clearly what is and isn’t grounded instead of guessing.</p>
-          <a class="proof-link" href="${quickstart}">Try live in MIRA →</a>
+          <a class="proof-link" href="${signup}">Try MIRA free →</a>
         </div>
       </figure>
       <figure class="card proof-card" data-proof-video="shift-passdown">
-        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Live capture · Shift handoff</span><span class="proof-tag">MIRA</span></div>
+        <div class="proof-bar"><span class="proof-badge"><span class="proof-dot" aria-hidden="true"></span>Product example · Shift handoff</span><span class="proof-tag">MIRA</span></div>
         <div class="proof-frame">
           <img class="proof-shot" src="/factorylm-next-assets/assets/proof-shift-passdown.webp" alt="MIRA Diagnostic multi-turn fault triage and high-priority on-call shift handoff conversation" width="1280" height="733" loading="lazy">
         </div>
         <div class="proof-body">
           <figcaption>2 AM Shift Passdown</figcaption>
           <p class="proof-desc">Capture fault context, parameter checks, and priority handoff notes in one thread so the incoming shift starts with answers.</p>
-          <a class="proof-link" href="${quickstart}">Try live in MIRA →</a>
+          <a class="proof-link" href="${signup}">Try MIRA free →</a>
         </div>
       </figure>
     </div>
@@ -257,7 +257,7 @@ export function rewriteLegacySitemap(
 }
 
 /** Conversion CTAs by link target. The existing /posthog-init.js click listener
- * sends `cta_click {cta, href, page}` for any [data-cta] element, so tagging the
+ * sends `cta_click with an approved CTA and page context` for any [data-cta] element, so tagging the
  * links is all the new site needs to show up in funnels. Each pattern tolerates
  * a trailing slash, query or fragment so a content edit cannot silently untag. */
 const HUB = PRODUCTION_HUB_ORIGIN.replace(/[.]/g, "\\.");
@@ -292,7 +292,16 @@ function verificationMetaTags(): string {
 /** Loads the shared analytics script, optional webmaster verification meta tags,
  * and tags every conversion link. Runs on the checked HTML before any staging
  * origin rewrite, so Hub links use the production origin. */
-export function instrumentMarketingHtml(html: string): string {
+export function instrumentMarketingHtml(html: string, path = ""): string {
+  // Header, footer and secondary actions on a guide must carry the same
+  // catalog attribution as its contextual actions. Never copy the search string.
+  const model = DRIVE_PAGES.get(path);
+  if (model) {
+    const query = "utm_content=" + encodeURIComponent(path) + "&amp;utm_campaign=" + model;
+    html = html.replaceAll('data-cta="param_mira_handoff"', 'data-cta="start_free"')
+      .replaceAll('href="https://app.factorylm.com/signup/"', `href="https://app.factorylm.com/signup/?${query}"`)
+      .replaceAll('href="/demo"', `href="/demo?${query}"`);
+  }
   const out = html.replace(/<a\b([^>]*?)\bhref="([^"]*)"([^>]*)>/g, (tag, before: string, href: string, after: string) => {
     if (/\bdata-cta=/.test(tag)) return tag;
     const cta = CTA_RULES.find(([pattern]) => pattern.test(href))?.[1];
@@ -352,7 +361,7 @@ export function createFactorylmMarketingRouter() {
     }
     const renderDynamicHtml = (rawHtml: string): Response => {
       const staging = hubOrigin() !== PRODUCTION_HUB_ORIGIN;
-      const body = instrumentMarketingHtml(rawHtml)
+      const body = instrumentMarketingHtml(rawHtml, url.pathname)
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"))
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/quickstart", hubUrl("/quickstart"));
@@ -438,8 +447,13 @@ export function createFactorylmMarketingRouter() {
         },
       );
     } else if (html) {
-      const source = bytes.toString("utf8");
-      body = instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source)
+      let source = bytes.toString("utf8").replace("<!-- drive-actions -->", driveActions(url.pathname));
+      if (file === "demo.html") {
+        source = process.env.FACTORYLM_TEAM_DEMO === "1"
+          ? source.replace(/<!-- email-options -->[\s\S]*?<!-- \/email-options -->/, "")
+          : source.replace(/<!-- request-form -->[\s\S]*?<!-- \/request-form -->/, "");
+      }
+      body = instrumentMarketingHtml(url.pathname === "/" ? withProofVideoSlots(source) : source, url.pathname)
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/signup/", hubUrl("/signup/"))
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/login/", hubUrl("/login/"))
         .replaceAll(PRODUCTION_HUB_ORIGIN + "/quickstart", hubUrl("/quickstart"));

@@ -465,3 +465,25 @@ img { display: block; }
 .prose p { color: var(--muted); font-size: 1.0625rem; line-height: 1.8; margin: 0; }
 .prose p + p { margin-top: 16px; }
 .prose a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+
+#team-demo { margin-bottom: 2rem; }
+#team-demo label { display: block; margin: 1rem 0; line-height: 1.5; }
+#team-demo input:not([type=checkbox]) {
+  box-sizing: border-box; display: block; width: 100%; font: inherit;
+  padding: .75rem; margin-top: .25rem; border: 1px solid currentColor;
+  border-radius: .5rem; background: transparent; color: inherit;
+}
+#team-demo input[type=checkbox] { width: 1.25rem; height: 1.25rem; vertical-align: middle; }
+#team-demo :focus-visible { outline: 3px solid currentColor; outline-offset: 3px; }
+
+.next-hero .hero-offer-note { margin-top: 1rem; }
+.next-hero .cta-row, .team-section .split > div { min-width: 0; }
+.next-hero .btn, .team-section .btn, .next-cta .btn {
+  white-space: normal; max-width: 100%; text-align: center;
+}
+@media (max-width: 900px) {
+  .next-hero .cta-row { flex-wrap: wrap; }
+  .split:has(#team-demo) { display: flex; flex-direction: column; }
+  .split:has(#team-demo) .demo-card { order: -1; width: 100%; }
+  .page-hero:has(+ section #team-demo) { padding-block: 1.5rem; }
+}

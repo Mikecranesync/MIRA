@@ -8,6 +8,7 @@
  */
 import { readFileSync } from "node:fs";
 import {
+  driveActions,
   GUIDE_EXTRA_CSS,
   OG_IMAGE_URL,
   ORGANIZATION_SCHEMA,
@@ -66,9 +67,21 @@ export interface ParameterGuide {
 }
 
 export const PACK_PARAMETER_GUIDES: readonly ParameterGuide[] = Object.freeze(
-  JSON.parse(
+  (JSON.parse(
     readFileSync(new URL("./pack-parameters.generated.json", import.meta.url), "utf8"),
-  ) as ParameterGuide[],
+  ) as ParameterGuide[]).map(guide => {
+    if (guide.path === "/parameters/powerflex-525") return {
+      ...guide,
+      title: "PowerFlex 525 Parameter List, Defaults & Manual Pages",
+      metaDescription: "Look up Allen-Bradley PowerFlex 525 parameters by number or name. Check ranges and defaults against the cited Rockwell manual pages before making changes.",
+    };
+    if (guide.path === "/parameters/siemens-sinamics-g120") return {
+      ...guide,
+      title: "Siemens SINAMICS G120 Parameter Lookup & Defaults",
+      metaDescription: "Search Siemens SINAMICS G120 parameters by code or name. Compare ranges and defaults and open the cited manual page to verify the setting for your drive.",
+    };
+    return guide;
+  }),
 );
 
 export const PARAMETER_GUIDE_BY_PATH = new Map<string, ParameterGuide>(
@@ -274,7 +287,7 @@ ${renderSharedHeader()}
 </div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=0f193a07034a" defer></script>
 </body>
 </html>`;
 }
@@ -367,10 +380,15 @@ export function renderParameterGuideHtml(guide: ParameterGuide): string {
   })}
 <body>
 ${renderSharedHeader()}
-<main id="main">
+<main id="main" data-filter-scope data-tool="parameter-guide" data-slug="${escapeHtml(guide.slug)}">
 <section class="page-hero"><div class="wrap">
   <p class="eyebrow">${escapeHtml(guide.manufacturer)} · ${escapeHtml(guide.pubNumber)} · ${guide.parameters.length} cited parameters</p>
   <h1>${escapeHtml(guide.manufacturer)} ${escapeHtml(guide.exactModel)} Parameter List &amp; Lookup</h1>
+  <div class="filter-bar">
+    <input class="filter-input" type="search" maxlength="160" data-filter-input placeholder="Filter ${guide.parameters.length} ${escapeHtml(guide.exactModel)} parameters by code or keyword (e.g., accel, FLA, frequency, reset)..." aria-label="Filter ${escapeHtml(guide.exactModel)} parameters">
+    <span class="filter-count" data-filter-count aria-live="polite">${guide.parameters.length} parameters</span>
+  </div>
+  ${driveActions(guide.path)}
   <p class="lede">Search ${guide.parameters.length} verified ${escapeHtml(guide.exactModel)} parameters from ${escapeHtml(guide.manualTitle)} (${escapeHtml(guide.pages)}) with ranges, defaults, plain-English explanations, and cross-vendor links.</p>
   <nav class="tool-tabs" aria-label="Equipment tools">
     <a class="tool-tab" href="/equipment">Fault Code Guides</a>
@@ -378,17 +396,13 @@ ${renderSharedHeader()}
     ${guide.faultGuidePath ? `<a class="tool-tab" href="${escapeHtml(guide.faultGuidePath)}">${escapeHtml(guide.exactModel)} Fault Codes</a>` : ""}
   </nav>
 </div></section>
-<section class="doc"><div class="wrap" data-filter-scope data-tool="parameter-guide" data-slug="${escapeHtml(guide.slug)}">
+<section class="doc"><div class="wrap">
   <div class="source-box">
     <p><strong>Verified OEM Source:</strong> ${escapeHtml(guide.manualTitle)} — ${escapeHtml(guide.manufacturer)} ${escapeHtml(guide.pubNumber)} (${escapeHtml(guide.revision)}, ${escapeHtml(guide.pages)})${officialLinkHtml}</p>
     <p style="margin-top:6px;font-size:13px">${escapeHtml(guide.scopeNote)}</p>
   </div>
   <div class="safety-box" style="margin-top:16px">
     <p><strong>OSHA 1910.147 &amp; NFPA 70E Safety Notice:</strong> Record as-found parameter values before changing settings. Follow site lockout/tagout (LOTO), verify zero energy, and allow DC bus capacitor discharge before opening enclosures or servicing ${escapeHtml(guide.exactModel)} power circuits.</p>
-  </div>
-  <div class="filter-bar">
-    <input class="filter-input" type="search" maxlength="160" data-filter-input placeholder="Filter ${guide.parameters.length} ${escapeHtml(guide.exactModel)} parameters by code or keyword (e.g., accel, FLA, frequency, reset)..." aria-label="Filter ${escapeHtml(guide.exactModel)} parameters">
-    <span class="filter-count" data-filter-count>${guide.parameters.length} parameters</span>
   </div>
   <div class="table-wrap">
     <table class="fault-table">
@@ -418,7 +432,7 @@ ${renderSharedHeader()}
 </div></section>
 </main>
 ${renderSharedFooter()}
-<script src="/factorylm-next-assets/site.js?v=b218ca6f9825" defer></script>
+<script src="/factorylm-next-assets/site.js?v=0f193a07034a" defer></script>
 </body>
 </html>`;
 }

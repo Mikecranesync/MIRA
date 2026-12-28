@@ -1,12 +1,8 @@
 import pool from "@/lib/db";
 import { isPilotApprovalRequired } from "./pilot-access";
 
-// Pilot-application funnel plumbing (#4877). Mike's decision: the Hub signup
-// at app.factorylm.com IS the free 30-day pilot application. This module is
-// Hub-side only — ad capture is native Meta/Google lead forms, not this repo.
-//
-// Three concerns, kept together because they're always triggered by the same
-// event (a NEW account created at /api/auth/register) and are all best-effort:
+// Verified technician signup is measured separately from pilot admission.
+// Pilot applications reuse the original #4877 persistence and owner notification.
 //   1. attributionFromRequest — parse utm_*/gclid/fbclid off the signup request
 //   2. recordPilotApplication — persist one row per tenant (108_pilot_applications.sql)
 //   3. captureFunnelEvent / notifyOwnerOfApplication — telemetry + owner email
@@ -16,6 +12,8 @@ import { isPilotApprovalRequired } from "./pilot-access";
 // ---------------------------------------------------------------------------
 
 export interface PilotAttribution {
+  /** Computed by the Hub at token issuance. Absent on old and unattributed receipts. */
+  eligibleSignup?: true;
   utmSource: string | null;
   utmMedium: string | null;
   utmCampaign: string | null;
@@ -54,11 +52,12 @@ function hasNonEmptyString(value: unknown): boolean {
 }
 
 function attributionFromParams(params: URLSearchParams): PilotAttribution {
+  const page = params.get("utm_content");
   return {
     utmSource: sanitizeField(params.get("utm_source")),
     utmMedium: sanitizeField(params.get("utm_medium")),
     utmCampaign: sanitizeField(params.get("utm_campaign")),
-    utmContent: sanitizeField(params.get("utm_content")),
+    utmContent: page && drivePages.has(page) ? page : sanitizeField(page),
     utmTerm: sanitizeField(params.get("utm_term")),
     hasGclid: hasNonEmptyString(params.get("gclid")),
     hasFbclid: hasNonEmptyString(params.get("fbclid")),
@@ -91,33 +90,32 @@ function mergeAttribution(primary: PilotAttribution, fallback: PilotAttribution)
   };
 }
 
-/**
- * Attribution for a new pilot-application signup. The frozen `/signup` page
- * (`.claude/rules/factorylm-unified-ui-cutover.md` — pages are guarded, this
- * PR never edits one) carries `utm_*` on ITS OWN url's query string
- * (`/signup?utm_source=...`). Its `fetch` to `/api/auth/register/` is
- * same-origin in every deployed environment (`NEXT_PUBLIC_API_BASE=""` per
- * docker-compose.saas.yml build args, consumed as `API_BASE` in
- * `mira-hub/src/lib/config.ts`), and a same-origin request always carries the
- * FULL referring URL — including its query string — regardless of
- * `Referrer-Policy` (that header only restricts CROSS-origin leakage).
- * Verified no override exists anywhere in mira-hub (`next.config.ts`,
- * `middleware.ts`, `app/signup/page.tsx`, `app/layout.tsx`): no
- * `Referrer-Policy` header, no `<meta name="referrer">`, no `referrerPolicy`
- * on the fetch call. So Referer is a real signal for this specific flow, not
- * a hopeful one.
- *
- * The signup page's own POST body never carries utm/gclid/fbclid today (it
- * sends only `{email, password, name}`) — the body path exists for a FUTURE
- * ad landing page or non-browser client to supply them directly. Body fields
- * win when present; Referer fills in whatever the body didn't supply.
- */
+function productionFunnel(): boolean {
+  if (process.env.FACTORYLM_FUNNEL_ENV !== "production") return false;
+  try {
+    return new URL(process.env.NEXTAUTH_URL ?? "").origin === "https://app.factorylm.com"
+      && (process.env.MIRA_MARKETING_ORIGIN ?? "https://factorylm.com") === "https://factorylm.com";
+  } catch { return false; }
+}
+
+// A same-origin referer can be missing. Only a positively attributed handoff
+// is measured. This classification never controls authentication or access.
 export function attributionFromRequest(req: Request, body?: unknown): PilotAttribution {
   let fromReferer = EMPTY_ATTRIBUTION;
   const referer = req.headers.get("referer");
   if (referer) {
     try {
-      fromReferer = attributionFromParams(new URL(referer).searchParams);
+      const page = new URL(referer);
+      const params = page.searchParams;
+      fromReferer = attributionFromParams(params);
+      if (body === undefined && productionFunnel() && page.origin === "https://app.factorylm.com"
+          && /^\/signup\/?$/.test(page.pathname) && !params.has("intent")
+          && !params.has("synthetic") && !params.has("flm_internal")
+          && params.getAll("utm_medium").length === 1 && params.get("utm_medium") === "web"
+          && params.getAll("utm_source").length === 1 && approvedSource(params.get("utm_source"))
+          && !/bot|crawler|spider|headless/i.test(req.headers.get("user-agent") ?? "")) {
+        return { ...fromReferer, eligibleSignup: true };
+      }
     } catch {
       // Malformed/relative Referer header — not fatal, just no signal.
     }
@@ -190,6 +188,7 @@ export async function recordPilotApplication(
  * See docs/runbooks/pilot-funnel-events.md for the full checklist.
  */
 export const PILOT_FUNNEL_EVENTS = [
+  "verified_signup",
   "pilot_application_submitted",
   "pilot_approved",
   "pilot_first_manual_uploaded",
@@ -197,6 +196,30 @@ export const PILOT_FUNNEL_EVENTS = [
   "pilot_answer_rated",
 ] as const;
 export type PilotFunnelEvent = (typeof PILOT_FUNNEL_EVENTS)[number];
+
+// Validate independently at the Hub trust boundary. No raw URLs or query values.
+const drivePages = new Map([
+  ["/parameters/powerflex-525", "powerflex-525"],
+  ["/parameters/siemens-sinamics-g120", "sinamics-g120"],
+  ["/powerflex-525-fault-codes", "powerflex-525"],
+  ["/durapulse-gs10-fault-codes", "gs10"],
+  ["/siemens-sinamics-g120-fault-codes", "sinamics-g120c"],
+]);
+
+function approvedSource(value?: string | null) {
+  return value && ["google", "bing", "youtube", "linkedin", "chatgpt", "direct"].includes(value) ? value : null;
+}
+
+export function captureVerifiedSignup(tenantId: string, a?: PilotAttribution) {
+  if (process.env.MIRA_VERIFIED_SIGNUP_MEASUREMENT !== "1" || !productionFunnel() || !a?.eligibleSignup || a.utmMedium !== "web") return;
+  const path = a?.utmContent ?? "";
+  captureFunnelEvent("verified_signup", tenantId, {
+    $insert_id: "verified_signup-" + tenantId,
+    utm_source: approvedSource(a?.utmSource),
+    guide_path: drivePages.has(path) ? path : null,
+    equipment: drivePages.get(path) ?? null,
+  });
+}
 
 export type PilotFunnelEventProperties = Record<string, string | number | boolean | null>;
 
@@ -232,7 +255,7 @@ export function captureFunnelEvent(
 ): void {
   try {
     const apiKey = posthogKey();
-    if (!apiKey || !distinctId) return;
+    if (!productionFunnel() || !apiKey || !distinctId) return;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), CAPTURE_TIMEOUT_MS);
@@ -424,9 +447,9 @@ export async function handlePilotApplicationSubmitted(
   captureFunnelEvent("pilot_application_submitted", input.tenantId, {
     has_gclid: input.attribution.hasGclid,
     has_fbclid: input.attribution.hasFbclid,
-    utm_source: input.attribution.utmSource,
-    utm_medium: input.attribution.utmMedium,
-    utm_campaign: input.attribution.utmCampaign,
+    utm_source: approvedSource(input.attribution.utmSource),
+    utm_medium: ["organic", "cpc", "video"].includes(input.attribution.utmMedium ?? "") ? input.attribution.utmMedium : null,
+    utm_campaign: input.attribution.utmCampaign === "pilot-launch" ? "pilot-launch" : null,
   });
 
   if (isPilotApprovalRequired()) {

@@ -132,7 +132,9 @@ describe("Universal Parameter Lookup catalog & SEO gates (PR 5B-1)", () => {
       expect(html).toContain('maxlength="160" data-filter-input');
       expect(html).toContain(`<link rel="canonical" href="https://factorylm.com${path}">`);
       expect(html).toContain("OSHA 1910.147");
-      expect(html).toContain('data-cta="param_mira_handoff"');
+      expect(html).toContain(path === "/parameters/powerflex-525"
+        ? 'data-cta="start_free" href="https://app.factorylm.com/signup/?utm_content=%2Fparameters%2Fpowerflex-525'
+        : 'data-cta="param_mira_handoff"');
       const graph = extractJsonLdGraph(html);
       const types = graph.map((n) => n["@type"]);
       expect(types).toEqual(expect.arrayContaining(["TechArticle", "FAQPage", "BreadcrumbList", "Organization"]));

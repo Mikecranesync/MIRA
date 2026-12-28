@@ -32,10 +32,10 @@ ROUTE = "/powerflex-525-fault-codes"
 FILE = "powerflex-525-fault-codes.html"
 URL = "https://factorylm.com" + ROUTE
 UPDATED = "2026-11-25"
-TITLE = "PowerFlex 525 Fault Codes: List with Manual Pages"
+TITLE = "PowerFlex 525 Fault Codes, Types & Rockwell Manual Pages"
 DESC = (
-    "48 PowerFlex 525 fault codes from Rockwell's fault table, with name, type and the"
-    " 520-UM001 manual page, plus the steps to clear a fault. Free, no sign-in."
+    "Look up 48 Allen-Bradley PowerFlex 525 faults by code. Check each name and type"
+    " against the cited Rockwell 520-UM001 page before clearing a fault."
 )
 MANUAL = "PowerFlex 525 User Manual, Rockwell publication 520-UM001O-EN-E (September 2025)"
 
@@ -109,7 +109,7 @@ FAQ = [
 def body(rs: list[dict]) -> str:
     e = html.escape
     trs = "\n".join(
-        f'<tr><td><a href="/drive-commander/powerflex-525/faults/{r["code"]}">{r["code"]}</a></td>'
+        f'<tr id="{r["code"]}"><th scope="row">{r["code"]}</th>'
         f"<td>{e(r['name'])}</td><td>{TYPE_NOTES.get(r['n']) or (('Type ' + r['type']) if r['type'] else 'see manual')}</td>"
         f"<td>p.{r['page']}</td></tr>"
         for r in rs
@@ -117,9 +117,9 @@ def body(rs: list[dict]) -> str:
     type2 = ", ".join(f"{r['code']} {e(r['name'])}" for r in rs if r["type"] == "2")
     faq = "\n".join(f"<h3>{e(q)}</h3>\n<p>{e(a)}</p>" for q, a in FAQ)
     return f"""<main id="main">
-<section class="page-hero"><div class="wrap"><p class="eyebrow">Drive fault codes · Rockwell PowerFlex 525</p><h1>PowerFlex 525 fault codes</h1><p class="lede">48 fault codes from Rockwell's fault table, with name, fault type and manual page. Updated {UPDATED}.</p></div></section>
+<section class="page-hero"><div class="wrap"><p class="eyebrow">Drive fault codes · Rockwell PowerFlex 525</p><h1>PowerFlex 525 fault codes</h1><!-- drive-actions --><p class="lede">48 fault codes from Rockwell's fault table, with name, fault type and manual page. Updated {UPDATED}.</p></div></section>
 <section class="doc"><div class="wrap doc-grid"><nav class="toc" aria-label="On this page"><a href="#list">Fault code list</a><a href="#types">Fault types</a><a href="#clear">Clearing a fault</a><a href="#faq">Questions</a><a href="#safety">Safety</a></nav><div>
-<p>Source: {e(MANUAL)}, Fault Descriptions, pages 161 to 163. Every name and page below was located in the manual's fault table. Causes and corrective actions are on those pages; open a code for its page, or attach the manual to MIRA and ask.</p>
+<p>Source: {e(MANUAL)}, Fault Descriptions, pages 161 to 163. Every name and page below was located in the manual's fault table. Causes and corrective actions are on those pages; check the page listed beside the code, or attach the manual to MIRA and ask.</p>
 <h2 id="list">Fault code list</h2>
 <div class="table-wrap"><table>
 <thead><tr><th>Code</th><th>Fault</th><th>Type</th><th>Manual page</th></tr></thead>
@@ -142,7 +142,7 @@ def body(rs: list[dict]) -> str:
 <h2 id="safety">Safety</h2>
 <div class="safety-card"><p>Disconnect power per the equipment manual and lock out per site procedure.</p></div>
 <p style="margin-top:16px">This page lists what each code is called and where Rockwell describes it. It is not a repair procedure. Follow the manual's corrective actions, your site's lockout/tagout and arc flash procedures, and qualified personnel.</p>
-<div class="related"><a href="/start"><b>Ask MIRA with your manual</b><span>Free for technicians</span></a><a href="/equipment"><b>All equipment fault guides</b><span>PowerFlex 755, GS10, SINAMICS G120, ACS580</span></a><a href="/drive-commander/powerflex-525"><b>PowerFlex 525 drive page</b><span>Parameters and faults</span></a><a href="/limitations"><b>Limitations &amp; safety</b><span>What MIRA does and doesn't do</span></a></div>
+<div class="related"><a href="/start"><b>Ask MIRA with your manual</b><span>Free for technicians</span></a><a href="/equipment"><b>All equipment fault guides</b><span>PowerFlex 755, GS10, SINAMICS G120, ACS580</span></a><a href="/parameters/powerflex-525"><b>PowerFlex 525 parameter lookup</b><span>Ranges, defaults and source pages</span></a><a href="/limitations"><b>Limitations &amp; safety</b><span>What MIRA does and doesn't do</span></a></div>
 </div></div></section>
 </main>"""
 

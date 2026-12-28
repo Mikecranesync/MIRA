@@ -1,3 +1,4 @@
+import { productionFunnel } from "../capabilities/hub-origin.js";
 /**
  * Server-side PostHog capture for the PLG funnel.
  *
@@ -29,8 +30,8 @@ export type FunnelEvent =
   | "drive_commander_purchase"
   | "activation_completed"
   | "chat_sent"
-  // Free 30-day pilot request (#4877) — properties are utm_* + company_domain
-  // only; never the free-text/email fields. See capabilities/pilot-request.ts.
+  // Only approved acquisition fields. See capabilities/pilot-request.ts.
+  | "form_submit_success"
   | "pilot_request";
 
 export interface CaptureInput {
@@ -41,7 +42,7 @@ export interface CaptureInput {
 }
 
 export function captureServerEvent({ event, distinctId, properties }: CaptureInput): void {
-  if (!POSTHOG_KEY) return;
+  if (!productionFunnel() || !POSTHOG_KEY) return;
   if (!distinctId) return;
 
   const body = JSON.stringify({

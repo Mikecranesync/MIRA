@@ -19,3 +19,8 @@ export function hubOrigin(env: Record<string, string | undefined> = process.env)
 export function hubUrl(path: string, env?: Record<string, string | undefined>): string {
   return `${hubOrigin(env)}${path.startsWith("/") ? path : `/${path}`}`;
 }
+
+/** A real key alone never enables a production destination on a preview. */
+export function productionFunnel(): boolean {
+  return process.env.FACTORYLM_FUNNEL_ENV === "production" && hubOrigin() === PRODUCTION_HUB_ORIGIN;
+}

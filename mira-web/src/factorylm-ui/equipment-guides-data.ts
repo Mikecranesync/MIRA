@@ -542,9 +542,9 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
     exactModel: "DuraPulse GS10",
     series: "DURApulse GS10 AC Micro Drives",
     equipmentCategory: "Variable Frequency Drive (VFD)",
-    title: "DuraPulse GS10 Fault Codes: List & Manual Pages",
+    title: "DuraPulse GS10 Fault Codes, Trip Levels & Manual Pages",
     metaDescription:
-      "24 verified AutomationDirect DuraPulse GS10 fault codes from GS10_UMW (1st Ed. Rev C, pp. 6-17 to 6-38) with ID numbers, trip levels, and reset conditions.",
+      "Look up 24 AutomationDirect DuraPulse GS10 keypad faults by ID. Check trip levels and reset conditions in GS10_UMW, Rev C, pages 6-17 to 6-38.",
     eyebrow: "Drive fault codes · AutomationDirect DuraPulse GS10",
     h1: "DuraPulse GS10 fault codes",
     lede: "Verified keypad fault codes from the DURApulse GS10 AC Drive User Manual (GS10_UMW, 1st Ed., Rev C), Chapter 6, pages 6–17 to 6–38.",
@@ -809,9 +809,9 @@ export const EQUIPMENT_GUIDES: readonly EquipmentGuide[] = [
     exactModel: "SINAMICS G120 / G120C",
     series: "SINAMICS G120 Family (verified on G120C FW V4.7 SP9)",
     equipmentCategory: "Variable Frequency Drive (VFD)",
-    title: "Siemens SINAMICS G120 Fault Codes & Manual Pages",
+    title: "Siemens SINAMICS G120 / G120C Fault Codes & OEM Pages",
     metaDescription:
-      "24 verified Siemens SINAMICS G120C / G120 fault codes (F07011, F07801, F30001-F30021) from A5E34263257B AF (09/2017) with OEM remedies and exact pages.",
+      "Check 24 Siemens SINAMICS faults including F07011 and F07801 against G120C instructions, pages 361–367. Confirm your G120 variant and firmware first.",
     eyebrow: "Drive fault codes · Siemens SINAMICS G120 / G120C",
     h1: "Siemens SINAMICS G120 / G120C fault codes",
     lede: "Verified fault codes from the Siemens SINAMICS G120C Operating Instructions (A5E34263257B AF, Edition 09/2017, FW V4.7 SP9), Section 8.5, pages 361–367.",

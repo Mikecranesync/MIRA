@@ -529,8 +529,8 @@ services:
       # All four default empty/off — this line alone does not enable anything;
       # it only lets a Doppler factorylm/stg value reach the container, the
       # same #3328-class gap documented in docs/runbooks/pilot-funnel-events.md.
-      # Staging only (this PR) — production wiring is a separate,
-      # owner-authorized change against docker-compose.saas.yml.
+      # Suppress funnel events even if a shared key is present.
+      - FACTORYLM_FUNNEL_ENV=staging
       - PLG_POSTHOG_KEY=${PLG_POSTHOG_KEY:-}
       - PLG_POSTHOG_HOST=${PLG_POSTHOG_HOST:-}
       - PILOT_OWNER_EMAIL=${PILOT_OWNER_EMAIL:-}
@@ -583,6 +583,7 @@ services:
       - PLG_DAILY_FREE_QUERIES=${PLG_DAILY_FREE_QUERIES:-5}
       - PLG_CHECKOUT_ENABLED=${PLG_CHECKOUT_ENABLED:-}  # unset = checkout off while pilots are free (#4369); set 1 to restore
       - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - FACTORYLM_FUNNEL_ENV=staging
       - PLG_POSTHOG_KEY=${PLG_POSTHOG_KEY:-}
       - PLG_POSTHOG_HOST=${PLG_POSTHOG_HOST:-}
       - PLG_REGISTER_ALLOWED_ORIGINS=${PLG_REGISTER_ALLOWED_ORIGINS:-https://staging.factorylm.com,https://app-staging.factorylm.com}  # staging origin for /api/register and /api/pilot-request

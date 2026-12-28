@@ -178,7 +178,8 @@ describe("next FactoryLM public adapter", () => {
   test("the PowerFlex 525 fault list serves all 48 manual-cited codes, and the old /faults URL lands on it", async () => {
     process.env.FACTORYLM_MARKETING_NEXT = "true";
     const html = await (await app().request("/powerflex-525-fault-codes")).text();
-    const rows = [...html.matchAll(/<tr><td><a href="\/drive-commander\/powerflex-525\/faults\/(F\d{3})">/g)].map((m) => m[1]);
+    const rows = [...html.matchAll(/<tr id="(F\d{3})"><th scope="row">\1<\/th>/g)].map((m) => m[1]);
+    expect(html).not.toContain('href="/drive-commander/powerflex-525/faults/');
     expect(rows).toHaveLength(48);
     expect(new Set(rows).size).toBe(48);
     expect(html).toContain("<td>UnderVoltage</td><td>Type 1</td><td>p.161</td>");
@@ -378,16 +379,16 @@ test("marketing landing includes three responsive proof-video slots without play
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toBe("image/webp");
   }
-  expect(html).toContain('data-cta="try_live_sandbox" href="https://app.factorylm.com/quickstart"');
-  expect(html).toContain("Try live in MIRA →");
-  expect(html).toContain("Try live without signing in →");
+  expect(html).not.toContain('href="https://app.factorylm.com/quickstart"');
+  expect(html).toContain("Try MIRA free →");
+  expect(html).toContain("Request a supervised plant demo");
   expect(html).not.toContain("AI-generated scene");
   expect(html).not.toContain("Generated illustration");
   expect(html).not.toContain("illustrative response");
 
   process.env.PLG_HUB_URL = "https://app-staging.factorylm.com";
   const stagingHtml = await (await server.request("/")).text();
-  expect(stagingHtml).toContain('data-cta="try_live_sandbox" href="https://app-staging.factorylm.com/quickstart"');
+  expect(stagingHtml).toContain('data-cta="start_free" href="https://app-staging.factorylm.com/signup/"');
   expect(stagingHtml).not.toContain("https://app.factorylm.com/quickstart");
 });
 
@@ -429,6 +430,18 @@ test("site.js propagates sanitized UTM params to Hub signup/login and /demo link
     runInNewContext(js, sandbox);
   };
 
+  const demo = makeLink("/demo");
+  demo.setAttribute("data-cta", "request_demo");
+  runPage("", [demo]);
+  expect(demo.hrefOf()).toContain("utm_medium=unmeasured");
+  runPage("?synthetic=1", [demo]);
+  expect(demo.hrefOf()).toContain("utm_medium=excluded");
+  const next = makeLink("https://app.factorylm.com/signup/");
+  next.setAttribute("data-cta", "start_free");
+  runPage("?utm_source=google", [next]);
+  expect(next.hrefOf()).toContain("utm_medium=excluded");
+  store.clear();
+
   // Landing on a guide page with UTMs + one invalid/PII param
   const firstPageLinks = [
     makeLink("https://app.factorylm.com/signup/"),
@@ -461,4 +474,35 @@ test("site.js propagates sanitized UTM params to Hub signup/login and /demo link
   expect(secondPageLinks[0].hrefOf()).toBe(
     "https://app-staging.factorylm.com/signup/?utm_source=youtube&utm_medium=video&utm_campaign=camp-2026-12-13-001",
   );
+});
+
+test("drive handoffs carry only catalog context, never visitor input", async () => {
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  for (const path of ["/parameters/powerflex-525", "/parameters/siemens-sinamics-g120",
+    "/powerflex-525-fault-codes", "/durapulse-gs10-fault-codes", "/siemens-sinamics-g120-fault-codes"]) {
+    const html = await (await app().request(path + "?utm_content=secret")).text();
+    expect(html.includes("Ask MIRA about this drive")).toBe(true);
+    expect(html.includes("Get MIRA for your maintenance team")).toBe(true);
+    expect(html.includes("secret")).toBe(false);
+    expect(html).toContain("utm_content=" + encodeURIComponent(path));
+    expect(html).not.toContain('href="https://app.factorylm.com/signup/"');
+    expect(html).not.toContain('href="/demo"');
+    expect(html.includes('href="https://factorylm.com' + path + '"')).toBe(true);
+  }
+});
+
+test("demo form requires an explicit rollout flag and preserves booking", async () => {
+  process.env.FACTORYLM_MARKETING_NEXT = "true";
+  const old = process.env.FACTORYLM_TEAM_DEMO;
+  try {
+    for (const value of ["", "false", "1"]) {
+      process.env.FACTORYLM_TEAM_DEMO = value;
+      const body = await (await app().request("/demo")).text();
+      expect(body.includes('id="team-demo"')).toBe(value === "1");
+      expect(body.includes("calendly.com/")).toBe(true);
+    }
+  } finally {
+    if (old === undefined) delete process.env.FACTORYLM_TEAM_DEMO;
+    else process.env.FACTORYLM_TEAM_DEMO = old;
+  }
 });

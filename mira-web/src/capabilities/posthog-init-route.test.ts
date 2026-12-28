@@ -9,10 +9,15 @@ import { runInNewContext } from "node:vm";
 
 const src = fs.readFileSync(path.join(import.meta.dir, "..", "server.ts"), "utf8");
 
-async function withWebServer(key: string | undefined, check: (url: string) => Promise<void>) {
+async function withWebServer(key: string | undefined, check: (url: string) => Promise<void>, environment = "production") {
   const entry = path.join(import.meta.dir, "..", "server.ts");
   const child = Bun.spawn([process.execPath, "--no-env-file", "--eval", `
     import config from ${JSON.stringify(entry)};
+    import { captureServerEvent } from ${JSON.stringify(path.join(import.meta.dir, "..", "lib", "posthog-server.ts"))};
+    let calls = 0;
+    globalThis.fetch = async () => { calls++; return Response.json({}); };
+    captureServerEvent({ event: "form_submit_success", distinctId: "mock" });
+    if (calls !== ${environment === "production" && key?.trim() ? 1 : 0}) throw Error("Unexpected server capture count");
     const server = Bun.serve({ ...config, port: 0, hostname: "127.0.0.1" });
     console.log(JSON.stringify({ posthogTestUrl: server.url.href }));
   `], {
@@ -22,6 +27,7 @@ async function withWebServer(key: string | undefined, check: (url: string) => Pr
       HOME: process.env.HOME,
       TMPDIR: process.env.TMPDIR,
       PORT: "0",
+      FACTORYLM_FUNNEL_ENV: environment,
       PLG_POSTHOG_HOST: "https://analytics.invalid",
       ...(key === undefined ? {} : { PLG_POSTHOG_KEY: key }),
     },
@@ -68,7 +74,7 @@ async function withWebServer(key: string | undefined, check: (url: string) => Pr
   }
 }
 
-function executeSnippet(script: string) {
+function executeSnippet(script: string, extraGlobals: Record<string, unknown> = {}) {
   const assets: string[] = [];
   const listeners: string[] = [];
   const browser: Record<string, unknown> = {
@@ -79,6 +85,7 @@ function executeSnippet(script: string) {
       }],
       addEventListener: (event: string) => listeners.push(event),
     },
+    ...extraGlobals,
   };
   browser.window = browser;
   runInNewContext(script, browser, { timeout: 1000 });
@@ -116,6 +123,39 @@ describe("/posthog-init.js executable HTTP contract", () => {
       expect(options.person_profiles).toBe("identified_only");
       expect(assets).toEqual(["https://analytics.invalid/static/array.js"]);
       expect(listeners).toEqual(["click"]);
+    });
+  }, 15000);
+
+  test("suppresses analytics for automated webdriver browsers, synthetic queries, and internal opt-out", async () => {
+    await withWebServer("phc_live_key_test", async (url) => {
+      const response = await fetch(new URL("/posthog-init.js", url));
+      const script = await response.text();
+
+      const wd = executeSnippet(script, { navigator: { webdriver: true } });
+      expect(wd.analytics._i).toBeUndefined();
+      expect(wd.assets).toEqual([]);
+      expect(wd.listeners).toEqual([]);
+
+      const syn = executeSnippet(script, { location: { search: "?synthetic=1" } });
+      expect(syn.analytics._i).toBeUndefined();
+      expect(syn.assets).toEqual([]);
+
+      const store = new Map<string, string>();
+      const localStorage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      };
+      const optOut = executeSnippet(script, { location: { search: "?flm_internal=1" }, localStorage });
+      expect(optOut.analytics._i).toBeUndefined();
+      expect(store.get("flm_internal")).toBe("1");
+
+      const repeatVisit = executeSnippet(script, { location: { search: "" }, localStorage });
+      expect(repeatVisit.analytics._i).toBeUndefined();
+
+      const optBackIn = executeSnippet(script, { location: { search: "?flm_internal=0" }, localStorage });
+      expect(optBackIn.analytics._i).toHaveLength(1);
+      expect(store.has("flm_internal")).toBe(false);
     });
   }, 15000);
 
@@ -220,4 +260,34 @@ describe("new marketing site conversion tracking", () => {
     expect(html).toContain('data-cta="start_free" href="https://staging-app.factorylm.test/signup/"');
     expect(html).not.toContain("https://app.factorylm.com/signup/");
   });
+});
+
+test("bot and PII guards run before sending any marketing events", async () => {
+  await withWebServer("mock", async url => {
+    const script = await (await fetch(new URL("/posthog-init.js", url))).text();
+    const bot = executeSnippet(script, { navigator: { userAgent: "Googlebot" } });
+    expect(bot.assets).toEqual([]);
+    const {analytics} = executeSnippet(script, {
+      location: { pathname: "/parameters/powerflex-525", search: "?token=secret" },
+      factorylmSource: "private@example.invalid",
+    });
+    const before = analytics._i![0][1].before_send as (event: unknown) => unknown;
+    const clean = before({event:"cta_click", properties:{
+      cta:"start_free", $current_url:"?token=secret", href:"mailto:private@example.invalid",
+      phone:"5555555555", $referrer:"private", $set:{ manual:"sensitive" },
+    }});
+    expect(clean).toMatchObject({properties:{cta:"start_free", guide_path:"/parameters/powerflex-525",equipment:"powerflex-525"}});
+    expect(JSON.stringify(clean)).not.toMatch(/secret|@|private|5555555555|sensitive/);
+    expect(before({event:"$autocapture"})).toBeNull();
+  });
+});
+
+test("configured staging never initializes even for a normal browser", async () => {
+  await withWebServer("mock-not-live", async url => {
+    const script = await (await fetch(new URL("/posthog-init.js", url))).text();
+    const browser = executeSnippet(script, { navigator: { webdriver:false } });
+    expect(browser.assets).toEqual([]);
+    expect(browser.listeners).toEqual([]);
+    expect(script).not.toContain("mock-not-live");
+  }, "staging");
 });
