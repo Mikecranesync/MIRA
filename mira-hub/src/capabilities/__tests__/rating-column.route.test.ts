@@ -412,6 +412,109 @@ describe("#5474 item 5 — a page stored with its column lines: a figure named u
   });
 });
 
+describe("#6716 QC regression — display-page suppression (sourcePage === chunkIndex) keeps the contact-rating guard active", () => {
+  const OEM_P12 = {
+    ...P12,
+    docId: null,
+    manufacturer: "Allen-Bradley",
+    modelNumber: "Micro820",
+    sourceUrl: "https://literature.rockwellautomation.com/idc/groups/literature/documents/in/2080-in009_-en-p.pdf",
+    sourcePage: 12,
+    chunkIndex: 12,
+    title: "2080-IN009B-EN-P.pdf",
+  };
+  const OEM_P19_SUPPRESSED = {
+    ...P19,
+    docId: null,
+    manufacturer: "Allen-Bradley",
+    modelNumber: "Micro820",
+    sourceUrl: "https://literature.rockwellautomation.com/idc/groups/literature/documents/in/2080-in009_-en-p.pdf",
+    sourcePage: 19,
+    chunkIndex: 19,
+    title: "2080-IN009B-EN-P.pdf",
+  };
+  const OEM_P19_NORMAL = {
+    ...OEM_P19_SUPPRESSED,
+    chunkIndex: 4,
+  };
+  const OEM_P19_SUPPRESSED_STORED = {
+    ...OEM_P19_SUPPRESSED,
+    content: OEM_P19_SUPPRESSED.content.replace(
+      "125 V DC 0.22 A\n",
+      `125 V DC 0.22 A\n${COLUMN_LINE_MARK}120 V AC row: make 15 A, break 1.5 A, continuous 2 A.\n${COLUMN_LINE_MARK}240 V AC row: make 7.5 A, break 0.75 A.\n`
+        + `${COLUMN_LINE_MARK}24 V DC row: continuous 1 A; no column read for 1.0 A.\n${COLUMN_LINE_MARK}125 V DC row: no column read for 0.22 A.\n`,
+    ),
+  };
+
+  function setupSharedOemPath(oemChunks: unknown[]) {
+    domainMock.getNotebook.mockResolvedValue({
+      id: NB,
+      displayName: "Micro820 PLC",
+      manufacturer: "Allen-Bradley",
+      model: "Micro820",
+    });
+    domainMock.validateChatSources.mockResolvedValue({ ok: true, docIds: [], nodeId: null });
+    ragMock.retrieveNodeChunks.mockResolvedValue([]);
+    ragMock.retrieveManualChunks.mockResolvedValue(oemChunks);
+  }
+
+  it("withholds a figureless unsafe load approval citing a suppressed OEM ratings page (LOAD rule)", async () => {
+    setupSharedOemPath([OEM_P12, OEM_P19_SUPPRESSED]);
+    const r = await ask("Yes, it can be switched directly from the relay output [2].", {
+      message: QUESTION,
+    });
+    expect(ragMock.retrieveManualChunks).toHaveBeenCalled();
+    expect(r.status).toBe("insufficient_evidence");
+    expect(r.content).toBe(
+      ratingColumnText({
+        rule: "load",
+        title: "2080-IN009B-EN-P.pdf",
+        page: null,
+        load: "5 A",
+        row: "120 V AC",
+        lower: ["1.5 A", "2 A"],
+      }),
+    );
+    expect(r.content).not.toContain("p. 19");
+    expect(r.citations).toEqual([]);
+  });
+
+  it("withholds an unlabelled 15 A rating citing a suppressed OEM ratings page (COLUMN rule)", async () => {
+    setupSharedOemPath([OEM_P12, OEM_P19_SUPPRESSED]);
+    const r = await ask("The relay output is rated 15 A at 120 V AC [2].", {
+      message: "What is the Micro820 relay output rated for at 120 V AC?",
+    });
+    expect(r.status).toBe("insufficient_evidence");
+    expect(r.content).toBe(
+      ratingColumnText({ rule: "column", title: "2080-IN009B-EN-P.pdf", page: null, figure: "15 A" }),
+    );
+    expect(r.citations).toEqual([]);
+  });
+
+  it("withholds a wrong-column assignment citing a suppressed OEM stored ratings page (WRONG-COLUMN rule)", async () => {
+    setupSharedOemPath([OEM_P12, OEM_P19_SUPPRESSED_STORED]);
+    const r = await ask("At 120 V AC the continuous rating is 15 A [2].", {
+      message: "What can the Micro820 relay output carry at 120 V AC?",
+    });
+    expect(r.status).toBe("insufficient_evidence");
+    expect(r.content).toBe(
+      ratingColumnText({ rule: "wrong_column", title: "2080-IN009B-EN-P.pdf", page: null, figure: "15 A" }),
+    );
+    expect(r.citations).toEqual([]);
+  });
+
+  it("control: normal OEM ratings page (sourcePage !== chunkIndex) still withholds and preserves p. 19", async () => {
+    setupSharedOemPath([OEM_P12, OEM_P19_NORMAL]);
+    const r = await ask("Yes, it can be switched directly from the relay output [2].", {
+      message: QUESTION,
+    });
+    expect(r.status).toBe("insufficient_evidence");
+    expect(r.content).toBe(WITHHELD);
+    expect(r.content).toContain("2080-IN009B-EN-P.pdf, p. 19");
+    expect(r.citations).toEqual([]);
+  });
+});
+
 describe("#5466 — the prompt asks for the column in the first place", () => {
   // A string pin only: what the model does with the line is not provable here
   // and is measured by the CV-101 S7 rerun. The floor above is the guarantee.

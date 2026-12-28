@@ -16,7 +16,7 @@ import {
   parseSeriesRange,
   sanitizeCleanRoomFacts,
 } from "@/lib/partner-api/equipment-identity";
-import { isBlockedHost, isPublicHttpsUrl } from "@/lib/safe-download";
+import { hasVerifiedPublicHttpsUrl } from "@/lib/safe-download";
 
 export type OemPackQueryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
 
@@ -390,9 +390,7 @@ export function parsePublicSource(raw: unknown): OemPackPublicSource | null {
       return null;
     }
     const trimmedUrl = url.trim();
-    if (!isPublicHttpsUrl(trimmedUrl)) return null;
-    const parsedUrl = new URL(trimmedUrl);
-    if (!parsedUrl.hostname.includes(".") || isBlockedHost(parsedUrl.hostname)) {
+    if (!hasVerifiedPublicHttpsUrl(trimmedUrl)) {
       return null;
     }
     return { title: title.trim(), publication: publication.trim(), revision: revision.trim(), url: trimmedUrl };

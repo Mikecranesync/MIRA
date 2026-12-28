@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   citationPageLabel,
+  displayPage,
   isChapterSectionLabel,
   pageFromRetrievedChunks,
   withPageCitation,
@@ -78,6 +79,47 @@ describe("pageFromRetrievedChunks (TQ-29 warning page)", () => {
   it("returns null when nothing is citable", () => {
     expect(pageFromRetrievedChunks([])).toBeNull();
     expect(pageFromRetrievedChunks([{ content: "no page" }])).toBeNull();
+  });
+
+  it("suppresses legacy chunkIndex mis-stamps (sourcePage === chunkIndex) when no pageLabel exists", () => {
+    expect(
+      pageFromRetrievedChunks([
+        { content: "WARNING: lock out.", sourcePage: 1106, chunkIndex: 1106 },
+      ]),
+    ).toBeNull();
+    expect(displayPage({ sourcePage: 1106, chunkIndex: 1106 })).toBeNull();
+  });
+
+  it("leaves the warning uncited rather than attributing it to an unrelated non-hazard page when the warning page is invalid", () => {
+    expect(
+      pageFromRetrievedChunks([
+        { content: "WARNING: hazardous voltage.", sourcePage: 1106, chunkIndex: 1106 },
+        { content: "BE1 Rollback Detect procedure.", sourcePage: 206, chunkIndex: 14 },
+      ]),
+    ).toBeNull();
+  });
+
+  it("uses another supporting hazard chunk when the first hazard chunk has a mis-stamped page", () => {
+    expect(
+      pageFromRetrievedChunks([
+        { content: "WARNING: hazardous voltage.", sourcePage: 1106, chunkIndex: 1106 },
+        { content: "DANGER: wait 5 minutes for DC bus discharge.", sourcePage: 22, chunkIndex: 4 },
+        { content: "BE1 Rollback Detect procedure.", sourcePage: 206, chunkIndex: 14 },
+      ]),
+    ).toBe("22");
+  });
+
+  it("still honors an explicit printed pageLabel even when sourcePage === chunkIndex", () => {
+    expect(
+      pageFromRetrievedChunks([
+        {
+          content: "WARNING: Disconnect power before servicing.",
+          pageLabel: "2-15",
+          sourcePage: 2,
+          chunkIndex: 2,
+        },
+      ]),
+    ).toBe("2-15");
   });
 });
 
