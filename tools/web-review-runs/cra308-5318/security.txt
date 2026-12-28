@@ -1,0 +1,4 @@
+Scanning /private/tmp/cra308-5318 for knowledge_entries reads...
+Found 282 knowledge_entries read sites
+⏳ 94 allowlisted site(s) still carry a TODO reason — enumerated debt, tracked in the seeding follow-up issue (non-fatal)
+✅ All knowledge_entries reads are properly classified

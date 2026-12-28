@@ -1,0 +1,93 @@
+RUN  v3.2.4 /private/tmp/cra308-5318/mira-hub
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+POST /hub/api/equipment-notebooks/ 201 {"notebook":{"id":"451acb02-50de-497c-8590-8b08485291a6","displayName":"Archive recovery","manufacturer":null,"model":null,"catalogNumber":null,"serialNumber":null,"equipmentType":null,"assetTag":null,"locationLabel":null,"identityStatus":"unknown","identityConfidence":null,"identitySourceType":"user","nodeId":"44364344-8102-4b45-b6aa-d5473590e5f3","sourceCount":0,"lastOpenedAt":null,"createdAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","asset":null}}
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+GET /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/ 200 {"notebook":{"id":"451acb02-50de-497c-8590-8b08485291a6","displayName":"Archive recovery","manufacturer":null,"model":null,"catalogNumber":null,"serialNumber":null,"equipmentType":null,"assetTag":null,"locationLabel":null,"identityStatus":"unknown","identityConfidence":null,"identitySourceType":"user","nodeId":"44364344-8102-4b45-b6aa-d5473590e5f3","sourceCount":0,"lastOpenedAt":null,"createdAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","asset":null},"sources":[],"turns":[],"threads":[],"photos":[],"manualSearch":null}
+
+stderr | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+[node-ingest] {"event":"embed_enrichment_degraded","code":"embedder_not_configured","permanent":true,"embedded":0,"sourceUrl":"node-doc/f8fdcebd-7e9f-4edf-a840-2389796bcb09/archive.pdf","tenantId":"f11e0414-17ca-453d-91d8-b867016cf712"}
+
+stderr | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: Injected finalization interruption
+    at /private/tmp/cra308-5318/mira-hub/tests/integration/cra308/upload-browser.integration.test.ts:196:32
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:20
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+POST /hub/api/namespace/node/44364344-8102-4b45-b6aa-d5473590e5f3/files/ 201 {"ok":true,"indexed":false,"warning":"Couldn't process this file. The error has been logged — please try again.","fileId":"a8e78a81-32ea-49c6-b2d9-48e080ff2bf8","file":{"id":"a8e78a81-32ea-49c6-b2d9-48e080ff2bf8","filename":"archive.pdf","size_bytes":1936,"capability":"indexable"}}
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+GET /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/ 200 {"notebook":{"id":"451acb02-50de-497c-8590-8b08485291a6","displayName":"Archive recovery","manufacturer":null,"model":null,"catalogNumber":null,"serialNumber":null,"equipmentType":null,"assetTag":null,"locationLabel":null,"identityStatus":"unknown","identityConfidence":null,"identitySourceType":"user","nodeId":"44364344-8102-4b45-b6aa-d5473590e5f3","sourceCount":0,"lastOpenedAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","createdAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","asset":null},"sources":[],"turns":[
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+interrupted [
+  {
+    id: 'a8e78a81-32ea-49c6-b2d9-48e080ff2bf8',
+    upload_id: null,
+    doc: 'f8fdcebd-7e9f-4edf-a840-2389796bcb09',
+    status: 'parsed',
+    kb_chunk_count: 2
+  }
+]
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+GET /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/ 200 {"notebook":{"id":"451acb02-50de-497c-8590-8b08485291a6","displayName":"Archive recovery","manufacturer":null,"model":null,"catalogNumber":null,"serialNumber":null,"equipmentType":null,"assetTag":null,"locationLabel":null,"identityStatus":"unknown","identityConfidence":null,"identitySourceType":"user","nodeId":"44364344-8102-4b45-b6aa-d5473590e5f3","sourceCount":0,"lastOpenedAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","createdAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","asset":null},"sources":[],"turns":[
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+POST /hub/api/namespace/node/44364344-8102-4b45-b6aa-d5473590e5f3/files/ 200 {"ok":true,"indexed":true,"duplicate":true,"uploadId":"f8fdcebd-7e9f-4edf-a840-2389796bcb09","chunkCount":2,"fileId":"a8e78a81-32ea-49c6-b2d9-48e080ff2bf8","file":{"id":"a8e78a81-32ea-49c6-b2d9-48e080ff2bf8","filename":"archive.pdf","size_bytes":1936,"capability":"indexable"}}
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+POST /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/sources/ 201 {"ok":true}
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+GET /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/ 200 {"notebook":{"id":"451acb02-50de-497c-8590-8b08485291a6","displayName":"Archive recovery","manufacturer":null,"model":null,"catalogNumber":null,"serialNumber":null,"equipmentType":null,"assetTag":null,"locationLabel":null,"identityStatus":"unknown","identityConfidence":null,"identitySourceType":"user","nodeId":"44364344-8102-4b45-b6aa-d5473590e5f3","sourceCount":0,"lastOpenedAt":"Sun Dec 27 2026 19:44:16 GMT-0500 (Eastern Standard Time)","createdAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","asset":null},"sources":[{"docId":"f
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+recovered [
+  {
+    id: 'a8e78a81-32ea-49c6-b2d9-48e080ff2bf8',
+    upload_id: 'f8fdcebd-7e9f-4edf-a840-2389796bcb09',
+    doc: 'f8fdcebd-7e9f-4edf-a840-2389796bcb09',
+    status: 'parsed',
+    kb_chunk_count: 2
+  }
+]
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+Offline model received unique PDF text Orchid-be92b386
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+Simulated semantic judge for archive metadata
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+[notebook-chat] semantic-check class=unclassified verdict=safe flagged=false in 1ms
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+[notebook-chat] hazard-triage would_skip=false reason=jev_disabled jev.noul=null in 1ms
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+[notebook-chat] gate released 55 chars at +22ms
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+POST /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/chat/ 200 data: {"kind":"content","content":"The calibration folder is labelled Orchid-be92b386 [1]."}
+
+data: {"kind":"sources","citations":[{"citationId":"1","docId":"f8fdcebd-7e9f-4edf-a840-2389796bcb09","sourceTitle":"archive.pdf","page":2,"fileId":"a8e78a81-32ea-49c6-b2d9-48e080ff2bf8","quote":"The calibration folder is labelled Orchid-be92b386. The archive clerk uses the\ncalibration folder label to locate the filing records.","originFileId":null}],"sourceSnapshot":["f8fdcebd-7e9f-4edf-a840-2389796bcb09"]}
+
+data: {"kind":"evidence","basis":"oem_docu
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+GET /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/ 200 {"notebook":{"id":"451acb02-50de-497c-8590-8b08485291a6","displayName":"Archive recovery","manufacturer":null,"model":null,"catalogNumber":null,"serialNumber":null,"equipmentType":null,"assetTag":null,"locationLabel":null,"identityStatus":"unknown","identityConfidence":null,"identitySourceType":"user","nodeId":"44364344-8102-4b45-b6aa-d5473590e5f3","sourceCount":0,"lastOpenedAt":"Sun Dec 27 2026 19:44:16 GMT-0500 (Eastern Standard Time)","createdAt":"Sun Dec 27 2026 19:44:15 GMT-0500 (Eastern Standard Time)","asset":null},"sources":[{"docId":"f
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+GET /hub/api/equipment-notebooks/451acb02-50de-497c-8590-8b08485291a6/sources/f8fdcebd-7e9f-4edf-a840-2389796bcb09/passage/ 200 {"page":2,"passages":[{"page":2,"text":"The calibration folder is labelled Orchid-be92b386. The archive clerk uses the\ncalibration folder label to locate the filing records."}]}
+
+stdout | tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload
+Foreign notebook, original PDF and passage denied. Original bytes retained.
+
+ ✓ tests/integration/cra308/upload-browser.integration.test.ts > interrupted manual → same index → cited answer → reload 2165ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  19:44:14
+   Duration  2.49s (transform 539ms, setup 0ms, collect 126ms, tests 2.17s, environment 0ms, prepare 32ms)

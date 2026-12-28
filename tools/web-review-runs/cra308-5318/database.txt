@@ -1,0 +1,36 @@
+select version();
+                                                           version
+------------------------------------------------------------------------------------------------------------------------------
+ PostgreSQL 16.13 (Homebrew) on aarch64-apple-darwin25.2.0, compiled by Apple clang version 17.0.0 (clang-1700.6.3.2), 64-bit
+(1 row)
+
+select id,upload_id,ingest_claim_token from namespace_direct_uploads;
+                  id                  |              upload_id               | ingest_claim_token
+--------------------------------------+--------------------------------------+--------------------
+ a8e78a81-32ea-49c6-b2d9-48e080ff2bf8 | f8fdcebd-7e9f-4edf-a840-2389796bcb09 |
+(1 row)
+
+select id,status,kb_chunk_count from hub_uploads;
+                  id                  | status | kb_chunk_count
+--------------------------------------+--------+----------------
+ f8fdcebd-7e9f-4edf-a840-2389796bcb09 | parsed |              2
+(1 row)
+
+select doc_id,source_page,is_private,verified from knowledge_entries order by source_page;
+                doc_id                | source_page | is_private | verified
+--------------------------------------+-------------+------------+----------
+ f8fdcebd-7e9f-4edf-a840-2389796bcb09 |           1 | t          | f
+ f8fdcebd-7e9f-4edf-a840-2389796bcb09 |           2 | t          | f
+(2 rows)
+
+select doc_id from equipment_notebook_sources;
+                doc_id
+--------------------------------------
+ f8fdcebd-7e9f-4edf-a840-2389796bcb09
+(1 row)
+
+select question,answer_status,answer_text from equipment_notebook_turns;
+               question                | answer_status |                       answer_text
+---------------------------------------+---------------+---------------------------------------------------------
+ What is the calibration folder label? | answered      | The calibration folder is labelled Orchid-be92b386 [1].
+(1 row)
