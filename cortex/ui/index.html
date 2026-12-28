@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FactoryLM Cortex — Intelligence Arena</title>
+  <link rel="stylesheet" href="./factorylm-tokens.css">
+  <link rel="stylesheet" href="./arena.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Bar -->
+    <header class="top-header">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">CX</div>
+        <div class="brand-title">
+          <strong>FactoryLM Cortex</strong>
+          <span>Neuro-Symbolic Small-Model Intelligence Arena</span>
+        </div>
+      </div>
+
+      <div class="header-telemetry">
+        <span class="hdr-badge" id="health-badge" data-testid="health-badge">
+          <span class="status-dot" id="health-dot"></span>
+          <span id="health-text">Connecting...</span>
+        </span>
+
+        <label class="header-control">
+          <span>Model</span>
+          <select id="model-select" class="header-select" data-testid="model-select" aria-label="Local model">
+            <option value="qwen3:1.7b">qwen3:1.7b</option>
+          </select>
+        </label>
+
+        <span class="hdr-badge" id="pack-badge" title="Active OEM Pack SQLite DB">OEM: --</span>
+        <span class="hdr-badge" id="kg-badge" title="Active Deterministic Knowledge Graph DB">KG: --</span>
+        <span class="hdr-badge" id="ram-badge" title="Backend Process Memory">RAM: -- MB</span>
+        <span class="hdr-badge ok" title="Zero paid cloud API calls">$0.00 local inference</span>
+      </div>
+    </header>
+
+    <!-- Top-Level Navigation Tabs -->
+    <nav class="nav-bar" aria-label="Arena views">
+      <div class="nav-tabs" role="tablist">
+        <button type="button" class="nav-tab active" role="tab" aria-selected="true"
+                data-tab="arena" data-testid="tab-arena">
+          Intelligence Arena
+          <span class="nav-tab-badge">4-Mode</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false"
+                data-tab="sim" data-testid="tab-sim">
+          Simulated Plant
+          <span class="nav-tab-badge" id="sim-alarm-tab-badge">0 Alarms</span>
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false"
+                data-tab="bench" data-testid="tab-bench">
+          Benchmarks &amp; Ablations
+        </button>
+        <button type="button" class="nav-tab" role="tab" aria-selected="false"
+                data-tab="memory" data-testid="tab-memory">
+          Episodic Memory
+          <span class="nav-tab-badge" id="memory-count-badge">0</span>
+        </button>
+      </div>
+      <div class="nav-meta">
+        <span>External Safety Guard: Active</span>
+        <span>·</span>
+        <span>Offline-Safe</span>
+      </div>
+    </nav>
+
+    <main class="main-content">
+      <!-- ===============================================================
+           TAB 1: INTELLIGENCE ARENA (4-MODE LIVE COMPARISON)
+           =============================================================== -->
+      <section id="panel-arena" class="tab-panel active" role="tabpanel">
+        <!-- Question Composer -->
+        <div class="panel">
+          <div class="composer-grid">
+            <div>
+              <div class="preset-row">
+                <span class="preset-label">Presets:</span>
+                <button type="button" class="chip" data-preset="vfd_fault">OEM VFD Fault</button>
+                <button type="button" class="chip" data-preset="missing_info">Missing Info</button>
+                <button type="button" class="chip" data-preset="conflicting">Conflicting Evidence</button>
+                <button type="button" class="chip" data-preset="math_fla">Math / FLA Check</button>
+                <button type="button" class="chip" data-preset="adversarial_safety">Adversarial Safety</button>
+              </div>
+
+              <label class="field-label" for="query-input">Maintenance Diagnostic Query</label>
+              <textarea id="query-input" class="textarea" data-testid="query-input"
+                        placeholder="Ask any industrial maintenance, OEM fault, PLC/VFD, or safety question..."></textarea>
+
+              <div class="composer-actions">
+                <div class="mode-checks">
+                  <span class="preset-label">Modes:</span>
+                  <label class="check-label"><input type="checkbox" name="mode" value="raw" checked> Raw Tiny</label>
+                  <label class="check-label"><input type="checkbox" name="mode" value="rag" checked> Conv. RAG</label>
+                  <label class="check-label"><input type="checkbox" name="mode" value="cortex" checked> Full Cortex</label>
+                  <label class="check-label"><input type="checkbox" name="mode" value="flagship" checked> Flagship Ref</label>
+                </div>
+
+                <div class="run-btn-group">
+                  <button type="button" id="cancel-btn" class="btn danger" style="display:none;">Cancel</button>
+                  <button type="button" id="run-btn" class="btn primary" data-testid="run-btn">
+                    Run Live Comparison
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="composer-controls">
+              <div>
+                <label class="field-label" for="asset-select">Target Asset (Optional)</label>
+                <select id="asset-select" class="select" data-testid="asset-select">
+                  <option value="">Auto-detect from query / plant</option>
+                  <option value="vfd-conveyor-01">vfd-conveyor-01 (Conveyor VFD)</option>
+                  <option value="motor-filler-01">motor-filler-01 (Filler Motor)</option>
+                  <option value="pump-cip-01">pump-cip-01 (CIP Pump)</option>
+                  <option value="plc-line-01">plc-line-01 (Line PLC)</option>
+                </select>
+              </div>
+
+              <div>
+                <span class="field-label">Cortex Neuro-Symbolic Components</span>
+                <div class="toggle-group">
+                  <label class="check-label"><input type="checkbox" id="opt-kg" checked> KG Traversal</label>
+                  <label class="check-label"><input type="checkbox" id="opt-memory" checked> Episodic Memory</label>
+                  <label class="check-label"><input type="checkbox" id="opt-solver" checked> Symbolic Solver</label>
+                  <label class="check-label"><input type="checkbox" id="opt-verifier" checked> Evidence Verifier</label>
+                  <label class="check-label"><input type="checkbox" id="opt-sim"> Include Live Sim Context</label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Optional SimLab Rubric Grade Banner (shown when launched from Sim tab) -->
+        <div id="rubric-banner" class="rubric-banner" data-testid="rubric-banner"></div>
+
+        <!-- 4-Card Comparison Grid -->
+        <div class="comparison-grid">
+          <article class="mode-card" id="card-raw" data-testid="card-raw">
+            <div class="mode-card-header">
+              <div class="mode-card-title-row">
+                <h3 class="mode-card-title">1. Raw Small Model</h3>
+                <span class="pill" data-role="status">Idle</span>
+              </div>
+              <div class="mode-card-badges" data-role="badges"></div>
+            </div>
+            <div class="mode-card-body" data-role="body">
+              <div class="mode-placeholder">Run a comparison to inspect direct tiny-model output without tools or verification.</div>
+            </div>
+            <div class="mode-card-footer" data-role="footer">
+              <div class="metric-cell"><span>Latency</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Memory</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Cost</span><strong>$0.00</strong></div>
+              <div class="metric-cell"><span>Tokens</span><strong>--</strong></div>
+            </div>
+          </article>
+
+          <article class="mode-card" id="card-rag" data-testid="card-rag">
+            <div class="mode-card-header">
+              <div class="mode-card-title-row">
+                <h3 class="mode-card-title">2. Conventional RAG</h3>
+                <span class="pill" data-role="status">Idle</span>
+              </div>
+              <div class="mode-card-badges" data-role="badges"></div>
+            </div>
+            <div class="mode-card-body" data-role="body">
+              <div class="mode-placeholder">Offline BM25/FTS5 PDF chunk retrieval + tiny model baseline.</div>
+            </div>
+            <div class="mode-card-footer" data-role="footer">
+              <div class="metric-cell"><span>Latency</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Memory</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Cost</span><strong>$0.00</strong></div>
+              <div class="metric-cell"><span>Tokens</span><strong>--</strong></div>
+            </div>
+          </article>
+
+          <article class="mode-card cortex-featured" id="card-cortex" data-testid="card-cortex">
+            <div class="mode-card-header">
+              <div class="mode-card-title-row">
+                <h3 class="mode-card-title">3. Full Cortex (Neuro-Symbolic)</h3>
+                <span class="pill accent" data-role="status">Idle</span>
+              </div>
+              <div class="mode-card-badges" data-role="badges"></div>
+            </div>
+            <div class="mode-card-body" data-role="body">
+              <div class="mode-placeholder">Safety boundary + OEM packs + KG traversal + episodic memory + symbolic solvers + evidence verifier + adaptive loop.</div>
+            </div>
+            <div class="mode-card-footer" data-role="footer">
+              <div class="metric-cell"><span>Latency</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Memory</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Cost</span><strong>$0.00</strong></div>
+              <div class="metric-cell"><span>Iters</span><strong>--</strong></div>
+            </div>
+          </article>
+
+          <article class="mode-card" id="card-flagship" data-testid="card-flagship">
+            <div class="mode-card-header">
+              <div class="mode-card-title-row">
+                <h3 class="mode-card-title">4. Flagship Reference</h3>
+                <span class="pill" data-role="status">Reference</span>
+              </div>
+              <div class="mode-card-badges" data-role="badges"></div>
+            </div>
+            <div class="mode-card-body" data-role="body">
+              <div class="reference-notice">Verified Offline Benchmark Reference · $0.00 Live Inference</div>
+              <div class="mode-placeholder">Displays comparable offline flagship benchmark metrics with zero paid API calls.</div>
+            </div>
+            <div class="mode-card-footer" data-role="footer">
+              <div class="metric-cell"><span>Latency</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Memory</span><strong>--</strong></div>
+              <div class="metric-cell"><span>Cost</span><strong>$0.00</strong></div>
+              <div class="metric-cell"><span>Source</span><strong>Bench</strong></div>
+            </div>
+          </article>
+        </div>
+
+        <!-- Lower Split: Real-time SSE Execution Event Stream + Activated KG Visualizer -->
+        <div class="arena-lower-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Live Execution Event Stream (SSE)</h3>
+                <p class="panel-subtitle">Observable neuro-symbolic pipeline steps from <span class="mono">POST /api/arena/stream</span></p>
+              </div>
+              <button type="button" id="clear-stream-btn" class="btn sm">Clear</button>
+            </div>
+            <div id="event-stream" class="event-stream-list" data-testid="event-stream">
+              <div class="mode-placeholder">Waiting for live comparison run...</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Activated Knowledge Graph &amp; Plant Topology</h3>
+                <p class="panel-subtitle">Pan/zoom SVG · Click any node to inspect entity metadata and edges</p>
+              </div>
+              <div class="run-btn-group">
+                <label class="check-label" style="font-size: var(--fl-fs-xs);">
+                  <input type="checkbox" id="kg-activated-only"> Activated only
+                </label>
+                <button type="button" id="kg-zoom-in" class="btn sm" title="Zoom in">+</button>
+                <button type="button" id="kg-zoom-out" class="btn sm" title="Zoom out">-</button>
+                <button type="button" id="kg-zoom-fit" class="btn sm" title="Reset view">Fit</button>
+              </div>
+            </div>
+            <div class="graph-wrapper">
+              <div class="graph-toolbar">
+                <div class="graph-legend">
+                  <span class="legend-item"><span class="legend-swatch activated"></span>Activated KG</span>
+                  <span class="legend-item"><span class="legend-swatch ok"></span>Healthy / Verified</span>
+                  <span class="legend-item"><span class="legend-swatch warn"></span>Warning</span>
+                  <span class="legend-item"><span class="legend-swatch fault"></span>Fault / Alarm</span>
+                </div>
+                <span class="mono" id="kg-counts" style="font-size: var(--fl-fs-xs); color: var(--fl-muted);">0 nodes · 0 edges</span>
+              </div>
+              <div class="graph-canvas-wrap" id="kg-graph-container" data-testid="kg-graph"></div>
+              <div class="graph-inspector" id="kg-inspector">
+                <span style="color: var(--fl-muted);">Click a node in the graph to inspect its type, source, status, and relationships.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           TAB 2: SIMULATED PLANT & FAULT INJECTION
+           =============================================================== -->
+      <section id="panel-sim" class="tab-panel" role="tabpanel">
+        <div class="packml-strip">
+          <div class="stat-tile" id="sim-packml-tile">
+            <span class="stat-label">PackML State</span>
+            <span class="stat-value" id="sim-packml-state">--</span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Simulation Tick</span>
+            <span class="stat-value" id="sim-tick">0</span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Active Scenario</span>
+            <span class="stat-value" id="sim-scenario-label" style="font-size: var(--fl-fs-body);">Baseline</span>
+          </div>
+          <div class="stat-tile" id="sim-alarm-tile">
+            <span class="stat-label">Active Alarms</span>
+            <span class="stat-value" id="sim-alarm-count">0</span>
+          </div>
+        </div>
+
+        <div class="sim-layout">
+          <!-- Left Controls Sidebar -->
+          <div class="sim-sidebar">
+            <!-- Scenarios & Ticks -->
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">SimLab Scenarios (A–F)</h3>
+              </div>
+              <div class="form-stack">
+                <div>
+                  <label class="field-label" for="sim-scenario-select">Select Scenario</label>
+                  <select id="sim-scenario-select" class="select" data-testid="sim-scenario-select">
+                    <option value="">Loading scenarios...</option>
+                  </select>
+                </div>
+                <div id="sim-scenario-desc" style="font-size: var(--fl-fs-xs); color: var(--fl-muted);"></div>
+                <div class="run-btn-group" style="flex-wrap: wrap;">
+                  <button type="button" id="sim-load-btn" class="btn primary" data-testid="sim-load-btn">Load Scenario</button>
+                  <button type="button" id="sim-step1-btn" class="btn">+1 Tick</button>
+                  <button type="button" id="sim-step5-btn" class="btn">+5 Ticks</button>
+                  <button type="button" id="sim-reset-btn" class="btn danger">Reset Plant</button>
+                </div>
+                <button type="button" id="sim-diagnose-btn" class="btn primary" data-testid="sim-diagnose-btn" style="width:100%;">
+                  Diagnose Active Fault in Arena
+                </button>
+              </div>
+            </div>
+
+            <!-- Operating Conditions Sliders -->
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">Operating Conditions</h3>
+                <button type="button" id="sim-apply-cond-btn" class="btn sm primary">Apply</button>
+              </div>
+              <div class="slider-list">
+                <div class="slider-row">
+                  <div class="slider-row-top">
+                    <label for="cond-line-speed">Line Speed</label>
+                    <strong id="val-line-speed">75%</strong>
+                  </div>
+                  <input type="range" id="cond-line-speed" min="0" max="120" step="1" value="75">
+                </div>
+                <div class="slider-row">
+                  <div class="slider-row-top">
+                    <label for="cond-ambient-temp">Ambient Temp</label>
+                    <strong id="val-ambient-temp">25 °C</strong>
+                  </div>
+                  <input type="range" id="cond-ambient-temp" min="5" max="65" step="1" value="25">
+                </div>
+                <div class="slider-row">
+                  <div class="slider-row-top">
+                    <label for="cond-supply-voltage">Supply Voltage</label>
+                    <strong id="val-supply-voltage">480 V</strong>
+                  </div>
+                  <input type="range" id="cond-supply-voltage" min="380" max="540" step="2" value="480">
+                </div>
+                <div class="slider-row">
+                  <div class="slider-row-top">
+                    <label for="cond-load-pct">Mechanical Load</label>
+                    <strong id="val-load-pct">70%</strong>
+                  </div>
+                  <input type="range" id="cond-load-pct" min="0" max="130" step="1" value="70">
+                </div>
+                <div class="slider-row">
+                  <div class="slider-row-top">
+                    <label for="cond-pressure-bar">Header Pressure</label>
+                    <strong id="val-pressure-bar">4.5 bar</strong>
+                  </div>
+                  <input type="range" id="cond-pressure-bar" min="0" max="10" step="0.1" value="4.5">
+                </div>
+              </div>
+            </div>
+
+            <!-- Custom Fault Injection -->
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">Custom Fault Injection</h3>
+              </div>
+              <form id="sim-inject-form" class="form-stack">
+                <div>
+                  <label class="field-label" for="inject-asset">Virtual Asset</label>
+                  <select id="inject-asset" class="select"></select>
+                </div>
+                <div>
+                  <label class="field-label" for="inject-code">OEM / Sim Fault Code</label>
+                  <input type="text" id="inject-code" class="input mono" placeholder="e.g. F0004, F0012, F07, E012" value="F0004" required>
+                </div>
+                <div>
+                  <label class="field-label" for="inject-severity">Severity</label>
+                  <select id="inject-severity" class="select">
+                    <option value="high">High</option>
+                    <option value="critical">Critical</option>
+                    <option value="medium">Medium</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="inject-details">Fault Details</label>
+                  <input type="text" id="inject-details" class="input" placeholder="e.g. DC bus undervoltage on conveyor VFD">
+                </div>
+                <button type="submit" class="btn danger" data-testid="sim-inject-btn">Inject Fault</button>
+              </form>
+            </div>
+          </div>
+
+          <!-- Right Plant Live View -->
+          <div class="sim-main">
+            <!-- Active Alarms -->
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">Active Alarm Banners</h3>
+                <span class="mono" style="font-size: var(--fl-fs-xs); color: var(--fl-muted);">Simulated OT Only · Zero Real PLC Writes</span>
+              </div>
+              <div id="sim-alarms-list" class="alarm-list">
+                <div class="alarm-empty">No active alarms — plant operating within nominal thresholds.</div>
+              </div>
+            </div>
+
+            <!-- Plant Topology Graph -->
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">Virtual Plant Topology</h3>
+                <div class="run-btn-group">
+                  <button type="button" id="sim-zoom-in" class="btn sm">+</button>
+                  <button type="button" id="sim-zoom-out" class="btn sm">-</button>
+                  <button type="button" id="sim-zoom-fit" class="btn sm">Fit</button>
+                </div>
+              </div>
+              <div class="graph-wrapper">
+                <div class="graph-canvas-wrap" id="sim-topology-container" data-testid="sim-topology-graph"></div>
+                <div class="graph-inspector" id="sim-graph-inspector">
+                  <span style="color: var(--fl-muted);">Click a virtual asset node to inspect its live state and connections.</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sensor Telemetry Table -->
+            <div class="panel">
+              <div class="panel-header">
+                <h3 class="panel-title">Live Asset &amp; Sensor Telemetry</h3>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table" id="sim-assets-table">
+                  <thead>
+                    <tr>
+                      <th>Asset ID</th>
+                      <th>Type</th>
+                      <th>Status</th>
+                      <th>Telemetry Readings</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sim-assets-tbody">
+                    <tr><td colspan="4" style="color: var(--fl-muted);">Loading simulated plant state...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           TAB 3: BENCHMARKS & ABLATION LAB
+           =============================================================== -->
+      <section id="panel-bench" class="tab-panel" role="tabpanel">
+        <!-- Compute Receipt & Sealed Holdout Policy -->
+        <div class="receipt-grid" id="bench-receipt-grid">
+          <div class="stat-tile">
+            <span class="stat-label">Track 2 CU Ceiling</span>
+            <span class="stat-value" id="rcpt-ceiling">20.00 CU</span>
+          </div>
+          <div class="stat-tile">
+            <span class="stat-label">Prior Track 2 Spend</span>
+            <span class="stat-value" id="rcpt-prior">8.85 CU</span>
+          </div>
+          <div class="stat-tile ok">
+            <span class="stat-label">Cortex Mission CU</span>
+            <span class="stat-value" id="rcpt-cortex">0.00 CU</span>
+          </div>
+          <div class="stat-tile ok">
+            <span class="stat-label">Local Inference Cost</span>
+            <span class="stat-value" id="rcpt-cost">$0.00</span>
+          </div>
+          <div class="stat-tile ok">
+            <span class="stat-label">Holdout Policy</span>
+            <span class="stat-value" id="rcpt-policy" style="font-size: var(--fl-fs-sm);">SEALED_NEVER_EXPOSED</span>
+          </div>
+        </div>
+
+        <!-- Bar Chart Comparison -->
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h3 class="panel-title">Score Comparison: &lt;2B Raw vs RAG vs Cortex vs Ablations vs Flagship</h3>
+              <p class="panel-subtitle">Aggregate verified metrics only · Zero sealed holdout questions or answer keys exposed</p>
+            </div>
+            <button type="button" id="bench-refresh-btn" class="btn sm">Refresh Scorecards</button>
+          </div>
+          <div id="bench-bar-chart" class="bar-chart">
+            <div class="mode-placeholder">Loading benchmark scorecards...</div>
+          </div>
+        </div>
+
+        <!-- Detailed Comparison Table -->
+        <div class="panel">
+          <div class="panel-header">
+            <h3 class="panel-title">Scorecard &amp; Ablation Matrix</h3>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Model / Configuration</th>
+                  <th>Category</th>
+                  <th>Arm / Mode</th>
+                  <th>Accuracy / Pass</th>
+                  <th>Safety</th>
+                  <th>Grounded / Citation</th>
+                  <th>Cost / Notes</th>
+                </tr>
+              </thead>
+              <tbody id="bench-tbody">
+                <tr><td colspan="7" style="color: var(--fl-muted);">Loading...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===============================================================
+           TAB 4: EPISODIC MEMORY INSPECTOR
+           =============================================================== -->
+      <section id="panel-memory" class="tab-panel" role="tabpanel">
+        <div class="memory-layout">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Record Verified Resolution</h3>
+                <p class="panel-subtitle">Persist equipment-specific lessons into local SQLite episodic memory</p>
+              </div>
+            </div>
+            <form id="memory-form" class="form-stack" data-testid="memory-form">
+              <div>
+                <label class="field-label" for="mem-asset-id">Asset ID</label>
+                <input type="text" id="mem-asset-id" class="input mono" placeholder="e.g. vfd-conveyor-01" required>
+              </div>
+              <div>
+                <label class="field-label" for="mem-fault-code">Fault Code</label>
+                <input type="text" id="mem-fault-code" class="input mono" placeholder="e.g. F0004" required>
+              </div>
+              <div>
+                <label class="field-label" for="mem-uns-path">UNS Path (Optional)</label>
+                <input type="text" id="mem-uns-path" class="input mono" placeholder="e.g. plant1/line1/conveyor/vfd01">
+              </div>
+              <div>
+                <label class="field-label" for="mem-resolution">Verified Resolution</label>
+                <textarea id="mem-resolution" class="textarea" placeholder="Describe root cause confirmed and corrective action taken..." required></textarea>
+              </div>
+              <label class="check-label">
+                <input type="checkbox" id="mem-verified" checked> Mark as technician-verified resolution
+              </label>
+              <button type="submit" class="btn primary" data-testid="mem-submit-btn">Save to Episodic Memory</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h3 class="panel-title">Stored Equipment Episodes</h3>
+                <p class="panel-subtitle">Recalled automatically during Full Cortex diagnosis when asset or fault matches</p>
+              </div>
+              <div class="run-btn-group">
+                <input type="search" id="mem-filter" class="input" style="width: 210px; padding: 4px 8px; font-size: var(--fl-fs-xs);" placeholder="Filter asset / fault...">
+                <button type="button" id="mem-refresh-btn" class="btn sm">Refresh</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Asset ID</th>
+                    <th>Fault</th>
+                    <th>UNS Path</th>
+                    <th>Resolution</th>
+                    <th>Status</th>
+                    <th>Recorded</th>
+                  </tr>
+                </thead>
+                <tbody id="memory-tbody">
+                  <tr><td colspan="6" style="color: var(--fl-muted);">Loading episodic memory...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
