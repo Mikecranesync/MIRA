@@ -22,6 +22,7 @@ import {
   createShellState,
   shellReducer,
   type Machine,
+  type OfflineState,
   type Project,
   type ProjectItem,
   type ShellState,
@@ -58,6 +59,7 @@ import type { ChatCitation, ChatTurn } from "../lib/sse";
 import { registerTransientLayer } from "../lib/transient-layer";
 import { createCapacitorAdapter } from "../unified/capacitor-adapter";
 import { useUnifiedAttachments, type VisualEvidenceRider } from "../unified/attachments";
+import { useMobileOfflineState } from "../unified/offline-state";
 import {
   citationIndex,
   contextFor,
@@ -417,8 +419,13 @@ export interface UnifiedChatHandlers
   readonly onCreateProject?: () => void;
 }
 
-function initialState(messages: ReturnType<typeof threadMessages>, meta: UnifiedNotebookMeta, host?: UnifiedShellHost): ShellState {
-  const fixture = liveFixture(messages, meta);
+function initialState(
+  messages: ReturnType<typeof threadMessages>,
+  meta: UnifiedNotebookMeta,
+  host?: UnifiedShellHost,
+  offline?: OfflineState,
+): ShellState {
+  const fixture = liveFixture(messages, meta, offline);
   const created = createShellState(
     host ? { ...fixture, projects: host.projects, machines: host.machines } : fixture,
     PROFILES.mobile,
@@ -509,8 +516,9 @@ function UnifiedChatForNotebook({
     () => withLiveHygieneMarkers(threadMessages(turns, liveTurns, shownPending), liveTurns),
     [turns, liveTurns, shownPending],
   );
+  const offline = useMobileOfflineState(fullMeta.tenantId);
   const citations = useMemo(() => citationIndex(messages), [messages]);
-  const [state, dispatch] = useReducer(shellReducer, undefined, () => initialState(messages, fullMeta, host));
+  const [state, dispatch] = useReducer(shellReducer, undefined, () => initialState(messages, fullMeta, host, offline));
   // Whether the shell's send-error banner is still up, as of the last render.
   // The shell's Try again dispatches the banner away and calls onSend in the
   // SAME handler, so this still reads non-null for a retry; a send after
@@ -722,9 +730,10 @@ function UnifiedChatForNotebook({
         projects: host ? host.projects : projectsFor(fullMeta),
         machines: host ? host.machines : machinesFor(fullMeta),
         activeContext: contextFor(fullMeta, messages.some((m) => m.parts.some((p) => p.type === "identity_dispute"))),
+        offline,
       },
     });
-  }, [resolvedThread, messages, fullMeta, host]);
+  }, [resolvedThread, messages, fullMeta, host, offline]);
 
   // Re-read notebook detail and stash its scope for the NEXT send — the SAME
   // seam F1's onConfirmIdentity uses, now ALSO the follower's "refresh

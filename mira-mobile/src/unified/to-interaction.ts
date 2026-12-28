@@ -17,6 +17,7 @@ import type {
   Lifecycle,
   Machine,
   ManualSearchStatus,
+  OfflineState,
   Project,
   ShellFixture,
   SourceReference,
@@ -597,7 +598,11 @@ export function citationIndex(messages: readonly AdapterMessage[]): ReadonlyMap<
 }
 
 /** The initial shell state is created from a fixture-shaped snapshot of the live notebook. */
-export function liveFixture(messages: readonly AdapterMessage[], meta: UnifiedNotebookMeta): ShellFixture {
+export function liveFixture(
+  messages: readonly AdapterMessage[],
+  meta: UnifiedNotebookMeta,
+  offline: OfflineState = { state: "online", pendingChanges: 0 },
+): ShellFixture {
   const thread = toThread(messages, meta);
   return {
     id: `live-${meta.notebookId}`,
@@ -607,6 +612,6 @@ export function liveFixture(messages: readonly AdapterMessage[], meta: UnifiedNo
     projects: projectsFor(meta),
     machines: machinesFor(meta),
     activeContext: contextFor(meta),
-    offline: { state: "online", pendingChanges: 0 },
+    offline,
   };
 }

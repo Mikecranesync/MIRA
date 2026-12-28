@@ -147,6 +147,10 @@
 .fl-pill { display: inline-flex; align-items: center; inline-size: fit-content; padding: var(--fl-workspace-space-1) var(--fl-workspace-space-2); border: 1px solid var(--fl-workspace-line); border-radius: var(--fl-workspace-radius-pill); color: var(--fl-workspace-ink); font-size: var(--fl-workspace-fs-sm); }
 /* "authorized" is a STATE (accepted/grounded), so it wears the ok tokens — the accent is for actions and selection only. */
 .fl-pill--primary { border-color: var(--fl-workspace-ok-line); background: var(--fl-workspace-ok-tint); color: var(--fl-workspace-ok-ink); }
+/* Ungrounded / uncertain general reasoning wears warn state tokens — never accent, never neutral grey. */
+.fl-pill--uncertain { display: grid; grid-template-columns: 1.25rem 1fr; align-items: start; gap: var(--fl-workspace-space-2); inline-size: 100%; padding: var(--fl-workspace-space-2) var(--fl-workspace-space-3); border-color: var(--fl-workspace-warn-line); border-inline-start-width: 4px; border-radius: var(--fl-workspace-radius); background: var(--fl-workspace-warn-tint); color: var(--fl-workspace-warn-ink); line-height: 1.45; }
+.fl-pill__glyph { font-weight: 700; }
+.fl-pill__lead { font-weight: 700; }
 
 .fl-attachment,
 /* Compact citation card: type + title on the first line, the locator as small metadata below.
