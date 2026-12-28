@@ -87,17 +87,23 @@ function labelOf(chunk: RetrievedPageChunk): string | null {
 
 /**
  * Page to cite on a safety/warning banner. Prefers the retrieved WARNING /
- * CAUTION / DANGER chunk's printed label (TQ-29: p.2-15); otherwise the
- * first chunk that carries a usable page.
+ * CAUTION / DANGER chunk's printed label (TQ-29: p.2-15); if hazard chunks are
+ * present but none carries a valid page (e.g., all are legacy chunkIndex
+ * mis-stamps), returns null rather than attributing the warning to an unrelated
+ * non-hazard page. Only when no hazard chunk is retrieved does it fall back to
+ * the first chunk carrying a usable page.
  */
 export function pageFromRetrievedChunks(
   chunks: readonly RetrievedPageChunk[] | null | undefined,
 ): string | null {
   if (!chunks?.length) return null;
-  const hazard = chunks.find((c) => HAZARD_CHUNK_RE.test(c.content ?? ""));
-  if (hazard) {
-    const page = labelOf(hazard);
-    if (page) return page;
+  const hazardChunks = chunks.filter((c) => HAZARD_CHUNK_RE.test(c.content ?? ""));
+  if (hazardChunks.length > 0) {
+    for (const hazard of hazardChunks) {
+      const page = labelOf(hazard);
+      if (page) return page;
+    }
+    return null;
   }
   for (const chunk of chunks) {
     const page = labelOf(chunk);

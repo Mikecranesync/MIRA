@@ -5816,14 +5816,25 @@ async function handleChatTurn(
       // ships no citations. Unlike that floor it has no safety-trigger
       // exemption — a flagged turn must not approve an overload either — and
       // the turn's hazard banner is kept over the replacement (below).
+      const citationIdByKey = new Map<string, string>();
+      for (const c of chunks) {
+        const key = citationSourceKey(c);
+        if (!citationIdByKey.has(key)) citationIdByKey.set(key, String(citationIdByKey.size + 1));
+      }
       const ratingColumnFor = (text: string) => {
-        const used = citationsUsedInAnswer(text, citations);
+        const usedIds = new Set(citationsUsedInAnswer(text, citations).map((u) => u.citationId));
         return ratingColumnFinding(
           message,
           text,
           chunks.map((c) => {
             const title = citationTitle(c);
-            return { content: c.content, title, page: c.sourcePage, cited: used.some((u) => u.sourceTitle === title && u.page === c.sourcePage) };
+            const citationId = citationIdByKey.get(citationSourceKey(c));
+            return {
+              content: c.content,
+              title,
+              page: displayPage(c),
+              cited: citationId !== undefined && usedIds.has(citationId),
+            };
           }),
         );
       };

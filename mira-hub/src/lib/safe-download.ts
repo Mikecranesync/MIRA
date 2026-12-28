@@ -235,8 +235,12 @@ export function hasVerifiedPublicHttpsUrl(rawUrl: string | null | undefined): bo
   if (!trimmed || !isPublicHttpsUrl(trimmed)) return false;
   try {
     const parsed = new URL(trimmed);
-    if (!parsed.hostname.includes(".")) return false;
-    return !isBlockedHost(parsed.hostname);
+    const host = normalizeHost(parsed.hostname);
+    const labels = host.split(".");
+    if (labels.length < 2 || labels.some((label) => label.length === 0)) {
+      return false;
+    }
+    return !isBlockedHost(host);
   } catch {
     return false;
   }

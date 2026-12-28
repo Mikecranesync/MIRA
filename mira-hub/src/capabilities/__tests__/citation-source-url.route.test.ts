@@ -207,6 +207,7 @@ describe("manufacturer-library citations carry an openable address", () => {
     ["localhost", "https://localhost/gs10m.pdf"],
     ["private RFC1918 IP", "https://10.0.0.5/gs10m.pdf"],
     ["single-label intranet host", "https://intranet/gs10m.pdf"],
+    ["single-label host with trailing dot", "https://intranet./manual.pdf"],
     ["embedded credentials", "https://user:pass@cdn.example.com/gs10m.pdf"],
     ["non-standard port", "https://cdn.example.com:8443/gs10m.pdf"],
     ["gdrive scheme", "gdrive://drives-g-vg-4-manual.pdf"],

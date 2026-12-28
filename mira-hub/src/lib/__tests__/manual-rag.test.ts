@@ -1094,6 +1094,7 @@ describe("chunksToSources", () => {
       "https://localhost/manual.pdf",
       "https://10.0.0.5/manual.pdf",
       "https://intranet/manual.pdf",
+      "https://intranet./manual.pdf",
       "https://x/y.pdf",
       "https://user:pass@literature.rockwellautomation.com/y.pdf",
       "https://literature.rockwellautomation.com:8443/y.pdf",

@@ -135,6 +135,7 @@ describe("isBlockedHost", () => {
 describe("hasVerifiedPublicHttpsUrl", () => {
   it("accepts public dotted HTTPS URLs (trimming surrounding whitespace)", () => {
     expect(hasVerifiedPublicHttpsUrl("https://literature.rockwellautomation.com/a.pdf")).toBe(true);
+    expect(hasVerifiedPublicHttpsUrl("https://literature.rockwellautomation.com./a.pdf")).toBe(true);
     expect(hasVerifiedPublicHttpsUrl("  https://cdn.example.com:443/manual.pdf  ")).toBe(true);
   });
 
@@ -146,11 +147,17 @@ describe("hasVerifiedPublicHttpsUrl", () => {
     ["gdrive scheme", "gdrive://drives-g-vg-4-manual.pdf"],
     ["hub-upload scheme", "hub-upload://tenant/a.pdf"],
     ["single-label host", "https://intranet/a.pdf"],
+    ["single-label host with trailing dot", "https://intranet./manual.pdf"],
+    ["single-label host with double dot", "https://intranet../manual.pdf"],
+    ["leading-dot host", "https://.example.com/manual.pdf"],
+    ["empty interior label", "https://a..b.com/manual.pdf"],
     ["localhost", "https://localhost/a.pdf"],
+    ["localhost with trailing dot", "https://localhost./a.pdf"],
     ["loopback IPv4", "https://127.0.0.1/a.pdf"],
     ["private RFC1918", "https://10.0.0.5/a.pdf"],
     ["metadata IP", "https://169.254.169.254/latest/meta-data"],
     ["local suffix", "https://drive-docs.local/a.pdf"],
+    ["local suffix with trailing dot", "https://drive-docs.local./a.pdf"],
     ["credentials", "https://user:pass@cdn.example.com/a.pdf"],
     ["non-443 port", "https://cdn.example.com:8443/a.pdf"],
     ["malformed URL", "https://bad host/a.pdf"],

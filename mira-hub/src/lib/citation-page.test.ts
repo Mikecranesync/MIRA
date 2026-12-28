@@ -90,13 +90,23 @@ describe("pageFromRetrievedChunks (TQ-29 warning page)", () => {
     expect(displayPage({ sourcePage: 1106, chunkIndex: 1106 })).toBeNull();
   });
 
-  it("falls through from a mis-stamped hazard chunk to a chunk with a real page", () => {
+  it("leaves the warning uncited rather than attributing it to an unrelated non-hazard page when the warning page is invalid", () => {
     expect(
       pageFromRetrievedChunks([
         { content: "WARNING: hazardous voltage.", sourcePage: 1106, chunkIndex: 1106 },
         { content: "BE1 Rollback Detect procedure.", sourcePage: 206, chunkIndex: 14 },
       ]),
-    ).toBe("206");
+    ).toBeNull();
+  });
+
+  it("uses another supporting hazard chunk when the first hazard chunk has a mis-stamped page", () => {
+    expect(
+      pageFromRetrievedChunks([
+        { content: "WARNING: hazardous voltage.", sourcePage: 1106, chunkIndex: 1106 },
+        { content: "DANGER: wait 5 minutes for DC bus discharge.", sourcePage: 22, chunkIndex: 4 },
+        { content: "BE1 Rollback Detect procedure.", sourcePage: 206, chunkIndex: 14 },
+      ]),
+    ).toBe("22");
   });
 
   it("still honors an explicit printed pageLabel even when sourcePage === chunkIndex", () => {
