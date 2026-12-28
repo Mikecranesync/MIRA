@@ -1,15 +1,26 @@
 # FactoryLM / MIRA — Shared Delivery Plan
 
-Status date: 2026-11-27. Sequencing and dispatch: the orchestrator Mike designates
-([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)); Claude Desktop supports engineering coordination.
-Independent technical audit: Codex Desktop. Existing implementation and integration
-claims retain their owners until an acknowledged handoff.
+Status date: 2026-12-26 (baseline plan 2026-11-27; updated for Owner Decision
+[#6594](https://github.com/Mikecranesync/MIRA/issues/6594), effective 2026-12-15).
+**Tooling policy (#6594):** Claude is retired indefinitely across MIRA — no new Claude
+assignments, reviews, required credentials, inference, or failover. Codex and Google
+Antigravity are the paid AI development tools (this paid-tool decision does not ban
+approved no-cost tools and does not reinstate Claude). Sequencing and dispatch: the
+orchestrator Mike designates ([docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md)); an
+Antigravity or Codex session designated by Mike supports engineering coordination.
+Independent technical audit: Codex (separate session/agent from the author). Existing
+implementation and integration claims retain their owners until an acknowledged handoff.
 Strategy: [NORTH_STAR.md](NORTH_STAR.md).
 Live acceptance and agent updates: [#5232](https://github.com/Mikecranesync/MIRA/issues/5232).
 
-Product convergence: [acceptance matrix and recovery order](docs/plans/2026-11-27-product-convergence.md),
+Product convergence (historical 2026-11-27 baseline):
+[acceptance matrix and recovery order](docs/plans/2026-11-27-product-convergence.md),
 [observed resources and ownership](docs/plans/2026-11-27-product-convergence-inventory.md).
-These are evidence crosswalks for the existing queue, not additional assignment queues.
+These are historical evidence crosswalks for the existing queue, not additional assignment
+queues; per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594)
+(effective `2026-12-15`), their retired Claude Desktop coordinator and `CHARLIE Claude` /
+`BRAVO Claude` worker designations (and legacy `.claude/rules/` links) are superseded by
+the active Codex / Google Antigravity roles below and `.agents/rules/`.
 
 ## North stars and end goals
 
@@ -51,7 +62,7 @@ a date or scope.
 | Nov 7, 2026 — historical target | First Dollar | Mike | Agent reports target missed; verify current commercial state. Preserve the miss; Mike sets any replacement date and offer. |
 | Nov 16, 2026, 11:59 PM ET | I-Corps report; reported 5–10 interviews | Mike; CHARLIE Codex tracks | Read assignment; verify interview count and requirements; retain report and submission receipt without publishing private interview data. |
 | Nov 17, 2026, 7:00 AM ET | Government RFI questions | Mike; CHARLIE Codex tracks | Work from the original solicitation and the private bid plan in the factorylm repository; retain the authorized submission receipt there. |
-| Nov 24, 2026 — internal target | Evidence-backed tablet demonstration | CHARLIE Codex + CHARLIE Claude | One identified build, reviewed composition, physical workflow receipts and explicit gaps. This is not an external procurement deadline. |
+| Nov 24, 2026 — internal target | Evidence-backed tablet demonstration | CHARLIE Codex + CHARLIE Claude *(historical target; Claude retired 2026-12-15 per #6594)* | One identified build, reviewed composition, physical workflow receipts and explicit gaps. This is not an external procurement deadline. |
 | Dec 1, 2026, 7:00 AM ET | Government RFI response | Mike; CHARLIE Codex tracks | Verify deadline and page limit against the original documents; requirements-to-evidence matrix, response and submission receipt live in the private factorylm repository. |
 | Dec 2, 2026–Jan 6, 2027 — reported window | Second government opportunity decision | Mike | Verify the official opportunity and dates before committing work; details stay private. |
 | Feb 9–12, 2027 — historical strategy date | ProveIt demonstration | Mike | NORTH_STAR records Dallas showcase goal; verify official dates and participation before travel or external commitments. |
@@ -95,21 +106,23 @@ device identity. Review/CI must apply to the candidate required by existing gove
 Record staging, physical acceptance, rollback and production as separate stages.
 Conveyor stays stopped; equipment interaction remains read-only.
 
-## Four agent lanes
+## Agent lanes (Owner Decision #6594 — Claude lanes retired 2026-12-15)
 
 These are responsibility summaries, not grants to take over active file claims.
 Verify current ownership and exact heads before editing. PR numbers are entry points,
 not claims about current merge, review or deployment status.
-The operating roles below govern coordination; the four lanes retain their existing
-specialties, claims and integration/device responsibilities. No running session is
+Per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) (effective
+`2026-12-15`), the historical `CHARLIE Claude` and `BRAVO Claude` lanes are retired for
+new work; Google Antigravity and Codex lanes carry active execution going forward while
+preserving historical `#5232` lane records and starting references. No running session is
 reassigned by a documentation change.
 
 | Agent | Responsibility | Starting references |
 |---|---|---|
 | CHARLIE Codex | Integration, release composition, Pixel acceptance, combined evidence and deadline tracking | #5232; coordinate all lanes and preserve rollback |
-| CHARLIE Claude | Offline runtime, passage usefulness, safety, source-page UI, packaging and Samsung acceptance | #5265/#5266; existing #5300–#5306 slices as applicable |
+| CHARLIE Antigravity *(replaces retired CHARLIE Claude)* | Offline runtime, passage usefulness, safety, source-page UI, packaging and Samsung acceptance | #5265/#5266; existing #5300–#5306 slices as applicable |
 | BRAVO Codex | Retrieval/applicability, saved-evidence recall/photo work and bounded memory repair after handoff | #5285/#5294, #5289, existing photo/recall candidates |
-| BRAVO Claude | Dependable project setup, pending manual recovery and sign-out follow-up | #5295/#5302 (#5312), #5297/#5308 (#5311); follow-ups #5315, #5316 |
+| BRAVO Antigravity *(replaces retired BRAVO Claude)* | Dependable project setup, pending manual recovery and sign-out follow-up | #5295/#5302 (#5312), #5297/#5308 (#5311); follow-ups #5315, #5316 |
 
 The #5204 owner retains overlapping loader/route hunks until explicit handoff.
 CHARLIE Codex coordinates the boundary; a blocked lane continues authorized independent
@@ -148,7 +161,7 @@ If GitHub is unavailable, retain the same update locally with UTC timestamp, exp
 mark it UNPUBLISHED, and publish/reconcile when access returns. Never imply peers saw it.
 
 ```text
-[DELIVERY-UPDATE: CHARLIE-CODEX | CHARLIE-CLAUDE | BRAVO-CODEX | BRAVO-CLAUDE]
+[DELIVERY-UPDATE: CHARLIE-CODEX | CHARLIE-ANTIGRAVITY | BRAVO-CODEX | BRAVO-ANTIGRAVITY]
 Goal / slice: <candidate full 40-hex head SHA>; <goal>; candidate #<n>; branch: <name>
 Updated: <ISO-8601 UTC>; session: <id>; claim: <full URL>
 Owner / contact: <agent, host, Desktop or CLI, verified receiver/task or GitHub thread URL>
@@ -175,7 +188,26 @@ Decision for Mike: <specific decision, or none>
 ```
 
 Choose one lane marker, state, evidence label, stage and acknowledgment status per
-update; use extra short lines when evidence spans stages. COMPLETE means the owned slice's acceptance is proven, not
+update; use extra short lines when evidence spans stages. Historical lane markers
+(`CHARLIE-CLAUDE`, `BRAVO-CLAUDE`) remain recognized by `tools/mission-control/reports.py`
+(`[A-Z0-9-]+`) and `tools/mission-control/model.py` for existing `#5232` records, but must
+not receive new Claude assignments (Owner Decision #6594, effective `2026-12-15`).
+*(Known follow-up under #6594: `tools/mission-control/model.py` still seeds its default
+`LANES` roster with the four historical baseline names while dynamically surfacing
+`CHARLIE-ANTIGRAVITY` and `BRAVO-ANTIGRAVITY` once reported; updating `model.py`'s default
+roster is tracked as a separate Mission Control code follow-up.)*
+**Retiring a Claude lane on `#5232` (in-place transition):** because
+`tools/mission-control/runtime.py` collects `#n` candidates from every top-level trusted
+report in `store.py`, a replacement lane (`CHARLIE-ANTIGRAVITY` or `BRAVO-ANTIGRAVITY`)
+taking over an existing `#5232` Claude lane after an acknowledged handoff MUST reuse that
+same owner comment ID in place: move the prior `[DELIVERY-UPDATE: CHARLIE-CLAUDE]` /
+`[DELIVERY-UPDATE: BRAVO-CLAUDE]` block into a `<details>` history block at the bottom of
+the comment, and place the active `[DELIVERY-UPDATE: CHARLIE-ANTIGRAVITY]` /
+`[DELIVERY-UPDATE: BRAVO-ANTIGRAVITY]` block with current candidate data at the top. That
+preserves the historical receipt on `#5232` while excluding obsolete `#n` candidates from
+that lane report's `runtime.candidates()` contribution and Mission Control readiness (note:
+`runtime.py` still independently tracks open In-Progress board PR cards and items from
+other trusted lane reports, which must be closed or transitioned separately). COMPLETE means the owned slice's acceptance is proven, not
 that the entire product is accepted. FAIL is a valid test verdict; record it explicitly.
 Two constraints of the current cockpit parser (`tools/mission-control/reports.py`):
 
@@ -195,18 +227,20 @@ Two constraints of the current cockpit parser (`tools/mission-control/reports.py
 
 Keep base/review/runtime revisions labelled separately; the cockpit is not their validator.
 
-The Claude Desktop coordinator maintains the existing combined acceptance summary
-in #5232 with the CHARLIE Codex integration owner and independent Codex Desktop auditor, linking the
-four latest lane comments, candidate, milestone status and next decision. Refresh it
+The designated engineering coordinator (Antigravity or Codex per Owner Decision #6594;
+formerly Claude Desktop) maintains the existing combined acceptance summary
+in #5232 with the CHARLIE Codex integration owner and independent Codex auditor, linking the
+latest lane comments, candidate, milestone status and next decision. Refresh it
 when a material update changes integration or acceptance, and at integration closeout.
 The summary must distinguish VERIFIED, REPORTED, BLOCKED and NOT TESTED. Conflicting
 reports remain visible until reconciled against source or receipts.
 
 **Orchestrator:** day-to-day assignment, sequencing and handoffs follow
-[docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md) (adopted by Mike 2026-11-27). It grants no merge,
+[docs/ORCHESTRATOR.md](docs/ORCHESTRATOR.md) (adopted by Mike 2026-11-27; updated for
+Owner Decision #6594). It grants no merge,
 deploy, spend, migration, OTA or device authority. The orchestrator is the single sequencing
 and dispatch authority: only it selects the next owner and sends the assignment. Any other
-coordinator, including the Claude Desktop role below, proposes to it unless Mike records a
+coordinator, including the engineering coordinator role below (formerly Claude Desktop), proposes to it unless Mike records a
 delegation or handoff in #5232. During a handoff the outgoing holder keeps dispatch until the
 incoming holder acknowledges the handoff on that record. A delegation record must name
 the one dispatcher for its scope, when that authority starts and when it returns. While
@@ -229,9 +263,9 @@ The complete integrated milestone and controlling acceptance scope above remain.
 
 | Role | Responsibility | Boundary |
 |---|---|---|
-| Claude Desktop — engineering coordinator (support) | Reconcile existing claims and reports; maintain the combined summary; propose the next dependency, execution owner, intended outcome, reuse candidates and acceptance evidence to the orchestrator. | Does not select owners or dispatch assignments unless Mike records a delegation or handoff in #5232. A role designation is not proof of a live session or authority to interrupt, override a claim, spend, merge or deploy. Register the actual coordinator session and backup in #5232. |
-| Codex Desktop — independent technical auditor | Challenge the source/requirement mapping and completion claims; inspect exact source, tests, reviews and deployed evidence; identify unproven acceptance and regression risks. | Do not audit your own authored change as independent. This plan was authored by Codex and needs a separate authorized reviewer. Desktop audit does not substitute for the trusted-base R3 review producer. |
-| CLI agents — execution workers | Execute one claimed slice in an isolated worktree; recover and qualify existing work first; report using the template above; provide a reproducible handoff. | Preserve the repository's Claude implementation/Codex read-only review separation. An explicitly assigned exception remains bounded to that assignment; it grants no self-review. |
+| Engineering coordinator (support — Antigravity or Codex; formerly Claude Desktop, retired 2026-12-15 per #6594) | Reconcile existing claims and reports; maintain the combined summary; propose the next dependency, execution owner, intended outcome, reuse candidates and acceptance evidence to the orchestrator. | Does not select owners or dispatch assignments unless Mike records a delegation or handoff in #5232. A role designation is not proof of a live session or authority to interrupt, override a claim, spend, merge or deploy. Register the actual coordinator session and backup in #5232. |
+| Codex — independent technical auditor | Challenge the source/requirement mapping and completion claims; inspect exact source, tests, reviews and deployed evidence; identify unproven acceptance and regression risks. | Do not audit your own authored change as independent. This plan baseline was authored by Codex and needs a separate authorized reviewer. Audit does not substitute for the trusted-base R3 review producer. |
+| Codex / Antigravity workers — execution workers | Execute one claimed slice in an isolated worktree; recover and qualify existing work first; report using the template above; provide a reproducible handoff. | Preserve strict author vs. independent read-only Codex reviewer separation (never self-review; Claude retired 2026-12-15 per #6594). An explicitly assigned exception remains bounded to that assignment; it grants no self-review. |
 | Mike — product and authorization owner | Decide supported offer/scope, resolve authority or requirement conflicts, arrange representative technicians, and make existing human-gated decisions. | Retain explicit merge, deploy, device, migration, sharing and spend boundaries and durable review budgets. |
 
 **#5232 is the authoritative assignment and outcome queue.** Its existing claims and
@@ -313,11 +347,20 @@ allowance, or mismatched candidate/CI/runtime evidence. Record the failure and e
 owner/action needed; continue only independent authorized work. Never bypass a gate,
 invent acceptance or turn a status report into permission. Follow
 [SDLC v1](docs/architecture/mira-sdlc-v1.md), the
-[multi-session protocol](.claude/rules/multi-session-protocol.md) and
-[environment rules](docs/environments.md).
+[session & TDD protocol](.agents/rules/03-session-and-tdd-protocol.md) and
+[environment rules](docs/environments.md). Wherever referenced governance docs (including
+SDLC v1 and `.agents/rules/05-unified-ui-cutover.md`) still assign Claude implementation,
+remediation, or specialist reviews, Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594)
+supersedes Claude with Codex or Google Antigravity while preserving independent Codex
+review, required specialist findings, safety controls, and existing approval gates.
 
-Adoption and first read order for each current session are in the
-[convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents).
+Adoption and first read order for each current session are in the historical 2026-11-27
+[convergence crosswalk](docs/plans/2026-11-27-product-convergence.md#adoption-by-existing-agents);
+per Owner Decision [#6594](https://github.com/Mikecranesync/MIRA/issues/6594) (effective
+`2026-12-15`), its retired Claude Desktop coordinator and `CHARLIE Claude` / `BRAVO Claude`
+worker designations are superseded by the designated Antigravity / Codex coordinator and
+active Antigravity / Codex lanes above while preserving historical claims and acceptance
+requirements.
 
 ## Qualification and receipts
 
