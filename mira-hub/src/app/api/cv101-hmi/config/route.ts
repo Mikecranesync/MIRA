@@ -19,7 +19,7 @@ import {
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const ctx = await sessionOr401();
+  const ctx = await sessionOr401({ requireCurrentUser: true });
   if (ctx instanceof NextResponse) return ctx;
 
   const headers = { "Cache-Control": "no-store" };

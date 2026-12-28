@@ -2,7 +2,7 @@
   "basePath": "/hub",
   "counts": {
     "pages": 72,
-    "apiRoutes": 225
+    "apiRoutes": 227
   },
   "pages": [
     "/admin",
@@ -154,6 +154,8 @@
     "/api/contextualization/batches/[batchId]/review",
     "/api/contextualization/import",
     "/api/conversations",
+    "/api/cv101-hmi/config",
+    "/api/cv101-hmi/holds",
     "/api/decision-trace/[id]",
     "/api/decision-trace/[id]/feedback",
     "/api/demo/customer",

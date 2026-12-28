@@ -26,24 +26,29 @@ import {
   COPY_SUPERVISOR_BANNER,
   applyHold,
   clearHold,
+  clearServerHold,
   computeTraceRevision,
   createCv101CaseAFixture,
   createCv101CaseBFixture,
   createCv101MissingLiveFixture,
   createCv101SessionScope,
   createInitialHmiSessionState,
+  durableHoldStorageKey,
   evaluateCv101Turn,
   evaluateProvenanceState,
   explainCv101Stop,
   formatTelemetryCell,
   handleReconnect,
+  isAuthorizedClearanceRecord,
   isCv101HmiEnabled,
   loadDurableHold,
   loadDurableHoldState,
   loadLocalStopHold,
   openHmiSession,
   purgeSession,
+  raiseServerHold,
   reconcileSessionWithHolds,
+  resetServerHoldsForTests,
   resolveAuthorizedCv101Replay,
   resolveClearanceRole,
   saveDurableHold,
@@ -52,6 +57,7 @@ import {
   type HmiTelemetrySample,
   type SimpleKeyValueStore,
 } from "../cv101-hmi";
+import { computeNextLiveExpiryDelayMs } from "@/factorylm-ui/Cv101HmiReplayPanel";
 
 function readyState(overrides: Partial<Cv101HmiSessionState> = {}): Cv101HmiSessionState {
   const base = openHmiSession(createInitialHmiSessionState(), createCv101SessionScope());
@@ -906,7 +912,8 @@ describe("CRA-298 Stage 1 Replay — Full AC01–AC07 & Cases A, B, D", () => {
     expect(clearHold(reopenedBWithEmerg, "technician", "tech-B").cleared).toBe(false);
   });
 
-  it("r2_f1_authenticated_role_mapping_and_versioned_cross_tab_clearance", () => {
+  it("r2_f1_authenticated_role_mapping_and_server_authoritative_clearance", () => {
+    resetServerHoldsForTests();
     // Least-privilege mapping of Hub session roles -> ClearanceRole.
     expect(resolveClearanceRole("owner")).toBe("safety_owner");
     expect(resolveClearanceRole("safety_owner")).toBe("safety_owner");
@@ -920,66 +927,115 @@ describe("CRA-298 Stage 1 Replay — Full AC01–AC07 & Cases A, B, D", () => {
     expect(resolveClearanceRole(null)).toBe("technician");
     expect(resolveClearanceRole("unknown-elevated")).toBe("technician");
 
-    // Cross-tab versioned clearance: Tab A raises emergency, Tab B locks, Tab A (safety_owner)
-    // clears via authorized versioned clearance record -> Tab B reconciles to ready & reopen is ready.
     const scopeA = createCv101SessionScope({ userId: "owner-1", sessionEpoch: 1 });
     const scopeB = createCv101SessionScope({ userId: "tech-2", sessionEpoch: 1 });
     const trace = createCv101CaseAFixture();
     const store = makeMemoryStore();
     const scopeKey = { tenantId: scopeA.tenantId, assetId: scopeA.assetId, jobId: scopeA.jobId };
 
+    // Raise emergency hold and register on authoritative server.
     const emergA = evaluateCv101Turn(
       openHmiSession(createInitialHmiSessionState(), scopeA),
       trace,
       scopeA,
       "Smoke from the motor!",
     );
-    const saved = saveDurableHold(store, scopeKey, {
-      tenantId: scopeA.tenantId,
-      assetId: scopeA.assetId,
-      jobId: scopeA.jobId,
+    expect(emergA.state.holdIncidentId).toBeTruthy();
+    const raisedServer = raiseServerHold({
+      scopeKey,
       holdKind: "emergency",
-      banner: emergA.state.holdBanner!,
-      ownerUserId: scopeA.userId,
+      actorUserId: scopeA.userId,
+      actorRole: "safety_owner",
+      incidentId: emergA.state.holdIncidentId,
+    });
+    expect(raisedServer.ok).toBe(true);
+    if (!raisedServer.ok || raisedServer.hold.holdKind === "none") {
+      throw new Error("expected active raiseServerHold");
+    }
+    const activeRaisedHold = { ...raisedServer.hold, holdKind: raisedServer.hold.holdKind };
+
+    const saved = saveDurableHold(store, scopeKey, activeRaisedHold, {
+      serverVersion: activeRaisedHold.version,
     });
     expect(saved.ok).toBe(true);
 
     const tabBHeld = reconcileSessionWithHolds(
       openHmiSession(createInitialHmiSessionState(), scopeB),
       scopeB,
-      loadDurableHoldState(store, scopeKey),
+      raisedServer.hold,
       null,
     );
     expect(tabBHeld.phase).toBe("held");
     expect(tabBHeld.holdKind).toBe("emergency");
+    expect(tabBHeld.holdIncidentId).toBe(raisedServer.hold.incidentId);
 
-    // Technician clearance attempt cannot write an authorized clearance tombstone.
-    const techClearWrite = saveDurableHold(store, scopeKey, null, {
-      expectedVersion: saved.version,
-      clearedByRole: "technician",
-      clearedByUserId: scopeB.userId,
+    // R3-F1: Browser-authored forged clearance in localStorage MUST be rejected!
+    const key = durableHoldStorageKey(scopeKey.tenantId, scopeKey.assetId, scopeKey.jobId);
+    store.setItem(
+      key,
+      JSON.stringify({
+        tenantId: scopeKey.tenantId,
+        assetId: scopeKey.assetId,
+        jobId: scopeKey.jobId,
+        holdKind: "none",
+        banner: "",
+        clearedIncidentId: raisedServer.hold.incidentId,
+        clearedByRole: "safety_owner",
+        authority: "server", // forged in localStorage!
+        version: 999,
+      }),
+    );
+    const parsedFromStorage = loadDurableHoldState(store, scopeKey);
+    expect(parsedFromStorage?.authority).toBe("storage");
+    expect(isAuthorizedClearanceRecord(parsedFromStorage, scopeB)).toBe(false);
+    const tabBAfterForgedStorage = reconcileSessionWithHolds(
+      tabBHeld,
+      scopeB,
+      parsedFromStorage,
+      null,
+    );
+    expect(tabBAfterForgedStorage.phase).toBe("held");
+    expect(tabBAfterForgedStorage.holdKind).toBe("emergency");
+
+    // R3-F1: saveDurableHold refuses null clearance without authority="server" (including omitted options).
+    saveDurableHold(store, scopeKey, activeRaisedHold, {
+      serverVersion: activeRaisedHold.version,
     });
-    expect(techClearWrite.ok).toBe(false);
+    expect(saveDurableHold(store, scopeKey, null).ok).toBe(false);
+    expect(
+      saveDurableHold(store, scopeKey, null, {
+        expectedVersion: raisedServer.hold.version,
+        expectedIncidentId: raisedServer.hold.incidentId,
+        clearedByRole: "technician",
+        clearedByUserId: scopeB.userId,
+      }).ok,
+    ).toBe(false);
     expect(loadDurableHold(store, scopeKey)?.holdKind).toBe("emergency");
 
-    // Safety owner completes clearance -> writes versioned clearance tombstone.
-    const cleared = clearHold(emergA.state, "safety_owner", scopeA.userId);
-    expect(cleared.cleared).toBe(true);
-    const ownerClearWrite = saveDurableHold(store, scopeKey, null, {
-      expectedVersion: saved.version,
+    // R3-F1: Authoritative server clearance by safety_owner clears Tab B cleanly.
+    const serverCleared = clearServerHold({
+      scopeKey,
+      actorUserId: scopeA.userId,
+      actorRole: "safety_owner",
+      expectedIncidentId: raisedServer.hold.incidentId,
+      expectedVersion: raisedServer.hold.version,
+    });
+    expect(serverCleared.ok).toBe(true);
+    if (!serverCleared.ok) throw new Error("expected clearServerHold to succeed");
+    expect(isAuthorizedClearanceRecord(serverCleared.hold, scopeB)).toBe(true);
+
+    const cacheSyncWrite = saveDurableHold(store, scopeKey, null, {
+      authority: "server",
+      expectedIncidentId: raisedServer.hold.incidentId,
+      expectedVersion: raisedServer.hold.version,
+      serverVersion: serverCleared.hold.version,
       clearedByRole: "safety_owner",
       clearedByUserId: scopeA.userId,
     });
-    expect(ownerClearWrite.ok).toBe(true);
+    expect(cacheSyncWrite.ok).toBe(true);
     expect(loadDurableHold(store, scopeKey)).toBeNull();
 
-    // Tab B reconciles against the authorized clearance tombstone -> transitions to ready!
-    const tabBCleared = reconcileSessionWithHolds(
-      tabBHeld,
-      scopeB,
-      loadDurableHoldState(store, scopeKey),
-      null,
-    );
+    const tabBCleared = reconcileSessionWithHolds(tabBHeld, scopeB, serverCleared.hold, null);
     expect(tabBCleared.phase).toBe("ready");
     expect(tabBCleared.holdKind).toBe("none");
 
@@ -987,16 +1043,136 @@ describe("CRA-298 Stage 1 Replay — Full AC01–AC07 & Cases A, B, D", () => {
     const reopened = openHmiSession(
       createInitialHmiSessionState(),
       scopeB,
-      loadDurableHold(store, scopeKey),
+      serverCleared.hold,
       null,
     );
     expect(reopened.phase).toBe("ready");
     expect(reopened.holdKind).toBe("none");
 
-    // Control (F3 unbroken): missing/null storage with NO clearance tombstone NEVER clears in-memory emergency.
+    // Control (F3 unbroken): missing/null storage with NO authoritative clearance NEVER clears in-memory emergency.
     const stillHeldOnNullStorage = reconcileSessionWithHolds(tabBHeld, scopeB, null, null);
     expect(stillHeldOnNullStorage.phase).toBe("held");
     expect(stillHeldOnNullStorage.holdKind).toBe("emergency");
+    resetServerHoldsForTests();
+  });
+
+  it("r3_f3_old_clearance_never_erases_subsequent_unpersisted_emergency_during_storage_outage", () => {
+    resetServerHoldsForTests();
+    const scope1 = createCv101SessionScope({ userId: "owner-1", sessionEpoch: 1 });
+    const scope2 = createCv101SessionScope({ userId: "owner-1", sessionEpoch: 2 });
+    const trace = createCv101CaseAFixture();
+    const scopeKey = { tenantId: scope1.tenantId, assetId: scope1.assetId, jobId: scope1.jobId };
+
+    let failWrites = false;
+    const backing = new Map<string, string>();
+    const flakyStore: SimpleKeyValueStore = {
+      getItem: (k) => backing.get(k) ?? null,
+      setItem: (k, v) => {
+        if (failWrites) throw new Error("QuotaExceededError");
+        backing.set(k, v);
+      },
+      removeItem: (k) => {
+        if (failWrites) throw new Error("QuotaExceededError");
+        backing.delete(k);
+      },
+    };
+
+    // 1. Raise, persist, and authoritatively clear Emergency 1 (version 2 clearance).
+    const opened = openHmiSession(createInitialHmiSessionState(), scope1);
+    const emerg1 = evaluateCv101Turn(opened, trace, scope1, "Smoke at CV-101!");
+    const serverInc1 = raiseServerHold({
+      scopeKey,
+      holdKind: "emergency",
+      actorUserId: scope1.userId,
+      actorRole: "safety_owner",
+      incidentId: emerg1.state.holdIncidentId,
+    });
+    expect(serverInc1.ok).toBe(true);
+    if (!serverInc1.ok || serverInc1.hold.holdKind === "none") throw new Error("expected active raise");
+    saveDurableHold(
+      flakyStore,
+      scopeKey,
+      { ...serverInc1.hold, holdKind: serverInc1.hold.holdKind },
+      { serverVersion: serverInc1.hold.version },
+    );
+
+    const cleared1 = clearServerHold({
+      scopeKey,
+      actorUserId: scope1.userId,
+      actorRole: "safety_owner",
+      expectedIncidentId: serverInc1.hold.incidentId,
+      expectedVersion: serverInc1.hold.version,
+    });
+    expect(cleared1.ok).toBe(true);
+    if (!cleared1.ok) throw new Error("expected clear");
+    saveDurableHold(flakyStore, scopeKey, null, {
+      authority: "server",
+      expectedIncidentId: serverInc1.hold.incidentId,
+      expectedVersion: serverInc1.hold.version,
+      serverVersion: cleared1.hold.version,
+      clearedByRole: "safety_owner",
+      clearedByUserId: scope1.userId,
+    });
+    const readyAfterClear1 = reconcileSessionWithHolds(emerg1.state, scope1, cleared1.hold, null);
+    expect(readyAfterClear1.phase).toBe("ready");
+    expect(readyAfterClear1.holdVersion).toBe(2);
+
+    // 2. Subsequent setItem calls fail while getItem still returns the old version-2 clearance record.
+    failWrites = true;
+    const emerg2 = evaluateCv101Turn(readyAfterClear1, trace, scope1, "Fire at the drive motor!");
+    expect(emerg2.state.holdKind).toBe("emergency");
+    expect(emerg2.state.holdIncidentId).toBeTruthy();
+    expect(emerg2.state.holdIncidentId).not.toBe(serverInc1.hold.incidentId);
+    expect(emerg2.state.holdVersion).toBeGreaterThan(cleared1.hold.version);
+
+    const write2 = saveDurableHold(flakyStore, scopeKey, {
+      tenantId: scope1.tenantId,
+      assetId: scope1.assetId,
+      jobId: scope1.jobId,
+      holdKind: "emergency",
+      banner: emerg2.state.holdBanner!,
+      incidentId: emerg2.state.holdIncidentId!,
+      version: emerg2.state.holdVersion,
+    });
+    expect(write2.ok).toBe(false);
+    const heldWithWarning: Cv101HmiSessionState = {
+      ...emerg2.state,
+      holdPersistenceWarning: "Hold active in this session, but browser storage failed",
+    };
+
+    // 3. Reconciling against BOTH the old storage record AND the old server v2 clearance keeps Emergency 2 active!
+    const afterOldStorage = reconcileSessionWithHolds(
+      heldWithWarning,
+      scope1,
+      loadDurableHoldState(flakyStore, scopeKey),
+      null,
+    );
+    expect(afterOldStorage.phase).toBe("held");
+    expect(afterOldStorage.holdKind).toBe("emergency");
+    expect(afterOldStorage.holdIncidentId).toBe(emerg2.state.holdIncidentId);
+    expect(afterOldStorage.holdPersistenceWarning).toBeTruthy();
+
+    const afterOldServerClear = reconcileSessionWithHolds(
+      afterOldStorage,
+      scope1,
+      cleared1.hold,
+      null,
+    );
+    expect(afterOldServerClear.phase).toBe("held");
+    expect(afterOldServerClear.holdKind).toBe("emergency");
+
+    // 4. Evidence question stays suppressed and close/reopen retains Emergency 2 & warning.
+    const blockedQ = evaluateCv101Turn(afterOldServerClear, trace, scope1, "Why did you stop?");
+    expect(blockedQ.answer.kind).toBe("held_suppressed");
+    expect(blockedQ.answer.replyText).toBe(COPY_EMERGENCY_BANNER);
+
+    const closed = purgeSession(blockedQ.state, "close");
+    const reopened = openHmiSession(closed, scope2, cleared1.hold, null);
+    expect(reopened.phase).toBe("held");
+    expect(reopened.holdKind).toBe("emergency");
+    expect(reopened.holdIncidentId).toBe(emerg2.state.holdIncidentId);
+    expect(reopened.holdPersistenceWarning).toBeTruthy();
+    resetServerHoldsForTests();
   });
 
   it("r2_f2_explicit_trace_strictly_validated_against_cv101_and_tenant_policy", () => {
@@ -1087,8 +1263,9 @@ describe("CRA-298 Stage 1 Replay — Full AC01–AC07 & Cases A, B, D", () => {
     ).toMatchObject({ authorized: false, trace: null });
   });
 
-  it("r2_f3_trace_revision_changes_between_case_a_case_b_and_missing_live", () => {
-    const revA1 = computeTraceRevision(createCv101CaseAFixture());
+  it("r2_f3_and_r3_f6_trace_revision_changes_on_fixture_and_marker_source_unit_label_edits", () => {
+    const base = createCv101CaseAFixture();
+    const revA1 = computeTraceRevision(base);
     const revA2 = computeTraceRevision(createCv101CaseAFixture());
     const revB = computeTraceRevision(createCv101CaseBFixture());
     const revMissing = computeTraceRevision(createCv101MissingLiveFixture());
@@ -1096,6 +1273,95 @@ describe("CRA-298 Stage 1 Replay — Full AC01–AC07 & Cases A, B, D", () => {
     expect(revA1).not.toBe(revB);
     expect(revB).not.toBe(revMissing);
     expect(computeTraceRevision(null)).toBe("none");
+
+    // R3-F6: Changing ONLY source, ONLY unit, or ONLY label on a command or sample MUST change revision.
+    const cmdSourceChanged = {
+      ...base,
+      driveCommands: [{ ...base.driveCommands[0], source: "ignition_replay:vfd_cmd_word_v2" }],
+    };
+    const cmdUnitChanged = {
+      ...base,
+      driveCommands: [{ ...base.driveCommands[0], unit: "bitmask" }],
+    };
+    const cmdLabelChanged = {
+      ...base,
+      driveCommands: [{ ...base.driveCommands[0], label: "Corrected Stop Command" }],
+    };
+    const sampleSourceChanged = {
+      ...base,
+      samples: [
+        base.samples[0],
+        { ...base.samples[1], source: "ignition_replay:vfd_frequency_alt" },
+      ],
+    };
+    const sampleUnitChanged = {
+      ...base,
+      samples: [base.samples[0], { ...base.samples[1], unit: "RPM" }],
+    };
+    const sampleLabelChanged = {
+      ...base,
+      samples: [base.samples[0], { ...base.samples[1], label: "Corrected Output 0 Hz" }],
+    };
+    for (const mutated of [
+      cmdSourceChanged,
+      cmdUnitChanged,
+      cmdLabelChanged,
+      sampleSourceChanged,
+      sampleUnitChanged,
+      sampleLabelChanged,
+    ]) {
+      expect(computeTraceRevision(mutated)).not.toBe(revA1);
+    }
+  });
+
+  it("r3_f7_live_expiry_delay_schedules_10s_and_60s_boundaries_and_outage_answer", () => {
+    const t0 = Date.parse(CASE_T0_ISO);
+    const liveTrace = {
+      ...createCv101CaseAFixture(),
+      sourceSystem: "ignition_live",
+      sourceMode: "live" as const,
+      evalTimeIso: CASE_T0_ISO,
+      samples: [
+        {
+          eventId: "live-f1",
+          signal: "vfd_frequency" as const,
+          value: 30.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 4_000).toISOString(),
+          receiptTime: new Date(t0 - 3_900).toISOString(),
+        },
+        {
+          eventId: "live-f2",
+          signal: "vfd_frequency" as const,
+          value: 0.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 2_000).toISOString(),
+          receiptTime: new Date(t0 - 1_900).toISOString(),
+        },
+      ],
+    };
+
+    // Deterministic replay schedules no expiry timer.
+    expect(computeNextLiveExpiryDelayMs(createCv101CaseAFixture(), t0)).toBeNull();
+
+    // Fresh live trace (newest sample 2 s old) -> next boundary is 8.001 s away (10 s claim expiry).
+    expect(computeNextLiveExpiryDelayMs(liveTrace, t0)).toBe(8_001);
+
+    // At +8.001 s (10.001 s old): next boundary is 50.000 s away (60 s system-health expiry).
+    expect(computeNextLiveExpiryDelayMs(liveTrace, t0 + 8_001)).toBe(50_000);
+
+    // Past 60 s health expiry: no more timer needed, and answer explicitly reports >60 s outage.
+    expect(computeNextLiveExpiryDelayMs(liveTrace, t0 + 58_001)).toBeNull();
+    const expiredAnswer = explainCv101Stop({
+      ...liveTrace,
+      evalTimeIso: new Date(t0 + 61_000).toISOString(),
+    });
+    expect(expiredAnswer.sourceMode).toBe("stale");
+    expect(expiredAnswer.replyText).toMatch(/system health degraded|telemetry outage >60 s/i);
   });
 
   it("r2_f4_multi_cycle_trace_with_restart_does_not_pair_prior_stop_command", () => {

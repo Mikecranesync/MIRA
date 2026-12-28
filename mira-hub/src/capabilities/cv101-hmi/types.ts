@@ -141,7 +141,9 @@ export interface Cv101HmiSessionState {
   readonly holdScope: HoldScopeKey | null;
   /** Initiating user ID for owner-scoped local_stop holds (F8). */
   readonly holdOwnerUserId: string | null;
-  /** Last reconciled shared-hold version for cross-tab authorized clearance sync (R2-F1). */
+  /** Distinct incident identity for the active hold so old clearances never erase newer emergencies (R3-F3/F4). */
+  readonly holdIncidentId: string | null;
+  /** Last reconciled shared-hold version for cross-tab authorized clearance sync (R2-F1/R3-F1). */
   readonly holdVersion: number;
   /** Non-null when durable hold persistence failed or browser storage is unavailable (F3). */
   readonly holdPersistenceWarning: string | null;

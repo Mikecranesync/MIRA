@@ -47,13 +47,22 @@ function formatOffset(offsetSec: number): string {
   return offsetSec <= 0 ? `${offsetSec} s` : `+${offsetSec} s`;
 }
 
-function provenanceLead(mode: SourceProvenanceMode, newestAcq: string | null): string {
+function provenanceLead(
+  mode: SourceProvenanceMode,
+  newestAcq: string | null,
+  systemHealthStale = false,
+): string {
   switch (mode) {
     case "replay":
       return "In this replay, ";
     case "live":
       return "Live telemetry shows ";
     case "stale":
+      if (systemHealthStale) {
+        return newestAcq
+          ? `Last seen (${newestAcq}, stale — system health degraded, telemetry outage >60 s): `
+          : "Last seen (stale — system health degraded, telemetry outage >60 s): ";
+      }
       return newestAcq ? `Last seen (${newestAcq}, stale): ` : "Last seen (stale): ";
     case "unavailable":
       return "Telemetry is unavailable: ";
@@ -225,7 +234,11 @@ export function explainCv101Stop(trace: Cv101ReplayTrace): Cv101AnswerResult {
         }
       : null;
 
-  const lead = provenanceLead(provenance.mode, provenance.newestAcquisitionTime);
+  const lead = provenanceLead(
+    provenance.mode,
+    provenance.newestAcquisitionTime,
+    provenance.systemHealthStale,
+  );
 
   let replyText: string;
   if (stopCmd && zeroFreq) {

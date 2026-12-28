@@ -397,10 +397,81 @@ describe("Cv101HmiReplayPanel — Stage 1 Shared-UI Replica (AC01–AC07)", () =
     }
   });
 
-  it("R2-F6: uses runtime /api/cv101-hmi/config endpoint instead of build-time NEXT_PUBLIC_CV101_HMI_ENABLED", () => {
+  it("R2-F6 & R3-F1/F4/F5: uses runtime config polling, server holds endpoint, and incident-bound confirmation", () => {
     const src = readFileSync(join(__dirname, "../Cv101HmiReplayPanel.tsx"), "utf8");
     expect(src).toContain("/api/cv101-hmi/config");
+    expect(src).toContain("/api/cv101-hmi/holds");
+    expect(src).toContain("confirmingTarget");
+    expect(src).toContain("runtimePollIntervalMs");
     expect(src).not.toContain("NEXT_PUBLIC_CV101_HMI_ENABLED");
+  });
+
+  it("R3-F4 & R3-F7: exposes incident/version bindings on hold strip and system-health-stale state when >60s old", () => {
+    const scope = createCv101SessionScope({ sourceSystem: "ignition_live" });
+    const t0 = Date.parse("2026-12-23T06:00:00.000Z");
+    const staleHealthTrace = {
+      ...createCv101CaseAFixture(),
+      sourceSystem: "ignition_live",
+      sourceMode: "live" as const,
+      evalTimeIso: new Date(t0 + 65_000).toISOString(),
+      samples: [
+        {
+          eventId: "f1",
+          signal: "vfd_frequency" as const,
+          value: 30.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 4_000).toISOString(),
+          receiptTime: new Date(t0 - 3_900).toISOString(),
+        },
+        {
+          eventId: "f2",
+          signal: "vfd_frequency" as const,
+          value: 20.0,
+          unit: "Hz",
+          quality: "good" as const,
+          source: "ignition_live:vfd_frequency",
+          acquisitionTime: new Date(t0 - 2_000).toISOString(),
+          receiptTime: new Date(t0 - 1_900).toISOString(),
+        },
+      ],
+    };
+    const open = openHmiSession(createInitialHmiSessionState(), scope);
+    const htmlHealthStale = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={open}
+        trace={staleHealthTrace}
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(htmlHealthStale).toContain('data-provenance-mode="stale"');
+    expect(htmlHealthStale).toContain('data-system-health-stale="true"');
+    expect(htmlHealthStale).toContain("System health stale");
+
+    const emerg = evaluateCv101Turn(open, staleHealthTrace, scope, "Smoke at drive!");
+    const htmlEmerg = renderToStaticMarkup(
+      <Cv101HmiReplayView
+        state={emerg.state}
+        trace={staleHealthTrace}
+        clearanceRole="safety_owner"
+        draftQuestion=""
+        onDraftQuestionChange={NOOP}
+        onSubmitQuestion={NOOP}
+        onStopSilence={NOOP}
+        onClearHold={NOOP}
+        onSelectMarker={NOOP}
+        onClose={NOOP}
+      />,
+    );
+    expect(htmlEmerg).toContain(`data-hold-incident-id="${emerg.state.holdIncidentId}"`);
+    expect(htmlEmerg).toContain(`data-hold-version="${emerg.state.holdVersion}"`);
   });
 
   it("renders distinct Stop silence banner, Stop-the-belt refusal, and Emergency hold alert (AC05, AC07)", () => {

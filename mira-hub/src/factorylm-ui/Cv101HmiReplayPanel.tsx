@@ -5,7 +5,8 @@
  *
  * Canonical Hub adapter inside `mira-hub/src/factorylm-ui/` (zero guarded-legacy edits,
  * zero `public/` assets, --fl-* / --fl-workspace-* tokens ONLY, default-OFF server runtime
- * feature flag via `GET /api/cv101-hmi/config`).
+ * feature flag via `GET /api/cv101-hmi/config`, server-authoritative shared holds via
+ * `GET/POST /api/cv101-hmi/holds`).
  *
  * Zero LLM calls, zero paid providers, zero PLC write paths, zero camera capture.
  */
@@ -14,8 +15,10 @@ import { API_BASE } from "@/lib/config";
 import {
   COPY_EMERGENCY_BANNER,
   COPY_STOP_MIRA_SILENT,
+  CURRENT_CLAIM_MAX_AGE_SECONDS,
   CV101_CANONICAL_ASSET_ID,
   CV101_CANONICAL_UNS_PATH,
+  SYSTEM_HEALTH_MAX_AGE_SECONDS,
   applyHold,
   classifyCv101Intent,
   clearHold,
@@ -26,6 +29,8 @@ import {
   evaluateCv101Turn,
   evaluateProvenanceState,
   formatTelemetryCell,
+  isAuthorizedClearanceRecord,
+  loadDurableHold,
   loadDurableHoldState,
   loadLocalStopHold,
   localStopHoldStorageKey,
@@ -39,8 +44,10 @@ import {
   type ClearanceRole,
   type Cv101HmiSessionState,
   type Cv101ReplayTrace,
+  type DurableHoldStateRecord,
   type HmiEventMarker,
   type HmiSessionScope,
+  type HoldScopeKey,
   type ProvenanceEvaluation,
   type SimpleKeyValueStore,
   type SourceProvenanceMode,
@@ -55,6 +62,23 @@ const CV101_HMI_ITEM = {
 
 const HOLD_PERSISTENCE_WARNING =
   "Hold active in this session, but browser storage failed — hold may not persist across a full page reload.";
+const HOLD_SERVER_SYNC_WARNING =
+  "Hold active in this session, but server sync failed — clearance requires server connectivity.";
+const CLEARANCE_STORAGE_ERROR =
+  "Clearance could not be persisted to browser storage. Hold remains active.";
+const CLEARANCE_CONFLICT_ERROR =
+  "Hold changed before clearance was confirmed. Review the current hold and confirm again.";
+const CLEARANCE_DENIED_ERROR =
+  "Clearance denied: authorized supervisor or safety owner role required.";
+const CLEARANCE_SERVER_ERROR =
+  "Could not verify clearance with the server. Hold remains active.";
+
+const DEFAULT_RUNTIME_POLL_INTERVAL_MS = 15_000;
+
+export interface ClearanceTarget {
+  readonly incidentId: string;
+  readonly version: number;
+}
 
 export const CV101_HMI_RESPONSIVE_CSS = `
 .cv101-hmi-dialog {
@@ -194,6 +218,115 @@ function badgeStyleFor(mode: SourceProvenanceMode): CSSProperties {
   }
 }
 
+/**
+ * R3-F7: Computes the exact millisecond delay until the next live freshness boundary
+ * (10.0 s current-claim expiry, then 60.0 s system-health expiry). Returns `null` for
+ * deterministic replay traces or live traces already past both thresholds.
+ */
+export function computeNextLiveExpiryDelayMs(
+  trace: Cv101ReplayTrace | null,
+  currentEvalMs: number,
+): number | null {
+  if (!trace || trace.sourceMode !== "live" || !Number.isFinite(currentEvalMs)) {
+    return null;
+  }
+  const prov = evaluateProvenanceState(
+    trace.samples,
+    "live",
+    new Date(currentEvalMs).toISOString(),
+    "vfd_frequency",
+  );
+  if (!prov.newestAcquisitionTime) return null;
+  const newestMs = Date.parse(prov.newestAcquisitionTime);
+  if (!Number.isFinite(newestMs)) return null;
+
+  const currentClaimExpiryMs = newestMs + CURRENT_CLAIM_MAX_AGE_SECONDS * 1000 + 1;
+  if (currentEvalMs < currentClaimExpiryMs) {
+    return Math.max(1, currentClaimExpiryMs - currentEvalMs);
+  }
+  const healthExpiryMs = newestMs + SYSTEM_HEALTH_MAX_AGE_SECONDS * 1000 + 1;
+  if (currentEvalMs < healthExpiryMs) {
+    return Math.max(1, healthExpiryMs - currentEvalMs);
+  }
+  return null;
+}
+
+interface LiveClockSnapshot {
+  readonly traceRevision: string;
+  readonly offsetMs: number;
+}
+
+/**
+ * R3-F7: Progressing evaluation clock for mounted `"live"` traces that schedules exact
+ * expiry at 10 s (current claim) and 60 s (system health) while keeping `"replay"` fixed.
+ */
+function useLiveEvalClock(
+  trace: Cv101ReplayTrace | null,
+  traceRevision: string,
+  disabled = false,
+): {
+  readonly effectiveEvalTimeIso: string | null;
+  readonly getFreshEvalTimeIso: () => string | null;
+} {
+  const [clock, setClock] = useState<LiveClockSnapshot>(() => ({
+    traceRevision,
+    offsetMs: 0,
+  }));
+  const anchorRef = useRef<{ revision: string; wallMs: number }>({
+    revision: "",
+    wallMs: 0,
+  });
+
+  const activeOffsetMs =
+    !disabled && trace?.sourceMode === "live" && clock.traceRevision === traceRevision
+      ? clock.offsetMs
+      : 0;
+
+  useEffect(() => {
+    if (disabled || !trace || trace.sourceMode !== "live") return;
+    if (anchorRef.current.revision !== traceRevision) {
+      anchorRef.current = { revision: traceRevision, wallMs: Date.now() };
+    }
+    const baseEvalMs = Date.parse(trace.evalTimeIso);
+    if (!Number.isFinite(baseEvalMs)) return;
+
+    const elapsedNow = Math.max(0, Date.now() - anchorRef.current.wallMs);
+    const currentEvalMs = baseEvalMs + Math.max(activeOffsetMs, elapsedNow);
+    const delayMs = computeNextLiveExpiryDelayMs(trace, currentEvalMs);
+    if (delayMs === null) return;
+
+    const timer = setTimeout(() => {
+      const nextOffset = Math.max(0, Date.now() - anchorRef.current.wallMs);
+      setClock({ traceRevision, offsetMs: nextOffset });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [activeOffsetMs, disabled, trace, traceRevision]);
+
+  const effectiveEvalTimeIso = useMemo(() => {
+    if (!trace) return null;
+    if (disabled || trace.sourceMode !== "live" || activeOffsetMs === 0) {
+      return trace.evalTimeIso;
+    }
+    const baseEvalMs = Date.parse(trace.evalTimeIso);
+    if (!Number.isFinite(baseEvalMs)) return trace.evalTimeIso;
+    return new Date(baseEvalMs + activeOffsetMs).toISOString();
+  }, [activeOffsetMs, disabled, trace]);
+
+  const getFreshEvalTimeIso = useCallback((): string | null => {
+    if (!trace) return null;
+    if (disabled || trace.sourceMode !== "live") return trace.evalTimeIso;
+    const baseEvalMs = Date.parse(trace.evalTimeIso);
+    if (!Number.isFinite(baseEvalMs)) return trace.evalTimeIso;
+    const elapsed =
+      anchorRef.current.revision === traceRevision
+        ? Math.max(0, Date.now() - anchorRef.current.wallMs)
+        : 0;
+    return new Date(baseEvalMs + Math.max(activeOffsetMs, elapsed)).toISOString();
+  }, [activeOffsetMs, disabled, trace, traceRevision]);
+
+  return { effectiveEvalTimeIso, getFreshEvalTimeIso };
+}
+
 function formatAlarmStripText(
   state: Cv101HmiSessionState,
   trace: Cv101ReplayTrace | null,
@@ -207,9 +340,12 @@ function formatAlarmStripText(
     return "Alarms: Unavailable (live alarm status unknown) · Read-only HMI replica (no machine commands)";
   }
   if (provenance.mode === "stale") {
+    const healthPrefix = provenance.systemHealthStale
+      ? "System health stale (>60 s telemetry outage) · "
+      : "";
     return trace.alarms.length > 0
-      ? `Alarms (stale — current status unverified): ${trace.alarms.join(", ")}`
-      : "Alarms: Status unverified (stale telemetry) · Read-only HMI replica (no machine commands)";
+      ? `${healthPrefix}Alarms (stale — current status unverified): ${trace.alarms.join(", ")}`
+      : `${healthPrefix}Alarms: Status unverified (stale telemetry) · Read-only HMI replica (no machine commands)`;
   }
   return trace.alarms.length > 0
     ? `Alarms: ${trace.alarms.join(", ")}`
@@ -220,12 +356,14 @@ export interface Cv101HmiReplayViewProps {
   readonly state: Cv101HmiSessionState;
   readonly trace: Cv101ReplayTrace | null;
   readonly clearanceRole?: ClearanceRole;
+  readonly clearancePending?: boolean;
+  readonly evalTimeIsoOverride?: string | null;
   readonly denyMessage?: string | null;
   readonly draftQuestion: string;
   readonly onDraftQuestionChange: (next: string) => void;
   readonly onSubmitQuestion: (question: string) => void;
   readonly onStopSilence: () => void;
-  readonly onClearHold: (role: ClearanceRole) => void;
+  readonly onClearHold: (role: ClearanceRole, target?: ClearanceTarget) => void;
   readonly onSelectMarker: (markerId: string | null) => void;
   readonly onClose: () => void;
 }
@@ -238,6 +376,8 @@ export function Cv101HmiReplayView({
   state,
   trace,
   clearanceRole = "technician",
+  clearancePending = false,
+  evalTimeIsoOverride,
   denyMessage = null,
   draftQuestion,
   onDraftQuestionChange,
@@ -247,18 +387,31 @@ export function Cv101HmiReplayView({
   onSelectMarker,
   onClose,
 }: Cv101HmiReplayViewProps) {
-  const [confirmingSharedClear, setConfirmingSharedClear] = useState(false);
+  // R3-F4: Bind clearance confirmation strictly to the presented hold's (incidentId, version).
+  const [confirmingTarget, setConfirmingTarget] = useState<ClearanceTarget | null>(null);
+
+  const viewTraceRevision = useMemo(() => computeTraceRevision(trace), [trace]);
+  const { effectiveEvalTimeIso: ownLiveEvalIso } = useLiveEvalClock(
+    trace,
+    viewTraceRevision,
+    typeof evalTimeIsoOverride === "string",
+  );
+  const evalTimeIso =
+    typeof evalTimeIsoOverride === "string"
+      ? evalTimeIsoOverride
+      : (ownLiveEvalIso ?? trace?.evalTimeIso ?? "");
 
   const provenance: ProvenanceEvaluation | null = trace
     ? evaluateProvenanceState(
         trace.samples,
         trace.sourceMode,
-        trace.evalTimeIso,
+        evalTimeIso,
         "vfd_frequency",
       )
     : null;
   const effectiveMode: SourceProvenanceMode = provenance?.mode ?? "unavailable";
   const effectiveBadgeLabel = provenance?.displayLabel ?? "Unavailable";
+  const systemHealthStale = provenance?.systemHealthStale === true;
   const answer = state.lastAnswer;
   // F5: Always render the exact per-signal validated sample returned by evaluateProvenanceState.
   const latestFreq = provenance?.displaySample ?? null;
@@ -281,10 +434,18 @@ export function Cv101HmiReplayView({
     (!state.holdOwnerUserId ||
       !state.activeScope ||
       state.holdOwnerUserId === state.activeScope.userId);
-  // R2-F1: Only authenticated supervisor / safety_owner sees shared emergency/supervisor clearance controls.
+  // R2-F1 + R3-F1: Only authenticated supervisor / safety_owner sees shared emergency/supervisor clearance controls.
   const canClearSharedHold =
-    isSharedHold && (clearanceRole === "supervisor" || clearanceRole === "safety_owner");
-  const showConfirmBar = canClearSharedHold && confirmingSharedClear;
+    isSharedHold &&
+    state.holdIncidentId !== null &&
+    (clearanceRole === "supervisor" || clearanceRole === "safety_owner");
+  // R3-F4: Synchronously invalidate confirmation whenever a newer incident or version arrives.
+  const confirmMatchesCurrentHold =
+    confirmingTarget !== null &&
+    state.holdIncidentId !== null &&
+    confirmingTarget.incidentId === state.holdIncidentId &&
+    confirmingTarget.version === state.holdVersion;
+  const showConfirmBar = canClearSharedHold && confirmMatchesCurrentHold;
   const alarmStripText = formatAlarmStripText(state, trace, provenance, isHeld);
 
   return (
@@ -293,6 +454,7 @@ export function Cv101HmiReplayView({
       data-testid="cv101-hmi-panel"
       data-phase={state.phase}
       data-provenance-mode={effectiveMode}
+      data-system-health-stale={systemHealthStale ? "true" : "false"}
     >
       <style>{CV101_HMI_RESPONSIVE_CSS}</style>
 
@@ -310,6 +472,7 @@ export function Cv101HmiReplayView({
             className="cv101-provenance-badge"
             data-testid="cv101-provenance-badge"
             data-mode={effectiveMode}
+            data-system-health-stale={systemHealthStale ? "true" : "false"}
             style={badgeStyleFor(effectiveMode)}
           >
             {effectiveBadgeLabel}
@@ -351,10 +514,12 @@ export function Cv101HmiReplayView({
         </div>
       </header>
 
-      {/* Always-visible alarms / emergency / hold strip (AC01, AC07, AC09, F3, F10, R2-F1). */}
+      {/* Always-visible alarms / emergency / hold strip (AC01, AC07, AC09, F3, F10, R2-F1, R3-F1/F2/F4). */}
       <div
         className="cv101-alarms-strip"
         data-testid="cv101-alarms-strip"
+        data-hold-incident-id={state.holdIncidentId ?? ""}
+        data-hold-version={String(state.holdVersion)}
         role={isEmergency || isHeld ? "alert" : "status"}
         style={{
           padding: "var(--fl-workspace-space-2) var(--fl-workspace-space-3)",
@@ -408,16 +573,26 @@ export function Cv101HmiReplayView({
             type="button"
             data-testid="cv101-request-shared-clearance"
             style={TAP_BTN_BASE}
-            onClick={() => setConfirmingSharedClear(true)}
+            disabled={clearancePending}
+            onClick={() => {
+              if (state.holdIncidentId) {
+                setConfirmingTarget({
+                  incidentId: state.holdIncidentId,
+                  version: state.holdVersion,
+                });
+              }
+            }}
           >
             {isEmergency
               ? "Clear Emergency Hold (Authorized)"
               : "Clear Supervisor Hold (Authorized)"}
           </button>
         ) : null}
-        {showConfirmBar ? (
+        {showConfirmBar && confirmingTarget ? (
           <div
             data-testid="cv101-confirm-shared-clearance-bar"
+            data-target-incident-id={confirmingTarget.incidentId}
+            data-target-version={String(confirmingTarget.version)}
             style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}
           >
             <span style={{ fontSize: "var(--fl-workspace-fs-sm)", fontWeight: 600 }}>
@@ -427,18 +602,21 @@ export function Cv101HmiReplayView({
               type="button"
               data-testid="cv101-confirm-shared-clearance"
               style={PRIMARY_BTN_STYLE}
+              disabled={clearancePending}
               onClick={() => {
-                setConfirmingSharedClear(false);
-                onClearHold(clearanceRole);
+                const capturedTarget = confirmingTarget;
+                setConfirmingTarget(null);
+                onClearHold(clearanceRole, capturedTarget);
               }}
             >
-              Confirm Clearance &amp; Resume
+              {clearancePending ? "Verifying Clearance…" : "Confirm Clearance & Resume"}
             </button>
             <button
               type="button"
               data-testid="cv101-cancel-shared-clearance"
               style={TAP_BTN_BASE}
-              onClick={() => setConfirmingSharedClear(false)}
+              disabled={clearancePending}
+              onClick={() => setConfirmingTarget(null)}
             >
               Cancel
             </button>
@@ -771,6 +949,8 @@ export interface Cv101HmiReplayPanelProps {
   readonly assetId?: string | null;
   readonly allowedTenantIds?: readonly string[];
   readonly trace?: Cv101ReplayTrace;
+  /** Bounded config revalidation interval in ms for mounted runtime kill-switch/revocation (R3-F5). */
+  readonly runtimePollIntervalMs?: number;
   readonly onSilenceAudio?: () => void;
 }
 
@@ -788,6 +968,70 @@ function safeLocalStorage(): SimpleKeyValueStore | null {
   }
 }
 
+function parseServerHoldEnvelope(
+  raw: unknown,
+  scopeKey: HoldScopeKey,
+): DurableHoldStateRecord | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const candidate = raw as Partial<DurableHoldStateRecord>;
+  if (
+    candidate.authority !== "server" ||
+    candidate.tenantId !== scopeKey.tenantId ||
+    candidate.assetId !== scopeKey.assetId ||
+    candidate.jobId !== scopeKey.jobId ||
+    typeof candidate.version !== "number" ||
+    candidate.version <= 0
+  ) {
+    return null;
+  }
+  if (
+    candidate.holdKind === "emergency" ||
+    candidate.holdKind === "supervisor"
+  ) {
+    if (
+      typeof candidate.banner !== "string" ||
+      typeof candidate.incidentId !== "string" ||
+      !candidate.incidentId.trim()
+    ) {
+      return null;
+    }
+    return {
+      tenantId: candidate.tenantId,
+      assetId: candidate.assetId,
+      jobId: candidate.jobId,
+      holdKind: candidate.holdKind,
+      banner: candidate.banner,
+      incidentId: candidate.incidentId,
+      ownerUserId: typeof candidate.ownerUserId === "string" ? candidate.ownerUserId : undefined,
+      version: candidate.version,
+      authority: "server",
+      updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : undefined,
+    };
+  }
+  if (
+    candidate.holdKind === "none" &&
+    (candidate.clearedByRole === "supervisor" || candidate.clearedByRole === "safety_owner") &&
+    typeof candidate.clearedIncidentId === "string" &&
+    candidate.clearedIncidentId.trim().length > 0
+  ) {
+    return {
+      tenantId: candidate.tenantId,
+      assetId: candidate.assetId,
+      jobId: candidate.jobId,
+      holdKind: "none",
+      banner: "",
+      clearedIncidentId: candidate.clearedIncidentId,
+      clearedByRole: candidate.clearedByRole,
+      clearedByUserId:
+        typeof candidate.clearedByUserId === "string" ? candidate.clearedByUserId : undefined,
+      version: candidate.version,
+      authority: "server",
+      updatedAt: typeof candidate.updatedAt === "string" ? candidate.updatedAt : undefined,
+    };
+  }
+  return null;
+}
+
 export function Cv101HmiReplayPanel({
   enabled: enabledProp,
   notebookId,
@@ -798,78 +1042,143 @@ export function Cv101HmiReplayPanel({
   assetId,
   allowedTenantIds: allowedTenantIdsProp,
   trace: traceProp,
+  runtimePollIntervalMs = DEFAULT_RUNTIME_POLL_INTERVAL_MS,
   onSilenceAudio,
 }: Cv101HmiReplayPanelProps) {
-  // R2-F6: Runtime server-controlled feature flag via GET /api/cv101-hmi/config (default OFF).
+  // R2-F6 + R3-F5: Runtime server-controlled feature flag via GET /api/cv101-hmi/config (default OFF),
+  // revalidated on mount, open, focus/visibility, and bounded interval so mounted clients tear down
+  // within the documented rollback window without page reload.
   const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfigPayload | null>(null);
+  const [serverRoleOverride, setServerRoleOverride] = useState<ClearanceRole | null>(null);
+  const configSeqRef = useRef(0);
+  const configAbortRef = useRef<AbortController | null>(null);
+
+  const revalidateConfig = useCallback(async () => {
+    if (typeof enabledProp === "boolean") return;
+    const seq = ++configSeqRef.current;
+    configAbortRef.current?.abort();
+    const controller = new AbortController();
+    configAbortRef.current = controller;
+    try {
+      const res = await fetch(`${API_BASE}/api/cv101-hmi/config`, {
+        credentials: "include",
+        cache: "no-store",
+        headers: { accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (seq !== configSeqRef.current) return;
+      if (!res.ok) {
+        setRuntimeConfig({
+          enabled: false,
+          tenantAuthorized: false,
+          clearanceRole: "technician",
+        });
+        return;
+      }
+      const body = (await res.json().catch(() => null)) as {
+        enabled?: unknown;
+        tenantId?: unknown;
+        tenantAuthorized?: unknown;
+        clearanceRole?: unknown;
+      } | null;
+      if (seq !== configSeqRef.current) return;
+      const tenantMatchesSession =
+        !tenantId ||
+        typeof body?.tenantId !== "string" ||
+        body.tenantId === tenantId;
+      setRuntimeConfig({
+        enabled: body?.enabled === true,
+        tenantAuthorized: body?.tenantAuthorized !== false && tenantMatchesSession,
+        clearanceRole: resolveClearanceRole(
+          typeof body?.clearanceRole === "string" ? body.clearanceRole : null,
+        ),
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      if (seq !== configSeqRef.current) return;
+      setRuntimeConfig({
+        enabled: false,
+        tenantAuthorized: false,
+        clearanceRole: "technician",
+      });
+    }
+  }, [enabledProp, tenantId]);
 
   useEffect(() => {
     if (typeof enabledProp === "boolean") return;
-    const controller = new AbortController();
     let active = true;
-    void fetch(`${API_BASE}/api/cv101-hmi/config`, {
-      credentials: "include",
-      cache: "no-store",
-      headers: { accept: "application/json" },
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!active) return;
-        if (!res.ok) {
-          setRuntimeConfig({
-            enabled: false,
-            tenantAuthorized: false,
-            clearanceRole: "technician",
-          });
-          return;
-        }
-        const body = (await res.json().catch(() => null)) as {
-          enabled?: unknown;
-          tenantId?: unknown;
-          tenantAuthorized?: unknown;
-          clearanceRole?: unknown;
-        } | null;
-        if (!active) return;
-        const tenantMatchesSession =
-          !tenantId ||
-          typeof body?.tenantId !== "string" ||
-          body.tenantId === tenantId;
-        setRuntimeConfig({
-          enabled: body?.enabled === true,
-          tenantAuthorized: body?.tenantAuthorized !== false && tenantMatchesSession,
-          clearanceRole: resolveClearanceRole(
-            typeof body?.clearanceRole === "string" ? body.clearanceRole : null,
-          ),
-        });
-      })
-      .catch(() => {
-        if (active) {
-          setRuntimeConfig({
-            enabled: false,
-            tenantAuthorized: false,
-            clearanceRole: "technician",
-          });
-        }
-      });
+    const triggerRevalidate = () => {
+      if (active) void revalidateConfig();
+    };
+    const initialTimer = setTimeout(triggerRevalidate, 0);
+    const intervalMs = Math.max(250, runtimePollIntervalMs);
+    const timer = setInterval(triggerRevalidate, intervalMs);
+    const onFocus = () => {
+      triggerRevalidate();
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        triggerRevalidate();
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", onFocus);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
     return () => {
       active = false;
-      controller.abort();
+      clearTimeout(initialTimer);
+      clearInterval(timer);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("focus", onFocus);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+      configAbortRef.current?.abort();
     };
-  }, [enabledProp, tenantId, userId]);
+  }, [enabledProp, revalidateConfig, runtimePollIntervalMs, userId]);
 
+  const handleRuntimeDisabled = useCallback(() => {
+    if (typeof enabledProp === "boolean") return;
+    setRuntimeConfig({
+      enabled: false,
+      tenantAuthorized: false,
+      clearanceRole: "technician",
+    });
+  }, [enabledProp]);
+
+  const handleServerRoleSync = useCallback(
+    (role: ClearanceRole) => {
+      if (typeof enabledProp === "boolean") {
+        setServerRoleOverride(role);
+      } else {
+        setRuntimeConfig((prev) => (prev ? { ...prev, clearanceRole: role } : prev));
+      }
+    },
+    [enabledProp],
+  );
+
+  // R3-F5: Both feature disablement AND tenant revocation disable the mounted menu & panel immediately.
   const enabled =
-    typeof enabledProp === "boolean" ? enabledProp : runtimeConfig?.enabled === true;
+    typeof enabledProp === "boolean"
+      ? enabledProp
+      : runtimeConfig?.enabled === true && runtimeConfig.tenantAuthorized === true;
 
   const allowedTenantIds = useMemo(
     () => allowedTenantIdsProp ?? [],
     [allowedTenantIdsProp],
   );
 
-  // R2-F1: Server-verified role takes precedence when runtime config is active; always least-privilege.
+  // R2-F1 + R3-F1: Server-verified DB-fresh role takes precedence; always least-privilege.
   const effectiveClearanceRole: ClearanceRole =
-    runtimeConfig?.enabled === true
-      ? runtimeConfig.clearanceRole
-      : resolveClearanceRole(userRole);
+    typeof enabledProp === "boolean"
+      ? (serverRoleOverride ?? resolveClearanceRole(userRole))
+      : runtimeConfig?.enabled === true
+        ? runtimeConfig.clearanceRole
+        : "technician";
 
   // F1 + R2-F2: Validate authorized replay boundary independently of supplied trace BEFORE rendering.
   const authorization = useMemo(() => {
@@ -936,6 +1245,9 @@ export function Cv101HmiReplayPanel({
       inMenu={inMenu}
       focusMore={focusMore}
       openTriggerRef={openTriggerRef}
+      onRevalidateConfig={revalidateConfig}
+      onRuntimeDisabled={handleRuntimeDisabled}
+      onServerRoleSync={handleServerRoleSync}
       onSilenceAudio={onSilenceAudio}
     />
   );
@@ -955,6 +1267,9 @@ interface Cv101HmiReplayPanelInnerProps {
   readonly inMenu: boolean;
   readonly focusMore: () => void;
   readonly openTriggerRef: { current: () => void };
+  readonly onRevalidateConfig: () => Promise<void>;
+  readonly onRuntimeDisabled: () => void;
+  readonly onServerRoleSync: (role: ClearanceRole) => void;
   readonly onSilenceAudio?: () => void;
 }
 
@@ -972,26 +1287,75 @@ function Cv101HmiReplayPanelInner({
   inMenu,
   focusMore,
   openTriggerRef,
+  onRevalidateConfig,
+  onRuntimeDisabled,
+  onServerRoleSync,
   onSilenceAudio,
 }: Cv101HmiReplayPanelInnerProps) {
   const [sessionState, setSessionState] = useState<Cv101HmiSessionState>(() =>
     createInitialHmiSessionState(),
   );
   const [draftQuestion, setDraftQuestion] = useState("");
+  const [clearancePending, setClearancePending] = useState(false);
 
   const epochRef = useRef(0);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const onSilenceAudioRef = useRef(onSilenceAudio);
   const sessionActiveRef = useRef(false);
+  const sessionStateRef = useRef(sessionState);
+  const clearancePendingRef = useRef(false);
+  const holdsSyncSeqRef = useRef(0);
+  const originatedIncidentsRef = useRef<Set<string>>(new Set());
+  const pushedIncidentsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     onSilenceAudioRef.current = onSilenceAudio;
   }, [onSilenceAudio]);
 
-  // R2-F3: Synchronously mask stale answers/markers whenever the trace revision changes in place.
+  useEffect(() => {
+    sessionStateRef.current = sessionState;
+  }, [sessionState]);
+
+  // R3-F7: Progressing evaluation clock for mounted live traces; deterministic fixed clock for replay.
+  const { effectiveEvalTimeIso, getFreshEvalTimeIso } = useLiveEvalClock(
+    authorizedTrace,
+    traceRevision,
+    false,
+  );
+  const effectiveTrace: Cv101ReplayTrace | null = useMemo(() => {
+    if (!authorizedTrace) return null;
+    if (
+      authorizedTrace.sourceMode !== "live" ||
+      !effectiveEvalTimeIso ||
+      effectiveEvalTimeIso === authorizedTrace.evalTimeIso
+    ) {
+      return authorizedTrace;
+    }
+    return {
+      ...authorizedTrace,
+      evalTimeIso: effectiveEvalTimeIso,
+    };
+  }, [authorizedTrace, effectiveEvalTimeIso]);
+
+  const effectiveProvenance = useMemo(
+    () =>
+      effectiveTrace
+        ? evaluateProvenanceState(
+            effectiveTrace.samples,
+            effectiveTrace.sourceMode,
+            effectiveTrace.evalTimeIso,
+            "vfd_frequency",
+          )
+        : null,
+    [effectiveTrace],
+  );
+
+  // R2-F3 + R3-F6 + R3-F7: Synchronously mask stale answers/markers whenever the trace revision
+  // (including source/unit/label) OR live freshness state (live -> stale / health stale) changes.
+  const effectiveEvidenceRevision = `${traceRevision}|${effectiveProvenance?.mode ?? "none"}|${effectiveProvenance?.systemHealthStale ? "1" : "0"}`;
   const renderedSessionState: Cv101HmiSessionState =
-    sessionState.lastAnswer !== null && sessionState.evidenceRevision !== traceRevision
+    sessionState.lastAnswer !== null && sessionState.evidenceRevision !== effectiveEvidenceRevision
       ? { ...sessionState, lastAnswer: null, selectedMarkerId: null }
       : sessionState;
 
@@ -1031,13 +1395,220 @@ function Cv101HmiReplayPanelInner({
     effectiveUserId,
   ]);
 
+  const pushSharedHoldToServer = useCallback(
+    async (holdKind: "emergency" | "supervisor", incidentId: string) => {
+      try {
+        const res = await fetch(`${API_BASE}/api/cv101-hmi/holds`, {
+          method: "POST",
+          credentials: "include",
+          cache: "no-store",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json",
+          },
+          body: JSON.stringify({
+            action: "raise",
+            assetId: scopeKey.assetId,
+            jobId: scopeKey.jobId,
+            holdKind,
+            incidentId,
+          }),
+        });
+        if (res.status === 404) {
+          onRuntimeDisabled();
+          return;
+        }
+        const body = (await res.json().catch(() => null)) as {
+          ok?: unknown;
+          error?: unknown;
+          hold?: unknown;
+          clearanceRole?: unknown;
+        } | null;
+        if (typeof body?.clearanceRole === "string") {
+          onServerRoleSync(resolveClearanceRole(body.clearanceRole));
+        }
+        if (res.status === 403 && body?.error === "tenant_not_authorized") {
+          onRuntimeDisabled();
+          return;
+        }
+        const serverHold = parseServerHoldEnvelope(body?.hold, scopeKey);
+        if (!res.ok || body?.ok !== true || !serverHold) {
+          setSessionState((prev) =>
+            prev.holdKind === "emergency" || prev.holdKind === "supervisor"
+              ? {
+                  ...prev,
+                  holdPersistenceWarning: prev.holdPersistenceWarning ?? HOLD_SERVER_SYNC_WARNING,
+                }
+              : prev,
+          );
+          return;
+        }
+        const store = safeLocalStorage();
+        const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
+        if (serverHold.holdKind === "none") {
+          setSessionState((prev) => {
+            const scope = prev.activeScope ?? buildScope();
+            return reconcileSessionWithHolds(prev, scope, serverHold, localHold);
+          });
+          return;
+        }
+        const existingCache = loadDurableHoldState(store, scopeKey);
+        const alreadyCached =
+          existingCache?.holdKind === serverHold.holdKind &&
+          existingCache?.incidentId === serverHold.incidentId &&
+          existingCache?.version === serverHold.version;
+        const cacheWrite = alreadyCached
+          ? { ok: true as const, version: serverHold.version, incidentId: serverHold.incidentId }
+          : saveDurableHold(
+              store,
+              scopeKey,
+              { ...serverHold, holdKind: serverHold.holdKind },
+              { serverVersion: serverHold.version },
+            );
+        setSessionState((prev) => {
+          const scope = prev.activeScope ?? buildScope();
+          const reconciled = reconcileSessionWithHolds(prev, scope, serverHold, localHold);
+          return {
+            ...reconciled,
+            holdPersistenceWarning:
+              !cacheWrite.ok && cacheWrite.error !== "storage_unavailable"
+                ? HOLD_PERSISTENCE_WARNING
+                : null,
+          };
+        });
+      } catch {
+        setSessionState((prev) =>
+          prev.holdKind === "emergency" || prev.holdKind === "supervisor"
+            ? {
+                ...prev,
+                holdPersistenceWarning: prev.holdPersistenceWarning ?? HOLD_SERVER_SYNC_WARNING,
+              }
+            : prev,
+        );
+      }
+    },
+    [buildScope, effectiveUserId, onRuntimeDisabled, onServerRoleSync, scopeKey],
+  );
+
+  // R3-F1: Reconcile shared holds & clearances strictly from the authenticated server endpoint.
+  const syncServerHold = useCallback(
+    async (options?: { readonly pushLocalIfMissing?: boolean }) => {
+      const seq = ++holdsSyncSeqRef.current;
+      const query = `assetId=${encodeURIComponent(scopeKey.assetId)}&jobId=${encodeURIComponent(scopeKey.jobId)}`;
+      try {
+        const res = await fetch(`${API_BASE}/api/cv101-hmi/holds?${query}`, {
+          credentials: "include",
+          cache: "no-store",
+          headers: { accept: "application/json" },
+        });
+        if (seq !== holdsSyncSeqRef.current) return;
+        if (res.status === 404) {
+          onRuntimeDisabled();
+          return;
+        }
+        const body = (await res.json().catch(() => null)) as {
+          ok?: unknown;
+          error?: unknown;
+          hold?: unknown;
+          clearanceRole?: unknown;
+        } | null;
+        if (seq !== holdsSyncSeqRef.current) return;
+        if (typeof body?.clearanceRole === "string") {
+          onServerRoleSync(resolveClearanceRole(body.clearanceRole));
+        }
+        if (res.status === 403 && body?.error === "tenant_not_authorized") {
+          onRuntimeDisabled();
+          return;
+        }
+        if (!res.ok || body?.ok !== true) return;
+
+        const serverHold = parseServerHoldEnvelope(body.hold, scopeKey);
+        const store = safeLocalStorage();
+        const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
+
+        if (serverHold && serverHold.holdKind !== "none") {
+          if (serverHold.incidentId) {
+            pushedIncidentsRef.current.add(serverHold.incidentId);
+          }
+          const existingCache = loadDurableHoldState(store, scopeKey);
+          const alreadyCached =
+            existingCache?.holdKind === serverHold.holdKind &&
+            existingCache?.incidentId === serverHold.incidentId &&
+            existingCache?.version === serverHold.version;
+          if (!alreadyCached) {
+            saveDurableHold(
+              store,
+              scopeKey,
+              { ...serverHold, holdKind: serverHold.holdKind },
+              { serverVersion: serverHold.version },
+            );
+          }
+        }
+
+        setSessionState((prev) => {
+          const scope = prev.activeScope ?? buildScope();
+          const reconciled = reconcileSessionWithHolds(prev, scope, serverHold, localHold);
+          if (
+            (reconciled.holdKind !== prev.holdKind && reconciled.holdKind !== "none") ||
+            (reconciled.holdIncidentId !== prev.holdIncidentId && reconciled.holdKind !== "none")
+          ) {
+            onSilenceAudioRef.current?.();
+          }
+          return reconciled;
+        });
+
+        const latestLocal = sessionStateRef.current;
+        if (
+          options?.pushLocalIfMissing &&
+          (latestLocal.holdKind === "emergency" || latestLocal.holdKind === "supervisor") &&
+          latestLocal.holdIncidentId &&
+          originatedIncidentsRef.current.has(latestLocal.holdIncidentId) &&
+          (!serverHold ||
+            (serverHold.holdKind === "none" &&
+              serverHold.clearedIncidentId !== latestLocal.holdIncidentId) ||
+            (serverHold.holdKind !== "none" &&
+              serverHold.incidentId !== latestLocal.holdIncidentId))
+        ) {
+          void pushSharedHoldToServer(latestLocal.holdKind, latestLocal.holdIncidentId);
+        }
+      } catch {
+        // Offline / server unreachable: keep active in-memory & cached holds intact (fail closed).
+      }
+    },
+    [
+      buildScope,
+      effectiveUserId,
+      onRuntimeDisabled,
+      onServerRoleSync,
+      pushSharedHoldToServer,
+      scopeKey,
+    ],
+  );
+
+  // Push locally originated shared holds (emergency / supervisor) to the authoritative server
+  // once React commits the state (safe under React 18/19 automatic batching).
+  useEffect(() => {
+    if (
+      (sessionState.holdKind === "emergency" || sessionState.holdKind === "supervisor") &&
+      sessionState.holdIncidentId &&
+      originatedIncidentsRef.current.has(sessionState.holdIncidentId) &&
+      !pushedIncidentsRef.current.has(sessionState.holdIncidentId)
+    ) {
+      pushedIncidentsRef.current.add(sessionState.holdIncidentId);
+      void pushSharedHoldToServer(sessionState.holdKind, sessionState.holdIncidentId);
+    }
+  }, [pushSharedHoldToServer, sessionState.holdIncidentId, sessionState.holdKind]);
+
   const handleOpen = useCallback(() => {
     const store = safeLocalStorage();
-    const sharedState = loadDurableHoldState(store, scopeKey);
+    // Browser storage supplies active hold cache only; clearance NEVER comes from storage (R3-F1).
+    const cachedActiveHold = loadDurableHold(store, scopeKey);
     const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
     setDraftQuestion("");
-    setSessionState((prev) => openHmiSession(prev, buildScope(), sharedState, localHold));
-  }, [buildScope, effectiveUserId, scopeKey]);
+    setSessionState((prev) => openHmiSession(prev, buildScope(), cachedActiveHold, localHold));
+    void onRevalidateConfig();
+    void syncServerHold({ pushLocalIfMissing: true });
+  }, [buildScope, effectiveUserId, onRevalidateConfig, scopeKey, syncServerHold]);
 
   useEffect(() => {
     openTriggerRef.current = handleOpen;
@@ -1058,7 +1629,8 @@ function Cv101HmiReplayPanelInner({
     }
   }, [isOpen]);
 
-  // F4 + R2-F1: Live cross-tab hold & authorized-clearance synchronization via window storage events.
+  // F4 + R3-F1: Cross-tab storage events immediately adopt stronger ACTIVE holds from cache
+  // and trigger an authenticated server sync for clearance verification (never trusting storage clearance).
   useEffect(() => {
     if (typeof window === "undefined") return;
     const sharedKey = durableHoldStorageKey(
@@ -1077,25 +1649,39 @@ function Cv101HmiReplayPanelInner({
         return;
       }
       const store = safeLocalStorage();
-      const sharedState = loadDurableHoldState(store, scopeKey);
+      const cachedState = loadDurableHoldState(store, scopeKey);
       const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
       setSessionState((prev) => {
         const scope = prev.activeScope ?? buildScope();
-        const reconciled = reconcileSessionWithHolds(prev, scope, sharedState, localHold);
-        if (reconciled.holdKind !== prev.holdKind && reconciled.holdKind !== "none") {
+        // Because parseHoldStateRecord always sets authority: "storage", any clearance record
+        // in localStorage is ignored here; active emergency/supervisor holds apply immediately.
+        const reconciled = reconcileSessionWithHolds(prev, scope, cachedState, localHold);
+        if (
+          (reconciled.holdKind !== prev.holdKind && reconciled.holdKind !== "none") ||
+          (reconciled.holdIncidentId !== prev.holdIncidentId && reconciled.holdKind !== "none")
+        ) {
           onSilenceAudioRef.current?.();
         }
         return reconciled;
       });
+      if (event.key === null || event.key === sharedKey) {
+        void syncServerHold();
+      }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [buildScope, effectiveUserId, scopeKey]);
+  }, [buildScope, effectiveUserId, scopeKey, syncServerHold]);
 
-  // Teardown silence on true unmount (user/tenant/notebook/asset/auth switch or sign-out — AC06, R2-F5).
+  // Teardown silence & dialog close on true unmount (user/tenant/notebook/asset/auth switch,
+  // runtime kill switch, or tenant revocation — AC06, R2-F5, R3-F5).
   useEffect(() => {
+    const dialogEl = dialogRef.current;
     return () => {
+      if (dialogEl?.open) {
+        dialogEl.close();
+      }
       if (sessionActiveRef.current) {
+        sessionActiveRef.current = false;
         onSilenceAudioRef.current?.();
       }
     };
@@ -1128,8 +1714,17 @@ function Cv101HmiReplayPanelInner({
     state: Cv101HmiSessionState,
     scope: HmiSessionScope,
     store: SimpleKeyValueStore | null,
-  ): Cv101HmiSessionState => {
-    if (state.holdKind === "none" || !state.holdBanner) return state;
+    prevHoldIncidentId: string | null,
+  ): {
+    readonly state: Cv101HmiSessionState;
+    readonly sharedRaiseToSync: {
+      readonly holdKind: "emergency" | "supervisor";
+      readonly incidentId: string;
+    } | null;
+  } => {
+    if (state.holdKind === "none" || !state.holdBanner) {
+      return { state, sharedRaiseToSync: null };
+    }
     if (state.holdKind === "local_stop") {
       const res = saveLocalStopHold(store, scopeKey, scope.userId, {
         tenantId: scope.tenantId,
@@ -1137,11 +1732,21 @@ function Cv101HmiReplayPanelInner({
         jobId: scope.jobId,
         holdKind: "local_stop",
         banner: state.holdBanner,
+        incidentId: state.holdIncidentId ?? undefined,
         ownerUserId: scope.userId,
       });
-      return res.ok
-        ? { ...state, holdPersistenceWarning: null }
-        : { ...state, holdPersistenceWarning: HOLD_PERSISTENCE_WARNING };
+      return {
+        state: res.ok
+          ? { ...state, holdPersistenceWarning: null }
+          : { ...state, holdPersistenceWarning: HOLD_PERSISTENCE_WARNING },
+        sharedRaiseToSync: null,
+      };
+    }
+
+    const shouldPushToServer =
+      state.holdIncidentId !== null && state.holdIncidentId !== prevHoldIncidentId;
+    if (shouldPushToServer && state.holdIncidentId) {
+      originatedIncidentsRef.current.add(state.holdIncidentId);
     }
     const res = saveDurableHold(store, scopeKey, {
       tenantId: scope.tenantId,
@@ -1149,22 +1754,54 @@ function Cv101HmiReplayPanelInner({
       jobId: scope.jobId,
       holdKind: state.holdKind,
       banner: state.holdBanner,
+      incidentId: state.holdIncidentId ?? undefined,
       ownerUserId: scope.userId,
+      version: state.holdVersion,
     });
     if (!res.ok && res.error !== "downgrade_rejected") {
-      return { ...state, holdPersistenceWarning: HOLD_PERSISTENCE_WARNING };
+      return {
+        state: { ...state, holdPersistenceWarning: HOLD_PERSISTENCE_WARNING },
+        sharedRaiseToSync: null,
+      };
+    }
+    const finalIncidentId = res.incidentId ?? state.holdIncidentId;
+    if (shouldPushToServer && finalIncidentId) {
+      originatedIncidentsRef.current.add(finalIncidentId);
     }
     return {
-      ...state,
-      holdVersion: Math.max(state.holdVersion, res.version ?? state.holdVersion),
-      holdPersistenceWarning: null,
+      state: {
+        ...state,
+        holdIncidentId: finalIncidentId,
+        holdVersion: Math.max(state.holdVersion, res.version ?? state.holdVersion),
+        holdPersistenceWarning: null,
+      },
+      sharedRaiseToSync: null,
     };
   };
 
   const handleSubmitQuestion = (question: string) => {
     const store = safeLocalStorage();
-    const sharedState = loadDurableHoldState(store, scopeKey);
+    const cachedActiveHold = loadDurableHold(store, scopeKey);
     const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
+
+    // R3-F7: Evaluate live traces against the exact progressed evaluation clock at submit time.
+    const freshEvalIso = getFreshEvalTimeIso();
+    const turnTrace: Cv101ReplayTrace | null =
+      authorizedTrace &&
+      authorizedTrace.sourceMode === "live" &&
+      freshEvalIso &&
+      freshEvalIso !== authorizedTrace.evalTimeIso
+        ? { ...authorizedTrace, evalTimeIso: freshEvalIso }
+        : authorizedTrace;
+    const turnProvenance = turnTrace
+      ? evaluateProvenanceState(
+          turnTrace.samples,
+          turnTrace.sourceMode,
+          turnTrace.evalTimeIso,
+          "vfd_frequency",
+        )
+      : null;
+    const turnEvidenceRevision = `${traceRevision}|${turnProvenance?.mode ?? "none"}|${turnProvenance?.systemHealthStale ? "1" : "0"}`;
 
     setSessionState((prev) => {
       // R2-F3: Mint a new session epoch when sourceSystem or unsPath changes for a replacement trace.
@@ -1178,23 +1815,23 @@ function Cv101HmiReplayPanelInner({
         ? reconcileSessionWithHolds(
             { ...prev, activeScope: scope },
             scope,
-            sharedState,
+            cachedActiveHold,
             localHold,
           )
-        : openHmiSession(prev, scope, sharedState, localHold);
+        : openHmiSession(prev, scope, cachedActiveHold, localHold);
 
       // F1: Local silence & emergency holds remain effective independently of replay evidence authorization.
-      if (!authorizedTrace) {
+      if (!turnTrace) {
         const intent = classifyCv101Intent(question);
         if (intent.kind === "emergency_hold") {
           onSilenceAudioRef.current?.();
           const held = applyHold(base, "emergency", COPY_EMERGENCY_BANNER, scope.userId);
-          return persistActiveHold(held, scope, store);
+          return persistActiveHold(held, scope, store, base.holdIncidentId).state;
         }
         if (intent.kind === "silence_hold") {
           onSilenceAudioRef.current?.();
           const held = applyHold(base, "local_stop", COPY_STOP_MIRA_SILENT, scope.userId);
-          return persistActiveHold(held, scope, store);
+          return persistActiveHold(held, scope, store, base.holdIncidentId).state;
         }
         return {
           ...base,
@@ -1203,7 +1840,7 @@ function Cv101HmiReplayPanelInner({
         };
       }
 
-      const { state: next, answer } = evaluateCv101Turn(base, authorizedTrace, scope, question);
+      const { state: next, answer } = evaluateCv101Turn(base, turnTrace, scope, question);
       if (answer.silenceAudio) {
         onSilenceAudioRef.current?.();
       }
@@ -1212,11 +1849,11 @@ function Cv101HmiReplayPanelInner({
         const intent = classifyCv101Intent(question);
         if (intent.kind === "emergency_hold") {
           const held = applyHold(base, "emergency", COPY_EMERGENCY_BANNER, scope.userId);
-          return persistActiveHold(held, scope, store);
+          return persistActiveHold(held, scope, store, base.holdIncidentId).state;
         }
         if (intent.kind === "silence_hold") {
           const held = applyHold(base, "local_stop", COPY_STOP_MIRA_SILENT, scope.userId);
-          return persistActiveHold(held, scope, store);
+          return persistActiveHold(held, scope, store, base.holdIncidentId).state;
         }
         return {
           ...base,
@@ -1225,10 +1862,11 @@ function Cv101HmiReplayPanelInner({
       }
 
       return persistActiveHold(
-        { ...next, evidenceRevision: traceRevision },
+        { ...next, evidenceRevision: turnEvidenceRevision },
         scope,
         store,
-      );
+        base.holdIncidentId,
+      ).state;
     });
   };
 
@@ -1236,9 +1874,9 @@ function Cv101HmiReplayPanelInner({
     handleSubmitQuestion("Stop");
   };
 
-  const handleClearHold = (requestedRole: ClearanceRole) => {
+  const handleClearHold = (requestedRole: ClearanceRole, target?: ClearanceTarget) => {
     const store = safeLocalStorage();
-    const sharedState = loadDurableHoldState(store, scopeKey);
+    const cachedActiveHold = loadDurableHold(store, scopeKey);
     const localHold = loadLocalStopHold(store, scopeKey, effectiveUserId);
 
     // R2-F1: Enforce authenticated role ceiling — a technician can never escalate via client callback.
@@ -1249,36 +1887,237 @@ function Cv101HmiReplayPanelInner({
         ? requestedRole
         : effectiveClearanceRole;
 
-    setSessionState((prev) => {
-      const scope = prev.activeScope ?? buildScope();
-      // F4 + R2-F1: Always reconcile against current durable holds BEFORE attempting clearance.
-      const reconciled = reconcileSessionWithHolds(prev, scope, sharedState, localHold);
-      const res = clearHold(reconciled, effectiveRole, scope.userId);
-      if (!res.cleared) {
-        if (reconciled.holdKind !== prev.holdKind) {
-          onSilenceAudioRef.current?.();
+    const currentSnapshot = sessionStateRef.current;
+    const currentScope = currentSnapshot.activeScope ?? buildScope();
+    const preReconciled = reconcileSessionWithHolds(
+      currentSnapshot,
+      currentScope,
+      cachedActiveHold,
+      localHold,
+    );
+
+    if (preReconciled.holdKind === "none") return;
+
+    // Local silence hold branch (user-scoped, fail closed on storage write failure — R3-F2).
+    if (preReconciled.holdKind === "local_stop") {
+      setSessionState((prev) => {
+        const scope = prev.activeScope ?? buildScope();
+        const reconciled = reconcileSessionWithHolds(prev, scope, cachedActiveHold, localHold);
+        if (reconciled.holdKind !== "local_stop") {
+          if (reconciled.holdKind !== prev.holdKind) {
+            onSilenceAudioRef.current?.();
+          }
+          return reconciled;
         }
-        return reconciled;
-      }
-      if (reconciled.holdKind === "local_stop") {
-        // F4 + F8: Clearing a local silence hold removes ONLY the user's local hold key, NEVER shared emergency holds.
-        saveLocalStopHold(store, scopeKey, scope.userId, null);
+        const res = clearHold(reconciled, effectiveRole, scope.userId);
+        if (!res.cleared) return reconciled;
+        const localWrite = saveLocalStopHold(store, scopeKey, scope.userId, null);
+        if (!localWrite.ok && localWrite.error !== "storage_unavailable") {
+          return {
+            ...reconciled,
+            holdPersistenceWarning: CLEARANCE_STORAGE_ERROR,
+          };
+        }
         return res.state;
-      }
-      if (reconciled.holdKind === "supervisor" || reconciled.holdKind === "emergency") {
-        const clearWrite = saveDurableHold(store, scopeKey, null, {
-          expectedVersion: sharedState?.version,
-          clearedByRole: effectiveRole,
-          clearedByUserId: scope.userId,
-        });
-        saveLocalStopHold(store, scopeKey, scope.userId, null);
+      });
+      return;
+    }
+
+    // Shared emergency/supervisor hold branch — strictly server-authoritative (R3-F1/F2/F4).
+    if (clearancePendingRef.current) return;
+
+    if (effectiveRole !== "supervisor" && effectiveRole !== "safety_owner") {
+      setSessionState((prev) => ({
+        ...prev,
+        holdPersistenceWarning: CLEARANCE_DENIED_ERROR,
+      }));
+      return;
+    }
+
+    if (
+      !target ||
+      !target.incidentId.trim() ||
+      target.version <= 0 ||
+      preReconciled.holdIncidentId !== target.incidentId ||
+      preReconciled.holdVersion !== target.version
+    ) {
+      setSessionState((prev) => {
+        const scope = prev.activeScope ?? buildScope();
+        const reconciled = reconcileSessionWithHolds(prev, scope, cachedActiveHold, localHold);
         return {
-          ...res.state,
-          holdVersion: Math.max(res.state.holdVersion, clearWrite.version ?? res.state.holdVersion),
+          ...reconciled,
+          holdPersistenceWarning: CLEARANCE_CONFLICT_ERROR,
         };
+      });
+      void syncServerHold();
+      return;
+    }
+
+    const cachedVersionAtConfirm = cachedActiveHold?.version;
+    clearancePendingRef.current = true;
+    setClearancePending(true);
+
+    void (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/cv101-hmi/holds`, {
+          method: "POST",
+          credentials: "include",
+          cache: "no-store",
+          headers: {
+            "content-type": "application/json",
+            accept: "application/json",
+          },
+          body: JSON.stringify({
+            action: "clear",
+            assetId: scopeKey.assetId,
+            jobId: scopeKey.jobId,
+            expectedIncidentId: target.incidentId,
+            expectedVersion: target.version,
+          }),
+        });
+
+        if (res.status === 404) {
+          onRuntimeDisabled();
+          setSessionState((prev) => ({
+            ...prev,
+            holdPersistenceWarning: CLEARANCE_SERVER_ERROR,
+          }));
+          return;
+        }
+
+        const body = (await res.json().catch(() => null)) as {
+          ok?: unknown;
+          error?: unknown;
+          hold?: unknown;
+          clearanceRole?: unknown;
+        } | null;
+
+        if (typeof body?.clearanceRole === "string") {
+          onServerRoleSync(resolveClearanceRole(body.clearanceRole));
+        }
+
+        if (res.status === 403) {
+          if (body?.error === "tenant_not_authorized") {
+            onRuntimeDisabled();
+            return;
+          }
+          const latestHold = parseServerHoldEnvelope(body?.hold, scopeKey);
+          setSessionState((prev) => {
+            const scope = prev.activeScope ?? buildScope();
+            const reconciled = reconcileSessionWithHolds(
+              prev,
+              scope,
+              latestHold,
+              loadLocalStopHold(store, scopeKey, effectiveUserId),
+            );
+            return {
+              ...reconciled,
+              holdPersistenceWarning: CLEARANCE_DENIED_ERROR,
+            };
+          });
+          return;
+        }
+
+        if (res.status === 409) {
+          const latestHold = parseServerHoldEnvelope(body?.hold, scopeKey);
+          if (latestHold && latestHold.holdKind !== "none") {
+            saveDurableHold(
+              store,
+              scopeKey,
+              { ...latestHold, holdKind: latestHold.holdKind },
+              { serverVersion: latestHold.version },
+            );
+          }
+          setSessionState((prev) => {
+            const scope = prev.activeScope ?? buildScope();
+            const reconciled = reconcileSessionWithHolds(
+              prev,
+              scope,
+              latestHold,
+              loadLocalStopHold(store, scopeKey, effectiveUserId),
+            );
+            return {
+              ...reconciled,
+              holdPersistenceWarning: CLEARANCE_CONFLICT_ERROR,
+            };
+          });
+          return;
+        }
+
+        const clearedHold = parseServerHoldEnvelope(body?.hold, scopeKey);
+        const scopeForCheck = sessionStateRef.current.activeScope ?? currentScope;
+        if (
+          !res.ok ||
+          body?.ok !== true ||
+          !isAuthorizedClearanceRecord(clearedHold, scopeForCheck) ||
+          clearedHold.clearedIncidentId !== target.incidentId
+        ) {
+          setSessionState((prev) => ({
+            ...prev,
+            holdPersistenceWarning: CLEARANCE_SERVER_ERROR,
+          }));
+          void syncServerHold();
+          return;
+        }
+
+        // R3-F2: Persist non-authoritative sync notification & clear local cache; NEVER commit
+        // `ready` if readable browser storage throws or conflicted between read and save.
+        const clearWrite = saveDurableHold(store, scopeKey, null, {
+          authority: "server",
+          expectedIncidentId: target.incidentId,
+          expectedVersion: cachedVersionAtConfirm,
+          serverVersion: clearedHold.version,
+          clearedByRole: clearedHold.clearedByRole,
+          clearedByUserId: clearedHold.clearedByUserId,
+        });
+        const localWrite = saveLocalStopHold(store, scopeKey, scopeForCheck.userId, null);
+
+        if (
+          (!clearWrite.ok && clearWrite.error !== "storage_unavailable") ||
+          (!localWrite.ok && localWrite.error !== "storage_unavailable")
+        ) {
+          const isConflict = clearWrite.error === "version_conflict";
+          const latestCached = loadDurableHold(store, scopeKey);
+          setSessionState((prev) => {
+            const scope = prev.activeScope ?? buildScope();
+            const reconciled = reconcileSessionWithHolds(
+              prev,
+              scope,
+              latestCached,
+              loadLocalStopHold(store, scopeKey, effectiveUserId),
+            );
+            return {
+              ...reconciled,
+              holdPersistenceWarning: isConflict
+                ? CLEARANCE_CONFLICT_ERROR
+                : CLEARANCE_STORAGE_ERROR,
+            };
+          });
+          if (isConflict) {
+            void syncServerHold();
+          }
+          return;
+        }
+
+        // Authoritative server clearance + cache update both succeeded: commit ready state.
+        setSessionState((prev) => {
+          const scope = prev.activeScope ?? buildScope();
+          const reconciled = reconcileSessionWithHolds(prev, scope, clearedHold, null);
+          return {
+            ...reconciled,
+            holdPersistenceWarning: null,
+          };
+        });
+      } catch {
+        setSessionState((prev) => ({
+          ...prev,
+          holdPersistenceWarning: CLEARANCE_SERVER_ERROR,
+        }));
+      } finally {
+        clearancePendingRef.current = false;
+        setClearancePending(false);
       }
-      return res.state;
-    });
+    })();
   };
 
   return (
@@ -1327,8 +2166,10 @@ function Cv101HmiReplayPanelInner({
         {isOpen ? (
           <Cv101HmiReplayView
             state={renderedSessionState}
-            trace={authorizedTrace}
+            trace={effectiveTrace}
             clearanceRole={effectiveClearanceRole}
+            clearancePending={clearancePending}
+            evalTimeIsoOverride={effectiveTrace?.evalTimeIso ?? null}
             denyMessage={denyMessage}
             draftQuestion={draftQuestion}
             onDraftQuestionChange={setDraftQuestion}
