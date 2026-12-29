@@ -1,0 +1,128 @@
+RUN  v3.2.4 /private/tmp/cra308-5318/mira-hub
+
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > GET /api/namespace/node/[id]/files — filing lives in workspace_file_links (#3396) > lists a file whose bytes were already parked under another node (the dedup case) 5ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > GET /api/namespace/node/[id]/files — filing lives in workspace_file_links (#3396) > lists a file parked with no node at all (the /api/files door, migration 082) 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > GET /api/namespace/node/[id]/files — filing lives in workspace_file_links (#3396) > still lists a legacy file that has node_id but no link row 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > GET /api/namespace/node/[id]/files — filing lives in workspace_file_links (#3396) > lists a file exactly once when it has both node_id and a link 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > GET /api/namespace/node/[id]/files — filing lives in workspace_file_links (#3396) > never leaks another tenant's file through the link table 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > GET /api/namespace/node/[id]/files — filing lives in workspace_file_links (#3396) > does not expose a node's files to a tenant who does not own the node 1ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > PDF decision from the database (#6515/#6516) > #6515: a real PDF stored as text/plain is a PDF while being read and after indexing 7ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > PDF decision from the database (#6515/#6516) > #6516: a typeless note quoting the marker is not a PDF, while being read or after text indexing 5ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > PDF decision from the database (#6515/#6516) > control: a typeless PDF with leading bytes is a PDF (#6513 positive control) 4ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > PDF decision from the database (#6515/#6516) > control: another tenant's ingest record never decides this tenant's file 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > links the existing parsed upload on retry and persists one usable file across repeat requests 16ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > honors a real active ingestion claim even when the document is already parsed 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > preserves the parsed document and chunks when a stale producer cleans up after adoption 4ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > preserves the parsed document and chunks when a stale producer cleans up between lookup and adoption 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > serializes cleanup before a retry can claim and adopt the document being removed 33ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > retains an upload when the supplied canonical file no longer exists 2ms
+stderr | src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > keeps cleanup intent durable after a database failure and drains it on supported reuse
+[node-ingest] orphan cleanup failed upload=00b27b69-7a62-48e1-9ff4-fe41043f6594: declared cleanup fault
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong tenant scope or state
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: Parser not run in persistence-only test
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts:174:48
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1436:51)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1442:25)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1429:27)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1566:32)
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong node scope or state
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: Parser not run in persistence-only test
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts:174:48
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1436:51)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1442:25)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1429:27)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1566:32)
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong hash scope or state
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: Parser not run in persistence-only test
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts:174:48
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1436:51)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1442:25)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1429:27)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1566:32)
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong failed scope or state
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: Parser not run in persistence-only test
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts:174:48
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1436:51)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1442:25)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1429:27)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1566:32)
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong legacy scope or state
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: Parser not run in persistence-only test
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts:174:48
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1436:51)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1442:25)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1429:27)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1566:32)
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong duplicate scope or state
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: Parser not run in persistence-only test
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts:174:48
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1436:51)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1442:25)
+    at callSuiteHook (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1429:27)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1566:32)
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > cleans a loser using its canonical file identity when the derived content hash is missing 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > cleans a loser using its canonical file identity when the derived content hash is different 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > reconciles durable deferred cleanup when the active winner will finalize a different document 5ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > reconciles durable deferred cleanup when the active winner will adopt the deferred document 4ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > reconciles durable deferred cleanup when the active winner will release the claim 4ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > cleanup for a different file never selects file A's deferred document when A is active 5ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > cleanup for a different file never selects file A's deferred document when A is released 4ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > cleanup for a different file never selects file A's deferred document when A is removed 4ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > never reassigns an existing deferred cleanup intent to a different canonical file 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > preserves an adopted document's previous status explanation: null 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > preserves an adopted document's previous status explanation: "pending orphan cleanup for file quarterly report" 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > preserves an adopted document's previous status explanation: "3 pages indexed" 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > preserves an adopted document's previous status explanation: "" 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > preserves an adopted document's previous status explanation: "A \"quoted\" status\nwith a second line" 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > never treats ordinary status prose as authority to delete, or lets it suppress cleanup 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > keeps cleanup intent durable after a database failure and drains it on supported reuse 4ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > cleans a real /api/files stale producer that does not supply a content hash 5ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > still cleans a proven losing document when the canonical file is linked to a different winner 2ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong tenant scope or state 5ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong node scope or state 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong hash scope or state 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong failed scope or state 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong legacy scope or state 3ms
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/node-files-links.integration.test.ts > POST — recover a parsed document after finalization failed (#5318) > does not relink a document with the wrong duplicate scope or state 2ms
+
+ Test Files  1 passed (1)
+      Tests  40 passed (40)
+   Start at  19:44:13
+   Duration  655ms (transform 170ms, setup 0ms, collect 276ms, tests 181ms, environment 0ms, prepare 26ms)

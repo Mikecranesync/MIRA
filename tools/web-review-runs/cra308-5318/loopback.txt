@@ -1,0 +1,11 @@
+RUN  v3.2.4 /private/tmp/cra308-5318/mira-hub
+
+ ✓ src/factorylm-ui/__tests__/local-fixture-harness.test.ts (36 tests) 239ms
+ ✓ src/capabilities/__tests__/judge-hold.route.test.ts (31 tests) 2400ms
+   ✓ #4355 option 1 — OpenAI answers only when its safety judge also fits > with room to spare: the answer is written AND judged on OpenAI, and the judge hold is sized before the answer  372ms
+   ✓ #4355 option 1 — OpenAI answers only when its safety judge also fits > the pair does NOT fit: OpenAI is never called for the answer, and nothing stays held  584ms
+
+ Test Files  2 passed (2)
+      Tests  67 passed (67)
+   Start at  19:43:11
+   Duration  3.30s (transform 501ms, setup 11ms, collect 754ms, tests 2.64s, environment 0ms, prepare 65ms)

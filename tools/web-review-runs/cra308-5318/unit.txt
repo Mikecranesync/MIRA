@@ -1,0 +1,125 @@
+RUN  v3.2.4 /private/tmp/cra308-5318/mira-hub
+
+ ✓ src/lib/__tests__/workspace-files.test.ts (34 tests) 13ms
+ ✓ src/lib/__tests__/uploads-dedup.test.ts (6 tests) 3ms
+ ✓ src/capabilities/photo-source.test.ts (25 tests) 21ms
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > GET /api/namespace/node/[id]/files — merge + filing-cabinet dedupe > degrades to direct files alone when the hub_uploads read fails (never 500s)
+[api/namespace/node/:id/files] indexed list skipped Error: relation hub_uploads does not exist
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:182:45
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runFiles (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1787:3)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > GET /api/namespace/node/[id]/files — pdf flag (#6511/#6512/#6515/#6516) > #6520: a failed ingest-record read reports indexed files as unknown (null), never as not a PDF, and never breaks the list
+[api/namespace/node/:id/files] ingest record lookup failed Error: pool down
+    at Object.<anonymous> (/private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:241:36)
+    at Object.mockCall (file://node_modules/@vitest/spy/dist/index.js:96:15)
+    at Object.spy [as query] (file://node_modules/tinyspy/dist/index.js:47:80)
+    at Module.GET (/private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/route.ts:215:30)
+    at flagsFor (/private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:245:17)
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:289:12
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:20
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > POST /api/namespace/node/[id]/files — originals are parked, never lost > keeps the parked file and returns 201 + warning when PDF ingest fails
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: extractText: Invalid PDF structure
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:340:7
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runFiles (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1787:3)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > POST /api/namespace/node/[id]/files — originals are parked, never lost > names the scanned/no-text cause in the warning (ARPK 1c honest failure)
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: no extractable text — the PDF appears to be scanned or image-only
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:366:7
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runFiles (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1787:3)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > POST /api/namespace/node/[id]/files — originals are parked, never lost > reconciles the retained file on a supported retry after post-ingest connection timeout, without re-ingesting
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: timeout exceeded when trying to connect
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:527:30
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runFiles (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1787:3)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > POST /api/namespace/node/[id]/files — originals are parked, never lost > does not create another index when an unlinked reused file's duplicate lookup is unavailable
+[api/namespace/node/:id/files POST] dedup lookup skipped Error: timeout exceeded when trying to connect
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:591:54
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runFiles (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1787:3)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > POST /api/namespace/node/[id]/files — originals are parked, never lost > does not create another index when an unlinked reused file's duplicate lookup is unavailable
+[api/namespace/node/:id/files POST] ingest failed (file kept) Error: timeout exceeded when trying to connect
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:591:54
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runFiles (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1787:3)
+
+stderr | src/app/api/namespace/node/[id]/files/__tests__/route.test.ts > POST /api/namespace/node/[id]/files — originals are parked, never lost > preserves first-time upload fallback if the optional dedup lookup fails
+[api/namespace/node/:id/files POST] dedup lookup skipped Error: lookup unavailable
+    at /private/tmp/cra308-5318/mira-hub/src/app/api/namespace/node/[id]/files/__tests__/route.test.ts:605:54
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:155:11
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:752:26
+    at file://node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20
+    at new Promise (<anonymous>)
+    at runWithTimeout (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)
+    at runTest (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runSuite (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)
+    at runFiles (file://node_modules/@vitest/runner/dist/chunk-hooks.js:1787:3)
+
+ ✓ src/app/api/namespace/node/[id]/files/__tests__/route.test.ts (28 tests) 26ms
+stderr | src/app/api/equipment-notebooks/[id]/nameplate/__tests__/confirm.test.ts > manual import: candidate until the document proves itself > Codex #4118 r13 F17: a failed chunk read is retryable — no verdict, no source write
+[manual-acquisition] chunk read failed: connection terminated unexpectedly
+
+stderr | src/app/api/equipment-notebooks/[id]/nameplate/__tests__/confirm.test.ts > manual import: candidate until the document proves itself > Codex #4118 r13 F17: a writer that throws is retryable, never 'not added'
+[manual-acquisition] source write failed: connection terminated unexpectedly
+
+stderr | src/app/api/equipment-notebooks/[id]/nameplate/__tests__/confirm.test.ts > manual import: candidate until the document proves itself > Codex #4118 r14 F18: an attach gate that throws is retryable and attaches nothing
+[manual-acquisition] attach failed: connection terminated unexpectedly
+
+stderr | src/app/api/equipment-notebooks/[id]/nameplate/__tests__/confirm.test.ts > #4160 S7 — confirm-time acquisition is recorded for server-side recovery > #4178 — a blank notebook adopts the confirmed nameplate identity > a database failure saving the identity is a retryable 503 — no manual search under an unsaved identity
+[nameplate-confirm] identity adoption failed notebook=11111111-2222-3333-4444-555555555555: connection reset
+
+ ✓ src/app/api/equipment-notebooks/[id]/nameplate/__tests__/confirm.test.ts (118 tests) 36ms
+
+ Test Files  5 passed (5)
+      Tests  211 passed (211)
+   Start at  19:36:50
+   Duration  746ms (transform 548ms, setup 47ms, collect 947ms, tests 99ms, environment 0ms, prepare 248ms)
