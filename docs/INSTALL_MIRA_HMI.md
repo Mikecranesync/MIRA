@@ -1,6 +1,6 @@
 # MIRA HMI Co-Pilot — Installation Guide
 
-Step-by-step installation for maintenance engineers. No Python knowledge required.
+> This guide covers the legacy conveyor bench. Its installer imports writable OPC-backed tags. Use the [read-only customer packaging guidance](mira-ignition-secure-architecture.md) for customer deployments.
 
 ---
 
